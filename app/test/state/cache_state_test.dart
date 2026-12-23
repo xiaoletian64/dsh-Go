@@ -40,6 +40,7 @@ class _Client extends DshClient {
   final lists = <Completer<List<SessionSummary>>>[];
   Completer<SessionProjections?>? seed;
   List<SessionSummary> rows = [];
+  final failures = <Object>[];
   int listCalls = 0;
   int modelCalls = 0;
 
@@ -52,6 +53,7 @@ class _Client extends DshClient {
   @override
   Future<List<SessionSummary>> listSessions() {
     listCalls++;
+    if (failures.isNotEmpty) return Future.error(failures.removeAt(0));
     return lists.isEmpty ? Future.value(rows) : lists.removeAt(0).future;
   }
 
@@ -180,11 +182,13 @@ void main() {
     first.complete([_row('old')]);
     await one;
     expect(container.read(sessionsProvider).requireValue.single.sessionId, 'new');
-    final fail = Completer<List<SessionSummary>>();
-    a.lists.add(fail);
-    final failing = notifier.refresh();
-    fail.completeError(const DshTransportException('offline'));
-    await failing;
+    // A refusal is asked again (SessionsController.listRetryDelays): every
+    // attempt fails here, without the waits.
+    final delays = SessionsController.listRetryDelays;
+    SessionsController.listRetryDelays = const [Duration.zero, Duration.zero, Duration.zero];
+    a.failures.addAll(List.filled(1 + delays.length, const DshTransportException('offline')));
+    await notifier.refresh();
+    SessionsController.listRetryDelays = delays;
     expect(container.read(sessionsProvider).requireValue.single.sessionId, 'new');
   });
 

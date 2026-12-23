@@ -111,6 +111,18 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   final _deleted = <String>{};
   static const archiveUndoWindow = Duration(seconds: 4);
 
+  /// How long to wait before asking again for a list the Host or the shared
+  /// background reader refused. Those refusals arrive at once, not after a
+  /// slow read: the reader fails a list when its queue is full or one of its
+  /// stages timed out under load, and the Host answers 401/503 for the
+  /// seconds a plugin reload takes. The drawer said the list failed on each.
+  @visibleForTesting
+  static List<Duration> listRetryDelays = const [
+    Duration(milliseconds: 400),
+    Duration(seconds: 2),
+    Duration(seconds: 6),
+  ];
+
   void _retireArchives() {
     for (final pending in _archiveLeases.toList()) {
       pending._retired = true;
@@ -293,6 +305,30 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     return _buildRead = _load(r, conn.client, seq, identity);
   }
 
+  /// [read], asked again after a refusal that clears by itself. A closed
+  /// client, a protocol fault and a Host that forbids the request are final.
+  Future<List<SessionSummary>> _readList(
+    Ref r,
+    Future<List<SessionSummary>> Function() read,
+  ) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await read();
+      } catch (error) {
+        if (attempt >= listRetryDelays.length || !r.mounted || !_askAgain(error)) rethrow;
+        await Future<void>.delayed(listRetryDelays[attempt]);
+        if (!r.mounted) rethrow;
+      }
+    }
+  }
+
+  static bool _askAgain(Object error) => switch (error) {
+    DshTransportException() || DshCarrierLostException() || TimeoutException() => true,
+    DshHttpException(:final statusCode) =>
+      statusCode == 401 || statusCode == 408 || statusCode >= 500,
+    _ => false,
+  };
+
   Future<List<SessionSummary>> _load(
     Ref r,
     DshClient client,
@@ -315,7 +351,10 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     final List<SessionSummary> sessions;
     _listsOut++;
     try {
-      sessions = filter == null ? await client.listSessions() : await client.listSessionsFor(filter);
+      sessions = await _readList(
+        r,
+        () => filter == null ? client.listSessions() : client.listSessionsFor(filter),
+      );
     } finally {
       if (r.mounted) _listsOut--;
     }
