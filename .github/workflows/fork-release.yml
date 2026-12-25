@@ -1,0 +1,221 @@
+# 个人维护版（xiaoletian64/dsh-Go）的发版流水线。
+#
+# 在 GitHub 托管的 ubuntu runner 上：
+#   1. 从作者 2.3.3 正式包里取运行时（rootfs + proot 等 .so）和鲸鱼娘伴生包，
+#      不重新编译引擎，只重编 App 的 Dart 代码；
+#   2. 用本仓库 secrets 里的个人签名钥匙签名；
+#   3. 产出 dsh-go-<版本>-arm64.apk、SHA256SUMS、update.json，并建 GitHub Release。
+# App 里的更新源已经改成这个仓库，之后装了这个包的手机会直接从本仓库的
+# Releases 检查更新（走它自带的 OTA）。
+name: Fork Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name, without a leading v (e.g. 2.3.4)
+        required: true
+        type: string
+      release:
+        description: Create the GitHub Release for v<version>
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false
+  # 托管 runner 在海外，走官方源
+  DSH_MAVEN_MIRRORS: "0"
+
+jobs:
+  apk:
+    name: Build and release the arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+
+      - name: Prepare runtime and companion pack from the upstream 2.3.3 APK
+        run: |
+          set -euo pipefail
+          up="$RUNNER_TEMP/upstream.apk"
+          curl -fL --retry 3 -o "$up" \
+            https://github.com/ccch1mneyyy/dsh-go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk
+          mkdir -p runtime/out/arm64-v8a/assets/runtime runtime/out/arm64-v8a/jniLibs/arm64-v8a "$RUNNER_TEMP/up"
+          unzip -q -o "$up" 'assets/runtime/*' -d "$RUNNER_TEMP/up"
+          cp -a "$RUNNER_TEMP/up/assets/runtime/." runtime/out/arm64-v8a/assets/runtime/
+          for f in libproot.so libproot-loader.so libtalloc.so libandroid-shmem.so; do
+            unzip -q -o "$up" "lib/arm64-v8a/$f" -d "$RUNNER_TEMP/up"
+            cp "$RUNNER_TEMP/up/lib/arm64-v8a/$f" runtime/out/arm64-v8a/jniLibs/arm64-v8a/
+          done
+          unzip -q -o "$up" 'assets/flutter_assets/assets/companion/whale-girl.zip' -d "$RUNNER_TEMP/up"
+          mkdir -p app/assets/companion
+          cp "$RUNNER_TEMP/up/assets/flutter_assets/assets/companion/whale-girl.zip" app/assets/companion/whale-girl.zip
+          ls -la runtime/out/arm64-v8a/assets/runtime
+
+      - name: Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+          NDK=28.2.13676358
+          if [ ! -d "$SDK/ndk/$NDK" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK"
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$NDK" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Flutter deps, gradle wrapper, local.properties
+        run: |
+          set -euo pipefail
+          cd app
+          flutter --version
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+          cd android
+          if [ ! -x gradlew ]; then
+            gradle wrapper --gradle-version 9.3.1 --distribution-type all \
+              --gradle-distribution-url https://services.gradle.org/distributions/gradle-9.3.1-all.zip
+          fi
+
+      - name: Materialize the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?missing ANDROID_KEYSTORE_BASE64}"
+          : "${STORE_PASSWORD:?missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?missing ANDROID_KEY_ALIAS}"
+          : "${KEY_PASSWORD:?missing ANDROID_KEY_PASSWORD}"
+          store="$RUNNER_TEMP/release.jks"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
+          cat > app/android/key.properties <<EOF
+          storeFile=$store
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          umask 022
+          echo "Signed with key alias $KEY_ALIAS"
+
+      - name: Build the signed arm64 APK
+        run: |
+          set -euo pipefail
+          tooling/build-apk.sh --keep-daemon --no-star --build-name "${{ inputs.version }}" -- \
+            --dart-define=DSH_UPDATE_FEED= \
+            --dart-define=DSH_UPDATE_MIRROR= \
+            --dart-define=DSH_UPDATE_MIRRORS=
+
+      - name: Package release assets
+        id: assets
+        env:
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          out=app/build/app/outputs/flutter-apk
+          apk="dsh-go-$VERSION_NAME-arm64.apk"
+          cp "$out/app-arm64-release.apk" "$out/$apk"
+          cd "$out"
+          sha256sum "$apk" > SHA256SUMS
+          aapt2=$(ls -1d "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          code=$(if [ -n "$aapt2" ]; then "$aapt2" dump badging "$apk" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1; fi)
+          [ -n "$code" ] || { echo "no versionCode in APK" >&2; exit 1; }
+          python3 - "$apk" "$VERSION_NAME" "$code" <<'PY'
+          import hashlib, json, os, sys, datetime
+          apk, version, code = sys.argv[1], sys.argv[2], sys.argv[3]
+          data = open(apk, 'rb').read()
+          sha = hashlib.sha256(data).hexdigest()
+          now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          notes = (
+              f"## {version} 个人维护版\n\n"
+              "- **对话列表** 读取遇到瞬时拒绝（后台读队列满、解析超时、插件重载期间的 401/503）时，"
+              "按 0.4 秒、2 秒、6 秒重试，不再一次失败就整页显示「对话列表加载失败」。\n"
+              "- 这个包是个人维护版（xiaoletian64/dsh-Go），应用内更新只查本仓库的 GitHub Releases。\n\n"
+              f"## {version} personal build\n\n"
+              "- **Conversation list** Transient refusals are retried after 0.4s, 2s and 6s instead of "
+              "failing the whole page.\n"
+              "- In-app updates come only from this repository's GitHub Releases."
+          )
+          open('notes.md', 'w', encoding='utf-8').write(notes + '\n')
+          manifest = {
+              "schema": 1,
+              "version": f"{version}+{code}",
+              "tag": f"v{version}",
+              "title": f"DSH Go {version}（个人维护版）",
+              "publishedAt": now,
+              "notes": notes,
+              "page": f"https://github.com/xiaoletian64/dsh-Go/releases/tag/v{version}",
+              "assets": {"arm64": {"name": apk, "size": len(data), "sha256": sha}},
+          }
+          open('update.json', 'w', encoding='utf-8').write(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+          print('version', manifest['version'], 'sha256', sha)
+          PY
+          {
+            echo "out=$out"
+            echo "apk=$apk"
+            echo "code=$code"
+          } >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS
+          cat update.json
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" app/android/key.properties
+
+      - name: Keep the APK as a run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.version }}
+          path: |
+            app/build/app/outputs/flutter-apk/dsh-go-${{ inputs.version }}-arm64.apk
+            app/build/app/outputs/flutter-apk/SHA256SUMS
+            app/build/app/outputs/flutter-apk/update.json
+          retention-days: 14
+
+      - name: Create the GitHub Release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version }}
+          OUT: ${{ steps.assets.outputs.out }}
+          APK: ${{ steps.assets.outputs.apk }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$OUT/$APK" "$OUT/SHA256SUMS" "$OUT/update.json" --clobber
+          else
+            gh release create "$tag" "$OUT/$APK" "$OUT/SHA256SUMS" "$OUT/update.json" \
+              --target "$GITHUB_SHA" \
+              --title "DSH Go $VERSION_NAME（个人维护版）" \
+              --notes-file "$OUT/notes.md"
+          fi
