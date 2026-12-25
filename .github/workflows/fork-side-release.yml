@@ -1,0 +1,213 @@
+# 个人维护版（xiaoletian64/dsh-Go）的「并排版」发版流水线。
+#
+# 构建步骤与 fork-release.yml 相同，只是让 tooling/build-apk.sh 走 --side：
+#   包名 io.github.ccch1mneyyy.dsh_app.test，应用名「DSH Go 测试」，与正式的
+#   DSH Go（作者原版或个人维护版）并排安装，各有各的数据目录。
+# 并排版关闭了应用内更新（DSH_UPDATE_CHANNEL=run 且更新源全部置空），只以
+# GitHub 预发布（v<版本>-side，不算 latest）的形式发布，不影响主包的 OTA。
+name: Fork Side Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name, without a leading v (e.g. 2.3.4)
+        required: true
+        type: string
+      release:
+        description: Create the GitHub pre-release for v<version>-side
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-side-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false
+  # 托管 runner 在海外，走官方源
+  DSH_MAVEN_MIRRORS: "0"
+  DSH_TEST_PACKAGE: io.github.ccch1mneyyy.dsh_app.test
+
+jobs:
+  apk:
+    name: Build and release the side-by-side arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+
+      - name: Prepare runtime and companion pack from the upstream 2.3.3 APK
+        run: |
+          set -euo pipefail
+          up="$RUNNER_TEMP/upstream.apk"
+          curl -fL --retry 3 -o "$up" \
+            https://github.com/ccch1mneyyy/dsh-go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk
+          mkdir -p runtime/out/arm64-v8a/assets/runtime runtime/out/arm64-v8a/jniLibs/arm64-v8a "$RUNNER_TEMP/up"
+          unzip -q -o "$up" 'assets/runtime/*' -d "$RUNNER_TEMP/up"
+          cp -a "$RUNNER_TEMP/up/assets/runtime/." runtime/out/arm64-v8a/assets/runtime/
+          for f in libproot.so libproot-loader.so libtalloc.so libandroid-shmem.so; do
+            unzip -q -o "$up" "lib/arm64-v8a/$f" -d "$RUNNER_TEMP/up"
+            cp "$RUNNER_TEMP/up/lib/arm64-v8a/$f" runtime/out/arm64-v8a/jniLibs/arm64-v8a/
+          done
+          unzip -q -o "$up" 'assets/flutter_assets/assets/companion/whale-girl.zip' -d "$RUNNER_TEMP/up"
+          mkdir -p app/assets/companion
+          cp "$RUNNER_TEMP/up/assets/flutter_assets/assets/companion/whale-girl.zip" app/assets/companion/whale-girl.zip
+          ls -la runtime/out/arm64-v8a/assets/runtime
+
+      - name: Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+          NDK=28.2.13676358
+          if [ ! -d "$SDK/ndk/$NDK" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK"
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$NDK" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Flutter deps, gradle wrapper, local.properties
+        run: |
+          set -euo pipefail
+          cd app
+          flutter --version
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+          cd android
+          if [ ! -x gradlew ]; then
+            gradle wrapper --gradle-version 9.3.1 --distribution-type all \
+              --gradle-distribution-url https://services.gradle.org/distributions/gradle-9.3.1-all.zip
+          fi
+
+      - name: Materialize the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?missing ANDROID_KEYSTORE_BASE64}"
+          : "${STORE_PASSWORD:?missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?missing ANDROID_KEY_ALIAS}"
+          : "${KEY_PASSWORD:?missing ANDROID_KEY_PASSWORD}"
+          store="$RUNNER_TEMP/release.jks"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
+          cat > app/android/key.properties <<EOF
+          storeFile=$store
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          umask 022
+          echo "Signed with key alias $KEY_ALIAS"
+
+      - name: Build the signed side-by-side APK
+        run: |
+          set -euo pipefail
+          # --side: package ...dsh_app.test, "DSH Go 测试", own data.
+          # DSH_UPDATE_CHANNEL=run with every source emptied: no update endpoints.
+          tooling/build-apk.sh --keep-daemon --no-star --build-name "${{ inputs.version }}" --side -- \
+            --dart-define=DSH_UPDATE_CHANNEL=run \
+            --dart-define=DSH_UPDATE_FEED= \
+            --dart-define=DSH_UPDATE_MIRROR= \
+            --dart-define=DSH_UPDATE_MIRRORS=
+
+      - name: Package release assets
+        id: assets
+        env:
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          out=app/build/app/outputs/flutter-apk
+          apk="dsh-go-$VERSION_NAME-side-arm64.apk"
+          cp "$out/app-arm64-release.apk" "$out/$apk"
+          cd "$out"
+          sha256sum "$apk" > SHA256SUMS
+          aapt2=$(ls -1d "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          [ -n "$aapt2" ] || { echo "aapt2 not found under ANDROID_HOME" >&2; exit 1; }
+          "$aapt2" dump badging "$apk" 2>/dev/null | sed -n '/^package:/p'
+          "$aapt2" dump badging "$apk" 2>/dev/null | grep -q "package: name='$DSH_TEST_PACKAGE'" \
+            || { echo "not a side build: expected package $DSH_TEST_PACKAGE" >&2; exit 1; }
+          code=$("$aapt2" dump badging "$apk" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          [ -n "$code" ] || { echo "no versionCode in APK" >&2; exit 1; }
+          python3 - "$VERSION_NAME" "$DSH_TEST_PACKAGE" <<'PY'
+          import sys
+          version, pkg = sys.argv[1], sys.argv[2]
+          notes = (
+              f"## DSH Go 测试 {version}（并排版）\n\n"
+              f"- 包名 `{pkg}`，与正式的 DSH Go 并排安装，各有各的数据目录。\n"
+              "- 与个人维护版相同的修复：对话列表读取遇到瞬时拒绝（后台读队列满、解析超时、"
+              "插件重载期间的 401/503）时，按 0.4 秒、2 秒、6 秒重试。\n"
+              "- 本包不检查应用内更新（更新源已全部置空）。这是预发布，不算 latest，"
+              "不影响主包的 OTA。\n\n"
+              f"## DSH Go 测试 {version} (side-by-side)\n\n"
+              f"- Package `{pkg}`; installs next to the regular DSH Go with its own data.\n"
+              "- Same conversation-list retry fix as the personal build (0.4s, 2s, 6s).\n"
+              "- In-app updates are disabled in this build. Pre-release: not the latest release."
+          )
+          open('notes.md', 'w', encoding='utf-8').write(notes + '\n')
+          PY
+          {
+            echo "out=$out"
+            echo "apk=$apk"
+            echo "code=$code"
+          } >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" app/android/key.properties
+
+      - name: Keep the APK as a run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-side-${{ inputs.version }}
+          path: |
+            app/build/app/outputs/flutter-apk/dsh-go-${{ inputs.version }}-side-arm64.apk
+            app/build/app/outputs/flutter-apk/SHA256SUMS
+          retention-days: 14
+
+      - name: Create the GitHub pre-release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version }}
+          OUT: ${{ steps.assets.outputs.out }}
+          APK: ${{ steps.assets.outputs.apk }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION_NAME-side"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$OUT/$APK" "$OUT/SHA256SUMS" --clobber
+          else
+            gh release create "$tag" "$OUT/$APK" "$OUT/SHA256SUMS" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "DSH Go 测试 $VERSION_NAME（并排版）" \
+              --notes-file "$OUT/notes.md"
+          fi
