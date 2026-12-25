@@ -1,0 +1,38 @@
+# 把本仓库 Release 里的 APK 从 GitHub 中转一份到 106（手机到 GitHub 太慢）。
+name: Fork Mirror to 106
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name, without a leading v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Download the release APK and verify its digest
+        run: |
+          set -euo pipefail
+          v="${{ inputs.version }}"
+          curl -fL --retry 3 -o "/tmp/dsh-go-$v-arm64.apk" \
+            "https://github.com/xiaoletian64/dsh-Go/releases/download/v$v/dsh-go-$v-arm64.apk"
+          curl -fL --retry 3 -o /tmp/SHA256SUMS \
+            "https://github.com/xiaoletian64/dsh-Go/releases/download/v$v/SHA256SUMS"
+          (cd /tmp && sha256sum -c SHA256SUMS)
+      - name: Upload to 106
+        env:
+          KEY: ${{ secrets.MIRROR_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          echo "$KEY" | base64 -d > /tmp/id_106
+          chmod 600 /tmp/id_106
+          ssh-keyscan -H 106.52.123.149 > /tmp/known_hosts 2>/dev/null || true
+          scp -i /tmp/id_106 -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=no \
+            "/tmp/dsh-go-${{ inputs.version }}-arm64.apk" root@106.52.123.149:/tmp/
