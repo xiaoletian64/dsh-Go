@@ -19,7 +19,7 @@
 library;
 
 /// GitHub repository the releases live in.
-const updateRepo = 'ccch1mneyyy/dsh-go';
+const updateRepo = 'xiaoletian64/dsh-Go';
 
 /// `releases/latest` of the REST API: tag, notes, assets with sizes and
 /// SHA-256 digests. Unauthenticated: 60 requests per hour per IP.
@@ -43,7 +43,7 @@ const updateMirrorOrigin = 'https://go.chimneys.ai';
 /// Our public copy of the release files (an R2 bucket): `/update.json`, the
 /// latest public manifest with absolute asset URLs, and
 /// `/download/<version>/<file>` for every file of every release.
-const updateDownloadOrigin = 'https://dl.chimneys.ai';
+const updateDownloadOrigin = '';
 
 /// Standalone preview track (`DSH Run`, package `...dsh_app.run`): serves its
 /// own manifest at `/run/update.json` and files under `/run/<version>/`.

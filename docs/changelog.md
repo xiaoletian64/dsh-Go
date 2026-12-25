@@ -2,6 +2,16 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 2.3.4 · 2026-12-25
+
+### 中文
+
+- **对话列表** 读取遇到瞬时拒绝（后台读队列满、解析超时、插件重载期间的 401/503）时，按 0.4 秒、2 秒、6 秒重试，不再一次失败就整页显示「对话列表加载失败」。这是个人维护版（xiaoletian64/dsh-Go），应用内更新只查本仓库的 GitHub Releases。
+
+### English
+
+- **Conversation list** A transient refusal (background read queue full, parse timeout, or 401/503 while plugins reload) is now retried after 0.4s, 2s and 6s instead of failing the whole page. This is a personal fork (xiaoletian64/dsh-Go) whose in-app updates come only from this repository's GitHub Releases.
+
 ## 2.3.3 · 2026-12-23
 
 ### 中文
