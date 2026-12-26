@@ -2,6 +2,16 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 2.3.5 · 2026-12-26
+
+### 中文
+
+- **对话列表** 重试等待改为带随机抖动（基准 0.4 秒、2 秒、6 秒，每次上下浮动最多 25%），避免几个同时失败的读取在同一时刻一起重试、又把后台读队列挤满。其余行为同 2.3.4。
+
+### English
+
+- **Conversation list** Retry waits now jitter (base 0.4s, 2s and 6s, by up to ±25%) so reads that failed together do not ask again at the same instant and fill the background read queue again. Otherwise the same as 2.3.4.
+
 ## 2.3.4 · 2026-12-25
 
 ### 中文

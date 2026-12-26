@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -122,6 +123,26 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     Duration(seconds: 2),
     Duration(seconds: 6),
   ];
+
+  /// Spreads each retry by up to this share of its wait, so readers that
+  /// failed together (a turn end wakes several) don't ask again in lockstep
+  /// and fill the queue they just waited on.
+  @visibleForTesting
+  static double listRetryJitter = 0.25;
+
+  static final Random _listRetryRandom = Random();
+
+  /// The wait before attempt [attempt] asks again: the base delay, moved by
+  /// a random share of [listRetryJitter] either way.
+  @visibleForTesting
+  static Duration listRetryWait(int attempt) {
+    final base = listRetryDelays[attempt];
+    final ms = base.inMilliseconds;
+    if (ms <= 0 || listRetryJitter <= 0) return base;
+    final span = (ms * listRetryJitter).round();
+    if (span <= 0) return base;
+    return Duration(milliseconds: ms + _listRetryRandom.nextInt(span * 2 + 1) - span);
+  }
 
   void _retireArchives() {
     for (final pending in _archiveLeases.toList()) {
@@ -316,7 +337,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         return await read();
       } catch (error) {
         if (attempt >= listRetryDelays.length || !r.mounted || !_askAgain(error)) rethrow;
-        await Future<void>.delayed(listRetryDelays[attempt]);
+        await Future<void>.delayed(listRetryWait(attempt));
         if (!r.mounted) rethrow;
       }
     }

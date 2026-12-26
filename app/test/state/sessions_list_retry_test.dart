@@ -141,4 +141,26 @@ void main() {
     expect(client.listCalls, 3);
     expect(container.read(sessionsProvider).requireValue.single.sessionId, 'a2');
   });
+
+  test('a retry waits near its delay, spread so readers do not ask in lockstep', () {
+    final savedJitter = SessionsController.listRetryJitter;
+    final savedDelays = SessionsController.listRetryDelays;
+    try {
+      SessionsController.listRetryDelays = const [Duration(milliseconds: 400)];
+      SessionsController.listRetryJitter = 0.25;
+      final waits = {
+        for (var i = 0; i < 40; i++) SessionsController.listRetryWait(0).inMilliseconds,
+      };
+      expect(waits.every((ms) => ms >= 300 && ms <= 500), isTrue);
+      expect(waits.length, greaterThan(1));
+      SessionsController.listRetryJitter = 0;
+      expect(SessionsController.listRetryWait(0), const Duration(milliseconds: 400));
+      SessionsController.listRetryDelays = const [Duration.zero];
+      SessionsController.listRetryJitter = 0.25;
+      expect(SessionsController.listRetryWait(0), Duration.zero);
+    } finally {
+      SessionsController.listRetryDelays = savedDelays;
+      SessionsController.listRetryJitter = savedJitter;
+    }
+  });
 }
