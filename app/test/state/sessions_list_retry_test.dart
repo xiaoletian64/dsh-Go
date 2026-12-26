@@ -84,6 +84,9 @@ void main() {
     client = _Client();
     await client.mux.ready();
     container = ProviderContainer(
+      // The controller retries a refused list itself; Riverpod's own provider
+      // retry would ask a second time behind the test's back.
+      retry: (_, _) => null,
       overrides: [
         activeHostProvider.overrideWith(_Active.new),
         activeConnectionProvider.overrideWith((ref) => AsyncData(ref.watch(_connection))),
