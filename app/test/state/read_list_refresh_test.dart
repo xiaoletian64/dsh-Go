@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
@@ -10,6 +11,7 @@ import 'package:dsh_app/state/providers_state.dart';
 import 'package:dsh_app/state/read_list_cache.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/session_list_snapshot.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
@@ -404,6 +406,52 @@ void main() {
     c.read(switchConnectionProvider.notifier).set(null);
     await c.read(sessionsProvider.future);
     expect(c.read(drawerScopeProvider), isNull, reason: 'do not present one older row as the full newer list');
+  });
+
+  test('cold start shows the saved drawer list while the live read is still out', () async {
+    c.dispose();
+    final identity = ReadListIdentity.of(['profile-a']);
+    final saved = CachedSessions(
+      sessions: [
+        SessionSummary(
+          sessionId: 'saved-1',
+          updatedAt: DateTime.utc(2026, 10, 27),
+          running: false,
+          blank: false,
+          agentAvailable: false,
+          projections: SessionProjections(-1, const {'title': 'Saved'}),
+        ),
+      ],
+      bots: const [],
+      workspaceVersion: null,
+      scoped: false,
+    );
+    final snapshot = SessionListSnapshot(
+      hostKey: sessionListHostKey(HostRef.local),
+      identity: identity.digest,
+      workspaceKey: sessionListWorkspaceKey(null),
+      at: DateTime.now(),
+      data: saved,
+    );
+    SharedPreferences.setMockInitialValues({'dsh.sessionList.snapshot.v1': jsonEncode(snapshot.toJson())});
+    host.paused.add('sessions');
+    c = ProviderContainer(overrides: listOverrides(host, identity: identity));
+    c.listen(drawerScopeProvider, (_, _) {});
+    for (var i = 0; i < 100 && c.read(drawerScopeProvider) == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final before = c.read(drawerScopeProvider);
+    expect(before, isNotNull, reason: 'the saved list is shown before the live read answers');
+    expect(before!.readOnly, isTrue);
+    expect(before.sessions.single.sessionId, 'saved-1');
+    host.requests['sessions']!.single.complete(ListHost.sessions('New'));
+    await c.read(sessionsProvider.future);
+    final after = c.read(drawerScopeProvider)!;
+    expect(after.readOnly, isFalse);
+    expect(after.sessions.single.sessionId, 'New-0');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('dsh.sessionList.snapshot.v1'), contains('New-0'));
   });
 
   test('provider failure keeps a successful display snapshot but does not grant edits', () async {

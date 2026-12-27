@@ -2,6 +2,18 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 2.3.6 · 2026-12-27
+
+### 中文
+
+- **右滑抽屉** 打开时先显示上次的会话列表（只读），同时在后台刷新；App 冷启动后右滑不再等引擎读完列表。
+- **动效** 开启模糊效果时，抽屉滑出不再带动背后的聊天做视差位移，避免每帧重新模糊造成的卡顿。
+
+### English
+
+- **Drawer** The last conversation list is shown right away (read-only) while a fresh one loads, so swiping right after a cold start no longer waits on the engine's list read.
+- **Motion** With backdrop blur on, opening a drawer no longer slides the chat behind it, avoiding a re-blur every frame while the panel moves.
+
 ## 2.3.5 · 2026-12-26
 
 ### 中文

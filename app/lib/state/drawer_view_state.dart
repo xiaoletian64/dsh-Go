@@ -24,6 +24,7 @@ import 'read_list_identity.dart';
 import 'reply_versions_state.dart';
 import 'session_attention_state.dart';
 import 'session_created_state.dart';
+import 'session_list_snapshot.dart';
 import 'sessions_state.dart';
 import 'workspaces_state.dart';
 
@@ -580,6 +581,8 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
   final connection = ref.watch(readListLiveConnectionProvider);
   final cache = ref.watch(readListCacheProvider);
   ref.watch(readListCacheChangesProvider);
+  // Starts the cold-start restore; its cache write notifies this provider.
+  ref.watch(sessionListSnapshotRestoreProvider);
   final prefs = ref.watch(workspacePrefsProvider);
   final registry = ref.watch(workspacesProvider);
   final registryCurrent = cache.current(registry, identity, connection?.client);
@@ -677,10 +680,11 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
         return result;
       }
     }
-    cache.put(
+    CachedSessions? snapshotData;
+    final stored = cache.put(
       key,
       all,
-      () => CachedSessions(
+      () => snapshotData = CachedSessions(
         sessions: result.sessions,
         bots: result.bots,
         workspaceVersion: version,
@@ -697,6 +701,19 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
         [for (final row in result.bots) row.sessionId],
       ]).digest,
     );
+    if (stored && snapshotData != null && identity != null) {
+      unawaited(
+        ref.read(sessionListSnapshotStoreProvider).save(
+          SessionListSnapshot(
+            hostKey: sessionListHostKey(ref.read(activeHostProvider)),
+            identity: identity.digest,
+            workspaceKey: sessionListWorkspaceKey(prefs.selected),
+            at: cache.origin(all)?.at ?? DateTime.now(),
+            data: snapshotData!,
+          ),
+        ),
+      );
+    }
   }
   return result;
 });

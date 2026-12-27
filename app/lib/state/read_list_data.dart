@@ -306,4 +306,46 @@ final class CachedSessions extends ReadListData {
       for (final s in bots) {'id': s.sessionId, 'title': s.title, 'updated': s.updatedAt.millisecondsSinceEpoch},
     ],
   };
+
+  /// Reads back [toJson] from a saved snapshot; malformed or oversize data
+  /// is refused rather than shown.
+  static CachedSessions? tryParse(Object? json) {
+    if (json is! Map) return null;
+    try {
+      final version = json['workspaceVersion'];
+      final scoped = json['scoped'];
+      final label = json['workspaceLabel'];
+      if ((version != null && version is! String) || scoped is! bool || (label != null && label is! String)) {
+        return null;
+      }
+      return CachedSessions(
+        sessions: _rowsFrom(json['sessions']),
+        bots: _rowsFrom(json['bots']),
+        workspaceVersion: version as String?,
+        scoped: scoped,
+        workspaceLabel: label as String?,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static List<SessionSummary> _rowsFrom(Object? value) {
+    if (value is! List) throw const FormatException('rows');
+    ReadListData.rows(value.length);
+    return [
+      for (final row in value)
+        if (row case {'id': final String id, 'updated': final int updated, 'title': final Object? title})
+          SessionSummary(
+            sessionId: ReadListData.text(id, 256),
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(updated),
+            running: false,
+            blank: false,
+            agentAvailable: false,
+            projections: SessionProjections(-1, Map.unmodifiable({'title': ReadListData.optional(title is String ? title : null)})),
+          )
+        else
+          throw const FormatException('row'),
+    ];
+  }
 }

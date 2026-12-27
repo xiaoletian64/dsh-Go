@@ -631,12 +631,15 @@ class _SideParallax extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fluid = AppMotion.fluid(context);
+    // A sliding chat that holds glass re-samples its backdrop blur every
+    // frame (see SessionsDrawer.drawerMotion). Keep the chat still while a
+    // panel moves when blur is on; with blur off the cheap parallax stays.
+    final parallax = AppMotion.fluid(context) && !(DshSurfaces.maybeOf(context)?.blurEnabled ?? false);
     return AnimatedBuilder(
-      animation: fluid ? Listenable.merge([drawer, quickPanel]) : _still,
+      animation: parallax ? Listenable.merge([drawer, quickPanel]) : _still,
       child: child,
       builder: (context, child) => Transform.translate(
-        offset: fluid
+        offset: parallax
             ? Offset(_share * (drawer.value * drawerWidth - quickPanel.value * quickPanelWidth), 0)
             : Offset.zero,
         child: child,

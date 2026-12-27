@@ -29,12 +29,13 @@ class ReadListOrigin {
 }
 
 class ReadListEntry {
-  const ReadListEntry(this.data, this.at, this.revision, this.bytes, this.projection);
+  const ReadListEntry(this.data, this.at, this.revision, this.bytes, this.projection, this.expiresAt);
   final ReadListData data;
   final DateTime at;
   final int revision;
   final int bytes;
   final String? projection;
+  final DateTime expiresAt;
 }
 
 class ReadListRefresh {
@@ -52,6 +53,7 @@ class ReadListCache {
   ReadListCache({
     DateTime Function()? now,
     this.ttl = const Duration(minutes: 10),
+    this.persistedTtl = const Duration(days: 7),
     this.maxEntries = 32,
     this.maxEntryBytes = 256 * 1024,
     this.maxBytes = 2 * 1024 * 1024,
@@ -65,6 +67,9 @@ class ReadListCache {
 
   final DateTime Function() now;
   final Duration ttl;
+
+  /// How long an entry restored from a previous process stays readable.
+  final Duration persistedTtl;
   final int maxEntries;
   final int maxEntryBytes;
   final int maxBytes;
@@ -193,7 +198,32 @@ class ReadListCache {
       _remove(_entries.keys.first);
     }
     if (maxEntries <= 0) return false;
-    _entries[key] = ReadListEntry(data, stamp.at, stamp.revision, bytes, projection);
+    _entries[key] = ReadListEntry(data, stamp.at, stamp.revision, bytes, projection, stamp.at.add(ttl));
+    _bytes += bytes;
+    _arm();
+    _notify();
+    return true;
+  }
+
+  /// Admits a display snapshot saved by an earlier process. It has no origin,
+  /// so [current] never treats it as live: the drawer shows it read-only
+  /// until a fresh read lands. It stays readable for [persistedTtl].
+  bool restore(ReadListKey? key, ReadListData data, {required DateTime at}) {
+    if (_closed || key == null || maxEntries <= 0) return false;
+    if (!now().isBefore(at.add(persistedTtl))) return false;
+    int bytes;
+    try {
+      bytes = _encodedJsonBytes(data);
+    } on FormatException {
+      return false;
+    }
+    if (bytes > maxEntryBytes || bytes > maxBytes) return false;
+    _prune();
+    _remove(key);
+    while (_entries.isNotEmpty && (_entries.length >= maxEntries || _bytes + bytes > maxBytes)) {
+      _remove(_entries.keys.first);
+    }
+    _entries[key] = ReadListEntry(data, at, ++_revision, bytes, null, at.add(persistedTtl));
     _bytes += bytes;
     _arm();
     _notify();
@@ -209,7 +239,7 @@ class ReadListCache {
   void _prune() {
     final expired = [
       for (final e in _entries.entries)
-        if (!now().isBefore(e.value.at.add(ttl))) e.key,
+        if (!now().isBefore(e.value.expiresAt)) e.key,
     ];
     for (final key in expired) {
       _remove(key);
@@ -219,7 +249,7 @@ class ReadListCache {
   void _arm() {
     _expiry?.cancel();
     if (_entries.isEmpty || _closed) return;
-    final until = _entries.values.map((e) => e.at.add(ttl)).reduce((a, b) => a.isBefore(b) ? a : b);
+    final until = _entries.values.map((e) => e.expiresAt).reduce((a, b) => a.isBefore(b) ? a : b);
     _expiry = Timer(until.difference(now()), () {
       _prune();
       _notify();

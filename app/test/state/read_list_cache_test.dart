@@ -79,6 +79,33 @@ void main() {
     expect(cache.get<CachedModels>(readListKey(ReadListIdentity.of(['host-a', 2]), ReadListKind.models)), isNull);
   });
 
+  test('a restored session snapshot stays readable past the short ttl', () {
+    final data = CachedSessions(
+      sessions: [
+        SessionSummary(
+          sessionId: 'saved-1',
+          updatedAt: DateTime.utc(2026, 10, 27),
+          running: false,
+          blank: false,
+          agentAvailable: false,
+          projections: SessionProjections(-1, const {'title': 'Saved'}),
+        ),
+      ],
+      bots: const [],
+      workspaceVersion: null,
+      scoped: false,
+    );
+    final sessionKey = readListKey(a, ReadListKind.sessions, 'all')!;
+    expect(cache.restore(sessionKey, data, at: now), isTrue);
+    now = now.add(const Duration(minutes: 30));
+    final restored = cache.get<CachedSessions>(sessionKey);
+    expect(restored, isNotNull);
+    expect(restored!.sessions.single.sessionId, 'saved-1');
+    expect(restored.sessions.single.title, 'Saved');
+    now = now.add(const Duration(days: 8));
+    expect(cache.get<CachedSessions>(sessionKey), isNull);
+  });
+
   test('unknown identities, untagged values and overlong workspace keys are not admitted', () {
     final raw = catalog('Model');
     expect(cache.put(key, raw, () => CachedModels(raw)), isFalse);
