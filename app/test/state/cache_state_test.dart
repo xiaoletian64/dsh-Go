@@ -269,7 +269,6 @@ void main() {
   for (final failure in [
     const DshClosedException(),
     const DshProtocolException('malformed'),
-    const DshHttpException(401, 'expired cookie'),
     const DshHttpException(403, 'forbidden'),
   ]) {
     test('a permanent list error is reported once: $failure', () async {
@@ -278,6 +277,22 @@ void main() {
       expect(a.listCalls, 1);
     });
   }
+
+  // Maintained build: the Host answers 401 for the seconds a plugin reload
+  // takes, so it is asked again like a 5xx; one that outlasts the waits is
+  // still reported, once, with the same error.
+  test('a 401 is asked again before it is reported once', () async {
+    final delays = SessionsController.listRetryDelays;
+    SessionsController.listRetryDelays = const [Duration.zero, Duration.zero, Duration.zero];
+    try {
+      const failure = DshHttpException(401, 'expired cookie');
+      a.listFailures.addAll(List.filled(1 + delays.length, failure));
+      await expectLater(container.read(sessionsProvider.future), throwsA(same(failure)));
+      expect(a.listCalls, 1 + delays.length);
+    } finally {
+      SessionsController.listRetryDelays = delays;
+    }
+  });
 
   test('switching hosts during a retry delay retires the old reader', () async {
     a.listFailures.add(const DshTransportException('queue full'));
