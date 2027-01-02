@@ -104,7 +104,19 @@ jobs:
               --gradle-distribution-url https://services.gradle.org/distributions/gradle-9.3.1-all.zip
           fi
 
+      # The tests load real Noto Sans CJK faces (test/support/test_fonts.dart);
+      # a missing face fails every file at load. Upstream's CI pins the version
+      # for goldens; these state tests only need the faces to exist.
+      - name: Test fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-cjk-extra
+          ls -la /usr/share/fonts/opentype/noto/NotoSansCJK-{Regular,Bold,Light}.ttc
+
       - name: Analyze, then run the state tests the maintained build changes
+        env:
+          DSH_TEST_FONT_DIR: /usr/share/fonts/opentype/noto
         run: |
           set -euo pipefail
           cd app
