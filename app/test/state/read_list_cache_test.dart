@@ -135,6 +135,33 @@ void main() {
     expect(cache.encodedBytes, 0);
   });
 
+  test('only session titles survive a longer outage, without extending age or crossing identities', () {
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final sessionTtl = c.read(readListCacheProvider).sessionTtl;
+    expect(sessionTtl, const Duration(hours: 1));
+    cache.close();
+    cache = ReadListCache(now: () => now, sessionTtl: sessionTtl);
+    final at = now;
+    final listKey = readListKey(a, ReadListKind.sessions, 'project');
+    final source = cache.stamp(<SessionSummary>[], a, client);
+    CachedSessions project() => CachedSessions(sessions: source, bots: const [], workspaceVersion: 'v', scoped: true);
+    expect(cache.put(listKey, source, project), isTrue);
+    save('Model');
+    now = now.add(const Duration(minutes: 15));
+    expect(cache.get<CachedModels>(key), isNull);
+    expect(cache.get<CachedSessions>(listKey), isNotNull);
+    expect(cache.snapshotAt(listKey), at);
+    expect(cache.get<CachedSessions>(readListKey(b, ReadListKind.sessions, 'project')), isNull);
+    expect(cache.get<CachedSessions>(readListKey(a, ReadListKind.sessions, 'other')), isNull);
+    expect(cache.put(listKey, source, project), isTrue);
+    now = at.add(sessionTtl);
+    expect(cache.get<CachedSessions>(listKey), isNull);
+    expect(cache.put(listKey, source, project), isFalse);
+    expect(cache.snapshotAt(listKey), isNull);
+    expect(cache.encodedBytes, 0);
+  });
+
   test('derived session projections keep original age', () {
     final raw = cache.stamp(<Object>[], a, client);
     now = now.add(const Duration(minutes: 9));

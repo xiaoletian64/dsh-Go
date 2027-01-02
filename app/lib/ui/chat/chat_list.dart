@@ -27,16 +27,18 @@ import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/fork_prompt_receipt.dart' show firstOwnForkPrompt;
 import '../../companion/companion_reply.dart' show companionHasMarks, companionWithoutMarks;
-import '../../companion/companion_state.dart' show companionSessionFilterProvider;
+import '../../companion/companion_state.dart' show companionPresetId, companionSessionFilterProvider;
 import '../../state/hosts_state.dart' show HostKind, HostRef, activeHostProvider;
 import '../../state/models_state.dart' show accountRouteFor, deepSeekAccountRoute, modelCatalogProvider;
 import '../../state/regenerate.dart';
 import '../../state/reply_versions_state.dart';
+import '../../state/session_modes.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
-import '../../ui_config/ui_config.dart' show UiHideItem, uiHiddenProvider;
-import '../common/app_dialog.dart';
+import '../../ui_config/ui_config.dart' show UiDensity, UiHideItem, uiDensityProvider, uiHiddenProvider;
 import '../common/bleed.dart';
+import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../hive/second_look_sheet.dart';
 import '../common/fluid_bits.dart';
 import '../common/smooth_size.dart';
@@ -48,6 +50,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../update/update_sheet.dart' show checkForUpdates;
 import 'agent/agent_mark.dart';
+import 'chat_column.dart';
 import 'chat_rows.dart';
 import 'chat_rows_cache.dart';
 import 'media/media_paths.dart';
@@ -55,6 +58,8 @@ import 'composer_toast.dart';
 import 'dsh_ui/dsh_ui.dart';
 import 'model_sheet.dart' show shortModelName;
 import 'render/markdown_image.dart';
+import 'run_info.dart' show cumulativeTurnCostsProvider;
+import 'token_price_editor.dart';
 import 'trajectory_sheet.dart';
 import 'turn_summary.dart' show forgetToolSummaries;
 import 'widgets/approval_card.dart';
@@ -65,12 +70,14 @@ import 'widgets/background_task_notice.dart';
 import 'widgets/change_card.dart';
 import 'widgets/command_row.dart';
 import 'widgets/message_stamp.dart';
+import 'widgets/message_translation.dart';
 import 'widgets/notice_row.dart';
 import 'widgets/peer_message.dart';
 import 'widgets/question_card.dart';
 import 'widgets/stream_motion.dart';
+import 'widgets/text_sheet.dart';
 import 'widgets/tool_row.dart';
-import 'widgets/turn_failure_text.dart' show modelRefusalCodes;
+import 'widgets/turn_failure_text.dart' show attachmentUnavailable, modelRefusalCodes, turnFailureCode;
 import 'widgets/turn_footnote.dart';
 import 'widgets/turn_process.dart';
 import 'widgets/user_bubble.dart';
@@ -81,6 +88,42 @@ part 'chat_row_list.dart';
 
 /// Sends [text] with [images] in conversation [sessionId] (a fork just made).
 typedef ResendPrompt = Future<void> Function(String sessionId, String text, List<DraftAttachment> images, {bool send});
+
+/// Selects the separate chat and offers a way back on the same host.
+void openChatFork(
+  WidgetRef ref,
+  String source,
+  ForkOutcome outcome,
+  String message, {
+  ComposerToast? toast,
+  ScaffoldMessengerState? messenger,
+}) {
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final host = ref.read(activeHostProvider);
+  final current = ref.read(currentSessionProvider.notifier);
+  unawaited(ref.read(sessionsProvider.notifier).refresh());
+  current.select(outcome.sessionId);
+  final selected = current.selectionRevision;
+  final left = outcome.leftQueued;
+  final text = outcome.queueStateUnknown || left == 0 ? message : appL10n.chatForkQueuedLeft(message, left);
+  void back() {
+    if (current.selectionRevision == selected && container.read(activeHostProvider) == host) {
+      current.select(source);
+    }
+  }
+
+  if (toast != null) {
+    toast(text, actionLabel: appL10n.chatReturnToOriginal, onAction: back);
+    return;
+  }
+  messenger?.showSnackBar(
+    SnackBar(
+      content: Text(text),
+      persist: false,
+      action: SnackBarAction(label: appL10n.chatReturnToOriginal, onPressed: back),
+    ),
+  );
+}
 
 /// 消息列表:最新在底部,流式时跟随,用户上翻后不打扰。
 ///
@@ -120,10 +163,14 @@ class ChatList extends ConsumerStatefulWidget {
     this.onQuote,
     this.onToast,
     this.onSwitchModel,
+    this.translationHost,
+    this.offerReplyTranslation = false,
     this.toTop,
   });
 
   final String sessionId;
+  final HostRef? translationHost;
+  final bool offerReplyTranslation;
 
   /// Where the status bar's tap arrives (iOS).
   final StatusBarTop? toTop;
@@ -174,7 +221,8 @@ class ChatList extends ConsumerStatefulWidget {
   ConsumerState<ChatList> createState() => _ChatListState();
 }
 
-class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMixin, _Landing, _Following<ChatList> {
+class _ChatListState extends ConsumerState<ChatList>
+    with TickerProviderStateMixin, WidgetsBindingObserver, _Following<ChatList>, _Landing {
   /// A failed turn is being run again (see [_noticeAction]).
   bool _rerunning = false;
 
@@ -208,7 +256,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   }
 
   void _goToTop() {
-    _openingVersion = null;
+    _userTookOver();
     unawaited(_runToTop());
   }
 
@@ -221,6 +269,11 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   String? _splitKey;
   bool _splitChosen = false;
   int? _oldestRowSeq;
+  (String, int?)? _prefetchedHead;
+
+  /// Remember where the first page began. Incoming replies must never make
+  /// a message the reader already has on screen shrink into a preview.
+  int? _historyBefore;
   ({String key, double offset})? _prependAnchor;
   String? _snapPaddingKey;
 
@@ -266,12 +319,12 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   bool _draftSays = false;
 
   double? _lastViewport;
-  int _lastPendingCount = 0;
 
   /// The turn is running (queued bubbles can still be moved into it).
   bool _running = false;
   bool _hasVersions = false;
   ChatReveal? _openingVersion;
+  String? _searchKey;
   bool _readingVersionHistory = false;
   int? _versionReadCursor;
   int? _bindingVersionSeq;
@@ -281,13 +334,6 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
 
   /// 正在准备重新回答的那条回复(读原图、分叉;挡连点)。
   String? _regeneratingId;
-
-  /// 要播收起动画的过程行;第一次建出来就拿掉(同 [_fresh])。
-  final Set<String> _settling = {};
-
-  /// 刚出现、还没画过的行 → 它在这一批里的序号(淡入上移的错开)。
-  /// 第一次建出来就从这里拿掉:滚出去再滚回来不会重播。
-  final Map<String, int> _fresh = {};
 
   // 方法 tear-off 对同一个 State 恒等:子行的回调不会每帧都"变"。
   Future<void> _respond(ApprovalRequest request, ApprovalDecision decision) =>
@@ -307,7 +353,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     super.initState();
     widget.toTop?.onTap = _goToTop;
     final reveal = ref.read(chatRevealProvider);
-    if (reveal != null && reveal.sessionId == widget.sessionId && (reveal.promptSeq != null || reveal.messageId != null)) {
+    if (reveal != null && reveal.sessionId == widget.sessionId && reveal.hasTarget) {
       if (reveal.host == ref.read(activeHostProvider)) _openingVersion = reveal;
       _afterFrame(() => ref.read(chatRevealProvider.notifier).consumeVersion(reveal));
     }
@@ -340,11 +386,13 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     if (oldWidget.bottomInset != widget.bottomInset && _pinned) _follow();
     if (oldWidget.sessionId != widget.sessionId) {
       _accountSwitch = null;
+      _historyBefore = null;
     }
     // Rows call the callbacks through `widget` when tapped; only whether
     // each is there shapes what they show.
     bool same(Object? a, Object? b) => (a == null) == (b == null);
     if (oldWidget.sessionId != widget.sessionId ||
+        oldWidget.translationHost != widget.translationHost ||
         !same(oldWidget.onWithdraw, widget.onWithdraw) ||
         !same(oldWidget.onSendNow, widget.onSendNow) ||
         !same(oldWidget.onEditPrompt, widget.onEditPrompt) ||
@@ -382,7 +430,10 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   ValueNotifier<double>? get _scrolledUnder => widget.scrolledUnder;
 
   @override
-  void _userTookOver() => _openingVersion = null;
+  void _userTookOver() {
+    _openingVersion = null;
+    _cancelPromptJump();
+  }
 
   @override
   void _leaveBottom() {
@@ -402,11 +453,22 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
 
   @override
   void _maybeLoadOlder(ScrollMetrics metrics) {
-    if (_openingVersion != null || metrics.pixels - metrics.minScrollExtent > 800) return;
-    final state = ref.read(chatProvider(widget.sessionId));
-    if (state.hasMoreHistory && !state.loadingOlder && !state.loading) {
-      ref.read(chatProvider(widget.sessionId).notifier).loadOlder();
-    }
+    // Fill a short first screen. The larger prefetch margin is for reading back,
+    // not for the automatic jump to the latest message.
+    if (_pinned && metrics.maxScrollExtent > metrics.minScrollExtent) return;
+    if (metrics.pixels - metrics.minScrollExtent > 800 || _prefetchedHead == (widget.sessionId, _oldestRowSeq)) return;
+    _loadEarlier();
+  }
+
+  void _loadEarlier() {
+    if (_openingVersion != null) return;
+    final provider = chatProvider(widget.sessionId);
+    final state = ref.read(provider);
+    if (!state.hasMoreHistory || state.loadingOlder || state.loading) return;
+    // Compaction copies can advance the journal without adding a single row.
+    // Let the reader ask for the next page instead of draining the whole log.
+    _prefetchedHead = (widget.sessionId, _oldestRowSeq);
+    unawaited(ref.read(provider.notifier).loadOlder());
   }
 
   // ---------------------------------------------------------------------------
@@ -415,11 +477,18 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   void _deriveRows(
     ChatState s, {
     required bool foldTurns,
+    required bool keepFoldedReplies,
+    required bool hideReasoning,
+    required int liveProcessCount,
     List<TurnArtifacts> artifacts = const [],
     bool compactTools = false,
   }) {
     final previous = _builtState;
-    if (s.loading || !foldTurns) {
+    if (s.loading) {
+      _historyBefore = null;
+      _prefetchedHead = null;
+    }
+    if (s.loading || !foldTurns || _restoringSnapshot) {
       _settling.clear();
     } else if (_pinned && previous != null && !previous.loading && !identical(previous.turns, s.turns)) {
       // 只在眼前这一轮结束时平滑收起；冷打开、加载历史和往上翻时直接收起。
@@ -430,7 +499,12 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     _builtState = s;
     final inputs = (
       foldTurns,
+      keepFoldedReplies,
+      hideReasoning,
+      liveProcessCount,
+      _searchKey,
       compactTools,
+      _expandDetails,
       artifacts,
       s.items,
       s.approvals,
@@ -443,10 +517,17 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       cwd,
     );
     if (_rowsInputs == inputs) {
-      // Nothing the rows are made of changed, but what they read from the
-      // controller (branch points, reply ids) may have — unless a live draft is
-      // streaming (metadata/status publishes keep its historical widgets).
-      if (changed && !(s.running && s.items.isNotEmpty && ChatRowsCache.isLiveDraft(s.items.last))) {
+      // A chunk of the same download updates the sync controls outside this list.
+      // The old transcript is still readable until the complete snapshot lands.
+      final sync = s.syncProgress;
+      final progressOnly =
+          sync != null &&
+          sync.transfer != null &&
+          !identical(sync, previous?.syncProgress) &&
+          identical(sync.epoch, previous?.syncProgress?.epoch);
+      // Other publishes can change branch points and reply ids read from the
+      // controller. A live draft retains its historical widgets as it streams.
+      if (changed && !progressOnly && !(s.running && s.items.isNotEmpty && ChatRowsCache.isLiveDraft(s.items.last))) {
         _forgetBuiltRows();
       }
       return;
@@ -478,7 +559,18 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     final oldestTurn = s.turns.firstOrNull?.startSeq;
     if (oldestTurn != null) _oldestRowSeq = math.min(_oldestRowSeq ?? oldestTurn, oldestTurn);
     final prepended = previousOldest != null && _oldestRowSeq != null && _oldestRowSeq! < previousOldest;
-    _rows = _rowCache.update(s, foldTurns: foldTurns, artifacts: artifacts, compactTools: compactTools);
+    if (!s.loading) _historyBefore ??= _oldestRowSeq;
+    _rows = _rowCache.update(
+      s,
+      foldTurns: foldTurns,
+      keepFoldedReplies: keepFoldedReplies,
+      hideReasoning: hideReasoning,
+      liveProcessCount: liveProcessCount,
+      revealReply: _searchKey,
+      artifacts: artifacts,
+      compactTools: compactTools,
+      expandTools: _expandDetails,
+    );
     _index = _rowCache.index;
     // Only a draft streaming on keeps the other rows' widgets: anything else
     // may change what a row shows beyond its own item (running, pending,
@@ -497,10 +589,10 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     _autoAnswered = s.autoAnswered;
     if (!identical(previousKeys, _index)) {
       _markFresh(previousKeys, hadPending: hadPending, loading: s.loading);
+      _afterFrame(_updatePrevious);
     }
 
-    if (s.pending.length > _lastPendingCount) {
-      // 自己刚发了消息:无论之前翻到哪,都回到底部。
+    if (previous != null && _sentHere(previous.pending, s.pending)) {
       _pinned = true;
       _goingUp = false;
       _followNow = true;
@@ -509,7 +601,6 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         _newCount.value = 0;
       });
     }
-    _lastPendingCount = s.pending.length;
 
     if (!s.loading && _splitChosen && prepended) {
       // Restoring turn metadata can also change rows after a valid center.
@@ -566,12 +657,24 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     if (s.hasMoreHistory && _openingVersion == null) {
       // 内容不满一屏时没有滚动事件可等:帧后看一眼是否已经在顶端。
       _afterFrame(() {
-        if (_scroll.hasClients) _maybeLoadOlder(_scroll.position);
+        if (!_scroll.hasClients) return;
+        final position = _scroll.position;
+        if (position.maxScrollExtent == position.minScrollExtent) _maybeLoadOlder(position);
       });
     }
 
     if (_pinned) {
       _follow();
+      if (previous case ChatState(controlReady: true, loading: false, runningTurn: final running?)
+          when !s.running && !s.loading && s.controlReady) {
+        final finished = s.turns.lastOrNull;
+        if (finished != null &&
+            finished.startSeq == running.startSeq &&
+            finished.endReason?.isCompleted == true &&
+            ref.read(settingsProvider).jumpToReplyStart) {
+          _finishAtReplyStart(finished);
+        }
+      }
     } else {
       final added = !s.loading && hadSplit
           ? _countAddedTrailingRows(
@@ -589,6 +692,41 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         });
       }
     }
+  }
+
+  /// Follow the first answer still visible after folding. A history snapshot,
+  /// a manual scroll or a pending search landing keeps its own position.
+  void _finishAtReplyStart(TurnTrace finished) {
+    final end = finished.endSeq;
+    if (end == null || _openingVersion != null) return;
+    for (final row in _rows.whereType<AssistantRow>()) {
+      final item = row.item;
+      final seq = item.seq;
+      if (seq == null || seq <= finished.startSeq || seq >= end || item.text.trim().isEmpty) continue;
+      _afterFrame(() {
+        if (!_pinned || _userHasList || _openingVersion != null || !_scroll.hasClients) return;
+        if (_builtState?.turns.lastOrNull?.startSeq != finished.startSeq) return;
+        if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+            ModalRoute.isCurrentOf(context) == false) {
+          return;
+        }
+        final index = _index[row.key];
+        if (index == null || _laidOutRows().any((r) => r.index == index && r.top >= widget.topInset - 1)) return;
+        unawaited(_jumpToRow(row.key));
+      });
+      break;
+    }
+  }
+
+  /// Only a new local send asks for the bottom. A restored inbox, a
+  /// background notice or an unsent draft can also add a pending row.
+  static bool _sentHere(List<PendingPrompt> before, List<PendingPrompt> after) {
+    if (after.isEmpty || identical(before, after)) return false;
+    final known = {
+      for (final prompt in before)
+        if (!prompt.failed) prompt.requestId,
+    };
+    return after.any((p) => p.inboxId == null && !p.failed && !p.isAutomatic && !known.contains(p.requestId));
   }
 
   /// The fold rows (`tp<start>`) of the turns that were running in [before]
@@ -705,7 +843,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   /// 不播;回显的用户消息替换的是刚才的乐观气泡,也不播。
   void _markFresh(Map<String, int> previous, {required bool hadPending, required bool loading}) {
     _fresh.removeWhere((key, _) => !_index.containsKey(key));
-    if (!_splitChosen || loading) return;
+    if (!_splitChosen || loading || _restoringSnapshot) return;
     _markFreshRows(_fresh, _rows, _split, previous, hadPending: hadPending);
   }
 
@@ -748,7 +886,8 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
 
   void _locateOpeningVersion(ChatState s, ChatReveal reveal) {
     if (s.loading || _readingVersionHistory) return;
-    final key = _openingVersionKey(reveal);
+    final target = reveal.turnNumber == null ? null : s.turns.where((t) => t.turn == reveal.turnNumber).firstOrNull;
+    final key = _openingVersionKey(reveal, target);
     if (key != null && reveal.toTurn) {
       _openingVersion = null;
       _afterFrame(() => unawaited(_landOn(key)));
@@ -780,51 +919,40 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     // advance the log. Once it passes the prompt, older pages cannot help.
     final cursor = chat.events.firstOrNull?.seq;
     final previous = _versionReadCursor;
+    final targetSeq = reveal.promptSeq ?? target?.startSeq;
     if (!s.hasMoreHistory ||
         cursor == null ||
-        (reveal.promptSeq != null && cursor <= reveal.promptSeq!) ||
+        (targetSeq != null && cursor <= targetSeq) ||
         previous != null && cursor >= previous) {
       // Leave the ordinary initial split in place and suppress prefetch for
       // this frame too, so a stalled version request is not retried at once.
       _afterFrame(() {
-        if (_ownsVersionOpen(reveal)) _openingVersion = null;
+        if (!_ownsVersionOpen(reveal)) return;
+        _openingVersion = null;
+        if (reveal.turnNumber != null && s.error == null) showBriefNotice(context, appL10n.hubSessionTurnNotFound);
       });
       return;
     }
     _readingVersionHistory = true;
     _versionReadCursor = cursor;
     _afterFrame(() async {
-      if (!_ownsVersionOpen(reveal)) {
-        _readingVersionHistory = false;
-        return;
-      }
-      await chat.loadOlder();
-      if (_ownsVersionOpen(reveal)) setState(() => _readingVersionHistory = false);
+      // A second landing can replace this target while its page is in flight.
+      // The new target still needs to inspect that page when it arrives.
+      if (_ownsVersionOpen(reveal)) await chat.loadOlder();
+      if (mounted) setState(() => _readingVersionHistory = false);
     });
   }
 
-  String? _openingVersionKey(ChatReveal reveal) {
-    if (reveal.messageId case final targetId?) {
-      for (final row in _rows) {
-        switch (row) {
-          case AssistantRow(:final item)
-              when item.id == targetId || item.rowKey == targetId || '${item.seq}' == targetId:
-            return row.key;
-          case UserRow(:final item)
-              when item.requestId == targetId || 'u${item.seq}' == targetId || '${item.seq}' == targetId:
-            return row.key;
-          case ToolCallRow(:final item) when item.callId == targetId || '${item.seq}' == targetId:
-            return row.key;
-          default:
-            break;
-        }
-      }
-      return null;
-    }
+  String? _openingVersionKey(ChatReveal reveal, TurnTrace? target) {
+    if (reveal.searchSnippet != null) return _searchKey;
+    if (reveal.messageId != null) return _index.containsKey(_searchKey) ? _searchKey : null;
     String? key;
     for (final row in _rows) {
       if (row case UserRow(:final item)) {
         if (key != null) break;
+        if (target != null && item.seq >= target.startSeq && (target.endSeq == null || item.seq <= target.endSeq!)) {
+          return row.key;
+        }
         if (item.seq == reveal.promptSeq) {
           key = row.key;
           if (!reveal.afterReply) break;
@@ -946,10 +1074,45 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     }
     if (versionFlags?.needsPrompt == true && s.controlReady && !s.loading) _restoreVersionBinding(host);
     // Her conversation reads as talk: marks out, what she used folded away.
-    _hers = ref.watch(companionSessionFilterProvider)(host, widget.sessionId);
+    final preset = ref.watch(sessionModesProvider(widget.sessionId).select((m) => m.agentPreset));
+    _hers = ref.watch(companionSessionFilterProvider)(host, widget.sessionId, agentPreset: preset);
+    final offer = widget.offerReplyTranslation && !_hers;
+    if (_translations != null &&
+        (!offer || _translations!.host != host || _translations!.sessionId != widget.sessionId)) {
+      _translations!.stop();
+      _translations = null;
+      _forgetBuiltRows();
+    }
+    if (offer && _translations == null) {
+      _translations = ReplyTranslations(host, widget.sessionId);
+      _forgetBuiltRows();
+    }
+    // A companion log can be read on another device without binding the room there.
+    final hideMarks = _hers || preset == companionPresetId;
+    if (_hideCompanionMarks != hideMarks) {
+      _hideCompanionMarks = hideMarks;
+      _forgetBuiltRows();
+    }
+    final fold = _hers || ref.watch(settingsProvider.select((s) => s.foldCompletedTurns));
+    _expandDetails = !fold && ref.watch(settingsProvider.select((s) => s.expandProcessDetails));
+    final lines = _hers ? 0 : ref.watch(settingsProvider.select((s) => s.foldAfterLines));
+    if (_foldAfterLines != lines) {
+      _foldAfterLines = lines;
+      _forgetBuiltRows();
+    }
+    if (_openingVersion?.searchSnippet case final snippet?
+        when !s.loading && !s.loadingOlder && !_readingVersionHistory) {
+      final events = ref.read(chatProvider(widget.sessionId).notifier).events;
+      _searchKey = _searchRowKey(s.items, events, snippet, _versionReadCursor);
+    } else if (_openingVersion?.messageId case final id? when !s.loading && !_readingVersionHistory) {
+      _searchKey = _messageRowKey(s.items, id);
+    }
     _deriveRows(
       s,
-      foldTurns: _hers || ref.watch(settingsProvider.select((s) => s.foldCompletedTurns)),
+      foldTurns: fold,
+      hideReasoning: ref.watch(inlineThinkingHiddenProvider),
+      keepFoldedReplies: fold && !_hers && ref.watch(settingsProvider.select((s) => s.keepFoldedReplies)),
+      liveProcessCount: fold && !_hers ? ref.watch(settingsProvider.select((s) => s.liveProcessCount)) : 0,
       artifacts: ref.watch(sessionArtifactsProvider(widget.sessionId)),
       compactTools: _hers,
     );
@@ -970,20 +1133,27 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     // inherited change; rows hold [appL10n] strings in their arguments.
     final locale = AppLocale.current;
     final themeStyle = DshThemeStyle.of(context);
-    final shapes = themeStyle.shapes;
+    final compact = !_hers && ref.watch(uiDensityProvider.select((d) => d.value == UiDensity.compact));
+    final base = themeStyle.shapes;
+    // Keep tighter theme pack spacing and leave approval and tool cards alone.
+    final shapes = compact
+        ? base.copyWith(turnGap: math.min(base.turnGap, 16.0), inTurnGap: math.min(base.inTurnGap, 4.0))
+        : base;
     final divider = themeStyle.components.turnDivider;
     final dividerColor = divider == ThemeTurnDivider.none ? null : Theme.of(context).colorScheme.outlineVariant;
     final fenceKey = ref.watch(
-      nativeMessageFencesProvider('dsh').select(
-        (fences) => fences.map((f) => '${f.package}/${f.id}:${f.languages.join('+')}').join(','),
-      ),
+      nativeMessageFencesProvider('dsh')
+          .select((fences) => fences.map((f) => '${f.package}/${f.id}:${f.languages.join('+')}').join(',')),
     );
-    if (motion != _builtMotion ||
+    final followWindow = ChatColumn.followsWindow(context);
+    if (followWindow != _followWindow ||
+        motion != _builtMotion ||
         locale != _builtLocale ||
         shapes != _builtShapes ||
         divider != _builtDivider ||
         dividerColor != _builtDividerColor ||
         fenceKey != _builtFenceKey) {
+      _followWindow = followWindow;
       _builtMotion = motion;
       _builtLocale = locale;
       _builtShapes = shapes;
@@ -1003,9 +1173,14 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     // pages if it must) on the next build, then landed on.
     ref.listen(chatRevealProvider, (_, reveal) {
       if (reveal == null || reveal.sessionId != widget.sessionId) return;
-      if (reveal.promptSeq == null && reveal.messageId == null) return jumpToBottom();
+      if (!reveal.hasTarget) return jumpToBottom();
       if (reveal.toTurn && reveal.host == ref.read(activeHostProvider)) {
-        setState(() => _openingVersion = reveal);
+        _cancelPromptJump();
+        setState(() {
+          _openingVersion = reveal;
+          _versionReadCursor = null;
+          _searchKey = null;
+        });
         _afterFrame(() => ref.read(chatRevealProvider.notifier).consumeVersion(reveal));
       }
     });
@@ -1031,6 +1206,13 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
           }
           _lastViewport = viewport;
           _anchorPixels = anchorPixels;
+          final gutter = _followWindow ? 0.0 : math.max(0.0, (constraints.maxWidth - AppSpace.readingWidth) / 2);
+          final right = gutter + AppSpace.floatInset;
+          final bottom = widget.bottomInset + 12;
+          final edge = MediaQuery.paddingOf(context).right + AppSpace.floatInset;
+          final beside = right - edge >= _JumpToBottom._size;
+          final previousBottom = beside ? bottom : bottom + _JumpToBottom._size + 8;
+          final previousFits = viewport - widget.topInset >= previousBottom + _JumpToBottom._size;
 
           return Stack(
             children: [
@@ -1068,6 +1250,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
                             child: _HistoryHeader(
                               loading: s.loadingOlder || (s.loading && rows.isEmpty),
                               hasMore: s.hasMoreHistory,
+                              onLoad: _prefetchedHead == (widget.sessionId, _oldestRowSeq) ? _loadEarlier : null,
                             ),
                           ),
                           _historySliver ??= SliverList(
@@ -1099,13 +1282,14 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
                   ),
                 ),
               ),
-              // 浮层与阅读列边缘、与输入条之间都是 12(和顶栏、输入条同一层);
-              // 手机上阅读列就是整屏宽。
-              Positioned(
-                right: math.max(0.0, (constraints.maxWidth - AppSpace.readingWidth) / 2) + AppSpace.floatInset,
-                bottom: widget.bottomInset + 12,
-                child: _jumpButton(s),
-              ),
+              // Keep the previous prompt clear of row actions when the gutter fits it.
+              if (previousFits && s.approvals.isEmpty && s.questions.isEmpty)
+                Positioned(
+                  right: beside ? math.max(edge, gutter - _JumpToBottom._size) : right,
+                  bottom: previousBottom,
+                  child: _previousButton,
+                ),
+              Positioned(right: right, bottom: bottom, child: _jumpButton(s)),
             ],
           );
         },
@@ -1160,10 +1344,11 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     gap: gap,
     fresh: fresh,
     shapes: _builtShapes,
+    followWindow: _followWindow,
     divider: divided ? _builtDivider : ThemeTurnDivider.none,
     dividerColor: _builtDividerColor,
     snapPadding: row.key == _snapPaddingKey,
-    child: _rowWidget(row),
+    child: _InlineEditorReveal(onShow: _revealInlineEditor, child: _rowWidget(row)),
   );
 
   /// 过程行:工具、工具组、只有思考的回复(或还在等第一个字:接上来多半是思考,
@@ -1219,8 +1404,10 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       attachments: prompt.attachments.isEmpty ? null : SentAttachments.pending(prompt.attachments),
       pendingLabel: prompt.failed ? appL10n.chatFailedSubmission : label,
       pendingIcon: prompt.failed ? AppIcons.error : icon,
+      upload: prompt.upload,
       pendingActions: [
         if (prompt.failed && prompt.resendable) (appL10n.chatEditFailedSubmission, () => _editFailedSubmission(prompt)),
+        if (prompt.failed) (appL10n.chatDiscardSubmission, () => _discardFailedSubmission(prompt)),
         if (canAct && prompt.resendable && widget.onSendNow != null)
           (_running ? appL10n.chatSendNow : appL10n.commonSend, () => widget.onSendNow!(prompt)),
         if (canAct && _running && prompt.slot == InboxSlot.nextTurn)
@@ -1228,6 +1415,20 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         if (canAct && widget.onWithdraw != null) (appL10n.chatWithdraw, () => widget.onWithdraw!(prompt)),
       ],
     );
+  }
+
+  Future<void> _discardFailedSubmission(PendingPrompt prompt) async {
+    final sessionId = widget.sessionId;
+    final discard = await showConfirm(
+      context,
+      title: appL10n.chatDiscardSubmissionTitle,
+      body: appL10n.chatDiscardSubmissionBody,
+      action: appL10n.chatDiscardSubmission,
+      danger: true,
+    );
+    if (discard && mounted && widget.sessionId == sessionId) {
+      ref.read(chatProvider(sessionId).notifier).discardFailed(prompt);
+    }
   }
 
   Future<void> _editFailedSubmission(PendingPrompt prompt) async {
@@ -1239,33 +1440,14 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     final connection = ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, next) {
       if (!identical(next, client)) retired = true;
     });
-    var text = withoutAppNotes(prompt.text);
     try {
-      final edited = await showAppDialog<String>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(appL10n.chatEditFailedSubmission),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextFormField(
-                  initialValue: text,
-                  onChanged: (value) => text = value,
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 8,
-                ),
-                if (prompt.attachments.isNotEmpty) SentAttachments.pending(prompt.attachments),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog), child: Text(appL10n.commonCancel)),
-            TextButton(onPressed: () => Navigator.pop(dialog, text), child: Text(appL10n.commonSend)),
-          ],
-        ),
+      final edited = await showTextSheet(
+        context,
+        title: appL10n.chatEditFailedSubmission,
+        initial: withoutAppNotes(prompt.text),
+        action: appL10n.commonSend,
+        icon: AppIcons.send,
+        below: prompt.attachments.isEmpty ? null : SentAttachments.pending(prompt.attachments),
       );
       if (edited == null ||
           !mounted ||
@@ -1289,10 +1471,15 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
 
   /// This is the companion's conversation (伙伴小屋).
   bool _hers = false;
+  ReplyTranslations? _translations;
+  bool _hideCompanionMarks = false;
+  bool _expandDetails = false;
+  int _foldAfterLines = 0;
+  bool _followWindow = false;
 
   Widget _reply(AssistantChatItem item, bool showActions, TurnTrace? footnote) {
     // Her expression and action marks move her in the room; here they are not words.
-    if (_hers && companionHasMarks(item.text, streaming: item.streaming)) {
+    if (_hideCompanionMarks && companionHasMarks(item.text, streaming: item.streaming)) {
       item = replyWithText(item, companionWithoutMarks(item.text, streaming: item.streaming));
     }
     // A picture a media card shows is not drawn again in the reply.
@@ -1308,11 +1495,19 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         ? regenerablePrompt(ref.read(chatProvider(widget.sessionId)), item)
         : null;
     final stamp = replyStampOf(item);
+    final boundary = _historyBefore;
     final message = AssistantMessage(
       key: _builtFenceKey.isEmpty ? null : ValueKey('dsh-reply|${item.id}|$_builtFenceKey'),
       item: item,
+      expandThinking: _expandDetails,
+      translateOnOpen: switch (widget.translationHost) {
+        final host? when !_hers => (host: host, sessionId: widget.sessionId),
+        _ => null,
+      },
+      foldAfterLines: item.key == _searchKey ? 0 : _foldAfterLines,
+      olderPage: boundary != null && item.seq != null && item.seq! < boundary && item.key != _searchKey,
       showActions: showActions,
-      onBranch: branchable ? () => _branch(item) : null,
+      onBranch: branchable ? () => _branch(item.id, (chat) => chat.branchAfter(item)) : null,
       branching: _forkingId == item.id,
       onRegenerate: prompt == null ? null : () => _regenerate(item, prompt),
       regenerating: _regeneratingId == item.id,
@@ -1341,7 +1536,10 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
                 items: s.items,
                 messageId: item.id,
                 running: s.running,
-                pending: [for (final p in s.pending) p.text],
+                pending: [
+                  for (final p in s.pending)
+                    if (!p.failed) p.text,
+                ],
               ),
         onReply: chat.send,
         onAskResend: chat.send,
@@ -1366,22 +1564,30 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   Widget _footnote(TurnTrace trace) => Consumer(
     builder: (context, ref, _) {
       if (ref.watch(uiHiddenProvider(UiHideItem.turnFooter))) return const SizedBox.shrink();
+      final showTokens = !ref.watch(uiHiddenProvider(UiHideItem.tokenCount));
       return TurnFootnote(
         trace: trace,
-        showTokens: !ref.watch(uiHiddenProvider(UiHideItem.tokenCount)),
+        pricing: showTokens ? watchTokenPrice(ref, trace) : null,
+        cumulative: showTokens
+            ? ref.watch(cumulativeTurnCostsProvider(widget.sessionId).select((costs) => costs[trace.turn]))
+            : null,
+        showTokens: showTokens,
         notes: ref.watch(nativeTurnNoteProvider((widget.sessionId, trace.turn))),
         onTap: () => showTrajectorySheet(context, sessionId: widget.sessionId, turn: trace.turn),
       );
     },
   );
 
-  Future<void> _branch(AssistantChatItem item) async {
+  Future<void> _branch(String id, Future<ForkOutcome?> Function(ChatController) fork) async {
     if (_forkingId != null || _regeneratingId != null) return;
-    _clearBuiltRows(() => _forkingId = item.id);
+    final selected = ref.read(currentSessionProvider.notifier).selectionRevision;
+    _clearBuiltRows(() => _forkingId = id);
     try {
       final messenger = ScaffoldMessenger.maybeOf(context);
-      final outcome = await ref.read(chatProvider(widget.sessionId).notifier).branchAfter(item);
-      if (outcome == null || !mounted) return;
+      final outcome = await fork(ref.read(chatProvider(widget.sessionId).notifier));
+      if (outcome == null || !mounted || ref.read(currentSessionProvider.notifier).selectionRevision != selected) {
+        return;
+      }
       _openFork(outcome, messenger, appL10n.chatContinuedInNewChat);
     } finally {
       if (mounted) _clearBuiltRows(() => _forkingId = null);
@@ -1481,27 +1687,8 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         edited: edited,
       );
 
-  /// Switches to the fork; the toast offers the way back.
-  void _openFork(ForkOutcome outcome, ScaffoldMessengerState? messenger, String message) {
-    final source = widget.sessionId;
-    final current = ref.read(currentSessionProvider.notifier);
-    unawaited(ref.read(sessionsProvider.notifier).refresh());
-    current.select(outcome.sessionId);
-    final left = outcome.leftQueued;
-    final text = outcome.queueStateUnknown || left == 0 ? message : appL10n.chatForkQueuedLeft(message, left);
-    void back() => current.select(source);
-    if (widget.onToast case final toast?) {
-      toast(text, actionLabel: appL10n.chatReturnToOriginal, onAction: back);
-      return;
-    }
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(text),
-        persist: false,
-        action: SnackBarAction(label: appL10n.chatReturnToOriginal, onPressed: back),
-      ),
-    );
-  }
+  void _openFork(ForkOutcome outcome, ScaffoldMessengerState? messenger, String message) =>
+      openChatFork(ref, widget.sessionId, outcome, message, toast: widget.onToast, messenger: messenger);
 
   /// 「子代理 · …」: that child's conversation, once the host lists it.
   bool _openSubagent(String id) {
@@ -1517,7 +1704,8 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
   NoticeAction? _noticeAction(NoticeChatItem notice) {
     final s = ref.read(chatProvider(widget.sessionId));
     if (s.running) return null;
-    final code = notice.failure?.code ?? '';
+    final code = turnFailureCode(notice.failure?.code, notice.failure?.message) ?? '';
+    if (notice.kind == 'error' && attachmentUnavailable(code, message: notice.failure?.message)) return null;
     final refused = notice.kind == 'error' && (modelRefusalCodes.contains(code) || code == 'CONTEXT_WINDOW_EXCEEDED');
     final repeatable = switch (notice.kind) {
       // 换个说法、再发一次都没用的:Key、余额、账号额度、模型本身用不了。
@@ -1607,7 +1795,10 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         }
       }
     }
-    final body = _rowContent(row);
+    var body = _rowContent(row);
+    if (row is ToolCallRow && _searchKey != null && row.key == _searchKey) {
+      body = LandingGlow(id: row.key, glow: _glow, child: body);
+    }
     if (turn == null) return body;
     // A row must not start the global sessions watcher just to supply an image base.
     final knownSessions = ref.exists(sessionsProvider) ? ref.read(sessionsProvider).value : null;
@@ -1642,11 +1833,15 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     }
     final bubble = UserBubble(
       item: item,
+      foldAfterLines: key == _searchKey ? 0 : _foldAfterLines,
       text: withoutAppNotes(item.text),
       attachments: item.images.isEmpty && item.files.isEmpty
           ? null
           : SentAttachments.echoed(sessionId: widget.sessionId, images: item.images, files: item.files),
       onEdit: widget.onEditPrompt == null ? null : () => _editPrompt(item),
+      onBranchBefore: widget.onEditPrompt == null
+          ? null
+          : () => _branch(item.key, (chat) => chat.forkBeforePrompt(item, bumpTitle: true)),
       onQuote: widget.onQuote == null ? null : _quote,
       onTap: () => _toggleStamp(key),
       stamp: MessageStampLine(id: key, open: _stamp, label: () => formatWhen(item.time), end: true),
@@ -1671,7 +1866,18 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
     final chat = chatProvider(widget.sessionId);
     return Consumer(
       builder: (context, rowRef, _) {
-        final model = rowRef.watch(chat.select((s) => s.model));
+        final (model, failedRoute) = rowRef.watch(
+          chat.select((s) {
+            final turn = s.turns.where((turn) => turn.endSeq == notice.seq).firstOrNull;
+            return (s.model, turn?.lastModel.provider);
+          }),
+        );
+        // A third-party provider can serve the same DeepSeek model ID.
+        // Prefer the failed turn's route over a later selection.
+        final route = failedRoute ?? model?.provider;
+        if (route != null && route != 'deepseek-official' && route != deepSeekAccountRoute) {
+          return NoticeRow(item: notice, action: action, channelKey: true);
+        }
         if (model?.provider == deepSeekAccountRoute) {
           return NoticeRow(
             item: notice,
@@ -1728,11 +1934,21 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
         glow: _glow,
         child: switch (dshUiReplyChip(item.text)) {
           final chip? => DshUiReplyChip(label: chip),
-          null => _userBubble(key, item),
+          null => TranslatableMessage(sessionId: widget.sessionId, source: item.text, child: _userBubble(key, item)),
         },
       ),
       PendingRow(:final prompt) => _pendingBubble(prompt),
-      AssistantRow(:final item, :final showActions, :final footnote) => _reply(item, showActions, footnote),
+      AssistantRow(:final item, :final showActions, :final footnote) => LandingGlow(
+        id: item.key,
+        glow: _glow,
+        child: TranslatableMessage(
+          sessionId: widget.sessionId,
+          source: item.streaming ? null : item.text,
+          replies: _translations,
+          completedAt: footnote?.endReason?.isCompleted == true ? footnote?.endSeq : null,
+          child: _reply(item, showActions, footnote),
+        ),
+      ),
       TurnFootnoteRow(:final trace) => Bleed(
         horizontal: 8,
         child: Align(alignment: Alignment.centerLeft, child: _footnote(trace)),
@@ -1740,6 +1956,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       ToolCallRow(:final item, :final card) => ToolRow(
         item: item,
         card: card,
+        expandByDefault: _expandDetails || (_searchKey != null && item.key == _searchKey),
         onRespond: _respond,
         onAllowAll: _allowAll,
         autoAnswered: _autoAnswered,
@@ -1765,10 +1982,7 @@ class _ChatListState extends ConsumerState<ChatList> with TickerProviderStateMix
       ArtifactCardRow(:final group) => ArtifactCard(sessionId: widget.sessionId, group: group),
       CommandNoticeRow(:final notice) => CommandRow(notice: notice),
       ApprovalRow(:final request) => ApprovalCard(request: request, onRespond: _respond, onAllowAll: _allowAll),
-      QuestionRow(:final request) => _InlineEditorReveal(
-        onShow: _revealInlineEditor,
-        child: QuestionCard(request: request, onAnswer: _answer, onReject: _rejectQuestion),
-      ),
+      QuestionRow(:final request) => QuestionCard(request: request, onAnswer: _answer, onReject: _rejectQuestion),
     };
   }
 }
@@ -1785,6 +1999,7 @@ Widget _chatRowFrame(
   ThemeTurnDivider divider = ThemeTurnDivider.none,
   Color? dividerColor,
   bool snapPadding = false,
+  bool followWindow = false,
   required Widget child,
 }) {
   final gutter = shapes.gutter;
@@ -1799,7 +2014,7 @@ Widget _chatRowFrame(
     key: ValueKey<String>(row.key),
     child: Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
+        constraints: BoxConstraints(maxWidth: followWindow ? double.infinity : AppSpace.readingWidth),
         // 撑满阅读宽度:否则短行(用户气泡、提示行)会被 Center 居中。
         child: row is AssistantRow
             // 等待和思考算过程行,正文不算:接上正文时间距缓缓让开,回复不跳。
@@ -1997,8 +2212,8 @@ final _versionAnchorsProvider = Provider.autoDispose.family<_VersionAnchors, Str
   return _VersionAnchors.from(ref.read(chatProvider(sessionId)));
 });
 
-/// Intercept only the focused question editor's original reveal request,
-/// before the centered scroll view can misclassify it as already visible.
+/// Keep both text selections and inline editors within the visible part of
+/// the centered viewport. Nested rows share their parent row's interceptor.
 class _InlineEditorReveal extends SingleChildRenderObjectWidget {
   const _InlineEditorReveal({required this.onShow, required super.child});
 
@@ -2041,10 +2256,11 @@ class _ForwardRowDelegate extends SliverChildBuilderDelegate {
 
 /// 列表顶端:加载更早历史时的小环;没有更多时什么也不画。
 class _HistoryHeader extends StatelessWidget {
-  const _HistoryHeader({required this.loading, required this.hasMore});
+  const _HistoryHeader({required this.loading, required this.hasMore, required this.onLoad});
 
   final bool loading;
   final bool hasMore;
+  final VoidCallback? onLoad;
 
   @override
   Widget build(BuildContext context) {
@@ -2068,6 +2284,8 @@ class _HistoryHeader extends StatelessWidget {
                                 dimension: 16,
                                 child: CircularProgressIndicator(strokeWidth: 1.8, color: primary),
                               )
+                      : onLoad != null
+                      ? TextButton(onPressed: onLoad, child: Text(context.l10n.hubSessionLoadEarlier))
                       : const SizedBox.shrink(key: ValueKey('idle')),
                 ),
               ),

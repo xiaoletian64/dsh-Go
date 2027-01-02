@@ -3,8 +3,20 @@
   "fileSharedText": "공유된 텍스트.txt",
   "fileChatFallback": "채팅",
   "fileUploadToHost": "컴퓨터로 파일 전송",
-  "fileUploadToHostHint": "컴퓨터의 이 채팅 워크스페이스로 압축 없이 원본 그대로 보내요",
+  "fileUploadToHostHint": "원본 파일을 대화의 작업 공간에 넣어요",
   "fileUploadProgress": "전송 중 {done}/{total}: {name}",
   "fileUploadDone": "컴퓨터로 전송 완료: {names}",
-  "fileUploadFailed": "컴퓨터로 전송하지 못했어요"
+  "fileUploadFailed": "컴퓨터로 전송하지 못했어요",
+  "fileUploadPercent": "{percent}% · {name}",
+  "fileDisplayOptions": "정렬 및 표시",
+  "fileSortByName": "이름순",
+  "fileSortRecent": "최근 수정순",
+  "fileSortLargest": "크기가 큰 파일 먼저",
+  "fileShowHidden": "숨김 파일 및 폴더 표시",
+  "fileHiddenOnly": "이 폴더에는 숨김 항목만 있어요",
+  "fileWordText": "본문 미리보기",
+  "fileWordLayout": "PDF 레이아웃 보기",
+  "fileWordTextNote": "본문 미리보기에서는 이미지와 원래 레이아웃이 생략됩니다.",
+  "fileRecentlyViewed": "최근 본 파일",
+  "fileClearRecentlyViewed": "이 대화에서 본 파일 기록 지우기"
 }

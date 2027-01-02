@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../diagnostics/diagnostics_channel.dart';
 import '../../diagnostics/diagnostics_publish.dart';
 import '../../diagnostics/automatic_diagnostics.dart';
 import '../../diagnostics/redact.dart';
@@ -18,17 +19,26 @@ import '../../runtime/runtime_bridge.dart';
 import '../../state/android_features.dart';
 import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
+import '../../state/engine_error_text.dart';
 import '../../state/settings_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/sessions_state.dart';
+import '../../state/slim_mode_state.dart';
 import '../common/risk_notice.dart';
+import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
+import '../common/smooth_size.dart';
 import '../engine/diagnostics_export_card.dart';
-import '../engine/engine_screen.dart' show shortRuntimeVersion;
+import '../engine/engine_screen.dart' show engineVersions;
 import '../engine/engine_status.dart';
 import '../shell/page_frame.dart';
 import '../phone/phone_control_screen.dart';
+import '../tavern/tavern_card_storage_page.dart';
 import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+import 'app_storage_section.dart';
+import 'issue_draft.dart';
+import 'microphone_check.dart';
 import 'settings_widgets.dart';
 import 'direct_engine_settings.dart';
 import '../common/brief_notice.dart';
@@ -77,9 +87,10 @@ class DiagnosticsPage extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final conn = ref.watch(localConnectionProvider);
     final status = runtime.status;
+    final versions = engineVersions(status);
     final connection = switch (conn) {
       AsyncData(:final value) => value == null ? l10n.commonNotConnected : l10n.pluginsConnectedHost(value.label),
-      AsyncError(:final error) => l10n.pluginsConnectionError('$error'),
+      AsyncError(:final error) => l10n.pluginsConnectionError(engineErrorReason(error) ?? l10n.commonEngineUnreachable),
       _ => l10n.pluginsConnecting,
     };
     Future<void> copyReport() async {
@@ -114,15 +125,13 @@ class DiagnosticsPage extends ConsumerWidget {
           children: [
             InfoRow(label: l10n.commonStatus, value: EngineStatusView.of(runtime).label),
             InfoRow(label: l10n.pluginsArchitecture, value: status.abi ?? '—', mono: true),
-            InfoRow(label: l10n.pluginsBundledVersion, value: shortRuntimeVersion(status.bundledVersion), mono: true),
-            InfoRow(
-              label: l10n.pluginsInstalledVersion,
-              value: shortRuntimeVersion(status.installedVersion),
-              mono: true,
-            ),
+            InfoRow(label: l10n.pluginsBundledVersion, value: versions.bundled, mono: true),
+            InfoRow(label: l10n.pluginsInstalledVersion, value: versions.installed, mono: true),
             RuntimeLaunchFacts(status: status),
-            InfoRow(label: 'DSH', value: status.dshVersion ?? '—', mono: true),
-            InfoRow(label: 'Node.js', value: status.nodeVersion ?? '—', mono: true),
+            if (!versions.different) ...[
+              InfoRow(label: 'DSH', value: versions.dsh ?? '—', mono: true),
+              InfoRow(label: 'Node.js', value: versions.node ?? '—', mono: true),
+            ],
             if (status.error case final error?) InfoRow(label: l10n.pluginsErrorLabel, value: error, mono: true),
           ],
         ),
@@ -131,13 +140,22 @@ class DiagnosticsPage extends ConsumerWidget {
           children: [
             InfoRow(label: l10n.pluginsAddress, value: status.baseUrl ?? '—', mono: true),
             InfoRow(label: l10n.pluginsClient, value: connection),
+            if (status.phase == RuntimePhase.running && conn.hasError && !conn.isLoading)
+              SettingsTile(
+                icon: AppIcons.retry,
+                title: l10n.commonRetry,
+                onTap: () => ref.invalidate(localConnectionProvider),
+              ),
             InfoRow(label: 'API Key', value: settings.hasApiKey ? l10n.pluginsConfigured : l10n.commonNotSet),
           ],
         ),
+        const AppProcessMemorySection(),
+        const AppStorageSection(),
         // Its failure evidence is recorded natively: Android's own, HarmonyOS's from HiAppEvent.
         const AutomaticDiagnosticsSection(),
         // Android reads the system log through a privileged channel; HarmonyOS, this app's own window.
-        const SystemImeDiagnosticsSection(),
+        if (!remoteChatBuild) const SystemImeDiagnosticsSection(),
+        if (ref.watch(operatingSystemProvider) == 'android') const MicrophoneCheckSection(),
         DiagnosticsExportCard(
           title: l10n.pluginsExport,
           extra: [
@@ -153,12 +171,89 @@ class DiagnosticsPage extends ConsumerWidget {
               subtitle: l10n.diagnosticsForAiHint,
               onTap: publishForAi,
             ),
+            IssueDraftRow(platform: ref.watch(operatingSystemProvider)),
           ],
         ),
         // The note belongs to the export card; the next group starts 24 below
         // it, as groups do.
         const DiagnosticsBundleNote(),
+        // This route must work without mounting the shelf or decoding a card.
+        if (ref.watch(slimModeProvider.select((slim) => slim.shows(SlimFeature.tavern)))) ...[
+          const SizedBox(height: 24),
+          SettingsSection(
+            title: l10n.tavernTitle,
+            children: [
+              SettingsTile(
+                spot: Spots.tavernStorage,
+                icon: AppIcons.tavern,
+                subtitle: l10n.tavernCardStorageHint,
+                onTap: () => Navigator.of(context).push(TavernCardStoragePage.route()),
+              ),
+            ],
+          ),
+        ],
         if (ref.watch(androidSystemFeaturesProvider)) ...[const SizedBox(height: 24), const DirectEngineSettings()],
+      ],
+    );
+  }
+}
+
+final _appProcessMemoryProvider = FutureProvider.autoDispose<Map<String, int>>(
+  (ref) => ref.watch(diagnosticsChannelProvider).appProcessMemory(),
+);
+
+/// A sample stays put while this lazy list row scrolls off screen.
+class AppProcessMemorySection extends ConsumerStatefulWidget {
+  const AppProcessMemorySection({super.key});
+
+  @override
+  ConsumerState<AppProcessMemorySection> createState() => _AppProcessMemorySectionState();
+}
+
+class _AppProcessMemorySectionState extends ConsumerState<AppProcessMemorySection> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    if (ref.watch(operatingSystemProvider) != 'android') return const SizedBox.shrink();
+    final l10n = context.l10n;
+    final sample = ref.watch(_appProcessMemoryProvider);
+    final memory = sample.value ?? const <String, int>{};
+    String measurements(Map<String, String> labels) => [
+      for (final entry in labels.entries)
+        if (memory[entry.key] case final kb?) '${entry.value} ${(kb / 1024).toStringAsFixed(1)} MiB',
+    ].join(' · ');
+    final totals = measurements(const {'pssKb': 'PSS', 'rssKb': 'RSS'});
+    final parts = measurements({
+      'javaHeapKb': l10n.diagnosticsMemoryJava,
+      'nativeHeapKb': l10n.diagnosticsMemoryNative,
+      'graphicsKb': l10n.diagnosticsMemoryGraphics,
+      'codeKb': l10n.diagnosticsMemoryCode,
+    });
+    String? size(String key) => switch (memory[key]) {
+      final kb? => '${(kb / 1024).toStringAsFixed(1)} MiB',
+      null => null,
+    };
+    return SettingsSection(
+      title: l10n.diagnosticsMemoryTitle,
+      children: [
+        SettingsTile(
+          title: totals.isNotEmpty ? totals : (sample.isLoading ? l10n.stateLoading : l10n.remoteUnavailable),
+          subtitle: parts.isEmpty ? null : parts,
+          // The glyph ends where the values below do.
+          trailing: Transform.translate(
+            offset: const Offset(9, 0),
+            child: IconButton(
+              tooltip: l10n.pluginsRefresh,
+              onPressed: sample.isLoading ? null : () => ref.invalidate(_appProcessMemoryProvider),
+              icon: const Icon(AppIcons.refresh),
+            ),
+          ),
+        ),
+        if (size('engineRssKb') case final value?) InfoRow(label: l10n.diagnosticsEngineRss, value: value),
+        if (size('helpersRssKb') case final value?) InfoRow(label: l10n.diagnosticsHelpersRss, value: value),
       ],
     );
   }
@@ -266,7 +361,6 @@ class _AutomaticDiagnosticsSectionState extends ConsumerState<AutomaticDiagnosti
                 : automatic.failureCode == 'cancel_failed'
                 ? l10n.automaticDiagnosticsCancelFailed
                 : l10n.automaticDiagnosticsFailed,
-          _ when !settings.automaticDiagnostics => l10n.automaticDiagnosticsOff,
           _ when !automatic.eligible => l10n.automaticDiagnosticsWaiting,
           AutomaticDiagnosticsPhase.collecting => l10n.automaticDiagnosticsCollecting,
           AutomaticDiagnosticsPhase.analyzing => l10n.automaticDiagnosticsAnalyzing,
@@ -275,7 +369,6 @@ class _AutomaticDiagnosticsSectionState extends ConsumerState<AutomaticDiagnosti
           _ => l10n.automaticDiagnosticsReady,
         };
         return SettingsSection(
-          title: l10n.automaticDiagnosticsTitle,
           children: [
             SettingsSwitchTile(
               title: l10n.automaticDiagnosticsTitle,
@@ -283,7 +376,10 @@ class _AutomaticDiagnosticsSectionState extends ConsumerState<AutomaticDiagnosti
               value: settings.automaticDiagnostics,
               onChanged: _changing || !settings.loaded || (!local && !settings.automaticDiagnostics) ? null : _change,
             ),
-            InfoRow(label: l10n.commonStatus, value: status),
+            ExpandReveal(
+              open: settings.automaticDiagnostics || automatic.phase == AutomaticDiagnosticsPhase.failed,
+              child: InfoRow(label: l10n.commonStatus, value: status),
+            ),
             if (automatic.failureCode == 'store_failed')
               SettingsTile(
                 title: l10n.automaticDiagnosticsRecover,
@@ -293,7 +389,6 @@ class _AutomaticDiagnosticsSectionState extends ConsumerState<AutomaticDiagnosti
             if (automatic.reportSessionId case final id?)
               SettingsTile(
                 title: l10n.automaticDiagnosticsViewReport,
-                subtitle: l10n.automaticDiagnosticsReportHint,
                 onTap: !local
                     ? null
                     : () {
@@ -377,6 +472,7 @@ class _SystemImeDiagnosticsSectionState extends ConsumerState<SystemImeDiagnosti
             };
       return SettingsSection(
         title: ohos ? l10n.systemImeOhosTitle : l10n.systemImeTitle,
+        footer: evidence == null ? null : Text(l10n.systemImeMemory),
         children: [
           SettingsTile(
             icon: AppIcons.exportLog,
@@ -387,30 +483,42 @@ class _SystemImeDiagnosticsSectionState extends ConsumerState<SystemImeDiagnosti
                 : () => _diagnostics.collect(isCurrent: () => mounted && (_route?.isCurrent ?? true)),
             tinted: false,
           ),
-          SettingsTile(title: status, subtitle: l10n.systemImeEvidenceLimits),
-          InfoRow(label: l10n.systemImeEventCount, value: '${evidence?.events.length ?? 0} / 64'),
-          if (evidence != null)
-            InfoRow(
-              label: l10n.systemImeCapturedAt,
-              value: DateTime.fromMillisecondsSinceEpoch(evidence.capturedAt).toString().split('.').first,
+          SmoothSize(
+            duration: AppMotion.of(context, AppMotion.standard),
+            curve: AppMotion.std,
+            alignment: Alignment.topCenter,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 2,
+              children: [
+                InfoRow(label: l10n.commonStatus, value: status),
+                if (evidence != null) ...[
+                  InfoRow(label: l10n.systemImeEventCount, value: '${evidence.events.length}'),
+                  InfoRow(
+                    label: l10n.systemImeCapturedAt,
+                    value: DateTime.fromMillisecondsSinceEpoch(evidence.capturedAt).toString().split('.').first,
+                  ),
+                ],
+                if (evidence?.code == 'unavailable' && !ohos)
+                  SettingsTile(
+                    icon: AppIcons.permissions,
+                    title: l10n.systemImePermissions,
+                    onTap: () {
+                      _diagnostics.cancelPending();
+                      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PhoneControlScreen()));
+                    },
+                    tinted: false,
+                  ),
+                if (evidence != null || _diagnostics.collecting)
+                  SettingsTile(
+                    icon: AppIcons.clearAll,
+                    title: _diagnostics.collecting ? l10n.commonCancel : l10n.systemImeClear,
+                    onTap: _diagnostics.clear,
+                    chevron: false,
+                    tinted: false,
+                  ),
+              ],
             ),
-          if (evidence?.code == 'unavailable' && !ohos)
-            SettingsTile(
-              icon: AppIcons.permissions,
-              title: l10n.systemImePermissions,
-              subtitle: l10n.systemImePermissionsHint,
-              onTap: () {
-                _diagnostics.cancelPending();
-                Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PhoneControlScreen()));
-              },
-              tinted: false,
-            ),
-          SettingsTile(
-            icon: AppIcons.clearAll,
-            title: l10n.systemImeClear,
-            subtitle: l10n.systemImeMemory,
-            onTap: evidence != null || _diagnostics.collecting ? _diagnostics.clear : null,
-            tinted: false,
           ),
         ],
       );
@@ -457,7 +565,8 @@ class RuntimeLaunchFacts extends StatelessWidget {
               'notEnoughSpace' => l10n.phoneDirectNotEnoughSpace,
               'migrationFailed' => l10n.phoneDirectMigrationFailed,
               'directFailed' => l10n.phoneDirectLaunchFailed,
-              'tawcrootFailed' => l10n.phoneTawcLaunchFailed,
+              'directSyscallFilter' => l10n.phoneDirectSyscallFilter,
+              'tawcrootFailed' => tawcFailureHint(l10n, status, brief: true),
               'tawcrootUnsupported' => l10n.phoneTawcUnsupported,
               'tawcrootNotBundled' || 'tawcrootApiTooOld' => l10n.phoneTawcUnavailable,
               'safeRecovery' => l10n.phoneSafeMode,

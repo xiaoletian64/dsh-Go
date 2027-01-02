@@ -103,6 +103,11 @@ abstract class SshTransport implements RemoteShell {
 
 typedef SshTransportFactory = Future<SshTransport> Function(SshConnectParams params, HostKeyCheck verifyHostKey);
 
+/// An existing DSH instance can publish its current launch token to a file.
+abstract interface class SshTokenFileTransport implements SshTransport {
+  Future<String> readTokenFile(String path);
+}
+
 /// Raw, non-PTY exec support, separate from the login-shell bootstrap API.
 abstract interface class SshExecTransport {
   Future<SshExecChannel> execute(String command, {Duration timeout = const Duration(seconds: 30)});
@@ -123,7 +128,7 @@ abstract interface class SshExecChannel {
 }
 
 /// dartssh2-backed transport.
-class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlatformShell, SshExecTransport {
+class DartSshTransport implements SshTokenFileTransport, RemoteBootstrapShell, RemotePlatformShell, SshExecTransport {
   /// Takes ownership of an authenticated client, including closing it.
   DartSshTransport.fromClient(this._client);
 
@@ -131,6 +136,26 @@ class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlat
 
   @override
   bool get windowsHost => isWindowsSshServer(_client.remoteVersion);
+
+  @override
+  Future<String> readTokenFile(String path) async {
+    // The SFTP subsystem starts in the user's home. Do not pass the path
+    // through a shell (Windows OpenSSH does not need Git Bash for this).
+    if (windowsHost) path = path.replaceAll('\\', '/');
+    if (path.startsWith('~/')) path = path.substring(2);
+    final sftp = await _client.sftp();
+    try {
+      final file = await sftp.open(path);
+      try {
+        final lines = utf8.decoder.bind(file.read(maxPendingRequests: 1)).transform(const LineSplitter());
+        return await lines.single;
+      } finally {
+        await file.close();
+      }
+    } finally {
+      await sftp.close();
+    }
+  }
 
   static Future<SshTransport> connect(SshConnectParams params, HostKeyCheck verifyHostKey) async {
     var cancelled = false;
@@ -148,7 +173,7 @@ class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlat
     List<SSHKeyPair>? identities;
     if (params.auth == SshAuthMethod.privateKey) {
       identities = await active(decodePrivateKey(params.secrets.privateKey ?? '', params.secrets.passphrase));
-    } else if ((params.secrets.password ?? '').isEmpty) {
+    } else if (params.auth == SshAuthMethod.password && (params.secrets.password ?? '').isEmpty) {
       throw HostLinkError(HostLinkErrorKind.authFailed, appL10n.remoteErrPasswordMissing);
     }
 
@@ -305,7 +330,11 @@ class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlat
     if (e is SSHAuthError) {
       return HostLinkError(
         HostLinkErrorKind.authFailed,
-        params.auth == SshAuthMethod.password ? appL10n.remoteErrUsernamePassword : appL10n.remoteErrPrivateKeyRejected,
+        switch (params.auth) {
+          SshAuthMethod.password => appL10n.remoteErrUsernamePassword,
+          SshAuthMethod.privateKey => appL10n.remoteErrPrivateKeyRejected,
+          SshAuthMethod.none => appL10n.remoteSshCredentialsRequired,
+        },
         detail: params.auth == SshAuthMethod.privateKey
             ? appL10n.remoteAuthorizedKeysHelp(params.username, e.toString())
             : '$e',
@@ -336,7 +365,7 @@ class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlat
   }
 
   @override
-  Future<RemoteExecResult> runBootstrap(String script, {required Duration timeout}) {
+  Future<RemoteExecResult> runBootstrap(String script, {required Duration timeout, bool login = true}) {
     final random = Random.secure();
     final nonce = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     final marker = 'DSHAPP_DONE_$nonce';
@@ -352,7 +381,7 @@ class DartSshTransport implements SshTransport, RemoteBootstrapShell, RemotePlat
     // Keep any login-profile EXIT handler outside this script's trap.
     final wrapped = '(\ntrap ${shQuote(trap)} 0\n$script\n)';
     final windows = windowsHost;
-    final command = windows ? windowsGitBashCommand : loginShell(wrapped);
+    final command = windows ? windowsGitBashCommand : shellCommand(wrapped, login: login);
     final completed = Completer<RemoteExecResult>();
     SSHSession? session;
     StreamSubscription<Uint8List>? stdoutSubscription;
@@ -624,7 +653,7 @@ class _ForwardChannel implements TunnelChannel {
   Stream<Uint8List> get stream => _channel.stream;
 
   @override
-  Future<void> write(List<int> bytes) async => _channel.sink.add(bytes);
+  Future<void> write(List<int> bytes) => _channel.sink.addStream(Stream.value(bytes));
 
   @override
   Future<void> end() => _channel.sink.close();

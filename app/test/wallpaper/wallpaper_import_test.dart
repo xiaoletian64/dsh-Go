@@ -1,7 +1,7 @@
-// 自定义壁纸的导入（启动画面那条链路，换成壁纸的预算）和持久化：照片 15 MB 以内、
+// 自定义壁纸的导入（启动画面那条链路，换成壁纸的预算）和持久化：照片 25 MB 以内、
 // PNG / JPEG / WebP（动图记成动图）、坏文件拒收、换图删旧文件、取景和观感的读写与回退。只收照片的
 // 时候（酒馆背景、鸿蒙）视频也拒收；能播视频的平台收 30 MB 以内的视频，第一帧当 poster、记下有没有
-// 声音，图片照旧 15 MB。
+// 声音，图片照旧 25 MB。
 
 import 'dart:async';
 import 'dart:convert';
@@ -68,14 +68,14 @@ void main() {
       WallpaperImport(platform: platform, directory: () async => dir, videos: videos, probeClip: probe);
 
   group('import', () {
-    test('asks the picker for photos only, 15 MB, and keeps a checked copy', () async {
+    test('asks the picker for photos only, 25 MB, and keeps a checked copy', () async {
       final platform = _Platform([_file(_bytes(brightFixture))]);
       final (wallpaper, problem) = await importer(platform).pick();
       expect(problem, isNull);
       expect(platform.asked!.images, isTrue);
       expect(platform.asked!.visual, isFalse, reason: 'no videos in the picker');
-      expect(platform.asked!.maxBytes, 15 * 1024 * 1024);
-      expect(platform.asked!.own, isTrue, reason: 'a plugin\'s 8 MB budget would refuse 15 MB natively');
+      expect(platform.asked!.maxBytes, 25 * 1024 * 1024);
+      expect(platform.asked!.own, isTrue, reason: 'a plugin\'s 8 MB budget would refuse 25 MB natively');
       expect(platform.asked!.action, 'wallpaper');
       expect(platform.cancelled, hasLength(1));
       expect((wallpaper!.width, wallpaper.height), (720, 1280));
@@ -107,14 +107,29 @@ void main() {
       expect((still!.animated, still.play, still.guard), (false, false, false));
     });
 
-    test('over 15 MB: refused before and while copying, nothing left behind', () async {
-      final big = _file(Uint8List(16), length: 15 * 1024 * 1024 + 1);
+    test('a hand-picked image exactly at 25 MB is accepted', () async {
+      const mb = 1024 * 1024;
+      final jpeg = _bytes(brightFixture);
+      // Padding after the JPEG end marker keeps the decoded dimensions small.
+      final picture = NativeSelectedFile(
+        name: 'photo.jpg',
+        length: 25 * mb,
+        openRead: () => Stream.fromIterable([jpeg, Uint8List(mb - jpeg.length), ...List.filled(24, Uint8List(mb))]),
+      );
+      final (wallpaper, problem) = await importer(_Platform([picture])).pick();
+      expect(problem, isNull);
+      expect(File(wallpaper!.path).lengthSync(), 25 * mb);
+      expect((wallpaper.width, wallpaper.height), (720, 1280));
+    });
+
+    test('over 25 MB: refused before and while copying, nothing left behind', () async {
+      final big = _file(Uint8List(16), length: 25 * 1024 * 1024 + 1);
       expect((await importer(_Platform([big])).pick()).$2, LaunchImportProblem.tooLarge);
       // The size the picker said was wrong: the copy stops at the limit.
       final lying = NativeSelectedFile(
         name: 'pick',
         length: 10,
-        openRead: () => Stream.fromIterable(List.generate(16, (_) => Uint8List(1024 * 1024))),
+        openRead: () => Stream.fromIterable(List.filled(26, Uint8List(1024 * 1024))),
       );
       expect((await importer(_Platform([lying])).pick()).$2, LaunchImportProblem.tooLarge);
       expect(dir.listSync(), isEmpty);
@@ -176,12 +191,12 @@ void main() {
       return ClipProbe(duration: const Duration(seconds: 6), width: 1080, height: 1920, audio: audio);
     };
 
-    test('asks for photos and videos, 30 MB; a picture is still held to 15 MB', () async {
+    test('asks for photos and videos, 30 MB; a picture is still held to 25 MB', () async {
       final platform = _Platform([_file(_bytes(brightFixture))]);
       expect((await importer(platform, videos: true).pick()).$2, isNull);
       expect(platform.asked!.visual, isTrue);
       expect(platform.asked!.maxBytes, 30 * 1024 * 1024);
-      final picture = Uint8List(15 * 1024 * 1024 + 1)..setAll(0, _bytes(brightFixture).sublist(0, 16));
+      final picture = Uint8List(25 * 1024 * 1024 + 1)..setAll(0, _bytes(brightFixture).sublist(0, 16));
       expect((await importer(_Platform([_file(picture)]), videos: true).pick()).$2, LaunchImportProblem.tooLarge);
       final clip = _file(mp4, length: 30 * 1024 * 1024 + 1);
       expect((await importer(_Platform([clip]), videos: true).pick()).$2, LaunchImportProblem.overLimit);

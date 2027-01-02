@@ -143,10 +143,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     final ask = tester.getRect(find.byTooltip('问 AI'));
+    final settings = tester.getRect(find.byTooltip('插件设置'));
     final refresh = tester.getRect(find.byTooltip('刷新'));
-    expect(ask.size, refresh.size);
-    expect(ask.top, refresh.top);
-    expect(refresh.left - ask.right, 8, reason: 'the bar spaces its keys 8 apart');
+    expect(settings.size, ask.size);
+    expect(settings.top, ask.top);
+    expect(refresh.size, ask.size);
+    expect(refresh.top, ask.top);
+    expect(settings.left - ask.right, 8);
+    expect(refresh.left - settings.right, 8);
     await tester.tap(find.byTooltip('问 AI'));
     await tester.pumpAndSettle();
     final c = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
@@ -159,7 +163,7 @@ void main() {
     expect(find.text('部分生效 · 1 / 2 个组件运行中'), findsOneWidget);
     expect(find.text('include:panel'), findsOneWidget);
     expect(find.text('加载失败'), findsOneWidget);
-    expect(find.text('主机未返回运行时错误详情，请查看引擎日志。'), findsOneWidget);
+    expect(find.text('没有错误详情，请查看引擎日志。'), findsOneWidget);
     expect(find.text('元数据诊断'), findsNothing);
     await tester.tap(find.text('引擎日志'));
     await tester.pumpAndSettle();

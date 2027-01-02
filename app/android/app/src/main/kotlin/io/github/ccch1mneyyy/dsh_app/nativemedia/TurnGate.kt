@@ -10,3 +10,7 @@ interface TurnGate : AutoCloseable {
     fun reset() {}
     override fun close() {}
 }
+
+/** A caller can choose the existing volume gate without running the neural models. */
+internal fun callGate(volume: Boolean, echoCancelled: Boolean, neural: () -> TurnGate): TurnGate =
+    if (volume) SpeechGate(echoCancelled) else neural()

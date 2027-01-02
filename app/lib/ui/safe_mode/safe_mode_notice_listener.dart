@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../l10n/l10n.dart';
 import '../../runtime/runtime_state.dart';
 
 /// Shows the runtime's one-off notices ("已用安全模式启动", "已恢复正常模式") as snack
@@ -14,8 +15,9 @@ class SafeModeNoticeListener extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref.listen<RuntimeNotice?>(localRuntimeProvider.select((s) => s.notice), (previous, next) {
       if (next == null || next.seq == previous?.seq) return;
+      final text = RuntimeNotice.localized(next.text, context.l10n) ?? next.text;
       ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(SnackBar(content: Text(next.text), duration: const Duration(seconds: 6)));
+          ?.showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 6)));
     });
     return child;
   }

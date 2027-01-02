@@ -4,6 +4,7 @@
 // values, touch readouts, sizes and what the chart reads as.
 
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui.dart';
 import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui_chart.dart';
@@ -674,6 +675,63 @@ void main() {
     // a, 10, b, -10: the loss's number clears the name of its row.
     expect(texts, hasLength(4));
     expect(texts[3].$1, greaterThanOrEqualTo(texts[2].$2));
+  });
+
+  testWidgets('large tick labels stay within the plot and sparse bars carry their values', (tester) async {
+    final chart = chartOf({
+      'type': 'chart',
+      'kind': 'bar',
+      'unit': '%',
+      'categories': ['a', 'b'],
+      'series': [
+        {
+          'values': [5, -5],
+        },
+      ],
+    });
+    final ticks = dshUiValueAxis([5, -5], zero: true).length;
+    final bars = <Rect>[];
+    final labels = <Rect>[];
+    Future<void> render(double width) async {
+      await tester.pumpWidget(
+        host(
+          MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+            child: DshUiChartView(chart: chart),
+          ),
+          width: width,
+        ),
+      );
+      await tester.pumpAndSettle();
+      bars.clear();
+      labels.clear();
+      expect(
+        painter('_XYPainter'),
+        paints..everything((method, args) {
+          if (method == #drawRRect) bars.add((args[0] as RRect).outerRect);
+          if (method == #drawParagraph) {
+            final p = args[0] as ui.Paragraph;
+            labels.add((args[1] as Offset) & Size(p.maxIntrinsicWidth, p.height));
+          }
+          return true;
+        }),
+      );
+      expect(bars, hasLength(2));
+      expect(labels.map((r) => r.top), everyElement(greaterThanOrEqualTo(0)));
+    }
+
+    await render(360);
+    expect(bars.first.width, 56);
+    expect(labels, hasLength(ticks + 4));
+    final positive = labels[ticks + 2];
+    final negative = labels[ticks + 3];
+    expect(positive.bottom, lessThan(bars.first.top));
+    expect(negative.top, greaterThan(bars.last.bottom));
+    expect(negative.bottom, lessThan(labels[ticks + 1].top));
+    expect(negative.center.dx, closeTo(bars.last.center.dx, 1));
+
+    await render(94);
+    expect(labels.length, lessThanOrEqualTo(ticks + 2), reason: 'values would overlap in narrow bands');
   });
 
   testWidgets('many bars in a narrow chart stay inside their categories', (tester) async {

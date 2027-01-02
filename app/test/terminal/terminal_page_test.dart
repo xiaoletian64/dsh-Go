@@ -69,18 +69,62 @@ void main() {
       ),
     ];
 
-    testWidgets('on HarmonyOS, no PTY: said up front, with no terminal card to fail', (tester) async {
-      await pumpTerminalPage(tester, FakeTerminalBackend(), overrides: on('ohos', RuntimeSupport.unsupported));
+    for (final os in ['ohos', 'ios']) {
+      testWidgets('on $os a host without a PTY is explained without creating a terminal', (tester) async {
+        final backend = FakeTerminalBackend();
+        await pumpTerminalPage(tester, backend, overrides: on(os, RuntimeSupport.unsupported));
+        expect(find.text(zh.harmonyTerminalNoPty), findsOneWidget);
+        expect(find.byType(TerminalView), findsNothing);
+        expect(find.text(zh.commonRetry), findsNothing);
+        expect(backend.calls, isEmpty);
+      });
+
+      for (final support in [RuntimeSupport.supported, RuntimeSupport.unknown]) {
+        testWidgets('on $os the terminal opens with PTY support $support', (tester) async {
+          final backend = FakeTerminalBackend();
+          await pumpTerminalPage(tester, backend, overrides: on(os, support));
+          expect(find.text(zh.harmonyTerminalNoPty), findsNothing);
+          expect(backend.created, hasLength(1));
+        });
+      }
+    }
+
+    testWidgets('an iOS terminal waits for the PTY check before listing or running a prefill', (tester) async {
+      final backend = FakeTerminalBackend();
+      final result = Completer<RuntimeCapabilities?>();
+      await pumpTerminalPage(
+        tester,
+        backend,
+        input: 'pwd',
+        overrides: [
+          operatingSystemProvider.overrideWithValue('ios'),
+          runtimeCapabilitiesProvider.overrideWith((_) => result.future),
+        ],
+      );
+      expect(backend.calls, isEmpty);
+      result.complete(const RuntimeCapabilities(shell: RuntimeShellCapabilities(pty: RuntimeSupport.unsupported)));
+      await settleTerminal(tester);
+      expect(backend.calls, isEmpty);
       expect(find.text(zh.harmonyTerminalNoPty), findsOneWidget);
-      expect(find.byType(TerminalView), findsNothing);
-      expect(find.text(zh.commonRetry), findsNothing);
     });
 
-    testWidgets('on HarmonyOS, a host that has one: it opens', (tester) async {
+    testWidgets('an older host with no capability reply still runs an iOS prefill once', (tester) async {
       final backend = FakeTerminalBackend();
-      await pumpTerminalPage(tester, backend, overrides: on('ohos', RuntimeSupport.supported));
-      expect(find.text(zh.harmonyTerminalNoPty), findsNothing);
-      expect(backend.created, hasLength(1));
+      final result = Completer<RuntimeCapabilities?>();
+      await pumpTerminalPage(
+        tester,
+        backend,
+        input: 'pwd',
+        overrides: [
+          operatingSystemProvider.overrideWithValue('ios'),
+          runtimeCapabilitiesProvider.overrideWith((_) => result.future),
+        ],
+      );
+      expect(backend.calls, isEmpty);
+      result.complete(null);
+      await settleTerminal(tester);
+      final own = backend.created.single['id']! as String;
+      expect(backend.attachOf(own).written, 'pwd');
     });
 
     testWidgets('on Android the engine is not asked: it opens as ever', (tester) async {
@@ -100,6 +144,32 @@ void main() {
         expect(find.text(hint), findsOneWidget);
       });
     }
+  });
+
+  for (final previous in ['running', 'exited', null]) {
+    testWidgets('a command prefill owns a fresh terminal after listing $previous', (tester) async {
+      final backend = FakeTerminalBackend(
+        terminals: [if (previous != null) infoJson('old', state: previous, exitCode: previous == 'exited' ? 0 : null)],
+      );
+      await pumpTerminalPage(tester, backend, input: 'pwd');
+      await settleTerminal(tester);
+      expect(backend.attaches.where((a) => a.id == 'old').map((a) => a.written), everyElement(isEmpty));
+      final own = backend.created.single['id']! as String;
+      expect(backend.attachOf(own).written, 'pwd');
+    });
+  }
+
+  testWidgets('a directory request can reuse a matching terminal during the initial connection', (tester) async {
+    final backend = FakeTerminalBackend(
+      terminals: [
+        infoJson('old', cwd: '/other'),
+        infoJson('here', cwd: '/work'),
+      ],
+    );
+    await pumpTerminalPage(tester, backend, cwd: '/work');
+    await settleTerminal(tester);
+    expect(backend.created, isEmpty);
+    expect(backend.attachOf('here').written, isEmpty);
   });
 
   testWidgets('the selected terminal tab exposes its selected semantics', (tester) async {
@@ -150,6 +220,28 @@ void main() {
     expect(attach.written, endsWith('\x1b[1;5D'));
   });
 
+  testWidgets('soft Enter commits the converted prefix and composing text before the carriage return', (tester) async {
+    final backend = FakeTerminalBackend();
+    await pumpTerminalPage(tester, backend);
+    final attach = backend.attachOf(backend.created.single['id']! as String);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '  中文abc',
+        selection: TextSelection.collapsed(offset: 7),
+        composing: TextRange(start: 4, end: 7),
+      ),
+    );
+    await settleTerminal(tester);
+    expect(attach.written, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await settleTerminal(tester);
+    expect(attach.written, '中文abc\r');
+    expect(find.text('abc'), findsNothing);
+    await tester.tap(_key(TerminalExtraKey.tab));
+    await settleTerminal(tester);
+    expect(attach.written, '中文abc\r\t');
+  });
+
   testWidgets('the soft keyboard: text, Backspace, Enter and composing', (tester) async {
     final backend = FakeTerminalBackend();
     await pumpTerminalPage(tester, backend);
@@ -196,6 +288,12 @@ void main() {
     await settleTerminal(tester);
     expect(attach.written, endsWith('bch\t'));
     expect(find.text('ch'), findsNothing);
+
+    edit('  中wen', composing: const TextRange(start: 3, end: 6));
+    await settleTerminal(tester);
+    await tester.tap(_key(TerminalExtraKey.tab));
+    await settleTerminal(tester);
+    expect(attach.written, endsWith('ch\t中wen\t'));
   });
 
   testWidgets('ended: 已结束 with the exit code; 新建终端 starts a fresh one in place', (tester) async {
@@ -234,6 +332,39 @@ void main() {
     expect(find.text('其他设备正在输入'), findsNothing);
   });
 
+  testWidgets('a pending IME candidate must not be committed to another live terminal', (tester) async {
+    final backend = FakeTerminalBackend(
+      terminals: [
+        infoJson('a', title: 'one'),
+        infoJson('b', title: 'two'),
+      ],
+    );
+    await pumpTerminalPage(tester, backend, overrides: [operatingSystemProvider.overrideWithValue('android')]);
+    // Give both tabs live attachments, so the switch need not drop focus.
+    Future<void> select(String id) async {
+      await tester.tap(find.byKey(ValueKey('terminal-tab-$id')));
+      await settleTerminal(tester);
+    }
+
+    await select('b');
+    await select('a');
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '  zhong',
+        selection: TextSelection.collapsed(offset: 7),
+        composing: TextRange(start: 2, end: 7),
+      ),
+    );
+    await settleTerminal(tester);
+    expect(find.text('zhong'), findsOneWidget);
+    await select('b');
+    expect(find.text('zhong'), findsNothing);
+    await tester.tap(_key(TerminalExtraKey.tab));
+    await settleTerminal(tester);
+    expect(backend.attachOf('a').written, isEmpty);
+    expect(backend.attachOf('b').written, '\t');
+  });
+
   testWidgets('tabs: switch, add, and the actions sheet closes one', (tester) async {
     final backend = FakeTerminalBackend(
       terminals: [
@@ -257,6 +388,7 @@ void main() {
     await tester.longPress(find.byKey(const ValueKey('terminal-tab-b')));
     await settleTerminal(tester);
     expect(find.text('重命名'), findsOneWidget);
+    expect(find.text('选择文字'), findsNothing, reason: 'this tab is not the current terminal');
     await tester.tap(find.text('关闭终端'));
     await settleTerminal(tester);
     expect(backend.calls, contains('close:b'));
@@ -287,6 +419,39 @@ void main() {
     await tester.tap(find.text('fish'));
     await settleTerminal(tester);
     expect(backend.created.single['shellPath'], '/usr/bin/fish');
+  });
+
+  testWidgets('select text freezes the current scrollback without requiring write access', (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final backend = FakeTerminalBackend(terminals: [infoJson('a'), infoJson('b')])
+      ..screens['a'] = [for (var i = 0; i < 100; i++) '跨页行 $i'].join('\r\n')
+      ..screens['b'] = 'other terminal';
+    await pumpTerminalPage(tester, backend);
+    final stream = backend.attachOf('a');
+    stream.state(infoJson('a'), writable: false);
+    await settleTerminal(tester);
+    await tester.tap(find.byKey(const ValueKey('terminal-more')));
+    await settleTerminal(tester);
+    expect(find.text('粘贴'), findsNothing);
+    await tester.tap(find.text('选择文字'));
+    await settleTerminal(tester);
+    await settleTerminal(tester);
+    expect(find.byType(SelectionArea), findsOneWidget);
+    stream.output('\r\nlate output');
+    await settleTerminal(tester);
+    expect(copied, isNull);
+    await tester.tap(find.text('全部复制'));
+    await settleTerminal(tester);
+    expect(copied, startsWith('跨页行 0\n跨页行 1\n'));
+    expect(copied, contains('跨页行 99'));
+    expect(copied, isNot(contains('late output')));
+    expect(copied, isNot(contains('other terminal')));
+    expect(stream.written, isEmpty);
   });
 
   testWidgets('long press selects; 复制 copies the selection, 粘贴 pastes', (tester) async {

@@ -164,8 +164,8 @@ void main() {
       expect(find.text('10.0.0.9:47116'), findsOneWidget);
       expect(find.text('仅局域网'), findsOneWidget);
       expect(find.byKey(const ValueKey('pairing-computer-scope-note')), findsOneWidget);
-      expect(find.textContaining('自建中继（免登录）'), findsOneWidget);
-      expect(find.textContaining('只配对你自己的电脑'), findsOneWidget);
+      expect(find.textContaining('开启自建中继'), findsOneWidget);
+      expect(find.textContaining('只配对自己的电脑'), findsOneWidget);
       expect(find.textContaining('指纹'), findsNothing);
       expect(tester.takeException(), isNull);
     });

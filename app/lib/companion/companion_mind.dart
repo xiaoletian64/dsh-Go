@@ -114,7 +114,7 @@ class CompanionMind {
       baseUrl: json['baseUrl']! as String,
       model: json['model']! as String,
       readsImages: json['readsImages']! as bool,
-      headers: (json['headers']! as Map).cast<String, String>(),
+      headers: Map<String, String>.from(json['headers']! as Map),
       keyRef: keyRef,
       apiKey: keyRef == null ? json['apiKey']! as String : providerKeys[keyRef] ?? '',
     );

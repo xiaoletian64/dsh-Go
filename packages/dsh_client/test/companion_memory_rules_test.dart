@@ -613,6 +613,26 @@ void main() {
       expect(select(rows, '无糖').ids, ['taste']);
     });
 
+    test('character card dialogue remains searchable without becoming my reply preference', () {
+      final captain = card(
+        'captain',
+        '喜欢用英文回答。',
+        kind: 'preference',
+        pinned: true,
+        keywords: ['海狸队长'],
+        evidence: [support('虚构角色卡：海狸队长喜欢用英文回答。')],
+      );
+      final project = card(
+        'project',
+        '我希望你用中文回答。',
+        kind: 'preference',
+        pinned: true,
+        evidence: [support('这个项目我希望你用中文回答。')],
+      );
+      expect(select([captain, project], '你好').ids, ['project']);
+      expect(select([captain], '海狸队长').ids, ['captain']);
+    });
+
     test('less disables fallback but permits matches; never needs an explicit current invitation', () {
       expect(select([listening(mode: 'less')], '你好').ids, isEmpty);
       expect(select([listening(mode: 'less')], '给我建议').ids, ['p']);

@@ -48,7 +48,7 @@ class ChatCard extends StatelessWidget {
   final Widget? trailing;
   final ChatCardTone tone;
   final List<Widget> children;
-  final int titleMaxLines;
+  final int? titleMaxLines;
 
   /// 卡片四周与标题行的留白。
   static const inset = 16.0;
@@ -87,7 +87,7 @@ class ChatCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(inset, inset, inset, 8),
               child: Row(
-                crossAxisAlignment: titleMaxLines > 1 ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+                crossAxisAlignment: titleMaxLines == 1 ? CrossAxisAlignment.center : CrossAxisAlignment.start,
                 children: [
                   Icon(icon, size: 20, color: accent),
                   const SizedBox(width: 8),
@@ -95,7 +95,7 @@ class ChatCard extends StatelessWidget {
                     child: Text(
                       title,
                       maxLines: titleMaxLines,
-                      overflow: TextOverflow.ellipsis,
+                      overflow: titleMaxLines == null ? TextOverflow.clip : TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(height: 1.43),
                     ),
                   ),

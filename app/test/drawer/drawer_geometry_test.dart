@@ -5,8 +5,10 @@
 //
 //   flutter test test/drawer/drawer_geometry_test.dart
 
+import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
+import 'package:dsh_app/state/quick_panel_state.dart';
 import 'package:dsh_app/state/session_attention_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -22,7 +24,7 @@ import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/workspace/workspace_switcher.dart';
-import 'package:dsh_client/dsh_client.dart' show SessionSummary;
+import 'package:dsh_client/dsh_client.dart' show SessionSummary, Workspace;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +33,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/golden_harness.dart';
 import '../workspace/support.dart';
 import 'support.dart';
+
+class _NoEndpoint extends FakeRuntime {
+  _NoEndpoint() : super(const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.running)));
+
+  int refreshes = 0;
+
+  @override
+  Future<void> refreshStatus() async => refreshes++;
+}
 
 const _eps = 0.01;
 
@@ -42,6 +53,9 @@ Future<ProviderContainer> _pump(
   DrawerView view = sampleFolders,
   Map<String, PendingKind> pending = const {},
   double textScale = 1,
+  Set<RuntimeStorageIssue> storageIssues = const {},
+  FakeRuntime? runtime,
+  bool connectionFailed = false,
 }) async {
   SharedPreferences.setMockInitialValues(storedView(view));
   usePhoneSurface(tester);
@@ -53,8 +67,12 @@ Future<ProviderContainer> _pump(
       home: HomeShell(chatBuilder: (_) => const SizedBox.expand(), initiallyOpen: true),
       overrides: [
         localRuntimeProvider.overrideWith(
-          () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
+          () =>
+              runtime ??
+              FakeRuntime(LocalRuntimeState(loaded: true, status: runningStatus, storageIssues: storageIssues)),
         ),
+        if (connectionFailed)
+          activeConnectionProvider.overrideWithValue(AsyncError(StateError('offline'), StackTrace.empty)),
         sessionsProvider.overrideWith(() => FakeSessions(sessions ?? sampleSessions())),
         currentSessionProvider.overrideWith(() => FakeCurrentSession('s2')),
         pendingInteractionsProvider.overrideWith(() => FixedPending(pending)),
@@ -71,6 +89,59 @@ Rect _rect(WidgetTester tester, Finder finder) => tester.getRect(finder);
 
 void main() {
   group('folders', () {
+    testWidgets('small group icons preserve the leading slot, row height, text and tap target', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      usePhoneSurface(tester);
+      var taps = 0;
+      await tester.pumpWidget(
+        goldenApp(
+          brightness: Brightness.light,
+          overrides: workspaceOverrides(DrawerHost()),
+          home: Scaffold(
+            body: Column(
+              children: [
+                DrawerPinnedHeader(block: const PinnedBlock([]), onTap: () {}),
+                DrawerProjectHeader(
+                  workspace: const Workspace(workspaceId: 'project', path: '/test', title: 'Project', sessionIds: []),
+                  count: 1,
+                  collapsed: false,
+                  onNewChat: null,
+                ),
+                DrawerFolderHeader(
+                  folder: const DrawerFolder(id: 'books', name: '学习', emoji: '📚'),
+                  count: 1,
+                  onTap: () => taps++,
+                  onLongPress: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final header = find.byType(DrawerFolderHeader);
+      final scope = ProviderScope.containerOf(tester.element(header));
+      addTearDown(scope.read(activeConnectionProvider).value!.client.close);
+      final title = _rect(tester, find.text('学习'));
+      final row = _rect(tester, header);
+      final glyphs = [find.byType(FolderMarkGlyph), find.byIcon(AppIcons.pin), find.byIcon(AppIcons.workspace)];
+      final centers = glyphs.map(tester.getCenter).toList();
+      for (final glyph in glyphs) {
+        expect(tester.getSize(glyph), const Size.square(20));
+      }
+      await scope.read(quickPanelProvider.notifier).setSmallGroupIcons(true);
+      await tester.pump();
+      for (final glyph in glyphs) {
+        expect(tester.getSize(glyph), const Size.square(16));
+      }
+      expect(glyphs.map(tester.getCenter), centers);
+      expect(_rect(tester, header), row);
+      expect(_rect(tester, find.text('学习')), title);
+      await tester.tapAt(row.centerLeft + const Offset(2, 0));
+      await tester.pumpAndSettle();
+      expect(taps, 1);
+    });
+
     testWidgets('header on the row grid; members line up with the folder name', (tester) async {
       await _pump(tester);
       final drawer = _rect(tester, find.byType(SessionsDrawer));
@@ -111,7 +182,17 @@ void main() {
 
   group('filters', () {
     testWidgets('capsules start on the 10 line, equal height, 8 apart, one centre line', (tester) async {
-      await _pump(tester);
+      final sessions = sampleSessions();
+      sessions.add(
+        SessionSummary(
+          sessionId: 'untitled',
+          updatedAt: sampleNow,
+          running: false,
+          blank: false,
+          agentAvailable: false,
+        ),
+      );
+      await _pump(tester, sessions: sessions);
       final drawer = _rect(tester, find.byType(SessionsDrawer));
       final chips = [
         for (final f in DrawerFilter.values) _rect(tester, find.widgetWithText(CapsuleChoiceChip, f.label)),
@@ -122,6 +203,11 @@ void main() {
         expect(chips[i].center.dy, _near(chips.first.center.dy));
         expect(chips[i].left - chips[i - 1].right, _near(DrawerFilterBar.gap));
       }
+    });
+
+    testWidgets('hide the untitled filter if all chats have names', (tester) async {
+      await _pump(tester);
+      expect(find.widgetWithText(CapsuleChoiceChip, DrawerFilter.untitled.label), findsNothing);
     });
 
     testWidgets('the options key ends on the 10 line and is a 36 circle', (tester) async {
@@ -254,6 +340,55 @@ void main() {
   group('empty', () {
     // No folders either: since #230 a folder keeps the list (its long press
     // starts a chat in it) even with no conversations.
+    testWidgets('unreadable local history offers a retry instead of claiming there are no chats', (tester) async {
+      await _pump(
+        tester,
+        sessions: const [],
+        view: const DrawerView(loaded: true),
+        storageIssues: const {RuntimeStorageIssue.unreadableSession},
+      );
+      expect(find.textContaining('有些对话文件读不出来'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('#38 a spawned process is still waiting for the local server', (tester) async {
+      const status = RuntimeStatus(phase: RuntimePhase.starting, launchSpawned: true);
+      await _pump(
+        tester,
+        sessions: const [],
+        view: const DrawerView(loaded: true),
+        runtime: FakeRuntime(const LocalRuntimeState(loaded: true, status: status)),
+      );
+      expect(find.text('进程已启动，正在等待本机引擎就绪…'), findsOneWidget);
+      expect(find.text('还没有对话'), findsNothing);
+    });
+
+    testWidgets('a failed local connection offers to retry while the engine is running', (tester) async {
+      final scope = await _pump(
+        tester,
+        sessions: const [],
+        view: const DrawerView(loaded: true),
+        connectionFailed: true,
+      );
+      expect(find.text('还没有对话'), findsNothing);
+      expect(find.text('没能连上引擎'), findsOneWidget);
+      final attempt = scope.read(localConnectionProvider.future);
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(scope.read(localConnectionProvider.future), isNot(same(attempt)));
+    });
+
+    testWidgets('a running engine missing its endpoint refreshes native status on retry', (tester) async {
+      final runtime = _NoEndpoint();
+      await _pump(tester, sessions: const [], view: const DrawerView(loaded: true), runtime: runtime);
+      expect(find.text('还没有对话'), findsNothing);
+      expect(find.text('没能连上引擎'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(runtime.refreshes, 1);
+    });
+
     testWidgets('no conversations: no filters, the empty view centred in the drawer', (tester) async {
       await _pump(tester, sessions: const [], view: const DrawerView(loaded: true));
       final drawer = _rect(tester, find.byType(SessionsDrawer));

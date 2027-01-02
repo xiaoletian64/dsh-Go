@@ -6,6 +6,77 @@ import 'support/fixtures.dart';
 // Captured from the actual rc.1 pruner, HistoryController and WebController.
 // Pruning changes model input; the human tool card retains its append-origin result.
 void main() {
+  test('CREMATOR rebuild copies advance the journal without replaying human, model or tool activity', () {
+    Map<String, Object?> row(int seq, String type, Map<String, Object?> data) => {
+      'seq': seq,
+      'time': seq,
+      'type': type,
+      'data': data,
+    };
+    Map<String, Object?> text(String value) => {
+      'content': [
+        {'type': 'text', 'text': value},
+      ],
+    };
+    List<Map<String, Object?>> exchange(int seq, {bool copy = false}) {
+      final marker = {if (copy) 'crematorCopy': true};
+      return [
+        row(seq, 'user/message', {
+          'id': 'u-$seq',
+          'role': 'user',
+          ...text('repeat'),
+          'source': {'kind': 'user', ...marker},
+        }),
+        row(seq + 1, 'assistant/message', {
+          'turn': seq,
+          'step': 1,
+          ...marker,
+          'message': {'id': 'a-$seq', 'role': 'assistant', ...text('answer')},
+        }),
+        row(seq + 2, 'tool/call', {'callId': 'lookup', 'name': 'inspect', ...marker}),
+        row(seq + 3, 'tool/result', {
+          'message': {'role': 'tool', 'toolCallId': 'lookup', ...text('result')},
+          ...marker,
+        }),
+      ];
+    }
+
+    final journal = [
+      ...exchange(1),
+      {
+        ...row(5, 'user/message', {
+          'source': {'kind': 'cremator-receipt'},
+        }),
+        'surfaceOp': {'op': 'replace', 'startSeq': 1, 'endSeq': 4},
+      },
+      ...exchange(6, copy: true),
+      ...exchange(10, copy: true),
+      // A person can intentionally repeat the same request.
+      exchange(14).first,
+    ];
+    SessionSnapshotEvent snapshot(int first) => SessionSnapshotEvent.fromJson('s', {
+      'cursor': 14,
+      'records': [
+        for (final event in journal.skip(first)) {'event': event},
+      ],
+    });
+    final live = ChatTranscript();
+    for (final row in journal) {
+      live.apply(SessionLogEvent.fromJson(row));
+      expect(live.items, isNotEmpty); // exercise the incremental fold
+    }
+    final paged = ChatTranscript()..apply(snapshot(5));
+    paged.prependHistory(HistoryPage(journal.take(5).map(SessionLogEvent.fromJson).toList(), false));
+    for (final transcript in [live, paged, ChatTranscript()..apply(snapshot(0))]) {
+      expect(transcript.cursor, 14);
+      expect(transcript.events, hasLength(14));
+      expect(transcript.items.whereType<UserChatItem>().map((i) => i.seq), [1, 14]);
+      expect(transcript.items.whereType<AssistantChatItem>().single.seq, 2);
+      expect(transcript.items.whereType<ToolChatItem>().single.resultText, 'result');
+      expect(transcript.events.whereType<UserMessageEvent>().where((e) => e.isHumanPrompt), hasLength(2));
+    }
+  });
+
   final frames = loadJsonl('follow_tool_pruned.jsonl');
   final opening = parseFollowFrame('tool-result-surface-fixture', frames.first) as SessionSnapshotEvent;
   final original = opening.events.whereType<ToolResultEvent>().single;

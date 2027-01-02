@@ -18,6 +18,7 @@ import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/features/all_features_page.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
@@ -73,14 +74,31 @@ const _rows = {
   'phone-confirm',
   'phone-auto-collapse',
   'phone-edge-glow',
+  'phone-glow-on-action-only',
+  'phone-action-cursor',
   'phone-system-island',
   'phone-return',
   'phone-background-guide',
   'phone-files',
+  'recents-preview',
+  'recents-task',
+  'pet-tap-ask',
+  'pet-app-shortcuts',
+  'remote-transport',
+  'remote-cellular-relay',
+  'slow-connect',
+  'engine-ubuntu-tools',
+  'engine-network-proxy',
+  'stop-on-task-removal',
+  'update-source',
+  'web-compatibility',
   'permission-phone-confirm',
+  'notify-live-chip-status',
   'pet-outside-app',
   'pet-display-when',
   'pet-overlay-fade',
+  'pet-auto-tuck',
+  'pet-screenshot-here',
   'pet-overlay-shows',
   'pet-overlay-framing',
   'auto-safe',
@@ -89,6 +107,9 @@ const _rows = {
   'saf-open-documents-ui',
   'feel-sounds',
   'feel-launch-sound',
+  'keep-screen-on',
+  'engine-heap-cap',
+  'release-engine',
 };
 
 final _zh = lookupL10n(AppLocale.zhCN);
@@ -176,9 +197,10 @@ void main() {
   group('settings hub', () {
     const both = ['page:background', 'page:systemAccess'];
 
-    testWidgets('on Android: phone control, background and system access', (tester) async {
+    testWidgets('#4520 Android settings only offer the installed controls', (tester) async {
       await _pump(tester, const SettingsScreen(), android: true);
-      for (final id in ['page:phone', ...both]) {
+      expect(find.byKey(const SpotKey('page:phone')), remoteChatBuild ? findsNothing : findsOneWidget);
+      for (final id in both) {
         expect(find.byKey(SpotKey(id)), findsOneWidget, reason: id);
       }
       expect(find.byKey(const SpotKey('page:systemActions')), findsNothing);
@@ -219,8 +241,15 @@ void main() {
   });
 
   group('全部功能', () {
-    testWidgets('on Android: 手机操控 is a card', (tester) async {
+    testWidgets('#4520 Android offers the phone card only with device control', (tester) async {
       await _pump(tester, const AllFeaturesPage(), android: true);
+      expect(find.text('手机操控'), remoteChatBuild ? findsNothing : findsOneWidget);
+      expect(find.text(_zh.catalogSystemActions), findsNothing);
+      expect(find.text(_zh.commonRemoteHost), findsOneWidget);
+    });
+
+    testWidgets('#4520 iOS uses the same phone page in the hub and feature catalog', (tester) async {
+      await _pump(tester, const AllFeaturesPage(), android: false, os: 'ios');
       expect(find.text('手机操控'), findsOneWidget);
       expect(find.text(_zh.catalogSystemActions), findsNothing);
     });
@@ -243,9 +272,31 @@ void main() {
         zh: _zh,
         en: _en,
         androidFeatures: android,
+        harmony: !android,
       ))
         h.spot?.id ?? 'feature:${h.feature!.id}',
     ];
+
+    test('keep screen on is searchable only on Android', () {
+      for (final term in [_zh.performanceKeepScreenOn, _en.performanceKeepScreenOn]) {
+        expect(ids(term, android: true), contains('keep-screen-on'));
+        expect(ids(term, android: false), isNot(contains('keep-screen-on')));
+      }
+    });
+
+    test('local engine proxy is searchable only on Android', () {
+      for (final term in [_zh.linuxProxyTitle, _en.linuxProxyTitle, 'HTTPS_PROXY']) {
+        expect(ids(term, android: true), contains('engine-network-proxy'));
+        expect(ids(term, android: false), isNot(contains('engine-network-proxy')));
+      }
+    });
+
+    test('standalone Ubuntu tools are searchable on Android by name and command', () {
+      for (final term in [_zh.engineUbuntuTools, _en.engineUbuntuTools, 'apt-get', 'zstd']) {
+        expect(ids(term, android: true), contains('engine-ubuntu-tools'));
+        expect(ids(term, android: false), isNot(contains('engine-ubuntu-tools')));
+      }
+    });
 
     test('on Android: found by name in both languages', () {
       expect(ids('手机操控', android: true), contains('page:phone'));
@@ -333,12 +384,19 @@ void main() {
       }
     });
 
-    testWidgets('on Android: the page offers 后台运行 and lists the page', (tester) async {
+    testWidgets('#4520 Android search cannot open HarmonyOS pages', (tester) async {
       await _pump(tester, const SettingsSearchPage(), android: true);
       expect(find.text(_zh.searchSuggestBackground), findsOneWidget);
+      Finder result(String title) => find.byWidgetPredicate((w) => w is ListPageRow && w.title == title);
+      for (final query in [_zh.linuxTitle, _zh.systemActionsTitle]) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        expect(result(query), findsNothing, reason: query);
+      }
       await tester.enterText(find.byType(TextField), '手机操控');
       await tester.pumpAndSettle();
-      expect(find.text('手机操控'), findsWidgets);
+      expect(result(_zh.phoneControlTitle), remoteChatBuild ? findsNothing : findsOneWidget);
+      expect(find.text(_zh.harmonySearchUnavailable), remoteChatBuild ? findsOneWidget : findsNothing);
       expect(find.text(_zh.searchNoResults), findsNothing);
     });
 
@@ -530,6 +588,7 @@ void main() {
             en: _en,
             androidFeatures: false,
             ios: ios,
+            harmony: !ios,
           ))
             h.spot?.id ?? 'feature:${h.feature!.id}',
         ];

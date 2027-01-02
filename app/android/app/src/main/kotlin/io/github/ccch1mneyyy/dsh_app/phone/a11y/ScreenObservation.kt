@@ -156,10 +156,11 @@ internal class ScreenObservation(
 internal class ActionObservations(
     val published: ScreenObservation?,
     val beforeDispatch: ScreenObservation?,
+    scrolled: Boolean = false,
 ) {
     // A screen that changed before the action cannot establish a response to that action.
-    // Without a dispatch observation, keep the original waiting allowance.
-    val waitBaseline: ScreenObservation? get() = beforeDispatch
+    // Sparse trees can repeat while pixels still scroll. Keep the full quiet window before OCR.
+    val waitBaseline = beforeDispatch?.takeUnless { scrolled && it.poorTree }
     val previousPoorTree: Boolean get() = (beforeDispatch ?: published)?.poorTree == true
 }
 

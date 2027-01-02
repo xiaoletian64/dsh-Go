@@ -50,6 +50,18 @@ const padding = Buffer.alloc(65536);
 padding.writeUInt32BE(padding.length, 0);
 padding.write('free', 4, 'ascii');
 const payload = Buffer.concat([original, padding]);
+let inspectFailures = 0;
+if (scenario === 'inspect-storage-failure') {
+  fs.open = async function(path, ...args) {
+    if (basename(path).startsWith('.media-download-') && downloadRequests > 0) {
+      assert.equal((await fs.stat(path)).size, payload.length);
+      inspectFailures++;
+      throw Object.assign(new Error('Synthetic saved download read failure'), {code: 'EIO'});
+    }
+    return originalOpen.call(this, path, ...args);
+  };
+  syncBuiltinESMExports();
+}
 if (scenario === 'stage-rename-storage-failure') {
   fs.rename = async function(source, destination) {
     if (destination.startsWith(join(workspace, 'generated') + sep) && basename(destination) === '1.mp4') {
@@ -190,7 +202,7 @@ try {
   }
   if (result.meta.status === 'done') assert.equal(filesMatch, true);
   record = {scenario, pid: process.pid, uid: process.getuid?.(),
-    payloadBytes: payload.length, xfszSignals, providerWires, downloadRequests, indexWriteFailures, stageRenameFailures,
+    payloadBytes: payload.length, xfszSignals, providerWires, downloadRequests, indexWriteFailures, stageRenameFailures, inspectFailures,
     progress, stageError, stageSignalAborted, wholeDeadlineAborted: wholeDeadline.signal.aborted,
     wholeDeadlineReason: wholeDeadline.signal.reason?.name, outcome, result,
     ledger: {state: saved.state, providerTaskId: saved.providerTaskId,

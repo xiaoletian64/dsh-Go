@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import 'skydive_gateway.dart';
+
 const skydiveMethodChannelName = 'dsh/phone/skydive';
 const skydiveEventChannelName = 'dsh/phone/skydive/events';
 
@@ -520,15 +522,15 @@ class SkydiveChannel {
   Future<SkydiveProbeResult> probe({
     required String accessToken,
     required String accountId,
+    SkydiveGateway? gateway,
     String? model,
     SkydiveReasoning reasoning = SkydiveReasoning.low,
   }) async {
     try {
       final args = <String, Object?>{
-        'accessToken': accessToken,
-        'accountId': accountId,
         'reasoning': reasoning.wire,
         if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+        ..._authorization(accessToken, accountId, gateway),
       };
       final raw = await _methods.invokeMapMethod<Object?, Object?>('probe', args);
       if (raw == null) {
@@ -545,6 +547,7 @@ class SkydiveChannel {
   Future<SkydiveStartResult> startSession({
     required String accessToken,
     required String accountId,
+    SkydiveGateway? gateway,
     required String prompt,
     required SkydiveCaptureMode captureMode,
     SkydiveSpeed speed = SkydiveSpeed.standard,
@@ -567,6 +570,7 @@ class SkydiveChannel {
       final args = _sessionArgs(
         accessToken: accessToken,
         accountId: accountId,
+        gateway: gateway,
         prompt: prompt,
         captureMode: captureMode,
         speed: speed,
@@ -608,6 +612,7 @@ class SkydiveChannel {
     int? requestId,
     required String accessToken,
     required String accountId,
+    SkydiveGateway? gateway,
     required String prompt,
     required SkydiveCaptureMode captureMode,
     SkydiveSpeed speed = SkydiveSpeed.standard,
@@ -626,6 +631,7 @@ class SkydiveChannel {
       final args = _sessionArgs(
         accessToken: accessToken,
         accountId: accountId,
+        gateway: gateway,
         prompt: prompt,
         captureMode: captureMode,
         speed: speed,
@@ -713,9 +719,13 @@ class SkydiveChannel {
     }
   }
 
+  static Map<String, String> _authorization(String accessToken, String accountId, SkydiveGateway? gateway) =>
+      gateway == null ? {'accessToken': accessToken, 'accountId': accountId} : gateway.channelFields;
+
   static Map<String, Object?> _sessionArgs({
     required String accessToken,
     required String accountId,
+    SkydiveGateway? gateway,
     required String prompt,
     required SkydiveCaptureMode captureMode,
     required SkydiveSpeed speed,
@@ -736,12 +746,11 @@ class SkydiveChannel {
     final resolvedModel = (model != null && model.trim().isNotEmpty) ? model.trim() : speed.defaultModel;
     final trimmedPkg = initialPackage?.trim();
     return {
-      'accessToken': accessToken,
-      'accountId': accountId,
       'prompt': prompt,
       'captureMode': captureMode.wire,
       'speed': speed.wire,
       'model': resolvedModel,
+      ..._authorization(accessToken, accountId, gateway),
       'reasoning': reasoning.wire,
       'once': once,
       'maxDurationSec': ?maxDurationSec,

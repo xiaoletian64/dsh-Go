@@ -274,7 +274,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('编辑目标'));
       await tester.pumpAndSettle();
-      final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+      final field = find.byWidgetPredicate((w) => w is TextField && w.maxLines == 8);
       FilledButton save() => tester.widget<FilledButton>(find.widgetWithText(FilledButton, '保存'));
       expect(save().onPressed, isNull, reason: 'unchanged');
       await tester.enterText(field, '   ');

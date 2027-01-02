@@ -119,6 +119,68 @@ void main() {
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: 'system'}));
 
+  testWidgets('SSH settings prepare the selected host model without changing recognition mode', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 1800);
+    addTearDown(tester.view.reset);
+    var phase = 'unprepared';
+    final carrier = FakeRpcCarrier({
+      'speech/catalog': (_) => readySpeechCatalog(phase: phase),
+      'speech/prepare': (_) {
+        phase = 'standby';
+        return null;
+      },
+    });
+    final client = remote.DshClient.withCarrier(carrier);
+    addTearDown(client.close);
+    final link = HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc', name: 'Lab');
+    await tester.pumpWidget(testApp(
+      const VoiceSettingsPage(),
+      overrides: [
+        activeHostProvider.overrideWith(() => FixedActiveHost(const HostRef.ssh('pc'))),
+        activeConnectionProvider.overrideWithValue(AsyncData(link)),
+      ],
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(VoiceModelCard), findsNothing);
+    expect(find.textContaining('Lab'), findsOneWidget);
+    final model = find.byKey(const ValueKey('remote-speech-$_model'));
+    await tester.tap(find.descendant(of: model, matching: find.byType(TextButton)));
+    await tester.pumpAndSettle();
+    expect(carrier.argsOf('speech/prepare'), [{'providerId': _model}]);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(VoiceSettingsPage)));
+    expect(scope.read(voiceSettingsProvider), VoiceMode.system);
+    await tester.tap(find.byKey(const ValueKey('voice-mode-engine')));
+    await tester.pumpAndSettle();
+    expect(scope.read(voiceSettingsProvider), VoiceMode.engine);
+    expect((await SharedPreferences.getInstance()).getString(VoiceSettingsController.preferenceKey), 'engine');
+    expect((await scope.read(callRecognizerProvider)())?.diagnosticBackend, 'remote');
+    expect(carrier.argsOf('speech/transcribe'), isEmpty);
+  });
+
+  testWidgets('refresh picks up host changes without granting access to the microphone', (tester) async {
+    final host = _Host()..unavailable = 'gateway/lookup-not-found';
+    final scope = await _page(tester, host);
+    final refresh = find.byKey(const ValueKey('remote-speech-refresh'));
+    expect(find.text(appL10n.voiceRemoteUnavailable), findsOneWidget);
+    host
+      ..unavailable = null
+      ..phase = 'ready'
+      ..selected = _model;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    final model = find.byKey(const ValueKey('remote-speech-$_model'));
+    expect(model, findsOneWidget);
+    expect(find.descendant(of: model, matching: find.text(appL10n.voiceRemoteUse)), findsNothing);
+    host.selected = 'cloud';
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: model, matching: find.text(appL10n.voiceRemoteUse)), findsOneWidget);
+    expect(scope.read(voiceSettingsProvider.notifier).allowsRemote(host.client), isFalse);
+    expect(host.calls.map((c) => c.$1), ['speech/catalog', 'speech/catalog', 'speech/catalog']);
+    await _close(tester, host);
+  });
+
   testWidgets('Host preparation, cancellation and selection do not change the phone recognition mode', (tester) async {
     final host = _Host();
     final scope = await _page(tester, host);
@@ -180,8 +242,9 @@ void main() {
     });
     final call = await scope.read(callRecognizerProvider)();
     expect(call, isA<EngineVoiceCloud>());
+    expect(call!.diagnosticBackend, 'remote');
     await settings.setMode(VoiceMode.system);
-    await expectLater(call!.transcribe(wav), throwsA(isA<DeepSeekSpeechError>()));
+    await expectLater(call.transcribe(wav), throwsA(isA<DeepSeekSpeechError>()));
     expect(host.calls.where((c) => c.$1 == 'speech/transcribe'), hasLength(1));
     voice.dispose();
     input.dispose();
@@ -212,15 +275,39 @@ void main() {
     await _close(tester, host);
   });
 
+  test('only automatic and system calls use the default when a custom cloud is missing', () async {
+    final requests = <VoiceMode>[];
+    final fallback = FakeCloud();
+    final scope = ProviderContainer(
+      overrides: [
+        voiceCloudProvider.overrideWithValue((mode) async {
+          requests.add(mode);
+          return mode == VoiceMode.deepseek ? fallback : null;
+        }),
+      ],
+    );
+    addTearDown(scope.dispose);
+    final settings = scope.read(voiceSettingsProvider.notifier);
+    await settings.setMode(VoiceMode.cloud);
+    expect(await scope.read(callRecognizerProvider)(), isNull);
+    expect(requests, [VoiceMode.cloud]);
+    for (final mode in [VoiceMode.auto, VoiceMode.system]) {
+      await settings.setMode(mode);
+      expect(await scope.read(callRecognizerProvider)(), same(fallback));
+    }
+    expect(requests, [VoiceMode.cloud, VoiceMode.deepseek, VoiceMode.deepseek]);
+  });
+
   for (final error in ['METHOD_NOT_ALLOWED', 'gateway/lookup-not-found']) {
-    testWidgets('no preparation controls and calls keep the existing fallback on $error', (tester) async {
+    testWidgets('the default keeps its fallback but a chosen remote model stays private on $error', (tester) async {
       final host = _Host()..unavailable = error;
       final fallback = FakeCloud();
       final scope = await _page(tester, host, fallback: fallback);
       expect(find.text(appL10n.voiceRemoteUnavailable), findsOneWidget);
       expect(find.byKey(const ValueKey('remote-speech-$_model')), findsNothing);
-      await scope.read(voiceSettingsProvider.notifier).setMode(VoiceMode.engine, remote: host.client);
       expect(await scope.read(callRecognizerProvider)(), same(fallback));
+      await scope.read(voiceSettingsProvider.notifier).setMode(VoiceMode.engine, remote: host.client);
+      expect(await scope.read(callRecognizerProvider)(), isNull);
       expect(host.calls.map((call) => call.$1), ['speech/catalog', 'speech/catalog']);
       await _close(tester, host);
     });

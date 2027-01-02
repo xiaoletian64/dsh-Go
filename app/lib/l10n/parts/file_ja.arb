@@ -3,8 +3,20 @@
   "fileSharedText": "共有テキスト.txt",
   "fileChatFallback": "チャット",
   "fileUploadToHost": "PCにファイルを送信",
-  "fileUploadToHostHint": "このチャットのPC側ワークスペースに無圧縮のまま保存します",
+  "fileUploadToHostHint": "元のファイルをチャットのワークスペースに保存",
   "fileUploadProgress": "送信中 {done}/{total}：{name}",
   "fileUploadDone": "PCに送信しました：{names}",
-  "fileUploadFailed": "PCに送信できませんでした"
+  "fileUploadFailed": "PCに送信できませんでした",
+  "fileUploadPercent": "{percent}% · {name}",
+  "fileDisplayOptions": "並べ替えと表示",
+  "fileSortByName": "名前順",
+  "fileSortRecent": "更新日時の新しい順",
+  "fileSortLargest": "サイズの大きい順",
+  "fileShowHidden": "隠しファイルとフォルダを表示",
+  "fileHiddenOnly": "このフォルダには隠し項目だけがあります",
+  "fileWordText": "本文をプレビュー",
+  "fileWordLayout": "PDF レイアウトを表示",
+  "fileWordTextNote": "本文プレビューでは画像と元のレイアウトが省略されます。",
+  "fileRecentlyViewed": "最近見たファイル",
+  "fileClearRecentlyViewed": "このチャットのファイル閲覧履歴を消去"
 }

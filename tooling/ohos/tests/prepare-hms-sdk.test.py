@@ -27,6 +27,9 @@ def setup(name, linked=False):
             'name': 'Ets', 'path': part, 'apiVersion': 26, 'version': '26.0.0.38'}))
     for rel in ['kits', 'build-tools/ets-loader/kit_configs']:
         (sdk / 'ets' / rel).mkdir(parents=True)
+    (sdk / 'ets/build-tools/ets-loader/main.js').write_text(
+        "  collectExternalModules(externalApiPaths);\n"
+        "  sdkConfigs = [...defaultSdkConfigs, ...extendSdkConfigs];\n")
     if linked:
         (sdk / 'api-shared').mkdir()
         (sdk / 'ets/api').symlink_to(sdk / 'api-shared', target_is_directory=True)
@@ -53,6 +56,14 @@ assert first.returncode == 0
 cached = Path(first.stdout.decode().strip())
 repeat = run('plain-repeat', sdk, work)
 record('ordinary prepare/reuse', repeat.returncode == 0 and repeat.stdout == first.stdout)
+loader = 'ets/build-tools/ets-loader/main.js'
+private_loader = cached / '26.0.0' / loader
+prepared = private_loader.read_bytes()
+record('only private compiler resolves HMS requests', b"prefix: '@hms'" in prepared
+       and b"sdkConfigPrefix += '|hms'" in prepared and b'@hms' not in (sdk / loader).read_bytes())
+private_loader.write_bytes(prepared + b'// change\n')
+record('changed private compiler rejected', run('changed-loader', sdk, work).returncode != 0)
+private_loader.write_bytes(prepared)
 stub = cached / '26.0.0/ets/api/@hms.collaboration.systemShare.d.ts'
 good = stub.read_bytes()
 stub.write_bytes(good + b'\n// changed fixture\n')
@@ -89,6 +100,10 @@ p.write_text('// original official declaration fixture\n')
 identity = sha(p)
 result = run('existing-declaration', sdk, work)
 record('official declaration collision rejected unchanged', result.returncode != 0 and sha(p) == identity)
+
+sdk, work = setup('changed-loader')
+(sdk / loader).write_text('unknown compiler layout\n')
+record('unknown compiler hook refused', run('changed-loader-input', sdk, work).returncode != 0)
 
 sdk, work = setup('cyclic-link')
 (sdk / 'ets/api/cycle').symlink_to(sdk / 'ets', target_is_directory=True)

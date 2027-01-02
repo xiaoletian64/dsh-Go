@@ -1,0 +1,44 @@
+# Distinguish joined iOS Node Environments sharing a live PID. PID-only process probes cannot reclaim their old writer locks; ios-atomic-owner.test.mjs.
+--- a/node_modules/@deepseek-ai/dsh-atomic-write/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-atomic-write/lib/index.js
+@@ -3,2 +3,3 @@
+-import { dirname } from "node:path";
+-import { setTimeout as setTimeout$1 } from "node:timers/promises";
++import { dirname } from "node:path";
++import { getEnvironmentData } from "node:worker_threads";
++import { setTimeout as setTimeout$1 } from "node:timers/promises";
+@@ -92,2 +93,5 @@
+-const PROCESS_IDENTITY = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+$/;
+-function recordOwner(record) {
++const PROCESS_IDENTITY = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+$/;
++const IOS_RUN = /^ios:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
++const iosEnvironment = getEnvironmentData("dsh.go.ios.engine-run");
++const iosRun = IOS_RUN.test(iosEnvironment) ? iosEnvironment : void 0;
++function recordOwner(record) {
+@@ -96,3 +100,3 @@
+-	const identity = match[2];
+-	if (identity !== void 0 && identity !== "-" && !PROCESS_IDENTITY.test(identity)) return;
+-	const pid = Number(match[1]);
++	const identity = match[2];
++	if (!iosRun && identity !== void 0 && identity !== "-" && !PROCESS_IDENTITY.test(identity)) return;
++	const pid = Number(match[1]);
+@@ -120,2 +124,3 @@
+-async function processIdentity(pid) {
+-	const [boot, start] = await Promise.all([bootIdentity(), processStart(pid)]);
++async function processIdentity(pid) {
++	if (iosRun && pid === process.pid) return iosRun;
++	const [boot, start] = await Promise.all([bootIdentity(), processStart(pid)]);
+@@ -151,5 +156,8 @@
+-	if (owner === void 0) return age >= ABANDONED_LOCK_MS;
+-	if (claim && age < ABANDONED_LOCK_MS) return false;
+-	if (owner.identity === void 0 && age >= LEGACY_LOCK_MS) return true;
+-	if (owner.identity !== void 0 && owner.identity !== "-") {
+-		const [boot, start] = owner.identity.split(":");
++	if (owner === void 0) return age >= ABANDONED_LOCK_MS;
++	// The App joins the previous Environment before admitting its successor.
++	// Neither an unknown marker nor an unmarked live PID proves retirement.
++	if (iosRun && owner.pid === process.pid) return IOS_RUN.test(owner.identity) && owner.identity !== iosRun;
++	if (claim && age < ABANDONED_LOCK_MS) return false;
++	if (owner.identity === void 0 && age >= LEGACY_LOCK_MS) return true;
++	if (!iosRun && owner.identity !== void 0 && owner.identity !== "-") {
++		const [boot, start] = owner.identity.split(":");

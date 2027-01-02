@@ -125,6 +125,25 @@ void main() {
     expect(requests, ['POST $sessionDeletionPath']);
   });
 
+  test('preserves the deletion code and only the public blocker detail', () async {
+    for (final blocker in ['schedule', 'subagent', '/private/path']) {
+      handler = (request) => reply(request, 409, {
+        'error': {
+          'code': 'session-related',
+          'details': {'blocker': blocker, 'path': '/private/path'},
+        },
+      });
+      await expectLater(
+        client.deleteSessionPermanently('s1'),
+        throwsA(
+          isA<DshRemoteException>()
+              .having((e) => e.code, 'code', 'session-related')
+              .having((e) => e.details, 'public detail', blocker.startsWith('/') ? {} : {'blocker': blocker}),
+        ),
+      );
+    }
+  });
+
   test('unclaimed deletion endpoint is unavailable, never archive fallback', () async {
     await expectLater(
       client.deleteSessionPermanently('s1'),

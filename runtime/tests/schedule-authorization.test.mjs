@@ -369,6 +369,79 @@ test('Remote create is refused once the service is stopping', async () => {
   assert.equal(f.writes.length, 0);
 });
 
+// Expose the actual internal clock on a fresh module instance, with the guest marker set at import.
+async function loadTimeSource(android) {
+  const file = pathToFileURL(modulePath);
+  file.search = android ? 'android-suspend' : 'unmarked-host';
+  const hooks = registerHooks({ load(url, context, next) {
+    const loaded = next(url, context);
+    return url === file.href ? { ...loaded, source: Buffer.from(loaded.source).toString() + '\nexport { TimeSource };' } : loaded;
+  }});
+  const original = process.env.DSH_GO_RUNTIME_ROOT;
+  try {
+    if (android) process.env.DSH_GO_RUNTIME_ROOT = '/synthetic/rootfs';
+    else delete process.env.DSH_GO_RUNTIME_ROOT;
+    return (await import(file)).TimeSource;
+  } finally {
+    hooks.deregister();
+    if (original === undefined) delete process.env.DSH_GO_RUNTIME_ROOT;
+    else process.env.DSH_GO_RUNTIME_ROOT = original;
+  }
+}
+
+test('Android wakes a long schedule after suspend without early dispatch or idle polling', async t => {
+  const TimeSource = await loadTimeSource(true);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  const delivered = [];
+  const timer = new TimeSource(() => delivered.push(wall), assert.fail);
+  const due = wall + 12 * 3600_000;
+  timer.arm(due);
+  wall += 60_000;
+  t.mock.timers.tick(60_000);
+  await delay();
+  assert.deepEqual(delivered, [], 'a clock check must not enter the delivery queue');
+  // A locked phone slept past the deadline while libuv's timer clock stood still.
+  wall = due + 1000;
+  t.mock.timers.tick(60_000);
+  await delay();
+  assert.deepEqual(delivered, [wall]);
+  assert.equal(timer.timer, undefined);
+  timer.arm(wall + 10_000);
+  wall += 9999;
+  t.mock.timers.tick(9999);
+  await delay();
+  assert.equal(delivered.length, 1);
+  wall++;
+  t.mock.timers.tick(1);
+  await delay();
+  assert.equal(delivered[1], wall);
+  timer.arm(wall + 3600_000);
+  timer.arm(undefined);
+  assert.equal(timer.timer, undefined);
+  timer.arm(wall + 3600_000);
+  await timer.dispose();
+  assert.equal(timer.timer, undefined);
+});
+
+test('an unmarked host keeps the original long timer', async t => {
+  const TimeSource = await loadTimeSource(false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let wall = Date.now(), signals = 0;
+  t.mock.method(Date, 'now', () => wall);
+  const timer = new TimeSource(() => signals++, assert.fail);
+  timer.arm(wall + 3600_000);
+  wall += 3600_000;
+  t.mock.timers.tick(60_000);
+  await delay();
+  assert.equal(signals, 0);
+  t.mock.timers.tick(3600_000 - 60_000);
+  await delay();
+  assert.equal(signals, 1);
+  await timer.dispose();
+});
+
 test('empty schedule import defers record rules until the first parse', async t => {
   // The other tests already imported this file; use a fresh module instance.
   const file = new URL(pathToFileURL(modulePath));

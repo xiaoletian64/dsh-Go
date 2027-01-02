@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/ui_mode_state.dart';
 import 'package:dsh_app/ui/common/discard_guard.dart';
@@ -76,9 +77,9 @@ void main() {
     );
     await pumpFrames(tester);
     await sendEntry(tester, {'kind': 'new', 'text': '不要离开编辑页'});
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
     expect(container.read(webOpenProvider), isNull);
-    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextButton)));
+    await tester.tap(find.text('继续编辑'));
     await pumpFrames(tester);
     expect(find.byType(DiscardGuard), findsOneWidget);
     final request = container.read(webOpenProvider);

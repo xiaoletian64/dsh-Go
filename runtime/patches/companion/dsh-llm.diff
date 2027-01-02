@@ -260,7 +260,7 @@
  			signal?.throwIfAborted();
  			const { provider, model, ...controls } = config;
  			const registration = this.registration(provider);
-@@ -2315,6 +2545,130 @@
+@@ -2315,6 +2545,139 @@
  						modelInfo,
  						dispatch: (options) => adapterCall.stream(options)
  					});
@@ -282,19 +282,28 @@
 +			const registration = this.registration(provider);
 +			const capability = this.companionAuxiliaryCapability(provider);
 +			if (registration.adapter.dshGoCompanionScreenImage !== true) return;
++			// Project a square through the selected model's own resize and byte
++			// policy. No provider request or durable attachment is needed.
++			const withLimits = (detail) => {
++				const edge = registration.adapter.dshGoCompanionScreenMaxSide;
++				if (edge === void 0) return detail;
++				const target = registration.adapter.imageRequestTarget(provider, model, { width: edge, height: edge, bytes: 1048576 });
++				return Object.freeze({ ...detail, maxImageSide: Math.min(edge, target.width, target.height),
++					maxImageBytes: Math.min(1048576, target.imageTargetBytes, target.maxImageBytes) });
++			};
 +			if (capability?.physicalDispatch !== "fetch-invoked") {
 +				const call = await registration.adapter.prepareCall(provider, model, signal);
 +				signal?.throwIfAborted();
 +				if (this.adapters.get(provider) !== registration) throw new LlmError("Screen image provider changed", "COMPANION_AUXILIARY_STALE");
 +				const info = this.normalizeModelInfo(registration, model, call.model);
 +				if (info.inputModalities?.includes("image") !== true || typeof call.companionScreen?.stream !== "function") return;
-+				return call.companionScreen.capability;
++				return withLimits(call.companionScreen.capability);
 +			}
 +			const info = await this.resolveModelInfoFor(registration, model, signal);
 +			signal?.throwIfAborted();
 +			if (this.adapters.get(provider) !== registration) throw new LlmError("Screen image provider changed", "COMPANION_AUXILIARY_STALE");
 +			if (info.inputModalities?.includes("image") !== true) return;
-+			return Object.freeze({ ...capability, transientImage: "jpeg-512-inline" });
++			return withLimits({ ...capability, transientImage: "jpeg-512-inline" });
 +		}
 +		/** Owner bridge only: no Session, AgentLoop, tool execution or llm/stream middleware. */
 +		async prepareCompanionAuxiliaryCall(config, signal, observer) {
@@ -391,7 +400,7 @@
  				}
  			});
  		}
-@@ -2366,10 +2720,11 @@
+@@ -2366,10 +2729,11 @@
  		* downstream consumer failures remain thrown plugin or consumer errors.
  		*/
  		async *adapterStream(options, prepared) {
@@ -404,7 +413,7 @@
  				let modelInfo;
  				let resolvedConfig;
  				let dispatch;
-@@ -2405,8 +2760,25 @@
+@@ -2405,8 +2769,25 @@
  					};
  					if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions);
  				}
@@ -431,7 +440,7 @@
  				yield adapterFailureChunk(error, options.signal);
  				return;
  			}
-@@ -2422,6 +2794,7 @@
+@@ -2422,6 +2803,7 @@
  						};
  					} catch (error) {
  						completed = true;
@@ -439,7 +448,7 @@
  						yield adapterFailureChunk(error, options.signal);
  						return;
  					}
-@@ -2429,12 +2802,17 @@
+@@ -2429,12 +2811,17 @@
  						completed = true;
  						return;
  					}
@@ -460,7 +469,7 @@
  				}
  			}
  		}
-@@ -2453,6 +2831,7 @@
+@@ -2453,6 +2840,7 @@
  			return this.streamWithRegistration(options);
  		}
  		streamWithRegistration(options, prepared) {
@@ -468,7 +477,7 @@
  			return this.ctx.waterfall(this, "llm/stream", options, () => this.adapterStream(options, prepared));
  		}
  	};
-@@ -2485,4 +2864,4 @@
+@@ -2485,4 +2873,4 @@
  	};
  }
  //#endregion

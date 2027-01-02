@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/phone/phone_skills_page.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -121,13 +122,12 @@ void main() {
     expect(native.callsOf('skills.previewImport').single.arguments, {'markdown': _markdown});
     expect(native.callsOf('skills.importMarkdown'), isEmpty);
     expect(native.skills, isEmpty);
-    expect(find.text('导入预览'), findsOneWidget);
+    expect(find.text('确认导入'), findsOneWidget);
+    expect(find.text('$_name · 用在 com.example.reader，com.example.library'), findsOneWidget);
     for (final text in [
-      _name,
       _display,
       _preview['description']! as String,
       _preview['whenToUse']! as String,
-      '用在 com.example.reader，com.example.library',
       ..._sections.values,
     ]) {
       expect(find.text(text), findsOneWidget);
@@ -161,10 +161,10 @@ void main() {
       if (back) {
         await tester.binding.handlePopRoute();
       } else {
-        await tester.tap(find.widgetWithText(TextButton, '关闭'));
+        await tester.tapAt(const Offset(20, 20));
       }
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(SheetHeader), findsNothing);
       expect(native.callsOf('skills.importMarkdown'), isEmpty);
       expect(native.skills, isEmpty);
     });
@@ -172,7 +172,7 @@ void main() {
 
   testWidgets('cancelling the picker does not even ask for a preview', (tester) async {
     final native = await _openImport(tester, null);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(SheetHeader), findsNothing);
     expect(native.callsOf('skills.previewImport'), isEmpty);
     expect(native.callsOf('skills.importMarkdown'), isEmpty);
   });
@@ -189,7 +189,7 @@ void main() {
     expect(native.callsOf('skills.importMarkdown'), hasLength(1));
     expect(native.skills[_name], existing);
     expect(find.text('原有阅读技能'), findsOneWidget);
-    expect(find.textContaining('已有同名技能，不会覆盖'), findsOneWidget);
+    expect(find.textContaining('已有同名技能'), findsOneWidget);
     expect(find.text('已导入手机技能'), findsNothing);
   });
 
@@ -206,7 +206,7 @@ void main() {
     expect(native.callsOf('skills.importMarkdown'), hasLength(1));
     expect(native.callsOf('skills.list'), hasLength(before + 1));
     expect(find.text(_display), findsOneWidget);
-    expect(find.textContaining('请先查看列表'), findsOneWidget);
+    expect(find.textContaining('先看看列表里有没有'), findsOneWidget);
     expect(find.text('已导入手机技能'), findsNothing);
   });
 
@@ -216,8 +216,8 @@ void main() {
     await _openImport(tester, _PickedMarkdown.text(), native: native);
     expect(native.callsOf('skills.previewImport'), hasLength(1));
     expect(native.callsOf('skills.importMarkdown'), isEmpty);
-    expect(find.textContaining('文件不是有效的手机技能'), findsOneWidget);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('这不是有效的手机技能文件'), findsOneWidget);
+    expect(find.byType(SheetHeader), findsNothing);
   });
 
   testWidgets('overflow cancels the stream despite a smaller reported file size', (tester) async {
@@ -244,7 +244,7 @@ void main() {
       '文件不是有效的 UTF-8 文本。',
       1,
     ),
-    (_PickedMarkdown.text('😀' * (16 * 1024 + 1)), '技能文本太长，最多 32,768 个 UTF-16 代码单元。', 1),
+    (_PickedMarkdown.text('😀' * (16 * 1024 + 1)), '技能文本太长，最多 32,768 个字符。', 1),
   ]) {
     testWidgets('rejects invalid local input: $notice', (tester) async {
       final native = await _openImport(tester, file);

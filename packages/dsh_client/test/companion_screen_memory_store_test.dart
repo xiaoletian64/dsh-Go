@@ -457,6 +457,35 @@ void main() {
     }, skip: !Platform.isLinux);
   }
 
+  for (final sameFile in [true, false]) {
+    test('a missing descriptor path only permits recovery for a different inode (same file: $sameFile)', () async {
+      final journal = File('${store.databasePath}.screen-usage.sqlite')
+        ..writeAsBytesSync(List.filled(1024, 0x51));
+      final alias = File('${directory.path}/outside');
+      if (sameFile) {
+        expect((await Process.run('ln', [journal.path, alias.path])).exitCode, 0);
+      } else {
+        alias.writeAsStringSync('unrelated log');
+      }
+      final reader = alias.openSync();
+      final parent = Zone.current;
+      var checked = false;
+      try {
+        IOOverrides.runZoned(store.retryDeferredHostChatUsage, fseIdenticalSync: (a, b) {
+          if (a == alias.path && b == journal.path) {
+            checked = true;
+            return parent.run(() => FileSystemEntity.identicalSync('${alias.path}.missing', b));
+          }
+          return parent.run(() => FileSystemEntity.identicalSync(a, b));
+        });
+        expect(checked, isTrue);
+        expect(journal.existsSync(), sameFile);
+      } finally {
+        reader.closeSync();
+      }
+    }, skip: !Platform.isLinux);
+  }
+
   test('an unlinked log leaves an idle reader of a damaged journal visible', () {
     final journal = File('${store.databasePath}.screen-usage.sqlite')..writeAsBytesSync(List.filled(1024, 0x51));
     final log = File('${directory.path}/old.log')..writeAsStringSync('old');

@@ -260,6 +260,56 @@ void main() {
     });
   });
 
+  group('#4270 progress and answer in one response', () {
+    Map<String, Object?> mixed(List<Object?> tags) => _event(1, 'assistant/message', {
+      'turn': 1,
+      'step': 4,
+      'message': _message(
+        content: [
+          _reasoning,
+          {'type': 'text', 'text': 'Progress…\n'},
+          {'type': 'text', 'text': 'The '},
+          _text,
+        ],
+        replayState: _replay([
+          {'type': 'reasoning'},
+          ...tags,
+        ]),
+      ),
+    });
+
+    test('a tagged prefix is a process row, a stable final row keeps the answer and the log remains whole', () {
+      final record = mixed([_textReplay('commentary'), _textReplay('final_answer'), _textReplay('final_answer')]);
+      final streamed = ChatTranscript()..apply(parseFollowFrame('s', record));
+      final snapshot = ChatTranscript()..apply(_snapshot([record]));
+      expect(_observe(streamed), _observe(snapshot));
+      final rows = snapshot.items.whereType<AssistantChatItem>().toList();
+      expect(rows.map((row) => row.text), ['Progress…\n', 'The answer']);
+      expect(rows.first.reasoning, 'thinking');
+      expect(rows.first.isFinalAnswer, isFalse);
+      expect(rows.first.key, isNot(rows.last.key));
+      expect(rows.first.usage, isNull);
+      expect(rows.last.key, 'm1.4');
+      expect(rows.last.reasoning, isEmpty);
+      expect(rows.last.isFinalAnswer, isTrue);
+      final event = snapshot.events.whereType<AssistantMessageEvent>().single;
+      expect(event.message.text, 'Progress…\nThe answer');
+    });
+
+    test('unmarked text and interleaved phases keep their exact original order', () {
+      for (final tags in [
+        [_textReplay('commentary'), {'type': 'text'}, _textReplay('final_answer')],
+        [_textReplay('commentary'), _textReplay('final_answer'), _textReplay('commentary')],
+        [_textReplay('final_answer'), _textReplay('commentary'), _textReplay('final_answer')],
+      ]) {
+        final result = ChatTranscript()..apply(_snapshot([mixed(tags)]));
+        final row = result.items.whereType<AssistantChatItem>().single;
+        expect(row.text, 'Progress…\nThe answer');
+        expect(row.isFinalAnswer, isTrue);
+      }
+    });
+  });
+
   group('final-answer transcript projection', () {
     final frames = [
       _event(0, 'turn/start', {'turn': 1}),

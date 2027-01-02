@@ -1,11 +1,15 @@
 import 'dart:async';
 
+import 'package:dsh_app/desktop/dsh_presence.dart';
+import 'package:dsh_app/remote/computer/computer_link.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
+import 'package:dsh_app/ui/engine_settings/engine_settings_hub.dart';
 import 'package:dsh_app/ui/features/agent_presets_page.dart';
 import 'package:dsh_app/ui/features/feature_format.dart';
 import 'package:dsh_app/ui/features/feature_kit.dart';
@@ -14,6 +18,9 @@ import 'package:dsh_app/ui/features/jobs_page.dart';
 import 'package:dsh_app/ui/features/permission_page.dart';
 import 'package:dsh_app/ui/features/schedules_page.dart';
 import 'package:dsh_app/ui/features/skills_page.dart';
+import 'package:dsh_app/ui/plugins/plugin_inventory_page.dart';
+import 'package:dsh_app/ui/plugins/plugins_screen.dart';
+import 'package:dsh_app/ui/workspace/workspaces_page.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,6 +67,57 @@ class _Remote extends RemoteConnectionController {
   void retry() => retries++;
 }
 
+class _ComputerLink extends Fake implements ComputerLink {
+  @override
+  HostLinkStatus get status => const HostLinkStatus(HostLinkPhase.connected);
+
+  @override
+  bool get hasDsh => false;
+
+  final requests = <bool>[];
+  Object? failure;
+
+  @override
+  Future<void> useDsh({bool install = false}) async {
+    requests.add(install);
+    if (failure case final error?) throw error;
+  }
+}
+
+class _Presence extends DshPresenceController {
+  _Presence(this.value);
+  DshPresence value;
+  int probes = 0;
+
+  @override
+  Future<DshPresence> build() async {
+    probes++;
+    return value;
+  }
+
+  @override
+  Future<void> start() => throw StateError('use the existing computer link');
+
+  @override
+  Future<void> install() => throw StateError('must not install DSH');
+}
+
+List<Override> _desktop(_ComputerLink link, _Presence presence, FakePluginCarrier carrier) {
+  const pc = HostRef.thisComputer;
+  final client = DshClient.withCarrier(carrier);
+  addTearDown(client.close);
+  return [
+    defaultHostProvider.overrideWithValue(pc),
+    activeHostProvider.overrideWith(() => _Host(pc)),
+    ...pluginOverrides(
+      HostConnection(client: client, isLocal: false, kind: pc.kind, hostId: pc.id, hasDsh: false),
+      selectHost: false,
+    ),
+    hostLinkProvider(pc).overrideWithValue(link),
+    dshPresenceProvider.overrideWith(() => presence),
+  ];
+}
+
 const _permission = PermissionState(
   options: [
     PermissionOption('workspace-write', 'workspace-write'),
@@ -76,6 +134,78 @@ Future<void> _pump(WidgetTester tester, Widget page, List<Override> overrides) a
 }
 
 void main() {
+  for (final page in [
+    const EngineSettingsHubPage(),
+    const PluginInventoryPage(),
+    const PluginsScreen(),
+    const WorkspacesPage(),
+    const SchedulesPage(),
+    const JobsPage(sessionId: 's1'),
+    const SkillsPage(sessionId: 's1'),
+    const AgentPresetsPage(),
+  ]) {
+    testWidgets('${page.runtimeType} offers an explicit DSH start on an agents-only desktop connection', (
+      tester,
+    ) async {
+      final link = _ComputerLink();
+      final presence = _Presence(const DshPresence(installed: true));
+      final carrier = FakePluginCarrier();
+      await _pump(tester, page, _desktop(link, presence, carrier));
+      expect(find.text('启动 DSH'), findsOneWidget);
+      expect(link.requests, isEmpty);
+      expect(carrier.calls, isEmpty);
+      await tester.tap(find.text('启动 DSH'));
+      await pumpFrames(tester, 5);
+      expect(link.requests, [false]);
+      expect(presence.probes, 2);
+    });
+  }
+
+  testWidgets('desktop retry refreshes an absent engine and reports a rejected reconnect without installing', (
+    tester,
+  ) async {
+    final link = _ComputerLink()..failure = const DshHttpException(401, 'private detail');
+    final presence = _Presence(const DshPresence());
+    await _pump(tester, const Scaffold(body: DshFeatureOffline()), _desktop(link, presence, FakePluginCarrier()));
+    expect(find.textContaining('这台电脑上没有 DSH'), findsOneWidget);
+    expect(find.text('启动 DSH'), findsNothing);
+    presence.value = const DshPresence(installed: true, running: true);
+    await tester.tap(find.text('重试'));
+    await pumpFrames(tester, 5);
+    expect(link.requests, isEmpty);
+    await tester.tap(find.text('重新连接'));
+    await pumpFrames(tester, 5);
+    expect(link.requests, [false]);
+    expect(find.text('没能通过引擎的验证'), findsOneWidget);
+    expect(find.textContaining('private detail'), findsNothing);
+    expect(find.text('重新连接'), findsOneWidget);
+  });
+
+  testWidgets('desktop start shows a known host reason without leaking unexpected errors', (tester) async {
+    final link = _ComputerLink()..failure = const DshHttpException(409, 'private detail', code: 'not-installed');
+    final presence = _Presence(const DshPresence(installed: true));
+    await _pump(tester, const Scaffold(body: DshFeatureOffline()), _desktop(link, presence, FakePluginCarrier()));
+    await tester.tap(find.text('启动 DSH'));
+    await pumpFrames(tester, 5);
+    expect(find.textContaining('找不到 dsh 命令'), findsOneWidget);
+    expect(find.textContaining('private detail'), findsNothing);
+    link.failure = const DshHttpException(409, 'private detail');
+    await tester.tap(find.text('启动 DSH'));
+    await pumpFrames(tester, 5);
+    expect(find.textContaining('找不到 dsh 命令'), findsNothing);
+    expect(find.textContaining('private detail'), findsNothing);
+    expect(link.requests, [false, false]);
+  });
+
+  testWidgets('Agent-only pages leave idle DSH alone', (tester) async {
+    final link = _ComputerLink();
+    final presence = _Presence(const DshPresence(installed: true));
+    await _pump(tester, const Scaffold(body: FeatureOffline()), _desktop(link, presence, FakePluginCarrier()));
+    expect(presence.probes, 0);
+    expect(link.requests, isEmpty);
+    expect(find.text('启动 DSH'), findsNothing);
+  });
+
   final errors = <(Object, String?)>[
     (const DshRemoteException('session/not-found', 'raw'), '这个对话已经不在了'),
     (const DshRemoteException('gateway/not-found', 'raw'), '当前引擎版本不支持'),
@@ -169,7 +299,7 @@ void main() {
       expect(carrier.argsOf('settings/mutate').single['expectedRevision'], 2);
       final container = ProviderScope.containerOf(tester.element(find.byType(PermissionPage)));
       expect(container.read(settingsProvider).autoApproveCommands, conflict);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       if (conflict) expect(find.text('刚在别处改过，已刷新'), findsOneWidget);
     });
   }
@@ -206,7 +336,7 @@ void main() {
   });
   testWidgets('remote failure has a working retry', (tester) async {
     final remote = _Remote(host);
-    await _pump(tester, const Scaffold(body: FeatureOffline()), [
+    await _pump(tester, const Scaffold(body: DshFeatureOffline()), [
       activeConnectionProvider.overrideWithValue(AsyncError(StateError('raw'), StackTrace.current)),
       activeHostProvider.overrideWith(() => _Host(host)),
       hostNameProvider.overrideWith((ref, host) => '电脑'),
@@ -226,7 +356,7 @@ void main() {
     expect(remote.retries, 1);
   });
   testWidgets('local idle only has a title and does not create native runtime', (tester) async {
-    await _pump(tester, const Scaffold(body: FeatureOffline()), [
+    await _pump(tester, const Scaffold(body: DshFeatureOffline()), [
       activeConnectionProvider.overrideWithValue(const AsyncData(null)),
       activeHostProvider.overrideWith(() => _Host(HostRef.local)),
       localRuntimeProvider.overrideWith(() => throw StateError('must not watch native runtime')),

@@ -23,6 +23,7 @@ import 'package:dsh_app/ui/chat/agent_chat_list.dart';
 import 'package:dsh_app/ui/chat/agent_chat_screen.dart';
 import 'package:dsh_app/ui/chat/tool_view.dart';
 import 'package:dsh_app/ui/chat/widgets/approval_card.dart';
+import 'package:dsh_app/ui/remote/agent_inventory_pages.dart';
 import 'package:dsh_app/ui/remote/agent_settings_page.dart';
 import 'package:dsh_app/ui/session/agent_conversation_panel.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -155,6 +156,82 @@ void main() {
   tearDown(() {
     debugDesktop = false;
   });
+
+  testWidgets('narrow agent approval exposes the entire tool and rule scope at large text size', (tester) async {
+    usePhoneView(tester);
+    tester.view.physicalSize = const Size(640, 1080);
+    const tool = 'mcp__workspace__inspect_public_release_candidate_configuration';
+    const rule = 'read /workspace/release/candidates/only/README.public.md';
+    final request = _extApproval('long-rule', toolName: tool, allowAlwaysLabel: 'Always allow $rule');
+    var approved = 0;
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+            child: ListView(
+              children: [
+                ApprovalCard(
+                  request: request,
+                  onRespond: (_, _) async {},
+                  onAllowAlways: (_) async => approved++,
+                  onAllowForSession: (_) async => null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await pumpFrames(tester);
+    expect(tester.takeException(), isNull);
+    for (final text in [tool, rule]) {
+      final target = find.textContaining(text);
+      expect(tester.widget<Text>(target).maxLines, isNull);
+      expect(tester.getSize(target).height, greaterThan(38));
+    }
+    final button = find.byKey(const ValueKey('approval-allow-always'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await pumpFrames(tester);
+    expect(approved, 1);
+  });
+
+  for (final backend in ['acp:agy', 'acp:custom-review', 'codex']) {
+    testWidgets('inventory distinguishes supplied servers from a full list for $backend (#4191)', (tester) async {
+      usePhoneView(tester);
+      final acp = backend.startsWith('acp:');
+      await tester.pumpWidget(
+        testApp(
+          overrides: [
+            agentBackendsProvider.overrideWith((ref) async => null),
+            agentChatProvider.overrideWith(() => _ScriptedAgentChat(_liveView(backend))),
+            agentInventoryProvider.overrideWith(
+              (ref, id) async => const AgentInventory(
+                mcpServers: [(name: 'peers', status: 'pending', toolCount: null, scope: null)],
+              ),
+            ),
+          ],
+          Scaffold(body: AgentInventoryCard(backendId: backend)),
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.text('未读取'), acp ? findsNWidgets(2) : findsNothing);
+      expect(find.text('没有'), acp ? findsNothing : findsNWidgets(2));
+      expect(find.textContaining('只列出 DSH Go'), acp ? findsOneWidget : findsNothing);
+      await tester.tap(find.text('MCP 服务器'));
+      await pumpFrames(tester);
+      expect(find.text('peers'), findsOneWidget);
+      expect(find.text('已提供'), acp ? findsOneWidget : findsNothing);
+      expect(find.text('连接中'), acp ? findsNothing : findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester);
+      await tester.tap(find.text('指令文件'));
+      await pumpFrames(tester);
+      expect(find.text('没有指令文件'), acp ? findsNothing : findsOneWidget);
+      expect(find.textContaining('只列出 DSH Go'), acp ? findsOneWidget : findsNothing);
+    });
+  }
 
   testWidgets('ApprovalCard preserves DSH native behavior and splits external actions honestly', (tester) async {
     usePhoneView(tester);
@@ -349,6 +426,56 @@ void main() {
     expect(find.byKey(const ValueKey('agent-mode-quick-reset')), findsNothing);
   });
 
+  test('local Codex starts with the two phone options and preserves an explicit host list', () async {
+    debugDesktop = false;
+    final local = await readAgentChatDefaults(HostRef.local, 'codex');
+    expect(local.modes.map((option) => option.id), ['auto', 'full-access']);
+    expect(local.mode, isNull);
+    final pc = await readAgentChatDefaults(const HostRef.ssh('pc'), 'codex');
+    expect(pc.modes.map((option) => option.id), ['read-only', 'auto', 'full-access']);
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('agent_defaults.local.local.codex', jsonEncode({
+      'learned': true,
+      'mode': 'read-only',
+      'modes': [
+        {'id': 'read-only', 'label': 'Explicit'},
+      ],
+    }));
+    final learned = await readAgentChatDefaults(HostRef.local, 'codex');
+    expect(learned.mode, 'read-only');
+    expect(learned.modes.single.label, 'Explicit');
+  });
+
+  testWidgets('a phone shows the remote Codex host’s description of auto', (tester) async {
+    usePhoneView(tester);
+    debugDesktop = false;
+    final view = _liveView('codex', mode: 'auto').withCapabilities(
+      const AgentSessionCapabilities(
+        mode: 'auto',
+        modes: [AgentOption(id: 'auto', label: 'Auto', description: 'Remote workspace policy')],
+      ),
+    );
+    await tester.pumpWidget(
+      testApp(
+        overrides: [
+          activeHostProvider.overrideWith(() => _FixedHost(const HostRef.computer('pc'))),
+          agentBackendsProvider.overrideWith((ref) async => null),
+          agentChatProvider.overrideWith(() => _ScriptedAgentChat(view)),
+        ],
+        Builder(
+          builder: (context) => Scaffold(
+            body: FilledButton(onPressed: () => unawaited(showAgentModeSheet(context)), child: const Text('open-pc')),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open-pc'));
+    await pumpFrames(tester);
+    expect(find.text('Remote workspace policy'), findsOneWidget);
+    expect(find.textContaining('手机上没有沙箱'), findsNothing);
+  });
+
   testWidgets('_ModeSheet shows inline error on failure, auto-closes on success, and renders phone/synthetic hints', (
     tester,
   ) async {
@@ -383,7 +510,7 @@ void main() {
     await tester.tap(find.text('open'));
     await pumpFrames(tester);
 
-    expect(find.text('手机无沙箱，运行命令仍会询问；免确认请选「完全访问」'), findsOneWidget);
+    expect(find.text('手机上没有沙箱，运行命令前会问你'), findsOneWidget);
     expect(find.byKey(const ValueKey('agent-mode-synthetic-note')), findsOneWidget);
 
     // Switching while failing keeps sheet open and shows inline error INSIDE the sheet.
@@ -397,7 +524,7 @@ void main() {
     await tester.tap(find.text('只读'));
     await pumpFrames(tester);
     expect(find.byKey(const ValueKey('agent-mode-error')), findsNothing);
-    expect(find.text('手机无沙箱，运行命令仍会询问；免确认请选「完全访问」'), findsNothing);
+    expect(find.text('手机上没有沙箱，运行命令前会问你'), findsNothing);
     expect(codexController.setModeCalls, ['read-only', 'read-only']);
   });
 

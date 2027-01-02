@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { createAgentCommands, runAgentCommand } from '../agent-host/lib/agents/commands.js';
 import { piOAuthBackupRef } from '../agent-host/lib/agents/api-keys.js';
 import { AgentHub } from '../agent-host/lib/agents/hub.js';
+import { createChannelGateway } from '../agent-host/lib/agents/gateway.js';
 import { detectOAuth } from '../agent-host/lib/agents/oauth-detect.js';
 import { channelHomeSlug } from '../agent-host/lib/agents/acp-env.js';
 
@@ -46,7 +47,7 @@ export const ModelRuntime = { async create() { return {
 }; } };
 `;
 
-function createMockGatewayModule({ port = 43210, token = 'gwloopbacktoken0123456789abcdef' } = {}) {
+function createMockGatewayModule({ port = 43210, token = 'gwloopbacktoken0123456789abcdef', fetchCodexModels } = {}) {
   let running = false;
   let routeResolver;
   const routeChanges = [];
@@ -62,7 +63,10 @@ function createMockGatewayModule({ port = 43210, token = 'gwloopbacktoken0123456
       backendSlugFor,
       createChannelGateway({ resolveRoute }) {
         routeResolver = resolveRoute;
+        const discovery = createChannelGateway({ resolveRoute, fetchImpl: fetchCodexModels });
         return {
+          codexModelsTarget: discovery.codexModelsTarget,
+          fetchCodexModels: fetchCodexModels && discovery.fetchCodexModels,
           async ensureStarted() {
             running = true;
             return { host: '127.0.0.1', port, token };
@@ -125,7 +129,7 @@ function makeFakeSession(backendId, sessionId, cwd) {
   };
 }
 
-function fixture(t, { realAcp = false, gatewayOpts } = {}) {
+function fixture(t, { realAcp = false, gatewayOpts, onOpen, onSessionEvent } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'agent-all-channels-'));
   const home = join(root, 'home');
   const bin = join(root, 'bin');
@@ -182,6 +186,7 @@ function fixture(t, { realAcp = false, gatewayOpts } = {}) {
     "  if (msg.method === 'initialize') send(msg.id, { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: 'gemini-api-key', name: 'Gemini API key' }] });",
     "  if (msg.method === 'authenticate') send(msg.id, {});",
     "  if (msg.method === 'session/new') send(msg.id, { sessionId: process.argv[3] + '-' + process.pid });",
+    "  if (msg.method === 'session/prompt') send(msg.id, { stopReason: 'end_turn' });",
     "});",
   ].join('\n'));
 
@@ -192,8 +197,9 @@ function fixture(t, { realAcp = false, gatewayOpts } = {}) {
     id,
     descriptor: { label: id },
     async detect() { return { installed: true, auth: 'missing' }; },
-    async open(target) {
+    async open(target, host, options) {
       const session = makeFakeSession(id, `${id}-${++seq}`, target.cwd ?? root);
+      await onOpen?.(session, host, options);
       openedNative.push(session);
       return session;
     },
@@ -220,6 +226,7 @@ function fixture(t, { realAcp = false, gatewayOpts } = {}) {
   const makeHub = (customDataRoot = dataRoot, customGw = gw) => {
     const hub = new AgentHub({
       dataRoot: customDataRoot,
+      onSessionEvent,
       gatewayFactory: async () => customGw.module,
       load: async () => ({
         ...vendor,
@@ -342,6 +349,7 @@ test('acp:agy injects custom GOOGLE_GEMINI_BASE_URL, cleans agy-auth.json on unb
   const on = await f.run({ op: 'channel-use', channelId: 'gemini-proxy', backend: 'acp:agy', on: true });
   assert.equal(on.ok, true);
 
+  assert.equal((await f.hub.list()).find(r => r.id === 'acp:agy').activeChannel.fallbackModel, undefined);
   // Open real ACP child -> gets channel key AND custom GOOGLE_GEMINI_BASE_URL.
   const liveKey = await f.hub.start({ backendId: 'acp:agy', target: { kind: 'create', cwd: f.root } });
   const newCall = f.calls().filter(c => c.tag === 'agy' && c.method === 'session/new').at(-1);
@@ -359,6 +367,7 @@ test('acp:agy injects custom GOOGLE_GEMINI_BASE_URL, cleans agy-auth.json on unb
     key: KEY_B,
   });
   assert.equal((await f.run({ op: 'channel-use', channelId: 'agy-gateway', backend: 'acp:agy', on: true })).ok, true);
+  assert.equal((await f.hub.list()).find(r => r.id === 'acp:agy').activeChannel.fallbackModel, 'gpt-5');
   const gwKey = await f.hub.start({ backendId: 'acp:agy', target: { kind: 'create', cwd: f.root } });
   const gwCall = f.calls().filter(c => c.tag === 'agy' && c.method === 'session/new').at(-1);
   assert.equal(gwCall.env.GEMINI_API_KEY, 'gwloopbacktoken0123456789abcdef');
@@ -457,6 +466,41 @@ test('acp:pi preserves OAuth in gateway mode (loopback token only) and backs up/
   await f.run({ op: 'channel-use', channelId: 'pi-deepseek-direct', backend: 'acp:pi', on: false });
   assert.deepEqual(f.piAuth().deepseek, { type: 'oauth', access: 'legacy-ds-oauth' });
   assert.equal(existsSync(legacyBackupFile), false, 'legacy oauth-backup.json must be removed once restored');
+});
+
+test('#4424 new Gemini sessions deliver prompts with a large device login journal', { timeout: 25_000 }, async t => {
+  let end;
+  const f = fixture(t, {
+    realAcp: true,
+    onSessionEvent(_, event) {
+      if (event.type === 'turn.end') end.resolve(event.reason);
+    },
+  });
+  await f.run({ op: 'channel-save', name: 'Journal', endpoints: { gemini: 'https://gemini.example.invalid/v1beta' },
+    models: ['test-model'], key: KEY_A });
+  await f.run({ op: 'channel-use', channelId: 'journal', backend: 'acp:gemini', on: true });
+
+  // Keep the channel refs behind the device mapping, as in the reported 35k-line file.
+  const file = join(process.env.DSH_HOME, '.credentials.yaml');
+  const devices = Array.from({ length: 7033 }, (_, i) => [
+    '        synthetic-device-' + i + ':',
+    '          deviceId: 00000000-1111-2222-3333-' + String(i).padStart(12, '0'),
+    '          expiresAt: 1912345678900',
+    '          directory: desktop-session-' + (i % 3),
+    '          revoked: false',
+  ].join('\r\n'));
+  const journal = ['records:', '  sample:', '    payload:', '      credentials:', ...devices, readFileSync(file, 'utf8')].join('\r\n');
+  writeFileSync(file, journal);
+  for (let i = 0; i < 2; i++) {
+    end = Promise.withResolvers();
+    const key = await f.hub.start({ backendId: 'acp:gemini', target: { kind: 'create', cwd: f.root } });
+    const result = await f.hub.submit(key, { text: 'hello', clientMessageId: 'journal-' + i });
+    assert.equal(result.accepted, true);
+    assert.equal((await end.promise).kind, 'completed');
+    await f.hub.close(key);
+  }
+  assert.deepEqual(f.calls().filter(c => c.method === 'session/prompt').map(c => c.env.GEMINI_API_KEY), [KEY_A, KEY_A]);
+  assert.ok(readFileSync(file, 'utf8') === journal, 'starting sessions must not rewrite device logins');
 });
 
 test('acp:gemini, acp:opencode, acp:qwen, and acp:custom-* inject isolated env/config/args without touching user OAuth', { timeout: 25_000 }, async t => {
@@ -561,7 +605,7 @@ test('Claude 6-slot model mapping, custom headers, stale row/token cleanup, data
     models: ['m-def', 'm-opus'],
     modelSlots: { default: 'm-def', opus: 'm-opus', sonnet: 'm-sonnet', haiku: 'm-haiku', fast: 'm-fast', subagent: 'm-sub' },
     headers: { 'X-Org': 'acme', 'X-Trace': '1' },
-    extraEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' },
+    extraEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DSH_GO_CODEX_MODEL_WINDOWS: '{"m-def":500000}' },
     note: 'primary relay',
     key: KEY_A,
   });
@@ -575,6 +619,7 @@ test('Claude 6-slot model mapping, custom headers, stale row/token cleanup, data
   assert.equal(rowA.env.CLAUDE_CODE_SUBAGENT_MODEL, 'm-sub');
   assert.equal(rowA.env.ANTHROPIC_CUSTOM_HEADERS, 'X-Org: acme\nX-Trace: 1');
   assert.equal(rowA.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1');
+  assert.equal(rowA.env.DSH_GO_CODEX_MODEL_WINDOWS, undefined);
   const tokenRefA = rowA.tokenRef;
 
   // 2. Switching to channel B removes A's stale row and orphan tokenRef from claude/channels.json.
@@ -792,6 +837,12 @@ test('P1-2 regression: acp:pi with both direct and gateway channels still starts
   assert.equal((await f.run({ op: 'channel-use', channelId: 'zzz-gateway', backend: 'acp:pi', on: true })).ok, true);
   assert.match(f.piModels()['dsh-go-zzz-gateway'].baseUrl, /:43210\/gw\//);
 
+  const saved = f.piModels();
+  const model = { id: 'gw-m1', name: 'Reasoner', reasoning: true, input: ['text', 'image'],
+    contextWindow: 256000, maxTokens: 16384, thinkingLevelMap: { high: 'high' } };
+  saved['dsh-go-zzz-gateway'].models = [model];
+  writeFileSync(join(f.piDir, 'models.json'), JSON.stringify({ providers: saved }));
+
   // Restart with new gateway port & token -> hub2.start('acp:pi') must start gateway and refresh zzz-gateway while keeping aaa-direct.
   const gw2 = createMockGatewayModule({ port: 56222, token: 'newpitoken00112233445566778899aa' });
   const hub2 = f.makeHub(f.dataRoot, gw2);
@@ -802,6 +853,58 @@ test('P1-2 regression: acp:pi with both direct and gateway channels still starts
   assert.equal(models['dsh-go-aaa-direct'].baseUrl, 'https://direct.example.com/v1');
   assert.match(models['dsh-go-zzz-gateway'].baseUrl, /:56222\/gw\//);
   assert.equal(models['dsh-go-zzz-gateway'].apiKey, 'newpitoken00112233445566778899aa');
+  assert.deepEqual(models['dsh-go-zzz-gateway'].models, [model]);
+});
+
+for (const transport of ['direct', 'gateway']) {
+  test(`Pi channels reuse native metadata for the same protocol and upstream (${transport})`, async t => {
+    const f = fixture(t);
+    const url = 'https://step.example.com/v1';
+    const model = { id: 'step-flash', reasoning: true, contextWindow: 128000, thinkingLevelMap: { medium: 'medium' } };
+    const native = {
+      elsewhere: { baseUrl: 'https://other.example.com/v1', api: 'openai-completions', models: [{ id: 'other', reasoning: true }] },
+      responses: { baseUrl: url, api: 'openai-responses', models: [{ id: 'other', reasoning: true }] },
+      step: {
+        baseUrl: url + '/', api: 'openai-completions',
+        models: [{ ...model, headers: { 'X-Private': 'local' }, baseUrl: 'https://ignored.example.com' }],
+      },
+    };
+    writeFileSync(join(f.piDir, 'models.json'), JSON.stringify({ providers: native }));
+    const draft = { op: 'channel-save', name: 'Custom', transport, endpoints: { openai: url }, models: [model.id, 'other'] };
+    assert.equal((await f.run({ ...draft, key: 'test-channel' })).ok, true);
+    assert.equal((await f.run({ op: 'channel-use', channelId: 'custom', backend: 'acp:pi', on: true })).ok, true);
+    const saved = f.piModels();
+    assert.deepEqual(saved['dsh-go-custom'].models, [model, { id: 'other' }]);
+    assert.deepEqual(saved.step, native.step);
+
+    // A per-channel edit stays in force when that route is saved again.
+    saved['dsh-go-custom'].models[0].reasoning = false;
+    writeFileSync(join(f.piDir, 'models.json'), JSON.stringify({ providers: saved }));
+    assert.equal((await f.run({ ...draft, channelId: 'custom' })).ok, true);
+    assert.deepEqual(f.piModels()['dsh-go-custom'].models[0], { ...model, reasoning: false });
+  });
+}
+
+test('Pi channel edits retain the selected models’ capabilities only on the same upstream', async t => {
+  const f = fixture(t);
+  const draft = { op: 'channel-save', name: 'StepFun', transport: 'gateway',
+    endpoints: { openai: 'https://step.example.com/v1' }, models: ['step-5', 'step-3.7-flash'] };
+  assert.equal((await f.run({ ...draft, key: KEY_A })).ok, true);
+  const channelId = 'stepfun';
+  assert.equal((await f.run({ op: 'channel-use', channelId, backend: 'acp:pi', on: true })).ok, true);
+  const saved = f.piModels();
+  const model = { id: 'step-3.7-flash', reasoning: true, thinkingLevelMap: { medium: 'medium' } };
+  const native = { models: [{ id: model.id, contextWindow: 128000 }] };
+  saved.stepfun = native;
+  saved['dsh-go-stepfun'].models[1] = { ...model, headers: { 'X-Old-Key': 'stale' } };
+  writeFileSync(join(f.piDir, 'models.json'), JSON.stringify({ providers: saved }));
+  const edit = { ...draft, channelId, models: [model.id, 'new-model'] };
+  assert.equal((await f.run(edit)).ok, true);
+  assert.deepEqual(f.piModels()['dsh-go-stepfun'].models, [model, { id: 'new-model' }]);
+  assert.deepEqual(f.piModels().stepfun, native);
+
+  assert.equal((await f.run({ ...edit, endpoints: { openai: 'https://other.example.com/v1' } })).ok, true);
+  assert.deepEqual(f.piModels()['dsh-go-stepfun'].models, [{ id: model.id }, { id: 'new-model' }]);
 });
 
 test('P2-6 & P2-7 regressions: missing-key channel refuses activation cleanly, and Gemini root URL auto-appends /v1beta in channel-models', async t => {
@@ -914,4 +1017,555 @@ test('pinned gateway route stays alive during Gateway -> OAuth and Gateway -> Di
   assert.equal(restarted.result.closedLive, 1);
   assert.equal(f.gw.resolveRoute('claude'), null);
   assert.equal(k4, 'claude/claude-4');
+});
+
+for (const transport of ['direct', 'gateway']) {
+  test(`#4495 Codex ${transport} keeps a valid pick only while the route and default stay the same`, async t => {
+    const f = fixture(t);
+    const route = {
+      name: 'One', models: ['first', 'second'], endpoints: { responses: 'https://one.invalid/v1' }, transport,
+    };
+    await f.hub.saveChannel({ ...route, key: KEY_A });
+    await f.hub.useChannel('one', 'codex', true);
+    const dir = join(f.dataRoot, 'backends', 'codex');
+    const prefs = vendor.fileCodexPrefs(dir);
+    prefs.write({ model: 'second', effort: 'high' });
+    await f.hub.useChannel('one', 'codex', true);
+    assert.equal(prefs.read().model, 'second', 'reapplying the active channel');
+    await f.hub.useApiKey('codex', vendor.fileCodexChannels(dir).read().active);
+    assert.equal(prefs.read().model, 'second', 'reselecting the active profile');
+    const edit = { ...route, channelId: 'one', models: ['first', 'second', 'added'] };
+    await f.hub.saveChannel(edit);
+    assert.equal(prefs.read().model, 'second', 'adding another model');
+    assert.equal(prefs.read().effort, 'high');
+    await f.hub.saveChannel({ ...edit, modelSlots: { default: 'added' } });
+    assert.equal(prefs.read().model, 'added', 'explicitly changing the default');
+    prefs.write({ model: 'second' });
+    await f.hub.saveChannel({ ...edit, modelSlots: { default: 'added' }, models: ['first', 'added'] });
+    assert.equal(prefs.read().model, 'added', 'removing the current selection');
+    await f.hub.saveChannel({ ...route, name: 'Other', models: ['third', 'added'], key: KEY_B });
+    await f.hub.useChannel('other', 'codex', true);
+    assert.equal(prefs.read().model, 'third', 'a different channel with a shared model');
+  });
+
+  test(`#4495 Codex ${transport} distinguishes pruning the first model from choosing a new default`, async t => {
+    const f = fixture(t);
+    const route = { name: 'One', endpoints: { responses: 'https://one.invalid/v1' }, transport };
+    await f.hub.saveChannel({ ...route, models: ['retired', 'fallback', '42', 'chosen', 'spare'], key: KEY_A });
+    await f.hub.useChannel('one', 'codex', true);
+    const dir = join(f.dataRoot, 'backends', 'codex');
+    const prefs = vendor.fileCodexPrefs(dir);
+    assert.equal(prefs.read().model, 'retired', 'a numeric ID is not first in the channel list');
+    prefs.write({ model: 'chosen' });
+    const edit = { ...route, channelId: 'one' };
+    await f.hub.saveChannel({ ...edit, models: ['fallback', '42', 'chosen', 'spare'] });
+    assert.equal(prefs.read().model, 'chosen', 'only the first model disappeared');
+    await f.hub.saveChannel({ ...edit, models: ['42', 'fallback', 'chosen', 'spare'] });
+    assert.equal(prefs.read().model, '42', 'selecting a different first chip');
+    prefs.write({ model: 'chosen' });
+    await f.hub.saveChannel({ ...edit, models: ['fallback', 'chosen', 'spare'], modelSlots: { default: 'fallback' } });
+    assert.equal(prefs.read().model, 'fallback', 'an explicit default wins even during removal');
+    prefs.write({ model: 'chosen' });
+    await f.hub.saveChannel({ ...edit, models: ['spare', 'chosen'] });
+    assert.equal(prefs.read().model, 'spare', 'changing the first chip while removing the old default');
+    await f.hub.saveChannel({ ...edit, models: ['chosen'] });
+    assert.equal(prefs.read().model, 'chosen', 'the current selection was also removed');
+  });
+
+  test(`Codex ${transport} honors the default model over numeric IDs in the channel map`, async t => {
+    const f = fixture(t);
+    await f.hub.saveChannel({
+      name: 'one', models: ['other', '42', 'preferred'], modelSlots: { default: 'preferred' },
+      endpoints: { responses: 'https://one.invalid/v1' }, transport, key: KEY_A,
+    });
+    await f.hub.useChannel('one', 'codex', true);
+    const prefs = vendor.fileCodexPrefs(join(f.dataRoot, 'backends', 'codex'));
+    assert.equal(prefs.read().model, 'preferred');
+    const store = vendor.fileCodexChannels(join(f.dataRoot, 'backends', 'codex'));
+    const channel = store.read();
+    await f.hub.useApiKey('codex', null);
+    await f.hub.useApiKey('codex', channel.active);
+    assert.equal(prefs.read().model, 'preferred', 'reselecting a saved route must not use integer key order');
+    await f.hub.useApiKey('codex', null);
+    store.save({ ...channel.channels.find(row => row.id === channel.active), models: { replacement: 'replacement' } });
+    await f.hub.useApiKey('codex', channel.active);
+    assert.equal(prefs.read().model, 'replacement', 'a removed default must not be reactivated');
+  });
+}
+
+test('#4495 a saved Codex menu cannot resurrect removed models from a live direct session', async t => {
+  const f = fixture(t, {
+    async onOpen(session, host, options) {
+      const store = vendor.fileCodexChannels(host.dataDir).read();
+      const profile = store.channels.find(c => c.id === store.active);
+      const models = Object.values(profile.models);
+      await options.modelCatalog({ baseUrl: profile.baseUrl, models, home: process.env.CODEX_HOME });
+      session.capabilities.models = { list: async () => [], current: () => ({ model: models[0] }) };
+    },
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
+  const route = { name: 'One', endpoints: { responses: 'https://one.invalid/v1' } };
+  const start = () => f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  const menu = async () => (await f.hub.modelMenu('codex')).models?.options.map(row => row.id) ?? [];
+  await f.hub.saveChannel({ ...route, key: KEY_A, models: ['old'] });
+  await f.hub.useChannel('one', 'codex', true);
+  const old = await start();
+  await f.hub.capabilities(old);
+  assert.deepEqual(await menu(), ['old']);
+  await f.hub.saveChannel({ ...route, channelId: 'one', models: ['next'] });
+  assert.deepEqual(await menu(), []);
+  await f.hub.capabilities(await start());
+  assert.deepEqual((await f.hub.capabilities(old)).models.options.map(row => row.id), ['old']);
+  assert.deepEqual(await menu(), ['next']);
+});
+
+test('refreshing an active Codex gateway keeps the model chosen after the initial channel switch', async t => {
+  const f = fixture(t);
+  const create = async (name, models) => {
+    const saved = await f.run({
+      op: 'channel-save', name, models, endpoints: { responses: 'https://relay.example.com/v1' },
+      key: KEY_A, transport: 'gateway',
+    });
+    assert.equal(saved.ok, true);
+    await f.hub.useChannel(saved.result.channel.id, 'codex', true);
+  };
+  await create('Gateway A', ['first', 'second']);
+  const prefs = vendor.fileCodexPrefs(join(f.dataRoot, 'backends', 'codex'));
+  assert.equal(prefs.read().model, 'first');
+  prefs.write({ model: 'second', effort: 'high' });
+  await f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  assert.equal(prefs.read().model, 'second');
+  assert.equal(prefs.read().effort, 'high');
+  await f.hub.saveChannel({
+    channelId: 'gateway-a', name: 'Gateway A', note: 'new note', models: ['first', 'second'],
+    endpoints: { responses: 'https://relay.example.com/v1' }, transport: 'gateway',
+  });
+  assert.equal(prefs.read().model, 'second', 'editing a note keeps the selection');
+  await create('Gateway B', ['third']);
+  assert.equal(prefs.read().model, 'third');
+});
+
+test('Codex menu follows the live gateway channel while native and user catalogs remain available', async t => {
+  const builtin = { id: 'builtin', label: 'Bundled' };
+  const first = { id: 'first', label: 'First', description: 'provider model' };
+  const probe = t.mock.fn(async () => Response.json({ data: [] }));
+  const f = fixture(t, {
+    gatewayOpts: { fetchCodexModels: probe },
+    async onOpen(session, host, options) {
+      const store = vendor.fileCodexChannels(host.dataDir).read();
+      const profile = store.channels.find(c => c.id === store.active);
+      if (profile) await options.modelCatalog({
+        baseUrl: profile.baseUrl, models: Object.values(profile.models ?? {}), home: process.env.CODEX_HOME,
+      });
+      session.capabilities.models = { list: async () => [builtin, first], current: () => ({ model: 'first' }) };
+    },
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
+  const start = () => f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  const menu = async key => (await f.hub.capabilities(key)).models.options;
+  const native = await start();
+  assert.deepEqual(await menu(native), [builtin, first]);
+  await f.hub.close(native);
+  for (const [name, models] of [['Empty', []], ['One', ['first', 'second']], ['Two', ['third']]]) {
+    await f.hub.saveChannel({ name, models, endpoints: { responses: 'https://relay.example.com/v1' }, key: KEY_A, transport: 'gateway' });
+  }
+  await f.hub.useChannel('empty', 'codex', true);
+  const empty = await start();
+  assert.deepEqual(await menu(empty), [builtin, first]);
+  const fromEmpty = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(fromEmpty.catalogRestartRequired, true);
+  assert.deepEqual(await menu(empty), [first, { id: 'second', label: 'second' }]);
+  assert.equal(probe.mock.callCount(), 0);
+  await f.hub.close(empty);
+  const key = await start();
+  assert.deepEqual(await menu(key), [first, { id: 'second', label: 'second' }]);
+  // Even if A gave no model limits, B might. Don't promise a catalog
+  // reload and don't make a network request just to switch the gateway.
+  const change = await f.hub.useChannel('two', 'codex', true);
+  assert.equal(change.catalogRestartRequired, true);
+  assert.equal(change.restartRequired, true);
+  assert.equal(change.hotSwitched, false);
+  assert.deepEqual(await menu(key), [{ id: 'third', label: 'third' }]);
+  await f.hub.saveChannel({
+    channelId: 'two', name: 'Two', endpoints: { responses: 'https://relay.example.com/v1' },
+    models: ['fourth'], transport: 'gateway',
+  });
+  assert.deepEqual(await menu(key), [{ id: 'fourth', label: 'fourth' }]);
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 0);
+  writeFileSync(join(f.codexHome, 'config.toml'), 'model_catalog_json = "/fixture/user-catalog.json"\n');
+  assert.deepEqual(await menu(await start()), [builtin, first]);
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('switching gateways while Codex is opening includes the in-flight launch in the restart notice', async t => {
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const f = fixture(t, {
+    gatewayOpts: { fetchCodexModels: async () => {
+      entered.resolve();
+      await finish.promise;
+      return Response.json({ data: [] });
+    } },
+    async onOpen(session, host, options) {
+      const store = vendor.fileCodexChannels(host.dataDir).read();
+      const profile = store.channels.find(c => c.id === store.active);
+      await options.modelCatalog({
+        baseUrl: profile.baseUrl, models: Object.values(profile.models), home: process.env.CODEX_HOME,
+      });
+      session.capabilities.models = { list: async () => [], current: () => ({ model: 'one-model' }) };
+    },
+  });
+  for (const name of ['one', 'two']) {
+    await f.hub.saveChannel({
+      name, models: [name + '-model'], endpoints: { responses: 'https://' + name + '.invalid/v1' },
+      key: KEY_A, transport: 'gateway',
+    });
+  }
+  await f.hub.useChannel('one', 'codex', true);
+  const opening = f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  await entered.promise;
+  const switchRoute = f.hub.useChannel('two', 'codex', true);
+  finish.resolve();
+  const [key, result] = await Promise.all([opening, switchRoute]);
+  assert.equal(result.catalogRestartRequired, true);
+  assert.equal(result.closedLive, 0);
+  assert.equal(f.gw.resolveRoute('codex').channel.id, 'two');
+  assert.deepEqual((await f.hub.capabilities(key)).models.options.map(m => m.id), ['two-model']);
+});
+
+async function codexCatalogFixture(t, limits, { beforeProfile, beforeProbe } = {}) {
+  const models = ['shared-id'], opened = [];
+  const probe = t.mock.fn(async () => Response.json({ data: [{ id: models[0], max_input_tokens: limits.shift() }] }));
+  const f = fixture(t, {
+    gatewayOpts: { fetchCodexModels: probe },
+    async onOpen(session, host, options) {
+      await beforeProfile?.();
+      const store = vendor.fileCodexChannels(host.dataDir).read();
+      const profile = store.channels.find(c => c.id === store.active);
+      session.capabilities.models = { list: async () => [], current: () => ({ model: models[0] }) };
+      await beforeProbe?.();
+      const bundled = { models: [{ slug: 'built-in', supported_in_api: true, model_messages: {} }] };
+      const file = await options.modelCatalog({
+        baseUrl: profile.baseUrl, models: Object.values(profile.models), home: process.env.CODEX_HOME,
+        windows: profile.env?.DSH_GO_CODEX_MODEL_WINDOWS,
+        command: { file: process.execPath, args: ['-e', 'console.log(JSON.stringify(' + JSON.stringify(bundled) + '))'] },
+      });
+      opened.push(JSON.parse(readFileSync(file)).models.at(-1).context_window);
+    },
+  });
+  const start = () => f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  const save = (name, edit) => f.hub.saveChannel({
+    name, models, endpoints: { responses: 'https://' + name + '.invalid/v1' }, transport: 'gateway',
+    ...(edit ? { channelId: name, extraEnv: edit } : { key: KEY_A }),
+  });
+  await save('one');
+  await save('two');
+  return { f, start, save, probe, opened };
+}
+
+test('switching a live generated Codex catalog offers to reopen without claiming a hot reload', async t => {
+  const { f, start, probe, opened } = await codexCatalogFixture(t, [128000, 1000000]);
+  await f.hub.useChannel('one', 'codex', true);
+  const first = await start();
+  const change = await f.hub.useChannel('two', 'codex', true);
+  assert.equal(change.hotSwitched, false);
+  assert.equal(change.restartRequired, true);
+  assert.equal(change.catalogRestartRequired, true);
+  assert.equal(change.closedLive, 0);
+  assert.equal(probe.mock.callCount(), 1);
+  await f.hub.close(first);
+  await start();
+  assert.deepEqual(opened, [128000, 1000000]);
+  const back = await f.hub.useChannel('one', 'codex', true, { restartLive: true });
+  assert.equal(back.closedLive, 1);
+  assert.equal(back.catalogRestartRequired, undefined);
+  assert.equal(probe.mock.callCount(), 2);
+});
+
+test('returning to the same Codex channel recognizes a cleared window override', async t => {
+  const { f, start, save, probe, opened } = await codexCatalogFixture(t, [1000000]);
+  await save('one', { DSH_GO_CODEX_MODEL_WINDOWS: '{"shared-id":128000}' });
+  await f.hub.useChannel('one', 'codex', true);
+  const first = await start();
+  await f.hub.useChannel('two', 'codex', true);
+  await save('one', { NOTE: 'test', DSH_GO_CODEX_MODEL_WINDOWS: '{"unused":512, "shared-id":128000}' });
+  const same = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(same.hotSwitched, true);
+  assert.equal(same.restartRequired, false);
+  await f.hub.useChannel('two', 'codex', true);
+  await save('one', {});
+  const changed = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(changed.catalogRestartRequired, true);
+  assert.deepEqual(Object.keys(changed.restartInstances), [first]);
+  await start();
+  assert.deepEqual(opened, [128000, 1000000]);
+  assert.equal(probe.mock.callCount(), 1);
+});
+
+test('returning to an edited Codex gateway reopens only catalogs built from the old model source', async t => {
+  const { f, start, probe, opened } = await codexCatalogFixture(t, [128000, 1000000]);
+  const edit = endpoints => f.hub.saveChannel({
+    channelId: 'one', name: 'one', models: ['shared-id'], endpoints, transport: 'gateway',
+  });
+  await f.hub.useChannel('one', 'codex', true);
+  const first = await start();
+  await f.hub.useChannel('two', 'codex', true);
+  // An unused alternate endpoint and a different spelling of the same
+  // /models URL do not make a new catalog.
+  await edit({ responses: 'https://one.invalid/v1/responses', openai: 'https://unused.invalid/v1' });
+  const same = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(same.hotSwitched, true);
+  assert.equal(same.restartRequired, false);
+
+  await f.hub.useChannel('two', 'codex', true);
+  await edit({ responses: 'https://replacement.invalid/v1', openai: 'https://unused.invalid/v1' });
+  const changed = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(changed.catalogRestartRequired, true);
+  assert.equal(changed.hotSwitched, false);
+  assert.deepEqual(Object.keys(changed.restartInstances), [first]);
+  assert.equal(probe.mock.callCount(), 1);
+  await start();
+  assert.deepEqual(opened, [128000, 1000000]);
+  const again = await f.hub.useChannel('one', 'codex', true);
+  assert.deepEqual(Object.keys(again.restartInstances), [first]);
+  assert.equal(probe.mock.callCount(), 2);
+});
+
+test('a Codex gateway compares the effective discovery headers, including account and tenant', async t => {
+  const { f, start, probe, opened } = await codexCatalogFixture(t, [128000, 1000000]);
+  const edit = (headers, key, authHeader, name = 'renamed') => f.hub.saveChannel({
+    channelId: 'one', name, models: ['shared-id'], endpoints: { responses: 'https://one.invalid/v1' },
+    transport: 'gateway', headers, key, authHeader,
+  });
+  const activate = () => f.hub.useChannel('one', 'codex', true);
+  await edit({ 'X-Team': 'first', 'X-Version': 'v1' }, KEY_A, 'auto', 'one');
+  await activate();
+  const first = await start();
+  await edit({ 'x-version': 'v1', 'x-team': 'first', Connection: 'close' }, undefined, 'bearer');
+  assert.equal((await activate()).hotSwitched, true);
+  await edit({ 'x-version': 'v1', 'x-team': 'FIRST' });
+  assert.deepEqual(Object.keys((await activate()).restartInstances), [first]);
+  await edit({ 'x-version': 'v1', 'x-team': 'first' }, KEY_B);
+  const changed = await activate();
+  assert.equal(changed.catalogRestartRequired, true);
+  assert.deepEqual(Object.keys(changed.restartInstances), [first]);
+  assert.equal(JSON.stringify(changed).includes(KEY_B), false);
+  assert.equal(probe.mock.callCount(), 1);
+  const second = await start();
+  assert.deepEqual(opened, [128000, 1000000]);
+  assert.deepEqual(Object.keys((await activate()).restartInstances), [first]);
+  await edit({ 'x-version': 'v1', 'x-team': 'first' }, KEY_B, 'x-api-key');
+  assert.deepEqual(Object.keys((await activate()).restartInstances).sort(), [first, second].sort());
+  assert.equal(probe.mock.callCount(), 2);
+});
+
+test('#4495 a gateway edit during Codex startup updates its menu without replacing the catalog origin', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { f, start } = await codexCatalogFixture(t, [128000], {
+    beforeProbe: () => { entered.resolve(); return release.promise; },
+  });
+  await f.hub.useChannel('one', 'codex', true);
+  const pending = start();
+  await entered.promise;
+  await f.hub.saveChannel({
+    channelId: 'one', name: 'one', models: ['replacement'], transport: 'gateway',
+    endpoints: { responses: 'https://one.invalid/v1' },
+  });
+  release.resolve();
+  const key = await pending;
+  assert.deepEqual((await f.hub.capabilities(key)).models.options.map(model => model.id), ['replacement']);
+  assert.deepEqual(Object.keys((await f.hub.useChannel('one', 'codex', true)).restartInstances), [key]);
+});
+
+test('a Codex endpoint edited during launch is identified by the actual probe', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { f, start, save, probe, opened } = await codexCatalogFixture(t, [1000000, 128000], {
+    beforeProbe: () => { entered.resolve(); return release.promise; },
+  });
+  await f.hub.useChannel('one', 'codex', true);
+  const pending = start();
+  await entered.promise;
+  await f.hub.saveChannel({
+    channelId: 'one', name: 'one', models: ['shared-id'], transport: 'gateway',
+    endpoints: { responses: 'https://edited.invalid/v1' },
+  });
+  release.resolve();
+  const first = await pending;
+  assert.equal(probe.mock.calls[0].arguments[0], 'https://edited.invalid/v1/models');
+  const same = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(same.restartRequired, false);
+  await save('one', {});
+  const back = await f.hub.useChannel('one', 'codex', true);
+  assert.deepEqual(Object.keys(back.restartInstances), [first]);
+  await start();
+  assert.deepEqual(opened, [1000000, 128000]);
+  assert.equal(probe.mock.callCount(), 2);
+});
+
+test('a Codex override edited before the profile is read follows the launched profile', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { f, start, save, opened, probe } = await codexCatalogFixture(t, [], {
+    beforeProfile: () => { entered.resolve(); return release.promise; },
+  });
+  const old = { DSH_GO_CODEX_MODEL_WINDOWS: '{"shared-id":128000}' };
+  await save('one', old);
+  await f.hub.useChannel('one', 'codex', true);
+  const pending = start();
+  await entered.promise;
+  await save('one', { DSH_GO_CODEX_MODEL_WINDOWS: '{"shared-id":1000000}' });
+  release.resolve();
+  const first = await pending;
+  assert.deepEqual(opened, [1000000]);
+  const same = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(same.restartRequired, false);
+  await save('one', old);
+  const back = await f.hub.useChannel('one', 'codex', true);
+  assert.deepEqual(Object.keys(back.restartInstances), [first]);
+  assert.equal(probe.mock.callCount(), 0);
+});
+
+test('a fully specified Codex catalog does not depend on gateway discovery', async t => {
+  const { f, start, save, probe, opened } = await codexCatalogFixture(t, []);
+  const extraEnv = { DSH_GO_CODEX_MODEL_WINDOWS: '{"shared-id":128000}' };
+  await save('one', extraEnv);
+  await f.hub.useChannel('one', 'codex', true);
+  await start();
+  await f.hub.useChannel('two', 'codex', true);
+  await f.hub.saveChannel({
+    channelId: 'one', name: 'one', models: ['shared-id'], extraEnv, key: KEY_B, headers: { 'X-Team': 'two' },
+    endpoints: { responses: 'https://replacement.invalid/v1' }, transport: 'gateway',
+  });
+  const back = await f.hub.useChannel('one', 'codex', true);
+  assert.equal(back.hotSwitched, true);
+  assert.equal(back.restartRequired, false);
+  assert.deepEqual(opened, [128000]);
+  assert.equal(probe.mock.callCount(), 0);
+});
+
+test('confirming a Codex route change only closes sessions with an old catalog', async t => {
+  const f = fixture(t, {
+    gatewayOpts: { fetchCodexModels: async () => Response.json({ data: [] }) },
+    async onOpen(session, host, options) {
+      const store = vendor.fileCodexChannels(host.dataDir).read();
+      const profile = store.channels.find(c => c.id === store.active);
+      await options.modelCatalog({
+        baseUrl: profile.baseUrl, models: Object.values(profile.models ?? {}), home: process.env.CODEX_HOME,
+      });
+    },
+  });
+  const start = () => f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  for (const name of ['one', 'empty']) {
+    await f.hub.saveChannel({
+      name, models: name === 'one' ? ['first'] : [], endpoints: { responses: 'https://' + name + '.invalid/v1' },
+      key: KEY_A, transport: 'gateway',
+    });
+  }
+  await f.hub.useChannel('one', 'codex', true);
+  const first = await start();
+  const firstInstance = f.hub.liveSessions()[0].instanceId;
+  const change = await f.hub.useChannel('empty', 'codex', true);
+  assert.equal(change.catalogRestartRequired, true);
+  assert.deepEqual(change.restartInstances, { [first]: firstInstance });
+  const second = await start(); // A new chat opened while the dialog was visible.
+  const secondInstance = f.hub.liveSessions().find(row => row.key === second).instanceId;
+  const back = await f.hub.useChannel('one', 'codex', true);
+  assert.deepEqual(back.restartInstances, { [second]: secondInstance });
+  const again = await f.hub.useChannel('empty', 'codex', true);
+  assert.deepEqual(again.restartInstances, { [first]: firstInstance });
+  // Another client may have reopened the same key since the user saw the dialog.
+  assert.equal((await f.run({ op: 'close', key: first, instanceId: 'older-instance' })).ok, true);
+  assert.ok(!f.openedNative[0].disposed);
+  const confirm = async () => {
+    const reply = await f.run({ op: 'channel-use', channelId: 'empty', backend: 'codex', on: true, restartLive: true });
+    assert.equal(reply.ok, true);
+    return reply.result;
+  };
+  const restart = await confirm();
+  assert.equal(restart.closedLive, 1);
+  assert.equal(restart.hotSwitched, false);
+  assert.equal(restart.restartRequired, false);
+  assert.equal(f.openedNative[0].disposed, true);
+  assert.ok(!f.openedNative[1].disposed);
+  assert.equal((await confirm()).closedLive, 0);
+  assert.ok(!f.openedNative[1].disposed);
+});
+
+test('#4547 model discovery keeps only declared fields and saved details follow the selected IDs', async t => {
+  const f = fixture(t);
+  const endpoints = { openai: 'https://catalog.invalid/v1' };
+  const row = {
+    id: 'example', name: 'Example Chat', context_length: 65536, max_output_tokens: 32768,
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+    capabilities: { tools: false }, reasoning: { supported_efforts: ['none', 'high'], default_effort: 'high' },
+    extra: 'not-for-the-app',
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
+    row, 'bare', { id: 'other', context_window: 4096, supported_reasoning_levels: [null, { effort: 'high' }] }, { id: 'skip', supportedGenerationMethods: ['embedding'] },
+  ] }));
+  const result = await f.run({ op: 'channel-models', endpoints, key: KEY_A });
+  const detail = {
+    name: 'Example Chat', contextWindow: 65536, maxTokens: 32768, inputModalities: ['text', 'image'],
+    outputModalities: ['text'], tools: false, efforts: ['none', 'high'], defaultEffort: 'high',
+  };
+  assert.deepEqual(result.result, {
+    models: ['bare', 'example', 'other'], modelDetails: { example: detail, other: { contextWindow: 4096, efforts: ['high'] } },
+  });
+  const save = { op: 'channel-save', name: 'Details', endpoints, models: ['example', 'bare'] };
+  const { modelDetails } = result.result;
+  modelDetails.example.unrelated = 'not-for-the-app';
+  const added = await f.run({ ...save, key: KEY_A, modelDetails });
+  const channelId = added.result.channel.id;
+  assert.deepEqual(added.result.channel.modelDetails, { example: detail });
+  const lookup = async () => (await f.run({ op: 'channels' })).result.channels.find(c => c.id === channelId);
+  assert.deepEqual((await lookup()).modelDetails, { example: detail });
+  await f.run({ ...save, channelId, note: 'edited by legacy client' });
+  assert.deepEqual((await lookup()).modelDetails, { example: detail });
+  await f.run({ ...save, channelId, models: ['bare'] });
+  assert.equal((await lookup()).modelDetails, undefined);
+});
+
+test('#4626 offline Codex previews clean request failures without changing the saved conversation', async t => {
+  const f = fixture(t);
+  const hub = new AgentHub({ dataRoot: join(f.root, 'preview'), load: async () => vendor });
+  t.after(() => hub.dispose());
+  const message = 'Denied at https://example.invalid/private?key=hidden Bearer fixture-only';
+  const entries = [
+    { type: 'session_meta', payload: { id: 'saved', cwd: f.root } },
+    { type: 'event_msg', payload: { type: 'turn_started', turn_id: 'one' } },
+    { type: 'event_msg', payload: { type: 'user_message', message } },
+    { type: 'event_msg', payload: { type: 'turn_complete', turn_id: 'one', error: { message } } },
+  ];
+  mkdirSync(join(f.codexHome, 'sessions'));
+  writeFileSync(join(f.codexHome, 'sessions', 'rollout-test.jsonl'), entries.map(row => JSON.stringify(row)).join('\n'));
+  const { events } = await hub.preview('codex', 'saved');
+  assert.equal(events.find(event => event.type === 'user.message').text, message);
+  assert.equal(events.find(event => event.type === 'turn.end').reason.message, 'Denied at https://example.invalid Bearer [redacted]');
+});
+
+test('#4626 Codex failure details keep the upstream reason without forwarding private request data', async t => {
+  const failure = {
+    type: 'turn.end', turn: 1,
+    reason: { kind: 'error', category: 'unauthorized', message: 'Denied at https://example.invalid/private?key=hidden Bearer fixture-only' },
+  };
+  const retry = { type: 'notice', level: 'warning', key: 'retry:1', text: failure.reason.message };
+  let send;
+  const f = fixture(t, {
+    onOpen(session) {
+      session.history = async () => [retry, failure];
+      session.subscribe = listener => { send = listener; return () => {}; };
+    },
+  });
+  const key = await f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: f.root } });
+  const live = [];
+  const snapshot = f.hub.attach(key, batch => live.push(...batch.events));
+  send([retry, failure]);
+  snapshot.detach();
+  for (const events of [snapshot.events, live]) {
+    const reason = events.find(event => event.type === 'turn.end').reason;
+    assert.equal(reason.category, 'unauthorized');
+    assert.match(reason.message, /Denied at https:\/\/example.invalid/);
+    assert.doesNotMatch(reason.message, /fixture-only|hidden|private/);
+    assert.equal(events.find(event => event.key === 'retry:1').text, reason.message);
+  }
 });

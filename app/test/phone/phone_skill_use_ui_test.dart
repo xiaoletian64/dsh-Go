@@ -7,6 +7,7 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/phone_skill_use.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/features/phone_skill_use.dart';
+import 'package:dsh_app/ui/theme/app_theme.dart' show buildLightTheme;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -100,6 +101,7 @@ void main() {
       await container.read(localConnectionProvider.future);
       prepared = null;
       await tester.pumpWidget(UncontrolledProviderScope(container: container, child: MaterialApp(
+        theme: buildLightTheme(),
         home: Builder(builder: (context) => Scaffold(body: TextButton(onPressed: () async {
           prepared = await preparePhoneSkillUse(context, skillId: _skill, sessionId: 'S');
         }, child: const Text('review')))),
@@ -172,7 +174,7 @@ void main() {
         await tester.pump();
         expect(calls.where((c) => c.method == 'prepareSkillReplay').length, 1);
         if (leave) {
-          await tester.tap(find.text(appL10n.commonClose));
+          await tester.tap(find.bySemanticsLabel(appL10n.commonClose).first);
           await tester.pumpAndSettle();
         } else {
           container.read(currentSessionProvider.notifier).select('other');

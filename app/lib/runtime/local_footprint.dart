@@ -1,17 +1,16 @@
 // What the on-device runtime costs, shown where the
 // person decides whether to install it (first run, 安装本机运行环境).
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../diagnostics/diagnostics_channel.dart';
 import 'runtime_bridge.dart';
 
 extension RuntimeMissing on RuntimeStatus {
-  /// Android reported no runtime on this phone: never installed, or
-  /// uninstalled. Every real report names the bundled runtime; a status
-  /// without one is no report at all (no native side: tests, other
-  /// platforms) and counts as unknown, not missing.
-  bool get runtimeMissing => phase == RuntimePhase.notInstalled && bundledVersion != null;
+  /// A remote-only build never offers a local install. A missing version
+  /// alone can also mean we haven't received any report yet.
+  bool get runtimeMissing => remoteOnly || (phase == RuntimePhase.notInstalled && bundledVersion != null);
 }
 
 /// The phone's memory and free storage, and the bundled runtime's unpacked
@@ -40,7 +39,7 @@ class LocalFootprint {
   /// about 1 MB. A real turn's tool processes come on top.
   static const engineMemoryMb = 300;
 
-  /// What the installer insists on (`RuntimeInstaller.checkFreeSpace`:
+  /// What the installer insists on (`requiredRuntimeInstallSpace`:
   /// unpacked size + 15%).
   int? get requiredStorageMb => unpackedMb == null ? null : (unpackedMb! * 115 + 99) ~/ 100;
 
@@ -58,8 +57,15 @@ class LocalFootprint {
   static int round(int mb) => ((mb + 25) ~/ 50) * 50;
 }
 
-/// Read once per launch from the diagnostics channel (no native side in
-/// tests or off Android: every figure null).
+/// While choosing or confirming an install, recheck after a trip to system
+/// settings to free space. The launch prefetch alone needs no listener.
+final installFootprintProvider = Provider.autoDispose<LocalFootprint?>((ref) {
+  final listener = AppLifecycleListener(onResume: () => ref.invalidate(localFootprintProvider));
+  ref.onDispose(listener.dispose);
+  return ref.watch(localFootprintProvider).value;
+});
+
+/// Initially prefetched from the diagnostics channel by the root gate.
 final localFootprintProvider = FutureProvider<LocalFootprint>((ref) async {
   final info = await ref.watch(diagnosticsChannelProvider).info();
   int? whole(Object? v) => v is num && v >= 0 ? v.round() : null;

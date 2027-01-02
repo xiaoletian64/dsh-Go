@@ -22,8 +22,9 @@ import '../../pets/pet_prefs.dart';
 import '../../pets/pet_signals.dart';
 import '../../pets/pet_state.dart';
 import '../bots/bot_sheets.dart' show confirmDelete;
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
 import '../common/pressable.dart';
+import '../phone/phone_widgets.dart' show BulletLines;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'pet_sprite.dart';
@@ -138,29 +139,37 @@ class _PetPickerState extends ConsumerState<PetPicker> {
     }
   }
 
-  Future<void> _showCodexWarnings(PetPack pack, List<String> warnings) => showAppDialog<void>(
-    context: context,
-    builder: (dialog) {
-      final l10n = dialog.l10n;
-      final theme = Theme.of(dialog);
-      return AlertDialog(
-        title: Text(l10n.botsPetCodexTitle(pack.name)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(l10n.botsPetCodexBody, style: theme.textTheme.bodyMedium),
-              const SizedBox(height: 12),
-              for (final code in warnings)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text('· ${codexWarningText(l10n, code)}', style: theme.textTheme.bodyMedium),
+  Future<void> _showCodexWarnings(PetPack pack, List<String> warnings) => showAppSheet<void>(
+    context,
+    isScrollControlled: true,
+    builder: (sheet) {
+      final l10n = sheet.l10n;
+      final theme = Theme.of(sheet);
+      return SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SheetHeader(l10n.botsPetCodexTitle(pack.name), maxLines: null),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+              child: Text(
+                l10n.botsPetCodexBody,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Flexible(
+              child: SingleChildScrollView(
+                child: SheetGroup(
+                  children: [BulletLines([for (final code in warnings) codexWarningText(l10n, code)])],
                 ),
-            ],
-          ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.botsPetCodexOk))],
       );
     },
   );
@@ -181,7 +190,7 @@ class _PetPickerState extends ConsumerState<PetPicker> {
 
   @override
   Widget build(BuildContext context) {
-    final selected = ref.watch(petPrefsProvider.select((p) => p.packId));
+    final selected = ref.watch(displayedPetIdProvider);
     final brought = ref.watch(userPetsProvider).value ?? const <PetPack>[];
     final tiles = <Widget>[
       for (final id in builtInPets) _Option(id: id, selected: id == selected, onTap: () => _pick(id)),

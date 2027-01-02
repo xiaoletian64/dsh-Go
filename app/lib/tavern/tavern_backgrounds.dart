@@ -64,6 +64,14 @@ class TavernChatBackground extends Notifier<CustomWallpaper?> {
     return null;
   }
 
+  Future<void> setBlur(bool enabled) => _store(
+    state!.copyWith(
+      blur: enabled ? CustomWallpaper.defaultBlur : 0,
+      lighten: enabled ? CustomWallpaper.defaultLighten : 0,
+      dim: enabled ? CustomWallpaper.defaultDim : 0,
+    ),
+  );
+
   /// Back to the page's own gradient; the picture's file goes.
   Future<void> remove() async {
     final previous = state;

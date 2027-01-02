@@ -1,4 +1,7 @@
 {
+  "agentInventoryAcpNote": "DSH Go가 제공하는 MCP 서버만 표시하며 연결 상태는 알 수 없어요",
+  "agentInventoryUnread": "읽지 않음",
+  "agentMcpSupplied": "제공됨",
   "agentInventoryGroup": "확장 기능 및 지침",
   "agentInventoryMcp": "MCP 서버",
   "agentInventorySkills": "스킬 및 서브 에이전트",

@@ -4,7 +4,13 @@
 
 import 'dart:math' as math;
 
+import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/chat/chat_chrome.dart';
+import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/empty_state.dart';
+import 'package:dsh_app/ui/chat/slash_palette.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
@@ -13,7 +19,9 @@ import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
 import 'package:dsh_app/ui/theme/shapes.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 
@@ -73,6 +81,123 @@ Future<FakeChatController> _open(WidgetTester tester, ChatState state) async {
 }
 
 void main() {
+  void desktopView(WidgetTester tester) {
+    final old = debugDesktop;
+    debugDesktop = true;
+    addTearDown(() => debugDesktop = old);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1850, 900);
+    addTearDown(tester.view.reset);
+  }
+
+  testWidgets('desktop native reading width follows both sidebars, including cached rows and header', (tester) async {
+    desktopView(tester);
+    SharedPreferences.setMockInitialValues({});
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(loading: false, items: [_user(1, '你好'), _reply(2, '在的')]),
+      },
+    );
+    final sidebars = ValueNotifier((220.0, 280.0));
+    addTearDown(sidebars.dispose);
+    await tester.pumpWidget(
+      testApp(
+        ValueListenableBuilder(
+          valueListenable: sidebars,
+          child: const ChatScreen(),
+          builder: (context, widths, chat) => Row(
+            children: [
+              SizedBox(width: widths.$1),
+              Expanded(child: chat!),
+              SizedBox(width: widths.$2),
+            ],
+          ),
+        ),
+        overrides: harness.overrides,
+      ),
+    );
+    await pumpFrames(tester, 10);
+    final composer = find.byType(Composer);
+    final header = find.byKey(const ValueKey('chat-header-bar'));
+    final prefs = ProviderScope.containerOf(tester.element(composer)).read(settingsProvider.notifier);
+    void check(bool full) {
+      final pane = tester.getRect(find.byType(ChatList));
+      expect(pane.left, sidebars.value.$1);
+      expect(pane.right, 1850 - sidebars.value.$2);
+      final width = full ? pane.width : math.min(pane.width, AppSpace.readingWidth);
+      expect(tester.getSize(composer).width, width - 24);
+      expect(tester.getRect(_replyText()).left, pane.center.dx - width / 2 + AppSpace.gutter);
+      expect(tester.getRect(_bubble()).right, pane.center.dx + width / 2 - AppSpace.gutter);
+      expect(
+        tester.getRect(header).left,
+        pane.left + (full ? 12 : math.max(12, (pane.width - AppSpace.readingWidth - 240) / 2)),
+      );
+    }
+
+    check(false);
+    await prefs.setChatFollowWindow(true);
+    await pumpFrames(tester, 10);
+    check(true);
+    for (final widths in [(325.0, 360.0), (0.0, 0.0), (525.0, 640.0)]) {
+      sidebars.value = widths;
+      await pumpFrames(tester, 5);
+      check(true);
+    }
+    sidebars.value = (220.0, 280.0);
+    await prefs.setChatFollowWindow(false);
+    await pumpFrames(tester, 10);
+    check(false);
+  });
+
+  testWidgets('empty chat suggestions and slash palette stay aligned with a wide composer', (tester) async {
+    desktopView(tester);
+    mockClipboard(tester);
+    final harness = ChatHarness(settings: const AppSettings(loaded: true, apiKey: testKey, chatFollowWindow: true));
+    await tester.pumpWidget(
+      testApp(
+        const Padding(padding: EdgeInsets.only(left: 260, right: 320), child: ChatScreen()),
+        overrides: harness.overrides,
+      ),
+    );
+    await pumpFrames(tester, 10);
+    final composer = find.byType(Composer);
+    final expected = tester.getRect(composer);
+    expect(expected.width, 1850 - 260 - 320 - 24);
+    final suggestions = find.descendant(of: find.byType(ChatEmptyState), matching: find.byType(Column)).first;
+    expect(tester.getSize(suggestions).width, expected.width);
+    await tester.enterText(find.descendant(of: composer, matching: find.byType(TextField)), '/');
+    await pumpFrames(tester, 8);
+    final palette = tester.getRect(find.byType(SlashPalette));
+    expect(palette.left, expected.left);
+    expect(palette.width, expected.width);
+  });
+
+  testWidgets('other chat chrome such as Agent retains the capped palette and composer by default', (tester) async {
+    desktopView(tester);
+    final edges = ChatScrollEdges();
+    addTearDown(edges.dispose);
+    const palette = ValueKey('palette');
+    const input = ValueKey('input');
+    final harness = ChatHarness(settings: const AppSettings(loaded: true, chatFollowWindow: true));
+    await tester.pumpWidget(
+      testApp(
+        ChatChrome(
+          edges: edges,
+          veiled: false,
+          aside: false,
+          body: const SizedBox.shrink(),
+          header: const SizedBox(height: 48),
+          palette: const SizedBox(key: palette, width: double.infinity, height: 80),
+          composer: const [SizedBox(key: input, height: 60)],
+        ),
+        overrides: harness.overrides,
+      ),
+    );
+    expect(tester.getSize(find.byKey(palette)).width, AppSpace.floatingWidth);
+    expect(tester.getSize(find.byKey(input)).width, AppSpace.floatingWidth);
+  });
+
   testWidgets('at rest: the bubble sits right, reply and notice left', (tester) async {
     await _open(tester, ChatState(loading: false, items: [_user(1, '你好'), _reply(2, '在的'), _stopped(3)]));
     expect(find.byType(ChatList), findsOneWidget);

@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 HELPER = 'runtime/ohos/process/build/just-bash/chunks/chunk-GN6CQ3J4.js'
@@ -101,9 +102,23 @@ DIAGNOSTIC_EDITS = {
     ),
     'node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js': (
         ('鸿蒙本机不支持安装、更新或卸载插件包', 'iOS 本机不支持安装、更新或卸载插件包'),
+        ('鸿蒙本机仅支持注册表纯 JS 包', 'iOS 本机仅支持注册表纯 JS 包'),
+        ('鸿蒙本机仅支持注册表中的纯 JS 插件', 'iOS 本机仅支持注册表中的纯 JS 插件'),
     ),
     'node_modules/@deepseek-ai/dsh-plugin-manager/lib/types/operations.js': (
         ('鸿蒙本机不支持安装、更新或卸载插件包', 'iOS 本机不支持安装、更新或卸载插件包'),
+    ),
+    'runtime/ohos/plugins/archive.mjs': (
+        ('binding.gyp 或 WebAssembly；鸿蒙本机', 'binding.gyp 或 WebAssembly；iOS 本机'),
+        ('WebAssembly 二进制；鸿蒙本机', 'WebAssembly 二进制；iOS 本机'),
+        ('node-gyp 原生构建，鸿蒙本机', 'node-gyp 原生构建，iOS 本机'),
+        ('鸿蒙本机不会运行这些脚本', 'iOS 本机不会运行这些脚本'),
+    ),
+    'runtime/ohos/plugins/store.mjs': (
+        ("if (stat(targetPath)) throw failure('已有插件目录不属于鸿蒙安装器",
+         "if (stat(targetPath)) throw failure('已有插件目录不属于 iOS 安装器"),
+        ('已有插件目录不属于鸿蒙安装器', '已有插件目录不属于 iOS 安装器'),
+        ('已有插件不是鸿蒙管理的版本链接', '已有插件不是 iOS 管理的版本链接'),
     ),
     'runtime/ohos/process/git-index.mjs': (
         ('OHOS Git currently supports index version 2 and 3', 'iOS Git currently supports index version 2 and 3'),
@@ -222,7 +237,7 @@ def diagnostics_for_ios(name, original):
     return data
 
 
-def specialize(expanded, out, composer):
+def specialize(expanded, out, composer, esbuild_prefix):
     expanded = expanded.resolve(strict=True)
     output = out.resolve()
     if output.is_relative_to(expanded) or expanded.is_relative_to(output):
@@ -235,8 +250,12 @@ def specialize(expanded, out, composer):
     manifest = json.loads((expanded / 'manifest.json').read_bytes())
     entries = {row['path']: row for row in manifest['files']}
     attachments = attachments_for_ios((expanded / 'files' / ATTACHMENTS).read_bytes())
-    activity = {name: activity_for_ios(name, (expanded / "files" / name).read_bytes())
-                for name in ACTIVITY_EDITS}
+    web = json.loads(subprocess.check_output([
+        'node', Path(__file__).with_name('web-specialization.mjs'), expanded / 'files', esbuild_prefix,
+    ]))
+    client_files = {name: value.encode() for name, value in web.items()}
+    client_files.update({name: activity_for_ios(name, (expanded / "files" / name).read_bytes())
+                         for name in ACTIVITY_EDITS})
     clock = (Path(__file__).resolve().parents[2] / ACTIVITY_CLOCK).read_bytes()
     diagnostics = {}
     for name in DIAGNOSTIC_EDITS:
@@ -281,7 +300,7 @@ def specialize(expanded, out, composer):
         data = (expanded / 'files' / name).read_bytes()
         if entries[name]['sha256'] != composer.digest(data) or entries[name]['size'] != len(data):
             raise ValueError('iOS specialization input differs from shared manifest: ' + name)
-    for name in ACTIVITY_EDITS:
+    for name in client_files:
         data = (expanded / 'files' / name).read_bytes()
         if entries[name]['sha256'] != composer.digest(data) or entries[name]['size'] != len(data):
             raise ValueError('iOS specialization input differs from shared manifest: ' + name)
@@ -325,7 +344,7 @@ def specialize(expanded, out, composer):
         clock_path = tree / 'files' / ACTIVITY_CLOCK
         clock_path.parent.mkdir(parents=True, exist_ok=True)
         clock_path.write_bytes(clock)
-        for name, data in activity.items():
+        for name, data in client_files.items():
             (tree / 'files' / name).write_bytes(data)
             entries[name]['sha256'] = composer.digest(data)
             entries[name]['size'] = len(data)
@@ -348,13 +367,14 @@ def specialize(expanded, out, composer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expanded', type=Path, required=True)
+    parser.add_argument('--esbuild-prefix', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('shared_composition', root / 'runtime/ohos/package/compose-runtime.py')
     composer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(composer)
-    specialize(args.expanded, args.out, composer)
+    specialize(args.expanded, args.out, composer, args.esbuild_prefix)
 
 
 if __name__ == '__main__':

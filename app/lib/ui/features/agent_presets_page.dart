@@ -14,8 +14,9 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/features_state.dart';
+import '../../state/new_chat_modes.dart';
 import '../../state/preset_editor_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../plugins/plugin_widgets.dart';
 import '../common/list_page_row.dart';
@@ -39,7 +40,11 @@ class AgentPresetsPage extends ConsumerWidget {
     if (client == null) return;
     try {
       await client.setDefaultAgentPreset(preset.id);
-      messenger?.showBriefNotice(l10n.featuresPresetDefaultSet(agentPresetName(preset)));
+      messenger?.showBriefNotice(
+        hiddenNewChatPresets.contains(preset.id)
+            ? l10n.featuresPresetHostDefaultSet
+            : l10n.featuresPresetDefaultSet(agentPresetName(preset)),
+      );
     } catch (e) {
       messenger?.showSnackBar(SnackBar(content: Text(featureErrorText(l10n.featuresPresetDefaultFailed, e))));
     } finally {
@@ -57,25 +62,14 @@ class AgentPresetsPage extends ConsumerWidget {
   Future<void> _delete(BuildContext context, WidgetRef ref, AgentPresetInfo preset, PluginBundle bundle) async {
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.featuresPresetDeleteTitle(agentPresetName(preset))),
-        content: Text(l10n.featuresPresetDeleteHint),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.featuresPresetDeleteTitle(agentPresetName(preset)),
+      body: l10n.featuresPresetDeleteHint,
+      action: l10n.commonDelete,
+      danger: true,
     );
-    if (ok != true) return;
+    if (!ok) return;
     Feel.thud();
     try {
       final removed = await deletePresetBundle(ref, bundle);
@@ -93,6 +87,11 @@ class AgentPresetsPage extends ConsumerWidget {
     final client = ref.read(activeConnectionProvider).value?.client;
     final creator = creatorAvailable(ref.read(agentPresetsProvider).value);
     final custom = !builtInAgentPresets.contains(preset.id);
+    final hostOnly = hiddenNewChatPresets.contains(preset.id);
+    final l10n = context.l10n;
+    final defaultAction = hostOnly
+        ? (preset.isDefault ? l10n.featuresHostDefault : l10n.featuresPresetSetHostDefault)
+        : (preset.isDefault ? l10n.featuresPresetAlreadyDefault : l10n.featuresPresetSetDefault);
     final action = await showAppSheet<(String, PluginBundle?)>(
       context,
       builder: (sheet) => SafeArea(
@@ -124,9 +123,9 @@ class AgentPresetsPage extends ConsumerWidget {
                       children: [
                         ListPageRow(
                           icon: preset.isDefault ? AppIcons.isDefault : AppIcons.setDefault,
-                          title: preset.isDefault
-                              ? context.l10n.featuresPresetAlreadyDefault
-                              : context.l10n.featuresPresetSetDefault,
+                          title: defaultAction,
+                          subtitle: hostOnly ? l10n.featuresPresetHostOnlyHint : null,
+                          subtitleMaxLines: 6,
                           chevron: false,
                           onTap: preset.isDefault || preset.broken != null
                               ? null
@@ -209,9 +208,10 @@ class AgentPresetsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final connected = ref.watch(activeConnectionProvider).value != null;
+    final connected = ref.watch(activeConnectionProvider).value?.hasDsh == true;
     final presets = ref.watch(agentPresetsProvider);
     final list = presets.value;
+    final chatDefault = defaultPreset(newChatPresets(list));
     return AppPage.list(
       title: l10n.featuresAgentPresets,
       subtitle: Text(l10n.featuresAgentPresetsSubtitle),
@@ -226,7 +226,7 @@ class AgentPresetsPage extends ConsumerWidget {
       ],
       children: [
         if (!connected)
-          const FeatureOffline()
+          const DshFeatureOffline()
         else if (list == null && presets.hasError)
           FeatureMessage.error(
             title: l10n.featuresPresetsReadFailed,
@@ -252,8 +252,10 @@ class AgentPresetsPage extends ConsumerWidget {
                     title: agentPresetName(preset),
                     badge: preset.broken != null
                         ? PluginBadge(l10n.featuresLoadFailed, tone: PluginBadgeTone.danger)
-                        : preset.isDefault
+                        : preset.id == chatDefault?.id
                         ? PluginBadge(l10n.featuresNewChatDefault, tone: PluginBadgeTone.official)
+                        : preset.isDefault
+                        ? PluginBadge(l10n.featuresHostDefault, tone: PluginBadgeTone.official)
                         : null,
                     subtitle: agentPresetDescription(preset),
                     subtitleMaxLines: 2,

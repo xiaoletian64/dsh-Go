@@ -59,7 +59,9 @@ test('host peers and dependencies keep one host instance; missing and incompatib
   assert.equal(graph.nodes[0].peers.core.packageDir, '/engine/core');
   assert.equal(graph.nodes[0].dependencies.core.type, 'host');
   assert.match(graph.nodes[0].omitted.absent, /optional peer/);
-  await assert.rejects(resolveGraph({ spec: 'root', registryClient: client }), /peer.*core/);
+  await assert.rejects(resolveGraph({ spec: 'root', registryClient: client }), {
+    code: 'ERR_OHOS_PLUGIN_PACKAGE', message: /non-host peer core.*compatible plugin version.*remote host/,
+  });
   await assert.rejects(resolveGraph({ spec: 'root', registryClient: client,
     hostPackages: new Map([['core', { version: '2.0.0', packageDir: '/engine/core' }]]) }), /core.*incompatible/);
 });

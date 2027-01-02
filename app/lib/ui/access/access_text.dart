@@ -6,7 +6,6 @@ import 'package:flutter/widgets.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/access_state.dart';
-import '../../state/android_features.dart';
 import '../../state/app_info.dart';
 import '../theme/app_icons.dart';
 
@@ -79,7 +78,7 @@ extension AccessItemText on AccessItem {
   String why(L10n l10n, {required String os}) => switch (this) {
     AccessItem.mic => l10n.accessMicWhy,
     AccessItem.storage => l10n.accessStorageWhy,
-    AccessItem.notifications => androidSystemFeaturesOn(os) ? l10n.accessNotifyWhy : l10n.harmonyNotifyWhy,
+    AccessItem.notifications => dialogOn(os) ? l10n.harmonyNotifyWhy : l10n.accessNotifyWhy,
     AccessItem.battery => l10n.accessBatteryWhy,
     AccessItem.vendorBackground => l10n.accessVendorBackgroundWhy,
     AccessItem.autostart => l10n.accessAutostartWhy,

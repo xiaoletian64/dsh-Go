@@ -39,6 +39,39 @@ class TargetIdentityTest {
             listOf(TargetIdentity.Placement.OWNED_DISPLAY, TargetIdentity.Placement.OTHER_DISPLAY, TargetIdentity.Placement.NONE).map { it.wire })
     }
 
+    @Test fun anUnreadableDisplayIdIsNotEvidenceOfAnotherScreen() {
+        val missing = -1 to setOf(a.packageName)
+        val main = 0 to setOf(a.packageName)
+        val own = 7 to setOf(a.packageName)
+        assertEquals(TargetIdentity.Placement.NONE, TargetIdentity.placement(a.packageName, 7, listOf(missing)))
+        assertEquals(TargetIdentity.Placement.OTHER_DISPLAY, TargetIdentity.placement(a.packageName, 7, listOf(missing, main)))
+        assertEquals(TargetIdentity.Placement.OWNED_DISPLAY, TargetIdentity.placement(a.packageName, 7, listOf(main, missing, own)))
+    }
+
+    @Test fun anotherDisplayNeedNotBeTheMainScreen() {
+        val rows = listOf(0 to setOf("launcher"), 18 to setOf(a.packageName))
+        assertEquals(TargetIdentity.Placement.OTHER_DISPLAY, TargetIdentity.placement(a.packageName, 7, rows))
+        val message = Reasons.of("targetLeftDisplay")
+        assertTrue(message, message.contains("其他屏幕"))
+        assertFalse(message.contains("现在在主屏"))
+        assertFalse(message.contains("关掉"))
+    }
+
+    @Test fun theTaskListCannotProveAnAppHasExitedOrShouldBeReopened() {
+        fun note(vararg rows: Pair<Int, Set<String>>) = Reasons.placementNote(a.packageName,
+            TargetIdentity.placement(a.packageName, 7, rows.toList()).wire)
+        val missing = note()
+        assertTrue(missing.contains("任务列表"))
+        assertFalse(missing.contains("已经退出"))
+        val behind = note(7 to setOf(a.packageName), 19 to setOf(a.packageName))
+        assertTrue(behind.contains("这个后台屏"))
+        val elsewhere = note(19 to setOf(a.packageName))
+        assertTrue(elsewhere.contains("其他屏幕"))
+        assertFalse(elsewhere.contains("现在在主屏"))
+        assertEquals("", Reasons.placementNote(null, "closed"))
+        assertEquals("", Reasons.placementNote(a.packageName, null))
+    }
+
     @Test fun aReplyNamesTheAppOnTopOnlyWithATypedUid() {
         assertEquals(a, TargetIdentity.shown(a.packageName, a.uid))
         assertEquals(otherUser, TargetIdentity.shown(otherUser.packageName, otherUser.uid))

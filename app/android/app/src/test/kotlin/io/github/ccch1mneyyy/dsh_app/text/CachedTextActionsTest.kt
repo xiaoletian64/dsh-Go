@@ -34,6 +34,53 @@ class CachedTextActionsTest {
         override fun notImplemented() = fail("notImplemented")
     }
 
+    private class Reply : MethodChannel.Result {
+        val replies = mutableListOf<Any?>()
+        override fun success(result: Any?) { replies += result }
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { replies += errorCode }
+        override fun notImplemented() { replies += "notImplemented" }
+    }
+
+    private class TextActivities : ProcessTextChannel.ProcessTextMethodHandler {
+        val callbacks = mutableListOf<MethodChannel.Result>()
+        override fun queryTextActions() = mapOf("search" to "Search", "translate" to "Translate")
+        override fun processTextAction(id: String, text: String, readOnly: Boolean, result: MethodChannel.Result) {
+            callbacks += result
+            if (id == "search") throw IllegalStateException("Cannot start activity")
+        }
+    }
+
+    @Test fun aLateCancellationDoesNotReplyAgainOrReplaceAnotherSelection() {
+        val engine = TextActivities()
+        val actions = CachedTextActions(engine)
+        val first = Reply()
+        // Match ProcessTextChannel's handling of a failed activity launch.
+        try {
+            actions.processTextAction("search", "first", true, first)
+        } catch (error: IllegalStateException) {
+            first.error("error", error.message, null)
+        }
+        assertEquals(listOf("error"), first.replies)
+        actions.forget()
+        val next = Reply()
+        actions.processTextAction("translate", "next", false, next)
+        engine.callbacks.first().success(null)
+        assertEquals(listOf("error"), first.replies)
+        assertTrue(next.replies.isEmpty())
+        engine.callbacks.last().success("translated")
+        assertEquals(listOf("translated"), next.replies)
+    }
+
+    @Test fun cancelledSelectionRemainsCancelledWhenAReturnArrivesTwice() {
+        val engine = TextActivities()
+        val result = Reply()
+        CachedTextActions(engine).processTextAction("translate", "selected", false, result)
+        val callback = engine.callbacks.single()
+        callback.success(null)
+        callback.success("late")
+        assertEquals(listOf(null), result.replies)
+    }
+
     @Test fun theEngineIsAskedOnceUntilForgotten() {
         val engine = Engine()
         val cache = CachedTextActions(engine)

@@ -237,7 +237,9 @@ class _WhaleIslandStarInviteCard extends ConsumerWidget {
       login: signedIn ? account.login : null,
     );
     final cachedPreview = ref
-        .watch(whaleIslandPreviewBytesProvider(WhaleIslandPreviewKey(dnaHash: dna.dnaHash, serialNo: null, starLit: false)))
+        .watch(
+          whaleIslandPreviewBytesProvider(WhaleIslandPreviewKey(dnaHash: dna.dnaHash, serialNo: null, starLit: false)),
+        )
         .value;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -261,73 +263,34 @@ class _WhaleIslandStarInviteCard extends ConsumerWidget {
         Feel.tap();
         unawaited(showWhaleIslandStageSheet(context));
       },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              WhaleIslandCoverThumbnail(
-                theme: dna.theme,
-                cachedPreview: cachedPreview,
-                width: 68,
-                height: 48,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      l10n.whaleIslandStarPromptCardTitle,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w600,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l10n.whaleIslandStarPromptCardSub,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: GlassSurface(
-              key: const ValueKey('star-whale-island-preview-btn'),
-              tier: GlassTier.pill,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(AppIcons.generating, size: 12, color: scheme.primary),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      l10n.whaleIslandStarPromptPreviewBtn,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+          WhaleIslandCoverThumbnail(theme: dna.theme, cachedPreview: cachedPreview, width: 68, height: 48),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l10n.whaleIslandStarPromptCardTitle,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
                   ),
-                  const SizedBox(width: 2),
-                  Icon(AppIcons.disclosure, size: 12, color: scheme.primary),
-                ],
-              ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  l10n.whaleIslandStarPromptPreviewBtn,
+                  key: const ValueKey('star-whale-island-preview-btn'),
+                  style: theme.textTheme.labelMedium?.copyWith(color: scheme.primary),
+                ),
+              ],
             ),
           ),
+          const SizedBox(width: 8),
+          Icon(AppIcons.disclosure, size: 16, color: DshColors.of(context).textTertiary),
         ],
       ),
     );

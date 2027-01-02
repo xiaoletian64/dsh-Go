@@ -1,0 +1,1777 @@
+diff --git a/src/backends/acp/agy.ts b/src/backends/acp/agy.ts
+index 3b6832f8..17a9572c 100644
+--- a/src/backends/acp/agy.ts
++++ b/src/backends/acp/agy.ts
+@@ -61,8 +61,9 @@ export function agyTodoItems(input: unknown): readonly TodoPanelItem[] | undefin
+   for (const value of steps) {
+     const step = record(value)
+-    const status = step?.status
+-    if (typeof step?.title !== 'string' || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) return undefined
++    if (typeof step?.title !== 'string' || typeof step.status !== 'string') continue
++    const status = step.status === 'done' || step.status === 'skipped' || step.status === 'completed'
++      ? 'completed' : step.status === 'in_progress' ? 'in_progress' : 'pending'
+     items.push({ content: step.title, status })
+   }
+-  return items
++  return items.length || steps.length === 0 ? items : undefined
+ }
+diff --git a/src/backends/acp/catalog.ts b/src/backends/acp/catalog.ts
+index 917d340..dfe929f 100644
+--- a/src/backends/acp/catalog.ts
++++ b/src/backends/acp/catalog.ts
+@@ -4,12 +4,14 @@ import type { BackendHost, SessionCatalog, SessionListScope } from '../../agent/
+ import type { SessionSummary } from '../../agent/index.js'
+ import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
+-import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
++import { AcpConnection, AcpRpcError, type AcpClient, type AcpLaunch } from './rpc.js'
+
+-const QUERY_TIMEOUT_MS = 10_000
++// Cold initialize + first list can take 15–20s on phones and ARM hosts.
++const QUERY_TIMEOUT_MS = 45_000
+
+ /** Negotiation and current session connections for one executable version. */
+ export interface AcpDiscovery {
+   init?: AcpInitializeResult
+-  connections?: Map<AcpConnection, { readonly init: AcpInitializeResult; readonly host: BackendHost; readonly env: Readonly<Record<string, string | undefined>> }>
++  readonly login?: AbortController
++  connections?: Map<AcpClient, { readonly init: AcpInitializeResult; readonly host: BackendHost; readonly env: Readonly<Record<string, string | undefined>> }>
+ }
+
+@@ -30,6 +32,6 @@ export async function withAcpAgent<T>(
+   launch: AcpLaunch,
+   host: BackendHost,
+-  use: (connection: AcpConnection, init: AcpInitializeResult, signal: AbortSignal) => Promise<T>,
+-  borrowed?: { connection: AcpConnection; init: AcpInitializeResult },
++  use: (connection: AcpClient, init: AcpInitializeResult, signal: AbortSignal) => Promise<T>,
++  borrowed?: { connection: AcpClient; init: AcpInitializeResult },
+ ): Promise<T> {
+   const connection = borrowed?.connection ?? new AcpConnection(launch, {
+@@ -100,5 +102,5 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
+ }
+
+-export function createAcpCatalog(backendId: string, getContext: () => AcpCatalogContext | undefined): SessionCatalog {
++export function createAcpCatalog(backendId: string, agentKey: string, getContext: () => AcpCatalogContext | undefined): SessionCatalog {
+   return {
+     async list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
+@@ -108,14 +110,21 @@ export function createAcpCatalog(backendId: string, getContext: () => AcpCatalog
+       // Resolve host getters once for this query, including a temporary fallback.
+       const env = { ...process.env, ...launch.env }
+-      let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
++      // agyAuthLaunch masks an absent key on session processes. Compare
++      // that snapshot without changing a fresh catalog process's environment.
++      const expected = agentKey === 'agy' && env.GEMINI_API_KEY === undefined
++        ? { ...env, GEMINI_API_KEY: '' } : env
++      let borrowed: { connection: AcpClient; init: AcpInitializeResult } | undefined
+       let live = false
+       for (const [connection, { init, host: owner, env: started }] of discovery.connections ?? []) {
+-        if (owner !== host || !connection.alive || Object.keys(env).length !== Object.keys(started).length
+-          || Object.entries(env).some(([name, value]) => started[name] !== value)) continue
++        // DSH Go recreates BackendHost on detect; its backend directory is stable.
++        if (owner !== host && (owner.dataDir === undefined || owner.dataDir !== host.dataDir)) continue
++        if (!connection.alive || Object.keys(expected).length !== Object.keys(started).length
++          || Object.entries(expected).some(([name, value]) => started[name] !== value)) continue
+         live = true
+         if (supportsAcpList(init)) borrowed = { connection, init }
+       }
+       if (borrowed === undefined && (live || (discovery.init !== undefined && !supportsAcpList(discovery.init)))) return Promise.resolve([])
+-      return withAcpAgent({ ...launch, env }, host, async (connection, init, signal) => {
++      return withAcpAgent({ ...launch, env }, host, async (connection, init, timeout) => {
++        const signal = discovery.login ? AbortSignal.any([timeout, discovery.login.signal]) : timeout
+         discovery.init = init
+         if (!supportsAcpList(init)) return []
+diff --git a/src/backends/claude/controls.ts b/src/backends/claude/controls.ts
+index 403907a..ffbd1f7 100644
+--- a/src/backends/claude/controls.ts
++++ b/src/backends/claude/controls.ts
+@@ -72,12 +72,19 @@ export interface ClaudeControlsDeps {
+    *  the first model-list call: a relay's cosmetic tier name must not hide
+    *  the model that actually serves the request (see modelEnv.ts). */
+-  modelTruth?(): { actualFor(requestedId: string): string | undefined }
++  modelTruth?(): import('./modelEnv.js').ModelEnvTruth
+ }
+
+ /** The model catalog row a model id or alias selects. */
+ function rowOf(models: readonly ModelInfo[], id: string): ModelInfo | undefined {
+-  return models.find(model => model.value === id)
+-    ?? models.find(model => model.resolvedModel === id)
+-    ?? models.find(model => id.startsWith('claude-') && model.resolvedModel !== undefined && id.startsWith(model.resolvedModel))
++  const exact = models.find(model => model.value === id)
++  if (exact) return exact
++  // Gateways can omit the context suffix. A concrete row takes precedence
++  // over a tier alias reporting the same resolved model.
++  if (!id.endsWith('[1m]')) {
++    const matches = models.filter(model => model.value === id + '[1m]')
++    if (matches.length === 1) return matches[0]
++  }
++  const resolved = models.find(model => model.resolvedModel === id)
++  return resolved ?? models.find(model => id.startsWith('claude-') && model.resolvedModel !== undefined && id.startsWith(model.resolvedModel))
+ }
+
+@@ -144,4 +151,8 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
+   let terminalOnly: ReadonlySet<string> = new Set()
+
++  const menuModel = (id: string): string => {
++    const value = rowOf(models, id)?.value
++    return value === id + '[1m]' || id.startsWith('ccs-claude-') ? value ?? id : id
++  }
+   const currentRow = (): ModelInfo | undefined => rowOf(models, deps.currentModel())
+
+@@ -176,8 +187,11 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
+     return []
+   }
+-  const refreshModels = async (): Promise<readonly ModelInfo[]> => {
++  const refreshModels = async (strict = false): Promise<readonly ModelInfo[]> => {
+     try {
+-      models = await deps.query().supportedModels()
++      const available = await deps.query().supportedModels()
++      if (strict && !available.length) return []
++      models = available
+     } catch (error) {
++      if (strict) throw error
+       deps.debug(`claude: supportedModels failed (${error instanceof Error ? error.message : String(error)})`)
+     }
+@@ -203,7 +217,22 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
+   const capabilities = {
+     models: {
+-      async list(): Promise<readonly ModelOption[]> {
++      async list({ refresh = false } = {}): Promise<readonly ModelOption[]> {
+         const truth = deps.modelTruth?.()
+-        return (await refreshModels()).map(model => {
++        const available = await refreshModels(refresh)
++        // Only keep configured concrete IDs the live SDK can actually select.
++        // A stale or alias-only menu must not empty the SDK's native picker.
++        if (truth?.picker) {
++          const rows = new Map(available.map(row => [row.value, row]))
++          const picked: ModelOption[] = []
++          for (const [id, option] of truth.picker) {
++            const row = rows.get(id)
++            if (!row) continue
++            const label = [option.label, option.displayName].find(value => typeof value === 'string' && value.trim())
++            const description = typeof option.description === 'string' ? option.description : row.description
++            picked.push({ id, label: label ?? row.displayName, description })
++          }
++          if (picked.length) return picked
++        }
++        return available.map(model => {
+           // Channel truth (modelEnv.ts): when the configuration says this
+           // row's id routes to a different model, the label becomes the
+@@ -222,5 +251,5 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
+         })
+       },
+-      current: (): ModelRef => ({ model: deps.currentModel() }),
++      current: (): ModelRef => ({ model: menuModel(deps.currentModel()) }),
+       display: (): string | undefined => {
+         const current = deps.currentModel()
+@@ -414,4 +443,9 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
+   return {
+     capabilities,
++    menuEvent(event: AgentEvent): AgentEvent {
++      if (event.type !== 'model.changed' && event.type !== 'session.ready') return event
++      const model = menuModel(event.model)
++      return model === event.model ? event : { ...event, model }
++    },
+     /** The handshake's catalogs (`initializationResult().models/commands`),
+      *  read without a round trip; malformed entries are skipped. */
+diff --git a/src/backends/claude/preview.ts b/src/backends/claude/preview.ts
+index eb3a274e..83d5fdfb 100644
+--- a/src/backends/claude/preview.ts
++++ b/src/backends/claude/preview.ts
+@@ -63,6 +63,6 @@ const main = (entry: JsonRecord): boolean => (entry.type === 'user' || entry.typ
+   && entry.isSidechain !== true && entry.parent_tool_use_id == null
+
+-/** Require one complete mainline. Unknown forks, missing links and cycles are
+- * unavailable; file order or timestamps do not choose between branch leaves. */
++/** Retries append a new leaf without deleting the abandoned branch. Show
++ * the last appended leaf; still reject missing links and cyclic history. */
+ function visibleChain(entries: readonly JsonRecord[]): { entries: readonly JsonRecord[]; omitted: readonly JsonRecord[] } | undefined {
+   const byUuid = new Map<string, JsonRecord>()
+@@ -102,13 +102,18 @@ function visibleChain(entries: readonly JsonRecord[]): { entries: readonly JsonR
+   }
+   const leaves = [...messages.keys()].filter(uuid => !referenced.has(uuid))
+-  if (leaves.length !== 1) return undefined
+-  const tail = leaves[0]!
++  const tail = leaves.at(-1)
++  if (tail === undefined) return undefined
+   const connected = new Set<string>()
+-  let cursor: string | null = tail
+-  while (cursor !== null && !connected.has(cursor)) {
+-    connected.add(cursor)
+-    cursor = parents.get(cursor) ?? null
++  for (const leaf of leaves) {
++    const branch = new Set<string>()
++    let cursor: string | null = leaf
++    while (cursor !== null && !connected.has(cursor)) {
++      if (branch.has(cursor)) return undefined
++      branch.add(cursor)
++      cursor = parents.get(cursor) ?? null
++    }
++    for (const uuid of branch) connected.add(uuid)
+   }
+-  if (cursor !== null || connected.size !== messages.size) return undefined
++  if (connected.size !== messages.size) return undefined
+
+   const current = new Set<string>()
+diff --git a/src/backends/claude/session/lifecycle.ts b/src/backends/claude/session/lifecycle.ts
+index b1b72fcf..eee546b6 100644
+--- a/src/backends/claude/session/lifecycle.ts
++++ b/src/backends/claude/session/lifecycle.ts
+@@ -746,7 +746,8 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
+       const events = replayHistory ?? []
+       replayHistory = undefined
+-      return Promise.resolve(events)
++      return Promise.resolve(events.map(controls.menuEvent))
+     },
+-    subscribe(listener: Listener) {
++    subscribe(receive: Listener) {
++      const listener: Listener = (events, meta) => receive(events.map(controls.menuEvent), meta)
+       listeners.add(listener)
+       if (backlog.length > 0) {
+diff --git a/src/backends/claude/translate/attempts.ts b/src/backends/claude/translate/attempts.ts
+index 50ab4e16..b361a1dd 100644
+--- a/src/backends/claude/translate/attempts.ts
++++ b/src/backends/claude/translate/attempts.ts
+@@ -98,5 +98,5 @@ export function createAttemptTranslator(context: {
+     // `message_start.model` is the CLI's own confirmation of the model a
+     // request ran on: an in-place switch shows up here first.
+-    if (model !== undefined && model !== '' && context.currentModel !== '' && model !== context.currentModel) {
++    if (model !== undefined && model !== '' && model !== '<synthetic>' && context.currentModel !== '' && model !== context.currentModel) {
+       context.currentModel = model
+       out.push({ type: 'model.changed', model, source: 'settings' })
+diff --git a/src/backends/codex/backend.ts b/src/backends/codex/backend.ts
+index 78cd70a..4a8785c 100644
+--- a/src/backends/codex/backend.ts
++++ b/src/backends/codex/backend.ts
+@@ -17,5 +17,5 @@ import { CODEX_BACKEND_ID, CODEX_BACKEND_LABEL, codexResumeCommand, codexVersion
+ import { acquireCodexAuth, CODEX_OAUTH_PROVIDER, type CodexAuthRuntime } from './auth/external-tokens.js'
+ import { codexAuthRoute } from './auth/route.js'
+-import { activeProfileOf, codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
++import { activeProfileOf, CODEX_CHANNEL_TOKEN_ENV, codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
+ import { createCodexCatalog } from './catalog.js'
+ import { codexHomeDir, detectCodex } from './detect.js'
+@@ -28,4 +28,5 @@ import { acquireCodexHub, type CodexHub, type CodexHubDeps, type HubSettings } f
+ import { rpcCode, RPC_ERROR, type RpcClock } from './rpc/client.js'
+ import { openCodexSession } from './session/session.js'
++import { spawnCommand } from '../shared/spawn-command.js'
+
+ /** Child stderr that is known start-up noise, reported by `/doctor` only. */
+@@ -44,4 +45,6 @@ export interface CodexRuntime {
+   /** Instruction directory of this server, captured before later env edits. */
+   readonly codexHome?: string
++  /** Local rollout named by the server's metadata-only thread/read. */
++  readonly rolloutPath?: string
+   /** Store identity captured from this child, not later process env changes. */
+   readonly catalogSource?: string
+@@ -53,4 +56,8 @@ export interface CodexRuntimeOptions {
+   readonly executable?: CodexExecutable & { readonly version?: string }
+   readonly channels?: CodexChannels
++  readonly modelCatalog?: (request: {
++    baseUrl: string; token: string | undefined; models: string[]; home: string; windows: string | undefined
++    command: ReturnType<typeof spawnCommand>; env: NodeJS.ProcessEnv
++  }) => Promise<string | undefined>
+   readonly env?: NodeJS.ProcessEnv
+   readonly hubDeps?: CodexHubDeps
+@@ -80,6 +87,20 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
+   const credential = launch.provider === undefined ? host.oauthCredential?.(CODEX_OAUTH_PROVIDER) : undefined
+   let cwd = target.cwd ?? host.cwd
++  const args = ['app-server', ...launch.args]
++  const childEnv = buildCodexEnv(env, launch.env)
++  delete childEnv.DSH_GO_CODEX_MODEL_WINDOWS
++  if (options.modelCatalog && launch.provider && profile?.baseUrl) {
++    const catalogEnv = { ...childEnv }
++    delete catalogEnv[CODEX_CHANNEL_TOKEN_ENV]
++    const catalog = await options.modelCatalog({
++      baseUrl: profile.baseUrl, token: launch.env[CODEX_CHANNEL_TOKEN_ENV],
++      models: Object.values(channelModels), home: codexHomeDir(childEnv), windows: profile.env?.DSH_GO_CODEX_MODEL_WINDOWS,
++      command: spawnCommand(executable.path, ['debug', 'models', '--bundled']), env: catalogEnv,
++    })
++    // Catalogs are read at startup. Include the content-addressed path in the hub fingerprint.
++    if (catalog) args.push('-c', 'model_catalog_json=' + JSON.stringify(catalog))
++  }
+   let settings: HubSettings = {
+-    executable: executable.path, args: ['app-server', ...launch.args], env: buildCodexEnv(env, launch.env), cwd,
++    executable: executable.path, args, env: childEnv, cwd,
+     credentialMode: launch.provider !== undefined ? 'channel' : credential === undefined ? 'codex' : 'external',
+     injectedEnvKeys: launch.injectedEnvKeys,
+@@ -96,13 +117,17 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
+     await hub.ready
+     let locationKnown = true
+-    if (target.kind === 'resume' && target.cwd === undefined) {
+-      // Route/project configuration must be checked for the recorded thread
+-      // directory, not the launcher's unrelated current directory.
+-      try {
+-        const answer = rec(await hub.call(CLIENT.threadRead, { threadId: target.sessionId, includeTurns: false }))
+-        const recorded = str(rec(answer?.thread)?.cwd)
++    let metadata: Promise<Rec | undefined> | undefined
++    if (target.kind === 'resume') {
++      // With an explicit cwd, overlap the size probe with config and auth.
++      // Wait only within its RPC budget, even if the server never answers.
++      metadata = hub.call(CLIENT.threadRead, { threadId: target.sessionId, includeTurns: false },
++        target.cwd === undefined ? undefined : { timeoutMs: 1000 })
++        .then(answer => rec(rec(answer)?.thread), () => undefined)
++      if (target.cwd === undefined) {
++        // Without it, use the recorded directory for project configuration.
++        const recorded = str((await metadata)?.cwd)
+         if (recorded === undefined || recorded === '') locationKnown = false
+         else cwd = recorded
+-      } catch { locationKnown = false }
++      }
+     }
+     let config: Rec | undefined
+@@ -174,4 +199,5 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
+       await auth.start()
+     }
++    const rolloutPath = str((await metadata)?.path)
+     const rejoinNativeDaemon = target.kind !== 'resume' ? undefined : async (): Promise<CodexRuntime | undefined> => {
+       // Managed credentials and channel overrides belong to our private
+@@ -195,4 +221,5 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
+         handedOff = true
+         return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels, channelModels,
++          rolloutPath: str(thread?.path) ?? rolloutPath,
+           codexHome: resolve(settings.cwd, str(daemon.info?.codexHome) || codexHomeDir(settings.env)),
+         }
+@@ -207,5 +234,5 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
+       }
+     }
+-    return { hub, release, cwd, executable, config, auth, channels, channelModels,
++    return { hub, release, cwd, executable, config, auth, channels, channelModels, rolloutPath,
+       codexHome: resolve(settings.cwd, str(hub.info?.codexHome) || codexHomeDir(settings.env)),
+       catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }),
+diff --git a/src/backends/codex/rpc/binary.ts b/src/backends/codex/rpc/binary.ts
+--- a/src/backends/codex/rpc/binary.ts
++++ b/src/backends/codex/rpc/binary.ts
+@@ -16,3 +16,3 @@
+  */
+-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
++import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+ import { tmpdir } from 'node:os'
+@@ -241,2 +241,19 @@
+
++// POSIX npm links bin/codex to the JS launcher. npm can report success
++// even if its platform-specific optional dependency was not installed.
++// An unusual but working layout can still pass the normal --version probe.
++function unverifiedNpmLauncher(path: string) {
++  const target = NPM_TARGETS[`${process.platform}-${process.arch}`]
++  if (process.platform === 'win32' || target === undefined) return undefined
++  let launcher: string
++  try { launcher = realpathSync(path) } catch { return undefined }
++  if (!launcher.endsWith('/node_modules/@openai/codex/bin/codex.js')) return undefined
++  const root = posix.dirname(posix.dirname(launcher))
++  if (vendorBinaryFromPackageRoot(root, target, { platform: process.platform, exists: isFile })) return undefined
++  return {
++    pkg: target.pkg,
++    global: root === posix.resolve(posix.dirname(path), '../lib/node_modules/@openai/codex'),
++  }
++}
++
+ /** The binary to spawn for a resolved path: an npm/pnpm/volta shim's native binary
+@@ -375,3 +392,4 @@
+         && (candidate !== located.executablePath || /vendor[\\/][^\\/]+[\\/](?:bin|codex)[\\/]/iu.test(candidate)))
+-    if (canUsePackageFastPath) {
++    const unverified = unverifiedNpmLauncher(candidate)
++    if (canUsePackageFastPath && !unverified) {
+       const rawPkgVersion = located.packageVersion
+@@ -404,3 +422,3 @@
+       source: 'path',
+-      installSource: located.source,
++      installSource: unverified?.global ? 'npm' : located.source,
+       offPath: located.offPath,
+@@ -408,3 +426,5 @@
+       broken: true,
+-      diagnostic: probe.diagnostic ?? 'codex --version failed',
++      diagnostic: unverified?.global && !probe.diagnostic?.includes('Missing optional dependency @openai/')
++        ? `Missing optional dependency @openai/${unverified.pkg}. ${probe.diagnostic ?? 'codex --version failed'}`
++        : probe.diagnostic ?? 'codex --version failed',
+     }
+diff --git a/src/backends/acp/config.ts b/src/backends/acp/config.ts
+--- a/src/backends/acp/config.ts
++++ b/src/backends/acp/config.ts
+@@ -18,11 +18,17 @@
+ function readSelect(value: unknown): Select | undefined {
+   if (!record(value) || value.type !== 'select' || typeof value.id !== 'string' || typeof value.currentValue !== 'string' || !Array.isArray(value.options)) return undefined
+   if (value.category !== 'mode' && value.category !== 'model' && value.category !== 'thought_level') return undefined
+-  const values = value.options.flatMap((option: unknown) => record(option) && Array.isArray(option.options) ? option.options : [option])
+   const options: ModeOption[] = []
+-  for (const option of values) {
+-    if (!record(option) || typeof option.value !== 'string' || typeof option.name !== 'string') continue
+-    options.push({ id: option.value, label: option.name, ...(typeof option.description === 'string' ? { description: option.description } : {}) })
++  const add = (option: unknown, group?: { group: string; groupName?: string }) => {
++    if (!record(option) || typeof option.value !== 'string' || typeof option.name !== 'string') return
++    options.push({ id: option.value, label: option.name, ...group, ...(typeof option.description === 'string' ? { description: option.description } : {}) })
++  }
++  for (const item of value.options) {
++    if (!record(item) || !Array.isArray(item.options)) { add(item); continue }
++    const group = value.category === 'model' && typeof item.group === 'string'
++      ? { group: item.group, ...(typeof item.name === 'string' ? { groupName: item.name } : {}) }
++      : undefined
++    for (const option of item.options) add(option, group)
+   }
+   return { id: value.id, category: value.category, current: value.currentValue, options }
+ }
+diff --git a/src/backends/codex/session/controls.ts b/src/backends/codex/session/controls.ts
+index 01ab180..d3d0bee 100644
+--- a/src/backends/codex/session/controls.ts
++++ b/src/backends/codex/session/controls.ts
+@@ -62,6 +62,7 @@ export function createCodexControls(deps: ControlsDeps) {
+   if (catalog === undefined) { catalog = {}; catalogs.set(hub, catalog) }
+
+-  const models = async (): Promise<readonly ModelOption[]> => {
+-    catalog!.rows ??= (async () => {
++  const models = async ({ refresh = false } = {}): Promise<readonly ModelOption[]> => {
++    if (refresh) catalog!.rows = undefined
++    const request = catalog!.rows ??= (async () => {
+       const collected: Rec[] = []
+       let cursor: string | undefined
+@@ -72,6 +73,12 @@ export function createCodexControls(deps: ControlsDeps) {
+       } while (cursor !== undefined && cursor !== '')
+       return collected
+-    })().catch(error => { catalog!.rows = undefined; throw error })
+-    rows = await catalog!.rows
++    })()
++    const result = await request.catch(error => {
++      if (catalog!.rows === request) catalog!.rows = undefined
++      throw error
++    })
++    // A newer refresh owns the shared menu and each session's effort rows.
++    if (catalog!.rows !== request) return catalog!.rows ? models() : []
++    rows = result
+     const options: ModelOption[] = rows.filter(row => row.hidden !== true).flatMap(row => {
+       const id = str(row.model) ?? str(row.id)
+@@ -145,5 +152,7 @@ export function createCodexControls(deps: ControlsDeps) {
+         const nextRow = rows?.find(row => row.model === model || row.id === model)
+         const available = arr(nextRow?.supportedReasoningEfforts).map(raw => str(rec(raw)?.reasoningEffort))
+-        const effort = settings.effort !== null && available.length > 0 && !available.includes(settings.effort) ? str(nextRow?.defaultReasoningEffort) ?? null : settings.effort
++        const fallback = str(nextRow?.defaultReasoningEffort)
++        const effort = settings.effort !== null && Array.isArray(nextRow?.supportedReasoningEfforts) && !available.includes(settings.effort)
++          ? (fallback && available.includes(fallback) ? fallback : null) : settings.effort
+         await update({ model, ...(effort === settings.effort ? {} : { effort }) })
+         const effortChanged = effort !== settings.effort
+diff --git a/src/backends/shared/cli-discovery.ts b/src/backends/shared/cli-discovery.ts
+index de372ac..f9da172 100644
+--- a/src/backends/shared/cli-discovery.ts
++++ b/src/backends/shared/cli-discovery.ts
+@@ -576,6 +576,7 @@ export function getUserBinDirs(
+       push(p.join(localAppData, 'Programs', 'claude'), 'native')
+       push(p.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'), 'native')
+       push(p.join(localAppData, 'Programs', 'agy', 'bin'), 'native')
++      push(p.join(localAppData, 'agy', 'bin'), 'native')
+     }
+     if (home !== '') {
+       push(p.join(home, '.gemini', 'bin'), 'native')
+diff --git a/src/backends/acp/backend.ts b/src/backends/acp/backend.ts
+index 0c05882..340e02c 100644
+--- a/src/backends/acp/backend.ts
++++ b/src/backends/acp/backend.ts
+@@ -7,4 +7,5 @@
+  * sign-in stays the agent's own.
+  */
++import { win32 } from 'node:path'
+ import type { AgentBackend, BackendDetection, BackendHost, OpenTarget } from '../../agent/backend.js'
+ import type { AgentSession } from '../../agent/session.js'
+@@ -47,4 +48,18 @@ function launchEnvFor(host: BackendHost, spec: AcpAgentSpec): Readonly<Record<st
+ }
+
++// agy may list Windows workspaces as URI paths. Only the launcher needs
++// the native path: session/load and session/resume use the original target.
++function agyLaunchCwd(cwd: string): string {
++  const drive = /^\/([a-z])(?:%3a|:)\//iu.exec(cwd)
++  if (!drive) return cwd
++  const path = cwd.slice(drive[0].length)
++  const root = drive[1]!.toUpperCase() + ':/'
++  try {
++    return win32.normalize(root + decodeURIComponent(path))
++  } catch {
++    return win32.normalize(root + path)
++  }
++}
++
+ function cleanOverride(raw: string | undefined): string | undefined {
+   if (raw === undefined) return undefined
+@@ -99,6 +114,7 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
+   const id = hostId ?? `acp:${spec.key}`
+   let context: AcpCatalogContext | undefined
+-  const catalog = createAcpCatalog(id, () => context)
++  const catalog = createAcpCatalog(id, spec.key, () => context)
+   let selection = 0
++  let openingAgy = Promise.resolve()
+   let detected: { command: string; version: string | undefined } | undefined
+   const discoveries = new Map<string, AcpDiscovery>()
+@@ -107,5 +123,5 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
+     let cached = discoveries.get(key)
+     if (cached === undefined) {
+-      cached = {}
++      cached = spec.key === 'agy' ? { login: new AbortController() } : {}
+       discoveries.set(key, cached)
+     }
+@@ -115,4 +131,12 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
+     id,
+     descriptor: { label: spec.label },
++    // A host login can change the account without changing the launch env.
++    // Existing chats keep their processes, but nothing new may borrow one.
++    ...(spec.key === 'agy' ? { resetAgyLogin() {
++      ++selection
++      context = undefined
++      for (const cached of discoveries.values()) cached.login?.abort()
++      discoveries.clear()
++    } } : {}),
+     get catalog() { return context === undefined ? undefined : catalog },
+     ...(hostId === undefined ? {} : {
+@@ -211,5 +235,6 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
+     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
+       const current = ++selection
+-      const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
++      const rawCwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
++      const cwd = spec.key === 'agy' && process.platform === 'win32' ? agyLaunchCwd(rawCwd) : rawCwd
+       const env = mergeAcpEnv(host, spec)
+       // A target can use a different cwd than detect; relative commands and
+@@ -234,5 +259,8 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
+       const launch = { command, args: spec.args, cwd, ...(launchEnv ? { env: launchEnv } : {}) }
+       const shared = discovery(command, version)
+-      const session = await openAcpSession(id, launch, target, host, spec.key, shared)
++      const open = () => openAcpSession(id, launch, target, host, spec.key, shared)
++      const opening = spec.key === 'agy' ? openingAgy.then(open) : open()
++      if (spec.key === 'agy') openingAgy = opening.then(() => {}, () => {})
++      const session = await opening
+       // Startup consumers may already hold the catalog. A newer detect/open
+       // owns its context even when this earlier open takes longer to finish.
+diff --git a/src/backends/acp/agy-usage.ts b/src/backends/acp/agy-usage.ts
+new file mode 100644
+index 0000000..78431ef
+--- /dev/null
++++ b/src/backends/acp/agy-usage.ts
+@@ -0,0 +1,42 @@
++import { execFile } from 'node:child_process'
++import type { RateLimitView } from '../../agent/events.js'
++import { normalizeEnv } from '../shared/cli-discovery.js'
++import { spawnCommand } from '../shared/spawn-command.js'
++import type { AcpLaunch } from './rpc.js'
++
++// Use the session's executable and environment. Only the exit code of the
++// sign-in probe and normalized usage windows ever leave the adapter.
++export async function agyCommand(launch: AcpLaunch, action: 'login' | 'usage'): Promise<string | undefined> {
++  if (launch.env?.GEMINI_API_KEY || launch.args.at(-1) !== 'acp') return undefined
++  const { file, args, verbatim } = spawnCommand(launch.command, [
++    ...launch.args.slice(0, -1), action, action === 'usage' ? '--json' : '--status',
++  ])
++  return new Promise(resolve => {
++    const child = execFile(file, args, {
++      cwd: launch.cwd, env: normalizeEnv(process.env, launch.env), windowsHide: true,
++      windowsVerbatimArguments: verbatim, encoding: 'utf8', timeout: 10000,
++    }, (error, stdout) => resolve(error ? undefined : stdout))
++    child.stdin?.end()
++  })
++}
++
++export async function agyLimits(launch: AcpLaunch): Promise<RateLimitView | undefined> {
++  const raw = await agyCommand(launch, 'usage')
++  if (!raw) return undefined
++  let report
++  try { report = JSON.parse(raw) } catch { return undefined }
++  const groups = report?.command?.data?.groups
++  if (report?.status !== 'SUCCESS' || !Array.isArray(groups)) return undefined
++  const windows: RateLimitView['windows'][number][] = []
++  for (const group of groups) {
++    if (!Array.isArray(group?.buckets)) continue
++    for (const bucket of group.buckets) {
++      const remaining = bucket?.remaining_fraction
++      if (!Number.isFinite(remaining)) continue
++      const name = [group.name, bucket.window || bucket.name || bucket.id].filter(Boolean).join(' · ')
++      const resetsAt = Date.parse(bucket.reset_time)
++      windows.push({ name, utilization: 1 - remaining, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) })
++    }
++  }
++  return { windows }
++}
+diff --git a/src/backends/acp/form.ts b/src/backends/acp/form.ts
+new file mode 100644
+index 0000000..535d913
+--- /dev/null
++++ b/src/backends/acp/form.ts
+@@ -0,0 +1,84 @@
++import type { BackendLocale } from '../../agent/backend.js'
++import type { QuestionAnswers } from '../../agent/capabilities.js'
++import type { AgentEvent } from '../../agent/events.js'
++import { codexElicitationText } from '../codex/text.js'
++import { fieldQuestion, fieldValue, formFields, parseFieldText, type ElicitationValue, type FormField } from '../shared/elicitation.js'
++import { AcpRpcError } from './rpc.js'
++
++interface Item {
++  readonly field: FormField
++  readonly other?: FormField
++  readonly error?: string
++}
++
++// agy follows a choice with an optional <key>_other text box. The question
++// card already has one, so bind it to that key, not to the enum value.
++function items(schema: unknown): Item[] {
++  const fields = formFields(schema)
++  const result: Item[] = []
++  for (const [i, field] of fields.entries()) {
++    const next = fields[i + 1]
++    if ((field.kind === 'choice' || field.kind === 'multi') && next?.key === field.key + '_other' &&
++        next.kind === 'text' && !next.required) {
++      result.push({ field, other: next })
++    } else if (result.at(-1)?.other !== field) {
++      result.push({ field })
++    }
++  }
++  return result
++}
++
++export interface AcpForm {
++  readonly sessionId?: string
++  readonly mode?: string
++  readonly message?: string
++  readonly requestedSchema?: unknown
++}
++
++export type AnswerForm = (answers?: QuestionAnswers) => AgentEvent[]
++
++export function requestForm(params: AcpForm | undefined, locale: BackendLocale, header: string,
++  register: (answer: AnswerForm) => string, emit: (events: AgentEvent[]) => void): Promise<unknown> {
++  const fields = items(params?.requestedSchema)
++  if ((params?.mode ?? 'form') !== 'form' || !fields.length) {
++    throw new AcpRpcError(-32602, 'Expected a form with requestedSchema.properties')
++  }
++  const text = codexElicitationText(locale)
++  const message = params?.message === 'The agent has a question.' ? undefined : params?.message
++  const values = new Map<string, ElicitationValue>()
++  return new Promise(resolve => {
++    const ask = (round: Item[]): AgentEvent => {
++      const questions = round.map(({ field, other, error }, index) => {
++        const item = fieldQuestion(field, header, index ? undefined : message, error, text)
++        return other ? { ...item, hideCustomInput: false } : item
++      })
++      const requestId = register(answers => {
++        const events: AgentEvent[] = [{ type: 'question.settled', requestId }]
++        if (!answers) {
++          resolve({ action: 'cancel' })
++          return events
++        }
++        const retry: Item[] = []
++        round.forEach(({ field, other }, index) => {
++          const raw = answers.answers[index]
++          const custom = typeof raw?.custom === 'string' ? raw.custom.trim() : ''
++          const answer = { selected: Array.isArray(raw?.selected) ? raw.selected : [], custom }
++          const extra = other && custom ? parseFieldText(other, custom, text) : undefined
++          const picked = extra && !answer.selected.length && !field.required
++            ? { skip: true } : fieldValue(field, answer, text)
++          if (extra && 'error' in extra) retry.push({ field, other, error: extra.error })
++          else if ('error' in picked) retry.push({ field, other, error: picked.error })
++          else {
++            if ('value' in picked) values.set(field.key, picked.value)
++            if (other && extra) values.set(other.key, extra.value)
++          }
++        })
++        if (retry.length) events.push(ask(retry))
++        else resolve({ action: 'accept', content: Object.fromEntries(values) })
++        return events
++      })
++      return { type: 'question.request', request: { requestId, questions } }
++    }
++    emit([ask(fields)])
++  })
++}
+diff --git a/src/backends/acp/session.ts b/src/backends/acp/session.ts
+index dfa3172..a7b8cbe 100644
+--- a/src/backends/acp/session.ts
++++ b/src/backends/acp/session.ts
+@@ -1,4 +1,4 @@
+ /**
+- * One ACP agent process serving one session: `initialize`, then
++ * One ACP session: `initialize`, then
+  * `session/new`, `session/load`, or `session/resume`, then one prompt per turn.
+  * A non-replaying resume reads history through a separate short-lived loader
+@@ -8,4 +8,5 @@
+  * first answer was only lost).
+  */
++import { randomUUID } from 'node:crypto'
+ import { homedir } from 'node:os'
+ import type { BackendHost, OpenTarget } from '../../agent/backend.js'
+@@ -16,10 +17,13 @@ import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelR
+ import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
+ import { supportsAcpResume, type AcpDiscovery } from './catalog.js'
+-import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
++import { leaseAgy } from './agy-pool.js'
++import { AcpConnection, AcpRpcError, type AcpClient, type AcpConnectionHandlers, type AcpLaunch } from './rpc.js'
+ import { AcpTranslator } from './translate.js'
+ import { AcpConfig, type AcpPickedSettings } from './config.js'
+-import { createAcpAuth, isAcpAuthRequired } from './auth.js'
++import { agyCommand, agyLimits } from './agy-usage.js'
++import { acpAuthMethods, createAcpAuth, isAcpAuthRequired, supportsAcpAuthenticate } from './auth.js'
+ import { agyAuthLaunch, agyAuthStderr, authenticateAgy, logoutAgy, requireAgyAuthMethod, selectedAgyAuth, supportsAgyLogout } from './agy-auth.js'
+ import { agyBypassMode, pickedAgySettings, rememberAgySettings } from './agy.js'
++import { requestForm, type AcpForm, type AnswerForm } from './form.js'
+ import { acpText } from './text.js'
+ import { createAcpEventEmitter } from './events.js'
+@@ -84,4 +88,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   let commands: readonly CommandInfo[] = []
+   let permissionSeq = 0
++  const forms = new Map<string, AnswerForm>()
+   let authentication: ReturnType<typeof createAcpAuth>
+   const agy = agentKey === 'agy'
+@@ -89,5 +94,14 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   const selectedLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
+   const initialLaunch = { ...selectedLaunch, env: snapshotLaunchEnv(selectedLaunch.env) }
+-  const candidates = new Set<AcpConnection>()
++  let usageSource: AcpLaunch | undefined = agy && savedMethod !== 'none' && !initialLaunch.env.GEMINI_API_KEY
++    ? initialLaunch : undefined
++  let readingLimits: Promise<void> | undefined
++  // A new identity must neither wait for nor display the previous account's quota.
++  function switchUsage(next?: AcpLaunch): AgentEvent {
++    usageSource = next?.env?.GEMINI_API_KEY ? undefined : next
++    readingLimits = undefined
++    return { type: 'rate-limit', info: { windows: [] } }
++  }
++  const candidates = new Set<AcpClient>()
+
+   const publish = createAcpEventEmitter(listeners)
+@@ -126,4 +140,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+     }
+   }
++  let setupUpdates: AcpSessionUpdate[] | undefined
++  const deliver = (update: AcpSessionUpdate): void => {
++    emit([...translator.update(update), ...config.update(update)], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
++  }
+   const notification = (method: string, params: unknown): void => {
+     if (method !== 'session/update') return
+@@ -131,13 +149,26 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+     if (target !== sessionId && sessionId !== '') return
+     if (typeof update?.sessionUpdate !== 'string') return
+-    emit([...translator.update(update), ...config.update(update)], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
++    if (setupUpdates) setupUpdates.push(update)
++    else deliver(update)
+   }
+
+   const request = (method: string, params: unknown): Promise<unknown> => {
++    if (method === 'elicitation/create') {
++      const form = params as AcpForm | undefined
++      if (cancelTimer || (status !== 'running' && status !== 'requires-action') ||
++          (form?.sessionId !== undefined && form.sessionId !== sessionId)) return Promise.resolve({ action: 'cancel' })
++      const response = requestForm(form, host.locale(), agentKey, answer => {
++        const id = 'acp-form-' + randomUUID()
++        forms.set(id, answer)
++        return id
++      }, emit)
++      if (forms.size) setStatus('requires-action')
++      return response
++    }
+     if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
+     const asked = params as AcpPermissionRequest
+     // No approval UI exists while restoring history or after the end, and an
+     // approval only belongs here for the session this connection opened.
+-    if (status === 'starting' || status === 'disposed' || asked?.sessionId !== sessionId) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
++    if (cancelTimer || status === 'starting' || status === 'disposed' || asked?.sessionId !== sessionId) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+     // Bypass mode: allowed here, once (a standing rule would outlast the mode).
+     const allow = config.bypassed ? asked.options.find(option => option.kind === 'allow_once') : undefined
+@@ -155,9 +186,14 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   const stderr = (line: string): void => host.stderr ? host.stderr(line) : host.debug(`${backendId}: ${line}`)
+
+-  let connection: AcpConnection
+-  const startConnection = (next: AcpLaunch): AcpConnection => {
+-    const agent = new AcpConnection(next, {
++  let connection: AcpClient
++  let lease: ReturnType<typeof leaseAgy> | undefined
++  // The CLI usage command follows the host login, even for an older process.
++  const login = discovery.login?.signal
++  const clearUsage = (): void => { if (usageSource) emit([switchUsage()]) }
++  const startConnection = (next: AcpLaunch, share = false): AcpClient => {
++    const handlers: AcpConnectionHandlers = {
+       notification: (method, params) => { if (connection === agent) notification(method, params) },
+       request: (method, params) => connection === agent ? request(method, params)
++        : method === 'elicitation/create' ? Promise.resolve({ action: 'cancel' })
+         : method === 'session/request_permission' ? Promise.resolve({ outcome: { outcome: 'cancelled' } })
+         : Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)),
+@@ -166,4 +202,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+         discovery.connections?.delete(agent)
+         if (connection !== agent) return
++        login?.removeEventListener('abort', clearUsage)
+         clearCancel()
+         authentication?.dispose()
+@@ -176,13 +213,29 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+         emit([...settleAll(), ...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
+       },
++    }
++    if (share) lease = leaseAgy(discovery, next, host, savedMethod, sessionId, handlers, () => {
++      authentication?.required()
++      emit([switchUsage()])
+     })
++    const agent = share ? lease!.client : new AcpConnection(next, handlers)
+     return agent
+   }
+-  connection = startConnection(initialLaunch)
++  connection = startConnection(initialLaunch, agy && !launch.args.includes('--process-per-session'))
+
+   // A function, so a check after an await is not narrowed by the claim above it.
+   const disposed = (): boolean => status === 'disposed'
+
++  function settleForm(id: string, answers?: Parameters<AnswerForm>[0]): boolean {
++    const answer = forms.get(id)
++    if (!answer) return false
++    forms.delete(id)
++    emit(answer(answers))
++    if (!forms.size && !permissions.size && status === 'requires-action') setStatus('running')
++    return true
++  }
++
+   function settleAll(): AgentEvent[] {
++    const cancelled = [...forms.values()].flatMap(answer => answer())
++    forms.clear()
+     const pending = [...permissions]
+     // Retire ownership before emitting: a synchronous listener may answer a
+@@ -192,12 +245,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+       pending.settle({ outcome: 'cancelled' })
+       return { type: 'permission.settled', requestId, outcome: 'cancelled' }
+-    })
++    }).concat(cancelled)
+   }
+
+   let init: AcpInitializeResult
+-  const initialize = (agent: AcpConnection): Promise<AcpInitializeResult> =>
++  const initialize = (agent: AcpClient): Promise<AcpInitializeResult> =>
+     withTimeout(agent.request<AcpInitializeResult>('initialize', {
+       protocolVersion: ACP_PROTOCOL_VERSION,
+-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
++      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
+     }, result => {
+@@ -213,16 +266,49 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   }))
+   try {
+-    init = await initialize(connection)
++    init = lease?.init ?? await initialize(connection)
+     discovery.init = init
+-    if (agy && savedMethod === 'gemini-api-key') {
++    if (agy && !lease?.init && savedMethod === 'gemini-api-key') {
+       requireAgyAuthMethod(init, savedMethod)
+       await withTimeout(connection.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
+     }
++    const open = async (method: string, params: object, receive: (state: AcpSessionState) => void): Promise<void> => {
++      // 'none' records a prior ACP logout. A later CLI sign-in does not
++      // rewrite that file, so check the same CLI before giving up.
++      const canRetry = agy && (!savedMethod || savedMethod === 'oauth-personal' || savedMethod === 'none') &&
++        acpAuthMethods(init.authMethods).some(m => m.id === 'oauth-personal' && supportsAcpAuthenticate(m))
++      // A loader can start replay before rejecting authentication. Only the
++      // successful attempt may populate the transcript and session settings.
++      if (canRetry) setupUpdates = []
++      const start = () => withTimeout(connection.request<AcpSessionState>(method, params, state => {
++        const pending = setupUpdates
++        setupUpdates = undefined
++        pending?.forEach(deliver)
++        receive(state)
++      }), SETUP_TIMEOUT_MS, method)
++      try { await start() } catch (error) {
++        setupUpdates = undefined
++        // Some agy versions require an explicit method even with a valid
++        // local login. Never replay a prompt or initiate a fresh login here.
++        if (!canRetry || !isAcpAuthRequired(error) || await agyCommand(initialLaunch, 'login') === undefined) throw error
++        if (lease?.init) {
++          // Never change another live session's process identity on retry.
++          lease.retire()
++          const previous = connection
++          connection = startConnection(initialLaunch, true)
++          await previous.close()
++          init = await initialize(connection)
++          requireAgyAuthMethod(init, 'oauth-personal')
++        }
++        await withTimeout(connection.request('authenticate', { methodId: 'oauth-personal' }), SETUP_TIMEOUT_MS, 'authenticate')
++        await start()
++        usageSource = initialLaunch
++      }
++    }
+     if (target.kind === 'create') {
+-      await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
++      await open('session/new', { cwd: target.cwd, mcpServers }, state => {
+         sessionId = typeof state.sessionId === 'string' ? state.sessionId : ''
+         translator = new AcpTranslator(sessionId, paths, agentKey)
+         emit(config.seed(state))
+-      }), SETUP_TIMEOUT_MS, 'session/new')
++      })
+     } else {
+       const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers }
+@@ -230,5 +316,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+       // after the replayed updates and before any later notification.
+       const loaded = (state: AcpSessionState): void => emit([...translator.replayEnd(), ...config.seed(state)])
+-      if (supportsAcpResume(init)) {
++      // agy can prompt on the connection that loaded the history. Keep
++      // the loader handoff for other ACP implementations that need it.
++      if (supportsAcpResume(init) && !(agy && init.agentCapabilities?.loadSession === true)) {
+         if (init.agentCapabilities?.loadSession === true) {
+           const replay = new AcpConnection(initialLaunch, { notification, request, stderr: line => stderr(agy ? agyAuthStderr(initialLaunch, line) : line), exit() {} })
+@@ -242,8 +330,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+         }
+         // Fields the resume answer omits keep what the load (and later updates) set.
+-        await withTimeout(connection.request<AcpSessionState>('session/resume', params, state => emit(config.seed(state))), SETUP_TIMEOUT_MS, 'session/resume')
++        await open('session/resume', params, state => emit(config.seed(state)))
+       } else {
+         if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
+-        await withTimeout(connection.request('session/load', params, loaded), SETUP_TIMEOUT_MS, 'session/load')
++        await open('session/load', params, loaded)
+       }
+     }
+@@ -275,5 +363,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
+         signal.addEventListener('abort', abort, { once: true })
+-        let previous: AcpConnection | undefined
++        let previous: AcpClient | undefined
+         try {
+           const candidateInit = await initialize(candidate)
+@@ -282,6 +370,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+           signal.throwIfAborted()
+           if (disposed()) throw new Error('The session is closed')
+-          const resume = supportsAcpResume(candidateInit) ? 'session/resume'
+-            : candidateInit.agentCapabilities?.loadSession === true ? 'session/load' : undefined
++          const resume = candidateInit.agentCapabilities?.loadSession === true ? 'session/load'
++            : supportsAcpResume(candidateInit) ? 'session/resume' : undefined
+           if (resume === undefined) throw new Error('The agent cannot restore the existing session')
+           await withTimeout(candidate.request<AcpSessionState>(resume, { sessionId, cwd, mcpServers }, state => {
+@@ -291,4 +379,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+             // it is ignored; subsequent live updates belong to this process.
+             const releaseQuestion = confirmed()
++            lease?.retire()
++            lease = undefined
+             previous = connection
+             candidates.add(previous)
+@@ -296,4 +386,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+             clearCancel()
+             connection = candidate
++            const cleared = switchUsage({ ...next, env })
+             init = candidateInit
+             discovery.init = init
+@@ -302,5 +393,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+             const settled = [...settleAll(), ...translator.connectionReplaced()]
+             status = 'idle'
+-            emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
++            emit([...settled, cleared, ...config.seed(state), { type: 'session.status', status: 'idle' }])
+             releaseQuestion()
+           }), SETUP_TIMEOUT_MS, resume)
+@@ -317,5 +408,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+       })
+       : connection.request('authenticate', { methodId }),
+-    ...(agy ? { interactive: true, ...(supportsAgyLogout(init) ? { logout: () => logoutAgy(connection, init, host) } : {}) } : {}),
++    ...(agy ? { interactive: true } : {}),
++    ...(agy && supportsAgyLogout(init) ? { async logout() {
++      await logoutAgy(connection, init, host)
++      if (!disposed()) emit([switchUsage()])
++    } } : {}),
+     emit,
+   })
+@@ -339,5 +434,17 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   }
+
++  const rateLimits = {
++    refresh() {
++      const source = usageSource
++      if (!source || disposed()) return Promise.resolve()
++      return readingLimits ??= agyLimits(source).then(info => {
++        if (info && source === usageSource && !disposed()) emit([{ type: 'rate-limit', info }])
++      }).finally(() => {
++        if (source === usageSource) readingLimits = undefined
++      })
++    },
++  }
+   const capabilities: SessionCapabilities = {
++    get rateLimits() { return usageSource ? rateLimits : undefined },
+     native: {},
+     // Startup confirms which servers were supplied, not whether they connected.
+@@ -348,5 +455,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+       instructionFiles: [],
+     }),
+-    ...(authentication === undefined ? {} : { auth: authentication.capability, ...(authentication.questions === undefined ? {} : { questions: authentication.questions }) }),
++    ...(authentication === undefined ? {} : { auth: authentication.capability }),
++    questions: {
++      respond(id, answers) {
++        if (!settleForm(id, answers)) authentication?.questions?.respond(id, answers)
++      },
++      cancel(id) {
++        if (!settleForm(id)) authentication?.questions?.cancel(id)
++      },
++    },
+     permissions: {
+       respond(requestId: string, decision: PermissionDecision) {
+@@ -360,5 +475,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+         pending.settle(option === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: option.id })
+         emit([{ type: 'permission.settled', requestId, outcome: option === undefined ? 'cancelled' : decision.kind === 'reject' ? 'rejected' : decision.kind }])
+-        if (permissions.size === 0 && status === 'requires-action') setStatus('running')
++        if (!forms.size && !permissions.size && status === 'requires-action') setStatus('running')
+       },
+       pending: () => [...permissions.values()].map(p => p.view),
+@@ -371,8 +486,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+   }
+
+-  if (connection.alive) {
++  if (connection.alive && lease?.ready(init) !== false) {
+     discovery.connections ??= new Map()
+     discovery.connections.set(connection, { init, host, env: initialLaunch.env })
+   }
++  if (login?.aborted) clearUsage()
++  else if (connection.alive) login?.addEventListener('abort', clearUsage, { once: true })
+   return {
+     ref: { backendId, sessionId },
+@@ -424,4 +541,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+       }
+       const failed = (error: unknown): void => {
++        if (disposed()) return
+         if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
+         authentication?.required()
+@@ -451,5 +569,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+             cancelTimer = undefined
+             if (connection !== agent || status === 'disposed') return
+-            host.warn(`${backendId}: session/cancel timed out; terminating agent`)
++            host.warn(`${backendId}: session/cancel timed out; closing session`)
+             void agent.close().catch((error: unknown) => agent.finish({
+               code: null,
+@@ -466,4 +584,5 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
+     async dispose() {
+       clearCancel()
++      login?.removeEventListener('abort', clearUsage)
+       discovery.connections?.delete(connection)
+       // An exited process already disposed the session; candidates may remain.
+diff --git a/src/backends/claude/auth.ts b/src/backends/claude/auth.ts
+index 5a54861..47488b9 100644
+--- a/src/backends/claude/auth.ts
++++ b/src/backends/claude/auth.ts
+@@ -580,4 +580,10 @@ export async function detectClaudeAuth(
+   const configDir = dir === undefined || dir === 'conflict' ? join(homeDir(), '.claude') : dir
+   if (existsSync(join(configDir, '.credentials.json'))) return 'ok'
++  // The CLI applies its user's settings on launch. Only inspect presence
++  // here: do not forward the values, import them, or infer an OAuth login.
++  const settings = readConfigEnv(join(configDir, 'settings.json'))
++  if (settings && settings !== 'unreadable' &&
++      ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].some(
++        key => valuesOf(settings, key).some(value => value.trim() !== ''))) return 'ok'
+   return platform === 'darwin' ? 'unknown' : 'missing'
+ }
+diff --git a/src/backends/claude/backend.ts b/src/backends/claude/backend.ts
+index a013f8e..6b7e4bc 100644
+--- a/src/backends/claude/backend.ts
++++ b/src/backends/claude/backend.ts
+@@ -341,5 +341,5 @@ export const claudeBackend: AgentBackend = {
+       const source = executable.path === undefined ? 'native' : (executable.installSource ?? 'path')
+       // The picker never blocks on a missing credential (the probe cannot see
+-      // a settings-file env or an apiKeyHelper), and `/login` plus
++      // an apiKeyHelper or project settings), and `/login` plus
+       // `/channel` work in-session: offer the sign-in-after-start note.
+       return {
+diff --git a/src/backends/claude/modelEnv.ts b/src/backends/claude/modelEnv.ts
+index 178ad33..f77afc0 100644
+--- a/src/backends/claude/modelEnv.ts
++++ b/src/backends/claude/modelEnv.ts
+@@ -32,4 +32,5 @@ const baseOf = (id: string): string => id.replace(/\[(1m)\]$/i, '').toLowerCase(
+ /** The truth API the model list consumes (structural: no import cycle). */
+ export interface ModelEnvTruth {
++  readonly picker?: ReadonlyMap<string, PickerOption>
+   /** The model the channel actually routes `requestedId` to, when the
+    *  configuration says it differs; undefined = display as-is. */
+@@ -55,15 +56,18 @@ const pick = (env: Record<string, string | undefined>, key: string): string | un
+ }
+
+-/** Read the env the CLI applies from `<configDir>/settings.json` (best-effort:
+- *  absent/unreadable/malformed means no values, never an error). */
+-export function readSettingsEnvForModels(configDir: string): Record<string, string | undefined> {
++interface PickerOption {
++  readonly model: string
++  readonly label?: string
++  readonly displayName?: string
++  readonly description?: string
++}
++interface UserSettings {
++  readonly env?: unknown
++  readonly modelPicker?: { readonly options?: readonly PickerOption[] }
++}
++
++function userSettings(configDir: string): UserSettings {
+   try {
+-    const raw = JSON.parse(readFileSync(join(configDir, 'settings.json'), 'utf8')) as { env?: unknown }
+-    if (raw.env === null || typeof raw.env !== 'object' || Array.isArray(raw.env)) return {}
+-    const out: Record<string, string | undefined> = {}
+-    for (const [key, value] of Object.entries(raw.env as Record<string, unknown>)) {
+-      if (typeof value === 'string') out[key] = value
+-    }
+-    return out
++    return JSON.parse(readFileSync(join(configDir, 'settings.json'), 'utf8')) ?? {}
+   } catch {
+     return {}
+@@ -71,4 +75,9 @@ export function readSettingsEnvForModels(configDir: string): Record<string, stri
+ }
+
++export function readSettingsEnvForModels(configDir: string, { env } = userSettings(configDir)): Record<string, string | undefined> {
++  if (!env || typeof env !== 'object' || Array.isArray(env)) return {}
++  return Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === 'string'))
++}
++
+ /**
+  * The user-maintained local map, `<DATA_DIR>/backends/claude/model-names.json`
+@@ -193,6 +202,7 @@ export function mergedModelEnv(
+   liveEnv: Readonly<Record<string, string | undefined>>,
+   injectedKeys?: ReadonlySet<string>,
++  settings?: UserSettings,
+ ): Record<string, string | undefined> {
+-  const merged = readSettingsEnvForModels(configDir)
++  const merged = readSettingsEnvForModels(configDir, settings)
+   for (const [key, value] of Object.entries(liveEnv)) {
+     if (typeof value !== 'string' || value.trim() === '') continue
+@@ -230,4 +240,14 @@ export function modelTruthFrom(
+   injectedKeys?: ReadonlySet<string>,
+ ): ModelEnvTruth {
+-  return readModelEnvTruth(mergedModelEnv(configDir, liveEnv, injectedKeys), localNames, channel)
++  const settings = userSettings(configDir)
++  const truth = readModelEnvTruth(mergedModelEnv(configDir, liveEnv, injectedKeys, settings), localNames, channel)
++  const options = settings.modelPicker?.options
++  if (channel || !Array.isArray(options)) return truth
++  const picker = new Map<string, PickerOption>()
++  for (const option of options) {
++    const id = option?.model
++    if (typeof id !== 'string' || !id || /^(default|opus|sonnet|haiku|fable)(\[1m\])?$/i.test(id)) continue
++    if (!picker.has(id)) picker.set(id, option)
++  }
++  return picker.size ? { ...truth, picker } : truth
+ }
+diff --git a/src/backends/codex/channels.ts b/src/backends/codex/channels.ts
+index f1f9d7a..a5c930c 100644
+--- a/src/backends/codex/channels.ts
++++ b/src/backends/codex/channels.ts
+@@ -21,4 +21,5 @@ export interface CodexChannelProfile {
+   readonly env?: Readonly<Record<string, string>>
+   readonly models?: Readonly<Record<string, string>>
++  readonly defaultModel?: string
+ }
+ export interface CodexChannelsData {
+@@ -94,4 +95,5 @@ export function parseCodexChannels(value: unknown): CodexChannelsData {
+       wireApi: str(row?.wireApi) ?? 'responses',
+       ...(stringMap(row?.env) === undefined ? {} : { env: stringMap(row?.env) }),
++      ...(str(row?.defaultModel) === undefined ? {} : { defaultModel: str(row?.defaultModel) }),
+       ...(stringMap(row?.models) === undefined ? {} : { models: stringMap(row?.models) }),
+     })
+@@ -113,4 +115,5 @@ function checked(profile: CodexChannelProfile): CodexChannelProfile {
+     ...(profile.env === undefined ? {} : { env: { ...profile.env } }),
+     ...(profile.models === undefined ? {} : { models: { ...profile.models } }),
++    ...(profile.defaultModel === undefined ? {} : { defaultModel: profile.defaultModel }),
+   }
+ }
+@@ -228,4 +231,5 @@ export function createCodexChannelsRuntime(deps: {
+         ...(current?.tokenRef === undefined ? {} : { tokenRef: current.tokenRef }),
+         ...(input.env === undefined ? (current?.env === undefined ? {} : { env: current.env }) : { env: input.env }),
++        ...(current?.defaultModel === undefined ? {} : { defaultModel: current.defaultModel }),
+         ...(input.models === undefined ? (current?.models === undefined ? {} : { models: current.models }) : { models: input.models }),
+       })
+diff --git a/src/backends/codex/session/history.ts b/src/backends/codex/session/history.ts
+index 8ce1715..ca8a023 100644
+--- a/src/backends/codex/session/history.ts
++++ b/src/backends/codex/session/history.ts
+@@ -1,9 +1,11 @@
+ /**
+  * The replay seed of a resumed thread (docs/codex-backend-design.md §5.12):
+- * the newest page of turns, which `thread/resume` returns in full when asked
+- * (`initialTurnsPage` with `itemsView: 'full'`, C0 V4), oldest first through
++ * the newest page of turns from `thread/resume`, oldest first through
+  * the shared replay. A single asynchronously prefetched page makes the
+  * transcript capability synchronous; live numbering is never touched by it.
+  */
++import { statSync } from 'node:fs'
++import { isAbsolute } from 'node:path'
++import { MAX_LINE_BYTES } from '../rpc/transport.js'
+ import type { SessionCapabilities } from '../../../agent/capabilities.js'
+ import type { AgentEvent, AgentEventOf } from '../../../agent/events.js'
+@@ -20,4 +22,18 @@ export const HISTORY_PAGE_TURNS = 20
+ /** The `initialTurnsPage` request of `thread/resume`. */
+ export const INITIAL_TURNS_PAGE = { limit: HISTORY_PAGE_TURNS, sortDirection: 'desc', itemsView: 'full' } as const
++type HistoryPage = Omit<typeof INITIAL_TURNS_PAGE, 'itemsView'> & { readonly itemsView: 'full' | 'summary' }
++
++/** A full response can expand when tool outputs are JSON-encoded. Reserve half
++ * the transport budget for this expansion. Compressed size is not a bound.
++ * Never open a rollout or infer its location from a caller-supplied ID. */
++export function historyPageFor(path: string | undefined): HistoryPage {
++  if (!path) return INITIAL_TURNS_PAGE
++  if (isAbsolute(path) && !path.endsWith('.zst')) {
++    try {
++      if (statSync(path).size < MAX_LINE_BYTES / 2) return INITIAL_TURNS_PAGE
++    } catch { /* The server may still have the thread open. */ }
++  }
++  return { ...INITIAL_TURNS_PAGE, itemsView: 'summary' }
++}
+
+ /** The resume answer's first page as events (advancing `ctx`), and the
+@@ -45,4 +61,5 @@ export interface CodexTranscriptHistory {
+ }
+ export interface CodexTranscriptHistoryDeps {
++  readonly page?: HistoryPage
+   readonly hub: Pick<CodexHub, 'call'>
+   readonly threadId: string
+@@ -57,5 +74,5 @@ const RECORD_TURNS_LIMIT = 1000
+ const RECORD_CHARS_LIMIT = 64 * 1024 * 1024
+
+-/** A synchronous bounded record over native full items, with one older page
++/** A synchronous bounded record over native items, with one older page
+  * ready ahead of the user. No I/O, decoding, or live seq changes on older(). */
+ export function createCodexTranscriptHistory(deps: CodexTranscriptHistoryDeps): CodexTranscriptHistory {
+@@ -109,5 +126,5 @@ export function createCodexTranscriptHistory(deps: CodexTranscriptHistoryDeps):
+     const controller = new AbortController()
+     abort = controller
+-    const request = deps.hub.call(CLIENT.threadTurnsList, { threadId: deps.threadId, cursor: before, limit: HISTORY_PAGE_TURNS, sortDirection: 'desc', itemsView: 'full' }, { signal: controller.signal })
++    const request = deps.hub.call(CLIENT.threadTurnsList, { threadId: deps.threadId, cursor: before, ...(deps.page ?? INITIAL_TURNS_PAGE) }, { signal: controller.signal })
+     const task = request.then(answer => {
+       if (closed || generation !== gen) return
+diff --git a/src/backends/codex/session/session.ts b/src/backends/codex/session/session.ts
+index 08f29a8..0fe241b 100644
+--- a/src/backends/codex/session/session.ts
++++ b/src/backends/codex/session/session.ts
+@@ -52,5 +52,5 @@ import { createCodexGoals } from './goals.js'
+ import { createCodexTasks } from './tasks.js'
+ import { createCodexSubagents } from './subagents.js'
+-import { INITIAL_TURNS_PAGE, createCodexTranscriptHistory } from './history.js'
++import { historyPageFor, createCodexTranscriptHistory } from './history.js'
+ import { CODEX_IMAGE_LIMITS } from './images.js'
+ import { createInputQueue } from './input.js'
+@@ -122,4 +122,6 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+   }
+
++  let rolloutPath = deps.rolloutPath
++  let historyPage = historyPageFor(rolloutPath)
+   let response: Rec
+   let detach: (() => void) | undefined
+@@ -130,5 +132,5 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+         threadId: deps.target.sessionId,
+         excludeTurns: true,
+-        initialTurnsPage: INITIAL_TURNS_PAGE,
++        initialTurnsPage: historyPage,
+         ...startOverrides,
+         ...(deps.target.cwd === undefined ? {} : { cwd: deps.target.cwd }),
+@@ -145,4 +147,10 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+     throw new Error(openFailureText(error, deps.target.kind === 'resume' ? deps.target.sessionId : undefined), { cause: error })
+   }
++  rolloutPath = str(rec(response.thread)?.path) ?? rolloutPath
++  // Some servers only reveal the rollout in thread/resume. Its next page
++  // can exceed the transport limit even when the newest turns fit.
++  if (deps.target.kind === 'resume' && rolloutPath !== deps.rolloutPath && historyPage.itemsView === 'full') {
++    historyPage = historyPageFor(rolloutPath)
++  }
+   const opened = openedThread(response, deps.cwd, deps.host.sandboxAvailable)
+   if (opened.threadId === '') {
+@@ -164,5 +172,5 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+   // The replay fixes the numbering before any live event (resume only).
+   const historyResponse = deps.target.kind === 'resume' ? response : { initialTurnsPage: { data: [], nextCursor: null } }
+-  let history = createCodexTranscriptHistory({ hub, get threadId() { return threadId }, cwd: opened.cwd, response: historyResponse, ctx, notice: event => emit([event]) })
++  let history = createCodexTranscriptHistory({ hub, get page() { return historyPage }, get threadId() { return threadId }, cwd: opened.cwd, response: historyResponse, ctx, notice: event => emit([event]) })
+   let replayHistory: readonly AgentEvent[] | undefined = history.takeInitial()
+   let live = createLiveTranslator(ctx, settings, deps.host.sandboxAvailable)
+@@ -375,4 +383,6 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+     detach?.()
+     threadId = next.threadId
++    rolloutPath = str(rec(response.thread)?.path)
++    historyPage = historyPageFor(rolloutPath)
+     ref = { backendId: CODEX_BACKEND_ID, sessionId: threadId }
+     activity.reset()
+@@ -545,8 +555,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+       })
+       const knownTurns = new Set(seenTurns.keys())
+-      void hub.call(CLIENT.threadResume, { threadId, excludeTurns: true, initialTurnsPage: INITIAL_TURNS_PAGE, ...resumeOverrides() }).then(async answer => {
++      const requestedPage = historyPageFor(rolloutPath)
++      void hub.call(CLIENT.threadResume, { threadId, excludeTurns: true, initialTurnsPage: requestedPage, ...resumeOverrides() }).then(async answer => {
+         const current = (): boolean => !disposing && threadId === reconnectingId && hub.generation === reconnectGeneration
+         if (!current()) return
+         const response = rec(answer) ?? {}
++        if (historyPage.itemsView !== requestedPage.itemsView && requestedPage.itemsView === 'summary') summaryNotice()
++        historyPage = requestedPage
+         const initialPage = rec(response.initialTurnsPage)
+         const turns = [...arr(initialPage?.data)]
+@@ -571,5 +584,5 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+           }
+           cursors.add(cursor)
+-          const page = rec(await hub.call(CLIENT.threadTurnsList, { threadId: reconnectingId, cursor, limit: 20, sortDirection: 'desc', itemsView: 'full' }))
++          const page = rec(await hub.call(CLIENT.threadTurnsList, { threadId: reconnectingId, cursor, ...requestedPage }))
+           if (!current()) return
+           turns.push(...arr(page?.data))
+@@ -677,4 +690,8 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
+     ...(version === undefined ? {} : { backendVersion: version }),
+   }])
++  function summaryNotice(): void {
++    emit([{ type: 'notice', level: 'warning', key: 'codex-history-summary', text: codexText('codex-history-summary') }])
++  }
++  if (historyPage.itemsView === 'summary') summaryNotice()
+   for (const notice of deps.startNotices ?? []) emit([{ type: 'notice', level: 'warning', text: notice }])
+   if (drift !== undefined) emit([{ type: 'notice', level: 'warning', key: 'codex-drift', text: codexText('codex-version-drift', { version: drift, validated: VALIDATED_CODEX_VERSIONS.join(', ') }) }])
+diff --git a/src/backends/codex/session/state.ts b/src/backends/codex/session/state.ts
+index 03e2da9..2831d24 100644
+--- a/src/backends/codex/session/state.ts
++++ b/src/backends/codex/session/state.ts
+@@ -20,4 +20,6 @@ export interface CodexSessionDeps {
+   /** Effective server home, including a captured CODEX_HOME fallback. */
+   readonly codexHome?: string
++  /** Local rollout named by the server's metadata-only thread/read. */
++  readonly rolloutPath?: string
+   readonly prefs: CodexPrefs
+   readonly config?: Rec
+diff --git a/src/backends/codex/text.ts b/src/backends/codex/text.ts
+index 159cb3f..d2a3439 100644
+--- a/src/backends/codex/text.ts
++++ b/src/backends/codex/text.ts
+@@ -189,4 +189,5 @@ const texts = {
+   'codex-images-too-large': { zh: '本条消息的图片总大小超过 {{mb}} MiB', en: 'The message images exceed {{mb}} MiB in total' },
+   'codex-image-dimensions-refused': { zh: '图片 {{name}} 超过 {{px}} 像素限制，请缩小后重试', en: 'Image {{name}} exceeds the {{px}} pixel limit; resize it and retry' },
++  'codex-history-summary': { zh: '历史记录较大或无法确认大小，已载入 Codex 摘要，部分工具输出可能省略。', en: 'The history is large or its size is unknown. Codex summaries may omit some tool output.' },
+   'codex-history-fetch-failed': { zh: 'Codex 更早历史连续读取失败，暂时停止预取；可重新打开会话后重试', en: 'Earlier Codex history could not be read after three attempts; reopen the session to retry' },
+   'codex-preview-image': { zh: '[图片]', en: '[Image]' },
+@@ -300,5 +301,7 @@ export function codexTemplate(key: CodexTextKey): string {
+  * must not turn a valid answer into a mismatch).
+  */
+-export function codexElicitationText(): ElicitationText {
++export function codexElicitationText(locale = codexLocale()): ElicitationText {
++  // An ACP form can use the same field labels without installing a Codex session.
++  const codexTemplate = (key: CodexTextKey): string => texts[key][locale]
+   return {
+     skip: codexTemplate('elicit-skip'),
+diff --git a/src/backends/codex/translate/replay.ts b/src/backends/codex/translate/replay.ts
+index edc875a..9f7dbd1 100644
+--- a/src/backends/codex/translate/replay.ts
++++ b/src/backends/codex/translate/replay.ts
+@@ -6,5 +6,5 @@
+  * replay ended.
+  *
+- * - Turns must carry full items (`itemsView: 'full'`, C0 V4).
++ * - Large rollouts can supply native summaries with omitted tool outputs.
+  * - Times: a turn's `startedAt` / `completedAt` (seconds) when recorded.
+  * - An in-progress turn (the last one of a running thread) stays open: its
+diff --git a/src/backends/shared/channel-tokens.ts b/src/backends/shared/channel-tokens.ts
+index 87ea6f3..253bad9 100644
+--- a/src/backends/shared/channel-tokens.ts
++++ b/src/backends/shared/channel-tokens.ts
+@@ -32,7 +32,7 @@
+  * here (`verify:boundary`).
+  */
+-import { readFileSync } from 'node:fs'
++import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
+ import { join } from 'node:path'
+-import { isMap, parseDocument, type Document, type YAMLMap } from 'yaml'
++import { isMap, isScalar, parseDocument, visit, type Document, type YAMLMap } from 'yaml'
+ import { credentialStoreFiles, dshHomeDir } from '../../utils/credentials.js'
+ import { writeFileAtomic } from './atomic-file.js'
+@@ -60,4 +60,9 @@ export interface ChannelTokenStore {
+ const FILE = '.credentials.yaml'
+
++// Cache only parser-provided byte ranges, never token material or login records.
++// Provider lookups can visit both the active and default home on every
++// request. Share each file's index across adapters without evicting the other.
++const refsWindows = new Map<string, { stamp: string; offset: number; length: number }>()
++
+ /** The file-backed token store under `home` (default the DSH home that owns
+  * `~/.dsh/.credentials.yaml`). */
+@@ -69,4 +74,34 @@ export function fileChannelTokens(home: string = dshHomeDir(), debug: (message:
+   const filesFor = (ref: string): readonly string[] => ref.startsWith('CHANNEL_') ? [path] : files
+
++  const parse = (text: string): Document | undefined => {
++    // yaml compares each mapping key with every previous one. Thousands
++    // of login entries make that quadratic. Apply its equality rule once
++    // per key across the complete tree, including maps outside refs.
++    const doc = parseDocument(text, { uniqueKeys: false })
++    let duplicate = false
++    if (!doc.errors.length) visit(doc, {
++      Map(_, map) {
++        const seen = new Set<unknown>()
++        for (const { key } of map.items) {
++          const value = isScalar(key) ? key.value : key
++          if (seen.has(value) && !Number.isNaN(value)) {
++            duplicate = true
++            return visit.BREAK
++          }
++          seen.add(value)
++        }
++      },
++    })
++    if (duplicate) {
++      debug('dsh-tui: duplicate key in channel token store; refusing to touch it')
++      return undefined
++    }
++    if (doc.errors.length > 0) {
++      debug('dsh-tui: channel token store is not valid YAML (' + doc.errors.length + ' parse errors); refusing to touch it')
++      return undefined
++    }
++    return doc
++  }
++
+   /** Parse one store into a YAML document; undefined for a file that
+    *  cannot be read or does not parse (never rebuilt over). An absent file
+@@ -81,10 +116,5 @@ export function fileChannelTokens(home: string = dshHomeDir(), debug: (message:
+       return undefined
+     }
+-    const doc = parseDocument(text)
+-    if (doc.errors.length > 0) {
+-      debug('dsh-tui: channel token store is not valid YAML (' + doc.errors.length + ' parse errors); refusing to touch it')
+-      return undefined
+-    }
+-    return doc
++    return parse(text)
+   }
+
+@@ -101,14 +131,52 @@ export function fileChannelTokens(home: string = dshHomeDir(), debug: (message:
+
+   /** The `refs` mapping of one candidate store (undefined when it has none). */
+-  const refsAt = (file: string): YAMLMap | undefined => {
+-    const doc = load(file)
+-    if (doc === undefined) return undefined
+-    const refs = refsOf(doc)
+-    return refs === undefined || refs === null ? undefined : refs
++  const refsAt = (file: string, checked?: { text: string; doc: Document }): YAMLMap | undefined => {
++    let fd: number | undefined
++    try {
++      // Stat and read the same descriptor, including across an atomic rename.
++      fd = openSync(file, 'r')
++      const info = fstatSync(fd, { bigint: true })
++      const stamp = [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join('\0')
++      const refsWindow = refsWindows.get(file)
++      if (refsWindow?.stamp === stamp) {
++        const { offset, length } = refsWindow
++        if (!length) return undefined
++        const bytes = Buffer.alloc(length)
++        if (readSync(fd, bytes, 0, length, offset) === length) {
++          const block = parseDocument(bytes.toString('utf8'))
++          if (!block.errors.length && isMap(block.contents)) return block.contents
++        }
++      }
++      const text = readFileSync(fd, 'utf8')
++      const doc = checked?.text === text ? checked.doc : parse(text)
++      if (!doc) return undefined
++      const refs = refsOf(doc)
++      if (!refs) refsWindows.set(file, { stamp, offset: 0, length: 0 })
++      else if (refs.range && !doc.directives?.yaml.explicit) {
++        // A block map needs its first line's indentation. YAML ranges count
++        // UTF-16 code units; readSync offsets and lengths count UTF-8 bytes.
++        const [first, end] = refs.range
++        const start = refs.flow ? first : text.lastIndexOf('\n', first - 1) + 1
++        refsWindows.set(file, { stamp, offset: Buffer.byteLength(text.slice(0, start)), length: Buffer.byteLength(text.slice(start, end)) })
++      }
++      return refs ?? undefined
++    } catch (error) {
++      refsWindows.delete(file)
++      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') debug('dsh-tui: channel token store unreadable')
++      return undefined
++    } finally {
++      if (fd !== undefined) closeSync(fd)
++    }
+   }
+
+   const commit = (next: string): void => {
++    const doc = parse(next)
++    if (!doc || !next) return
+     try {
+       writeFileAtomic(home, FILE, next)
++      refsWindows.delete(path)
++      // The parser already checked what we wrote. Reuse its ranges only
++      // if the file at the destination is still that exact document.
++      refsAt(path, { text: next, doc })
+     } catch (error) {
+       debug('dsh-tui: channel token write failed (' + (error instanceof Error ? error.message : String(error)) + ')')
+@@ -126,4 +194,6 @@ export function fileChannelTokens(home: string = dshHomeDir(), debug: (message:
+     },
+     write: (ref, value) => {
++      // Gateway refreshes can repeatedly supply the identical token.
++      if (refsWindows.has(path) && refsAt(path)?.get(ref) === value) return
+       const doc = load(path)
+       if (doc === undefined) return
+@@ -133,16 +203,12 @@ export function fileChannelTokens(home: string = dshHomeDir(), debug: (message:
+         return
+       }
++      if (refs?.get(ref) === value) return
+       if (refs === undefined) doc.set('refs', { [ref]: value })
+       else refs.set(ref, value)
+       // lineWidth 0: a token is one scalar and must never be line-folded.
+-      const next = doc.toString({ lineWidth: 0 })
+-      // Nothing is committed unless it parses back clean.
+-      if (parseDocument(next).errors.length > 0) {
+-        debug('dsh-tui: channel token write self-check failed; refusing to commit')
+-        return
+-      }
+-      if (next !== '') commit(next)
++      commit(doc.toString({ lineWidth: 0 }))
+     },
+     erase: ref => {
++      if (refsWindows.has(path) && !refsAt(path)?.has(ref)) return
+       const doc = load(path)
+       if (doc === undefined) return
+diff --git a/src/backends/shared/elicitation.ts b/src/backends/shared/elicitation.ts
+index 98033ff..a55c008 100644
+--- a/src/backends/shared/elicitation.ts
++++ b/src/backends/shared/elicitation.ts
+@@ -119,5 +119,5 @@ export interface FormField {
+   readonly kind: 'choice' | 'boolean' | 'multi' | 'text' | 'number' | 'integer' | 'json'
+   /** Choice / multi options: the label shown and the value sent. */
+-  readonly choices?: readonly { readonly label: string; readonly value: string }[]
++  readonly choices?: readonly { readonly label: string; readonly value: string; readonly description?: string }[]
+   readonly schema: Rec
+ }
+@@ -125,7 +125,7 @@ export interface FormField {
+ /** The choice list of an enum schema (`enum` + `enumNames`, or `oneOf` /
+  *  `anyOf` const + title). Labels are made unique. */
+-function choicesOf(schema: Rec | undefined): { label: string; value: string }[] | undefined {
++function choicesOf(schema: Rec | undefined): { label: string; value: string; description?: string }[] | undefined {
+   if (schema === undefined) return undefined
+-  const raw: { label: string; value: string }[] = []
++  const raw: { label: string; value: string; description?: string }[] = []
+   if (Array.isArray(schema.enum)) {
+     const names = Array.isArray(schema.enumNames) ? schema.enumNames : []
+@@ -140,5 +140,6 @@ function choicesOf(schema: Rec | undefined): { label: string; value: string }[]
+       const value = str(rec(item)?.const)
+       if (value === undefined) continue
+-      raw.push({ label: str(rec(item)?.title) ?? value, value })
++      const description = str(rec(item)?.description)
++      raw.push({ label: str(rec(item)?.title) ?? value, value, ...(description ? { description } : {}) })
+     }
+   }
+@@ -149,5 +150,5 @@ function choicesOf(schema: Rec | undefined): { label: string; value: string }[]
+     while (seen.has(label)) label = `${label} (${choice.value})`
+     seen.add(label)
+-    return { label, value: choice.value }
++    return { ...choice, label }
+   })
+ }
+@@ -316,5 +317,5 @@ export function fieldQuestion(field: FormField, header: string, lead: string | u
+     case 'choice': {
+       const fallback = str(field.schema.default)
+-      return { ...base, options: [...field.choices!.map(choice => ({ label: choice.label })), ...optional], hideCustomInput: true, ...defaults(field.choices!.filter(choice => choice.value === fallback).map(choice => choice.label)) }
++      return { ...base, options: [...field.choices!.map(({ value, ...option }) => option), ...optional], hideCustomInput: true, ...defaults(field.choices!.filter(choice => choice.value === fallback).map(choice => choice.label)) }
+     }
+     case 'boolean': {
+@@ -325,5 +326,5 @@ export function fieldQuestion(field: FormField, header: string, lead: string | u
+     case 'multi': {
+       const fallback = Array.isArray(field.schema.default) ? field.schema.default : []
+-      return { ...base, options: [...field.choices!.map(choice => ({ label: choice.label })), ...optional], multiSelect: true, hideCustomInput: true, ...defaults(field.choices!.filter(choice => fallback.includes(choice.value)).map(choice => choice.label)) }
++      return { ...base, options: [...field.choices!.map(({ value, ...option }) => option), ...optional], multiSelect: true, hideCustomInput: true, ...defaults(field.choices!.filter(choice => fallback.includes(choice.value)).map(choice => choice.label)) }
+     }
+     default:
+diff --git a/src/backends/acp/agy-auth.ts b/src/backends/acp/agy-auth.ts
+index 6d8d433..9fd6de4 100644
+--- a/src/backends/acp/agy-auth.ts
++++ b/src/backends/acp/agy-auth.ts
+@@ -116,5 +116,5 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
+ }
+
+-export async function logoutAgy(connection: AcpConnection, init: AcpInitializeResult, host: BackendHost): Promise<void> {
++export async function logoutAgy(connection: Pick<AcpConnection, 'request'>, init: AcpInitializeResult, host: BackendHost): Promise<void> {
+   if (!supportsAgyLogout(init)) throw new Error(acpText(host.locale(), 'agy-logout-unavailable'))
+   try {
+diff --git a/src/backends/acp/agy-pool.ts b/src/backends/acp/agy-pool.ts
+new file mode 100644
+index 0000000..f5f27f8
+--- /dev/null
++++ b/src/backends/acp/agy-pool.ts
+@@ -0,0 +1,144 @@
++/** One agy stdio process per matching launch, one independently releasable
++ * client per ACP session. Only session/new lacks an id, so opens are ordered
++ * while prompts, notifications and tool questions remain concurrent. */
++import { isDeepStrictEqual } from 'node:util'
++import type { BackendHost } from '../../agent/backend.js'
++import type { AcpDiscovery } from './catalog.js'
++import type { AcpInitializeResult } from './protocol.js'
++import { AcpConnection, AcpRpcError, type AcpClient, type AcpConnectionHandlers, type AcpLaunch } from './rpc.js'
++
++interface Route {
++  readonly handlers: AcpConnectionHandlers
++  readonly loggedOut: () => void
++  readonly forget: () => void
++  readonly early: unknown[]
++  id: string
++  opened: boolean
++}
++
++interface Worker {
++  readonly launch: AcpLaunch
++  readonly owner: string | BackendHost
++  readonly method: string | undefined
++  readonly rpc: AcpConnection
++  readonly routes: Set<Route>
++  retired?: boolean
++  init?: AcpInitializeResult
++}
++
++const pools = new WeakMap<AcpDiscovery, Set<Worker>>()
++const sessionIdOf = (params: unknown): string => {
++  const id = (params as { sessionId?: unknown } | undefined)?.sessionId
++  return typeof id === 'string' ? id : ''
++}
++
++function start(pool: Set<Worker>, launch: AcpLaunch, owner: Worker['owner'], method: Worker['method']): Worker {
++  const routes = new Set<Route>()
++  const find = (id: string) => [...routes].find(route => route.id === id)
++  const rpc = new AcpConnection(launch, {
++    notification(name, params) {
++      if (name !== 'session/update') return
++      const id = sessionIdOf(params)
++      const route = id && find(id)
++      if (route) route.handlers.notification(name, params)
++      // A new session can receive setup updates before its id is returned.
++      // Never give another session's late traffic to the one opening now.
++      else if (id) find('')?.early.push(params)
++    },
++    request(name, params) {
++      const id = sessionIdOf(params)
++      const route = id ? find(id) : routes.size === 1 ? routes.values().next().value : undefined
++      if (route) return route.handlers.request(name, params)
++      if (name === 'elicitation/create') return Promise.resolve({ action: 'cancel' })
++      if (name === 'session/request_permission') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
++      return Promise.reject(new AcpRpcError(-32601, 'Unsupported ACP request'))
++    },
++    stderr: line => routes.values().next().value?.handlers.stderr(line),
++    exit(info) {
++      pool.delete(worker)
++      for (const route of routes) route.handlers.exit(info)
++      routes.clear()
++    },
++  })
++  const worker: Worker = { launch, owner, method, rpc, routes }
++  return worker
++}
++
++export function leaseAgy(discovery: AcpDiscovery, launch: AcpLaunch, host: BackendHost, method: string | undefined,
++  id: string, handlers: AcpConnectionHandlers, loggedOut: () => void) {
++  const pool = pools.get(discovery) ?? new Set<Worker>()
++  pools.set(discovery, pool)
++  const owner = host.dataDir ?? host
++  const worker = [...pool].find(w => w.owner === owner && w.method === method && w.rpc.alive &&
++    isDeepStrictEqual(w.launch, launch) && ![...w.routes].some(route => route.id === id))
++    ?? start(pool, launch, owner, method)
++  const { rpc, routes } = worker
++  const route: Route = {
++    id, handlers, loggedOut, early: [], opened: false,
++    forget: () => discovery.connections?.delete(client),
++  }
++  routes.add(route)
++  const retire = () => {
++    pool.delete(worker)
++    worker.retired = true
++    for (const session of routes) session.forget()
++  }
++  const stop = new AbortController()
++  let closing: Promise<void> | undefined
++  const release = async () => {
++    if (!routes.has(route)) return
++    stop.abort()
++    handlers.exit({ code: null, signal: null })
++    if (routes.size === 1) pool.delete(worker)
++    if (route.opened && worker.init && rpc.alive) {
++      try {
++        await rpc.request('session/close', { sessionId: route.id }, undefined, undefined, AbortSignal.timeout(4000))
++      } catch {
++        // A misreported capability must not terminate other active sessions.
++        retire()
++        host.warn('agy: session/close failed, retiring shared process')
++      }
++    }
++    routes.delete(route)
++    if (routes.size === 0) await rpc.close()
++  }
++  const client: AcpClient = {
++    get alive() { return !stop.signal.aborted && rpc.alive },
++    request(name, params, receive, reject, signal) {
++      return rpc.request(name, params, result => {
++        if (name === 'session/new' || name === 'session/load' || name === 'session/resume') {
++          const returned = sessionIdOf(result)
++          if (returned && ((route.id && route.id !== returned) || [...routes].some(r => r !== route && r.id === returned))) {
++            throw new Error('agy returned a different or already open session id')
++          }
++          route.id ||= returned
++          route.opened = !!route.id
++          for (const update of route.early) if (sessionIdOf(update) === route.id) handlers.notification('session/update', update)
++          route.early.length = 0
++        }
++        if (name === 'logout') {
++          retire()
++          for (const other of routes) if (other !== route) other.loggedOut()
++        }
++        receive?.(result)
++      }, reject, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal)
++    },
++    notify(name, params) { if (client.alive) rpc.notify(name, params) },
++    close() { return closing ??= release() },
++    finish(info) { handlers.exit(info) },
++  }
++  return {
++    client,
++    init: worker.init,
++    ready(init: AcpInitializeResult) {
++      if (worker.retired) return false
++      const close = init.agentCapabilities?.sessionCapabilities?.close
++      if (close && typeof close === 'object' && !Array.isArray(close) && client.alive) {
++        worker.init = init
++        pool.add(worker)
++      }
++      return true
++    },
++    retire,
++  }
++}
+diff --git a/src/backends/acp/protocol.ts b/src/backends/acp/protocol.ts
+index eb1c9f8..9eb4528 100644
+--- a/src/backends/acp/protocol.ts
++++ b/src/backends/acp/protocol.ts
+@@ -30,5 +30,5 @@ export interface AcpInitializeResult {
+     readonly loadSession?: boolean
+     readonly promptCapabilities?: { readonly image?: boolean; readonly audio?: boolean; readonly embeddedContext?: boolean }
+-    readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown }
++    readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown; readonly close?: unknown }
+     readonly auth?: { readonly logout?: unknown }
+   }
+diff --git a/src/backends/acp/rpc.ts b/src/backends/acp/rpc.ts
+index e004fd0..a52119c 100644
+--- a/src/backends/acp/rpc.ts
++++ b/src/backends/acp/rpc.ts
+@@ -69,4 +69,6 @@ function lines(onLine: (line: string) => void): (chunk: string) => void {
+ }
+
++export type AcpClient = Pick<AcpConnection, 'alive' | 'request' | 'notify' | 'close' | 'finish'>
++
+ export class AcpConnection {
+   private readonly child: ChildProcess | undefined
+diff --git a/src/backends/codex/translate/live.ts b/src/backends/codex/translate/live.ts
+index 3d0e459..f2132a4 100644
+--- a/src/backends/codex/translate/live.ts
++++ b/src/backends/codex/translate/live.ts
+@@ -58,4 +58,7 @@ export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapsho
+   /** The window last announced (a change re-announces). */
+   let contextWindow: number | undefined
++  // app-server may provide the failure only on the final error notification.
++  // Retrying messages are warnings, never the cause of a later failed turn.
++  let terminal: { id: string; error: Rec } | undefined
+   /** Native turn id → our turn number (bounded): a straggler usage update
+    *  naming an already-closed turn is attributed to THAT turn, never folded
+@@ -67,4 +70,5 @@ export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapsho
+   const markClosed = (id: string | undefined): void => {
+     if (id === undefined || id === '') return
++    if (terminal?.id === id) terminal = undefined
+     closedTurns.add(id)
+     if (closedTurns.size > 64) closedTurns.delete(closedTurns.values().next().value!)
+@@ -106,5 +110,5 @@ export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapsho
+         if (id !== undefined && closedTurns.has(id)) return out
+         if (id !== undefined && !ctx.turnOpen) ctx.turnId = id
+-        closeTurn(ctx, out, turnEndReason(turn), now)
++        closeTurn(ctx, out, turnEndReason(turn, terminal && terminal.id === id ? terminal.error : undefined), now)
+         if (id !== undefined) {
+           turnNumbers.set(id, ctx.turn)
+@@ -254,4 +258,6 @@ export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapsho
+       }
+       case NOTIFY.error: {
++        const error = rec(params.error)
++        if (params.willRetry === false && turnOf && error) terminal = { id: turnOf, error }
+         const notice = retryNotice(params)
+         if (notice !== undefined) out.push(notice)
+diff --git a/src/backends/codex/translate/notices.ts b/src/backends/codex/translate/notices.ts
+index c71b553..9693164 100644
+--- a/src/backends/codex/translate/notices.ts
++++ b/src/backends/codex/translate/notices.ts
+@@ -47,5 +47,5 @@ export function warningNotice(method: string, params: Rec): Notice | undefined {
+
+ /** The end reason of a `turn/completed` turn. */
+-export function turnEndReason(turn: Rec): TurnEndReason {
++export function turnEndReason(turn: Rec, terminal?: Rec): TurnEndReason {
+   switch (str(turn.status)) {
+     case 'completed':
+@@ -55,6 +55,9 @@ export function turnEndReason(turn: Rec): TurnEndReason {
+     case 'failed': {
+       const error = rec(turn.error)
+-      const category = errorCategory(error?.codexErrorInfo)
+-      return { kind: 'error', message: str(error?.message) ?? codexText('codex-turn-failed'), ...(category === undefined ? {} : { category }) }
++      const category = errorCategory(error?.codexErrorInfo ?? terminal?.codexErrorInfo)
++      const message = str(error?.message)?.trim() || str(terminal?.message)?.trim()
++        || str(error?.additionalDetails)?.trim() || str(terminal?.additionalDetails)?.trim()
++        || codexText('codex-turn-failed')
++      return { kind: 'error', message, ...(category === undefined ? {} : { category }) }
+     }
+     default:

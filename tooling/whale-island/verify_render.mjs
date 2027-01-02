@@ -417,6 +417,11 @@ async function run() {
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Network.enable');
+    // Chromium 95 supports WebGL2, but its 2D canvas lacks roundRect. Exercise
+    // the chat and window textures without it on newer verification browsers.
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: 'delete CanvasRenderingContext2D.prototype.roundRect;',
+    });
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 740,
@@ -448,6 +453,7 @@ async function run() {
     let ready = false;
     while (Date.now() - readyStart < 25000) {
       ready = await cdp.evalAsync('Boolean(window.__WHALE_API__ && window.__WHALE_API__.ready)');
+      if (consoleErrors.length) throw new Error(consoleErrors.join('\n'));
       if (ready) break;
       await new Promise((r) => setTimeout(r, 200));
     }

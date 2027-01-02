@@ -138,6 +138,137 @@ function readRoomLog(hub, roomId) {
   return log;
 }
 
+// #4330: an SSH agent host exposes DSH as acp:dsh unless there is an attached native Web DSH.
+async function dshFixture(t, Hub, configure) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'hive-dsh-model-'));
+  const received = [];
+  const fake = makeRichModule({ onSubmit: ({ session, input }) => {
+    received.push({ model: session.capabilities.models?.current?.()?.model, text: input.text });
+    return 'PASS';
+  } });
+  const create = fake.module.createAcpBackend;
+  fake.module.createAcpBackend = spec => {
+    const backend = create(spec);
+    const open = backend.open;
+    return { ...backend, async open(...args) {
+      const session = await open(...args);
+      if (spec.key === 'dsh') configure?.(session.capabilities.models, session.capabilities);
+      return session;
+    } };
+  };
+  const hub = new Hub({ dataRoot, load: async () => fake.module, peers: [] });
+  t.after(async () => {
+    await hub.dispose();
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await hub.list();
+  return { hub, dataRoot, received, sessions: fake.sessions };
+}
+
+for (const [variant, Hub] of [['host', HostHub], ['bridge', BridgeHub]]) {
+  for (const kind of ['refused', 'switched']) {
+    test(`${variant}: DSH ${kind} with old provider readback cannot deliver a room task to it`, async t => {
+      const old = 'official/deepseek', selected = 'router/deepseek';
+      const { hub, dataRoot, received, sessions } = await dshFixture(t, Hub, models => {
+        models.current = () => ({ model: old });
+        models.set = async () => ({ kind });
+      });
+      const room = await hub.rooms.open({ cwd: dataRoot, text: 'private task', members: [{ agent: 'acp:dsh', model: selected }] });
+      const trouble = () => readRoomLog(hub, room).all().find(record => record.trouble)?.trouble;
+      await until(() => received.length || trouble());
+      assert.deepEqual(received.map(row => row.model), [], 'must not send the task to the previous provider');
+      assert.match(trouble(), /model/i);
+      assert.equal(hub.peers.describe('acp:dsh/s1').model, old);
+      assert.equal(sessions.length, 1, 'model refusal is not a missing session');
+      const seat = [...readRoomLog(hub, room).seats().keys()][0];
+      await assert.rejects(hub.rooms.reach(`room/${room}/${seat}`), /model/i);
+      sessions[0].capabilities.models.current = () => ({ model: selected });
+      await hub.rooms.say({ room, text: 'retry after confirmation' });
+      await until(() => received.length);
+      assert.equal(received[0].model, selected);
+      assert.equal(sessions.length, 1);
+    });
+  }
+
+  test(`${variant}: a queued DSH wake rechecks the provider when the busy session becomes idle`, async t => {
+    const selected = 'router/lab/deepseek';
+    const { hub, dataRoot, received, sessions } = await dshFixture(t, Hub);
+    const room = await hub.rooms.open({ cwd: dataRoot, text: 'first', members: [{ agent: 'acp:dsh', model: selected }] });
+    await until(() => received.length);
+    assert.equal(received[0].model, selected);
+    const key = 'acp:dsh/s1', session = sessions[0];
+    session.status = 'running';
+    await hub.rooms.say({ room, text: 'queued' });
+    await until(() => hub.peers.expects(key));
+    await hub.setModel(key, 'other/lab/deepseek');
+    session.status = 'idle';
+    hub.peers.rested(key);
+    await until(() => received.length > 1 || readRoomLog(hub, room).all().some(record => record.trouble));
+    assert.equal(received.length, 1);
+    assert.equal(sessions.length, 1);
+  });
+
+  test(`${variant}: old DSH without model readback can switch, but a refusal cannot pass silently`, async t => {
+    const { hub, dataRoot, received } = await dshFixture(t, Hub, models => {
+      models.current = () => ({});
+      models.set = async ({ model }) => ({ kind: model === 'invalid/m' ? 'refused' : 'switched' });
+    });
+    const room = await hub.rooms.open({ cwd: dataRoot, text: 'first', members: [{ agent: 'acp:dsh', model: 'router/m' }] });
+    await until(() => received.length);
+    const seat = [...readRoomLog(hub, room).seats().keys()][0];
+    await hub.rooms.configureSeat({ room, seat, model: 'invalid/m' });
+    await hub.rooms.say({ room, text: 'second' });
+    await until(() => received.length > 1 || readRoomLog(hub, room).all().some(record => record.trouble));
+    assert.equal(received.length, 1);
+  });
+
+  test(`${variant}: legacy DSH without model controls or readback still receives room messages`, async t => {
+    const { hub, dataRoot, received } = await dshFixture(t, Hub, (_, caps) => { delete caps.models; });
+    const room = await hub.rooms.open({ cwd: dataRoot, text: 'hello', members: [{ agent: 'acp:dsh', model: 'router/m' }] });
+    await until(() => received.length || readRoomLog(hub, room).all().some(record => record.trouble));
+    assert.equal(received.length, 1);
+  });
+
+  test(`${variant}: a bare model and implicit defaults retain best effort DSH delivery`, async t => {
+    const { hub, dataRoot, received } = await dshFixture(t, Hub, models => {
+      models.set = async () => ({ kind: 'refused' });
+    });
+    await hub.keepPeerDefaults({ 'acp:dsh': { model: 'legacy/default' } });
+    for (const model of ['deepseek', undefined]) {
+      await hub.rooms.open({ cwd: dataRoot, text: 'hello', members: [{ agent: 'acp:dsh', model }] });
+    }
+    await until(() => received.length === 2);
+  });
+}
+
+test('two DSH hosts linked by a phone deliver only to the member with the right provider', async t => {
+  const a = await dshFixture(t, HostHub);
+  const b = await dshFixture(t, BridgeHub, models => {
+    models.current = () => ({ model: 'official/deepseek' });
+    models.set = async () => ({ kind: 'switched' });
+  });
+  const phone = new Node('phone');
+  const cutA = linkNodes(phone, a.hub.node);
+  const cutB = linkNodes(phone, b.hub.node);
+  t.after(() => { cutA(); cutB(); });
+  const remote = () => a.hub.rooms.others.agents().find(row => row.agent === 'acp:dsh');
+  await until(remote);
+  const room = await a.hub.rooms.open({ cwd: a.dataRoot, title: 'two DSH hosts', members: [
+    { agent: 'acp:dsh', name: 'Alice', model: 'a/deepseek' },
+    { agent: remote().id, name: 'Bob', model: 'b/deepseek' },
+  ] });
+  await a.hub.rooms.say({ room, text: 'start' });
+  await until(() => a.received.length && (b.received.length || readRoomLog(a.hub, room).all().some(record => record.trouble)));
+  assert.deepEqual(a.received.map(row => row.model), ['a/deepseek']);
+  assert.deepEqual(b.received, []);
+  assert.equal(b.sessions.length, 1);
+  b.sessions[0].capabilities.models.current = () => ({ model: 'b/deepseek' });
+  await a.hub.rooms.say({ room, text: 'try again', to: 'Bob' });
+  await until(() => b.received.length);
+  assert.deepEqual(b.received.map(row => row.model), ['b/deepseek']);
+  assert.equal(b.sessions.length, 1);
+});
+
 test('room-open with structured members supports multi-instance same backend, per-seat overrides, and presence model/effort', async t => {
   const rootA = mkdtempSync(join(tmpdir(), 'room-members-multi-a-'));
   const rootB = mkdtempSync(join(tmpdir(), 'room-members-multi-b-'));
@@ -431,6 +562,47 @@ test('room-seat-add in unfinished each:true room creates its task and waits for 
   assert.equal(s.room(id).board().size, 2, 'finished each room does not create a task for latecomers');
 });
 
+test('#4548 #4592 inviting existing sessions after an each round never reassigns the opening question', async t => {
+  const review = Promise.withResolvers();
+  t.after(() => review.resolve());
+  const s = await stage(t, ['dsh'], async ({ text, call }) => {
+    if (/Everybody in room\//.test(text)) await review.promise;
+    if (/each on their own/.test(text)) await call('work', { done: 'first opinion' });
+    if (/The person gives you/.test(text)) await call('work', { ask: 'Which estimate?' });
+    return 'PASS';
+  });
+  const room = await s.rooms.open({ agents: ['dsh'], cwd: '/work', each: true, text: 'Evaluate the original plan' });
+  // Archiving is possible while the final review is still running.
+  await until(() => s.sessions.get('dsh/1')?.heard.some(text => /Everybody in room\//.test(text)));
+  await s.rooms.archiveBoard({ room });
+  review.resolve();
+  await s.settle();
+  assert.ok(!s.room(room).all().some(row => row.finished));
+
+  const session = await s.open('dsh');
+  const { seats: [seat] } = await s.rooms.addSeat({ room, members: [{ agent: 'dsh', session }] });
+  await s.settle();
+  assert.equal(s.room(room).board().size, 0);
+  assert.deepEqual(s.sessions.get(session).heard, []);
+
+  await s.rooms.add({ room, title: 'Compare estimates', to: seat.id });
+  const [task] = s.room(room).board().values();
+  await s.rooms.assign({ room, task: task.id, to: seat.id });
+  await s.settle();
+  const prompt = s.sessions.get(session).heard.at(-1);
+  assert.ok(prompt.includes(`The person gives you ${task.id} "Compare estimates"`));
+  assert.match(prompt, /do not ask the others, and change no files unless you are asked to/);
+  assert.doesNotMatch(prompt, /asks everybody/);
+  assert.equal(s.room(room).board().get(task.id).state, 'need');
+
+  // An unrelated, unfinished follow-up does not reopen the first round.
+  const second = await s.open('dsh');
+  await s.rooms.addSeat({ room, members: [{ agent: 'dsh', session: second }] });
+  await s.settle();
+  assert.deepEqual([...s.room(room).board().keys()], [task.id]);
+  assert.deepEqual(s.sessions.get(second).heard, []);
+});
+
 test('room-seat-config applies name/model/effort/mode in-place (local + cross-host + warning on unsupported) and resets on cwd/agent/reset', async t => {
   const rootA = mkdtempSync(join(tmpdir(), 'room-members-cfg-a-'));
   const rootB = mkdtempSync(join(tmpdir(), 'room-members-cfg-b-'));
@@ -696,6 +868,14 @@ test('dsh-peer implements open/setModel/setEffort/describe with provider/model, 
   assert.deepEqual(coldAgent.model.current(), { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' });
   assert.equal(dsh.driver.describe(k3).model, 'openai/gpt-5');
   assert.equal(dsh.driver.describe(k3).effort, 'high');
+
+  // A lazy session without a readable selection must not advertise a pending choice as active.
+  const k4 = await dsh.driver.open('dsh', '/work', undefined, { model: 'router/deepseek' });
+  const deferred = makeFakeAgent('d4', '/work');
+  delete deferred.model;
+  agents.set('d4', deferred);
+  assert.equal(dsh.driver.describe(k4).model, undefined);
+  assert.equal((await dsh.driver.setModel(k4, 'router/other')).model, undefined);
 });
 
 test('regular room member work(invite) supports multi-instance model/effort/cwd/name, records by:caller, and enforces security boundary', async t => {
@@ -1177,6 +1357,7 @@ test('Hive Codex and Claude per-seat model/effort/mode do not pollute host share
           set: async ({ model }) => {
             currentModel = model;
             prefs.write({ model });
+            await session.afterModelWrite?.();
             emit([{ type: 'model.changed', model }]);
             return { kind: 'switched' };
           },
@@ -1315,6 +1496,23 @@ test('Hive Codex and Claude per-seat model/effort/mode do not pollute host share
 
   await hub.setModel(chatKey, 'gpt-5.4-pro');
   assert.equal(hostCodexPrefs.read().model, 'gpt-5.4-pro', 'direct non-Hive chat setModel still persists user preference');
+
+  // #4495 A rebound seat used to write a temporary default, then restore a
+  // stale snapshot over a concurrent choice made in another normal chat.
+  const written = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  chatSess.afterModelWrite = () => {
+    written.resolve(hostCodexPrefs.read().model);
+    return release.promise;
+  };
+  const updating = hostRun(ops, { op: 'room-seat-config', room: roomId, seat: 'codex-2', model: 'auto/kimi' });
+  const visibleDuringUpdate = await written.promise;
+  hostCodexPrefs.write({ model: 'new-choice' });
+  release.resolve();
+  ok(await updating);
+  assert.equal(visibleDuringUpdate, 'gpt-5.4-pro');
+  assert.equal(hostCodexPrefs.read().model, 'new-choice');
+  assert.equal(chatSess.currentModel, 'auto/kimi');
 
   // 5) Claude Hive seats also preserve shared claude prefs.json (even without options.prefs support on claudeBackend.open).
   const { room: claudeRoom } = ok(await hostRun(ops, {

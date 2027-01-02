@@ -147,7 +147,13 @@ class _HivePanelState extends State<HivePanel> with TickerProviderStateMixin {
     final insets = media.viewInsets.bottom, side = AppPage.sideFor(media.size.width);
     final foot = insets + 8 + (insets > 0 ? 0 : media.padding.bottom);
     final about = cell != null
-        ? HivePanelCell(key: ValueKey(cell.id), model: model, cell: cell, now: widget.now, onClose: widget.onClose)
+        ? HivePanelCell(
+            key: ValueKey(model.targetOf(cell)),
+            model: model,
+            cell: cell,
+            now: widget.now,
+            onClose: widget.onClose,
+          )
         : HivePanelDevice(
             key: ValueKey(host),
             model: model,

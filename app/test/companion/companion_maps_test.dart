@@ -199,7 +199,7 @@ void main() {
           expect(memory.store.mapTask(id)!['state'], 'cancelled');
           expect(memory.store.mapTask(id)!['task_rev'], 2);
           expect(peer.calls.where((call) => call.method == 'handoff'), isEmpty);
-          expect(find.text('已取消打开（若地图已经开了，不会替你关掉）。'), findsOneWidget);
+          expect(find.text('已取消。地图如果已经打开，要自己关掉。'), findsOneWidget);
           expect(find.byType(ExpansionTile), findsNothing);
         }
         final originalReceipts = memory.store.taskReceipts(id).where((row) => row['attempt_id'] == attempt).toList();
@@ -234,7 +234,7 @@ void main() {
       peer.executorId = 'new-installation';
       await open(tester, task['task_id']! as String);
       expect(find.text('地址已交给地图打开。'), findsOneWidget);
-      expect(find.text('这是早先的记录，需要的话可以复制地址或再打开。'), findsOneWidget);
+      expect(find.text('这是早先的记录，可以复制地址或再打开。'), findsOneWidget);
       expect(find.text(_address), findsOneWidget);
       expect(peer.calls.where((call) => call.method == 'handoff'), isEmpty);
       await tester.pumpWidget(const SizedBox());

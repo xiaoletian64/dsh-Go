@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -83,6 +85,13 @@ export class LinuxControl {
 
   constructor({ hostPaths, assetsDirectory } = {}, internals = {}) {
     this.#paths = hostPaths; this.#assets = assetsDirectory;
+    // Capture the installed package once. GET remains read-only and never
+    // imports the installer, reads a manifest or opens a retained guest disk.
+    if (hostPaths && !internals.loadModule && (!existsSync(join(assetsDirectory, 'install-manifest.json')) ||
+        !existsSync(join(hostPaths.nativeLibraryDirectory, 'libdsh_linux.so')))) {
+      this.#phase = 'unavailable';
+      this.#lastError = 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE';
+    }
     // Test-only constructor seam. The production factory below exposes no
     // caller-selected manifest, directory, module, environment or native path.
     this.#loadModule = internals.loadModule ?? (() => import('./owner.mjs'));
@@ -156,6 +165,11 @@ export class LinuxControl {
   }
   #setEnabled(enabled) {
     if (this.#closing) throw fail('ERR_OHOS_LINUX_CLOSED', 'Final shutdown already started');
+    // A restored preference can still be switched off on a component-free build.
+    if (this.#phase === 'unavailable' && !this.#installPromise) {
+      this.#enabled = enabled;
+      return;
+    }
     if (enabled) {
       if (this.#disablePromise) throw fail('ERR_OHOS_LINUX_BUSY', 'Disable has not settled');
       if (this.#discardPromise) throw fail('ERR_OHOS_LINUX_BUSY', 'Retained Linux data is being discarded');
@@ -219,7 +233,12 @@ export class LinuxControl {
    */
   async #discard() {
     if (this.#closing) throw fail('ERR_OHOS_LINUX_CLOSED', 'Final shutdown already started');
-    const failedInstall = this.#installSettled && ['failed', 'unavailable'].includes(this.#phase);
+    // An earlier reinstall prompt may still be open. Deleting the retained
+    // instance cannot replace a missing package, even after switching off.
+    if (this.#lastError === 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE') {
+      throw fail(this.#lastError, 'Signed Linux assets are unavailable');
+    }
+    const failedInstall = this.#installSettled && this.#phase === 'failed';
     if (this.#discardPromise || this.#disablePromise || (this.#installPromise && !this.#installSettled) ||
         (this.#enabled && !failedInstall) || (this.#job && this.#job.state !== 'settled') || this.#routed) {
       throw fail('ERR_OHOS_LINUX_BUSY', 'Linux must be off and idle before its data is discarded');
@@ -277,6 +296,9 @@ export class LinuxControl {
       signal?.throwIfAborted();
       const status = this.status(), busy = (this.#job && this.#job.state !== 'settled') || this.#routed;
       if (status.admission && !busy) break;
+      if (status.lastErrorCode === 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE') {
+        throw routed(127, 'ERR_OHOS_LINUX_UNAVAILABLE', `Linux 环境不可用（${status.lastErrorCode}）：当前安装包缺少可用的 Linux 组件，请换用包含这些组件的 App 版本。`);
+      }
       if (!status.enabled && !this.#closing) throw routed(127, 'ERR_OHOS_LINUX_DISABLED', `Linux 环境未开启：请在 ${settings} 中打开后重试。`);
       if (!status.admission) {
         if (status.state === 'installing' && this.#owner?.bootMode === 'install') {

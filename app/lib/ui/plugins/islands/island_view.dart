@@ -10,7 +10,8 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../plugins/seams/seat_models.dart';
-import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
+import '../../common/brief_notice.dart';
 import '../../common/smooth_size.dart';
 import '../../theme/theme.dart';
 import 'island_gate.dart';
@@ -154,13 +155,18 @@ class _IslandViewState extends ConsumerState<IslandView> {
       theme: _theme(context),
       labels: widget.labels,
       visible: _visible(context),
+      stillWanted: () => mounted && generation == _generation && _visible(context),
     );
     _acquiring = false;
     if (!mounted || generation != _generation) {
       if (handle != null) _host.detachView(handle);
+      // A replacement may have built while the old acquire was still in flight.
+      if (mounted) setState(() {});
       return;
     }
     if (handle == null) {
+      // A covered route can try again when it returns to the foreground.
+      if (!_visible(context)) return;
       setState(() {
         if (_host.hasRoomFor(widget.spec)) {
           _none = true;
@@ -171,7 +177,6 @@ class _IslandViewState extends ConsumerState<IslandView> {
       return;
     }
     _handle = handle;
-    _url = url;
     _host.setVisible(handle, _visible(context));
     handle.addListener(_onHandle);
     _requests = handle.requests.listen(_onRequest);
@@ -246,6 +251,8 @@ class _IslandViewState extends ConsumerState<IslandView> {
   Future<void> _onRequest(IslandMessage message) async {
     if (!mounted) return;
     switch (message) {
+      case IslandMicrophoneDenied():
+        if (_visible(context)) showBriefNotice(context, context.l10n.webMicrophoneUnsupported);
       case IslandLink(:final url):
         if (await _confirmLink(context, url)) {
           await launchUrl(url, mode: LaunchMode.externalApplication).catchError((_) => false);
@@ -267,12 +274,14 @@ class _IslandViewState extends ConsumerState<IslandView> {
   @override
   Widget build(BuildContext context) {
     final url = ref.watch(islandHostUrlProvider(widget.spec.host));
-    if (url == null) return widget.fallback(context);
     if (_url != null && url != _url) {
-      // A restarted engine (new token) or a reconnected tunnel.
+      // Drop the previous connection's view and pending acquisition, including on disconnect.
       _release();
       _none = false;
+      _noRoom = false;
     }
+    if (url == null) return widget.fallback(context);
+    _url = url;
     if (_closed) {
       return widget.spec.form == IslandForm.overlay ? widget.fallback(context) : _Closed(onReopen: _reopen);
     }
@@ -282,8 +291,9 @@ class _IslandViewState extends ConsumerState<IslandView> {
       // Only an island on screen asks for room: one under another page
       // would just push out the one in front of it.
       if (!_acquiring && _visible(context)) {
+        final generation = _generation;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _handle == null && !_none && !_closed) unawaited(_acquire(url));
+          if (mounted && generation == _generation && _visible(context)) unawaited(_acquire(url));
         });
       }
       return _loading();
@@ -393,20 +403,8 @@ class _Closed extends StatelessWidget {
 }
 
 /// 「在浏览器打开 example.com？」
-Future<bool> _confirmLink(BuildContext context, Uri url) async {
-  final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.pluginsOpenBrowserHost(url.host)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.commonOpen)),
-      ],
-    ),
-  );
-  return ok == true;
-}
+Future<bool> _confirmLink(BuildContext context, Uri url) =>
+    showConfirm(context, title: context.l10n.pluginsOpenBrowserHost(url.host), action: context.l10n.commonOpen);
 
 /// Takes pointer events only inside [rects] (the overlay island's reported
 /// regions); everywhere else the hit test fails and the event goes to the

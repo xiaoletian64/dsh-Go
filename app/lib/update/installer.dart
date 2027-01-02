@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 class InstalledApp {
   const InstalledApp({
     this.versionName,
+    this.remoteOnly = false,
     this.versionCode,
     this.abi,
     this.canRequestInstalls = true,
@@ -14,6 +15,7 @@ class InstalledApp {
 
   factory InstalledApp.fromMap(Map<Object?, Object?> map) => InstalledApp(
     versionName: map['versionName'] as String?,
+    remoteOnly: map['remoteOnly'] == true,
     versionCode: (map['versionCode'] as num?)?.toInt(),
     abi: map['abi'] as String?,
     canRequestInstalls: map['canRequestInstalls'] != false,
@@ -23,6 +25,7 @@ class InstalledApp {
   );
 
   final String? versionName;
+  final bool remoteOnly;
   final int? versionCode;
 
   /// Native library dir name of this APK (`arm64`, `x86_64`).
@@ -118,8 +121,11 @@ class InstallResult {
 
   final InstallStatus status;
 
-  /// The system's own message (English, for logs).
+  /// Android may include a private file path or another package name after
+  /// the symbolic code. Never share the raw installer message.
   final String? message;
+  static final _code = RegExp(r'^(?:Failure \[)?(INSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+)(?=[:\]\s]|$)');
+  String? get errorCode => _code.firstMatch(message?.trimLeft() ?? '')?.group(1);
 }
 
 /// The native installer (PackageInstaller session API, `UpdatePlugin.kt`).

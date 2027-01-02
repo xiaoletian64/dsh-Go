@@ -25,6 +25,55 @@ class _Preferences extends InMemorySharedPreferencesStore {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('project actions during startup merge with stored pins, folders and collapsed projects', () async {
+    final key = WorkspacePrefsController.keyFor(HostRef.local);
+    SharedPreferences.setMockInitialValues({
+      key: jsonEncode({
+        'pinned': ['pinned'],
+        'groups': {'pinned': 'Work'},
+        'collapsed': ['opened', 'other'],
+        'recent': ['/tmp/project'],
+      }),
+    });
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final prefs = container.read(workspacePrefsProvider.notifier);
+    await Future.wait([prefs.showProjects(startIn: 'opened'), prefs.toggleProject('another')]);
+
+    void check(WorkspacePrefs view) {
+      expect(view.byProject, isTrue);
+      expect(view.selected, 'opened');
+      expect(view.collapsed, {'other', 'another'});
+      expect(view.pinned, ['pinned']);
+      expect(view.groups, {'pinned': 'Work'});
+      expect(view.recent, ['/tmp/project']);
+    }
+
+    check(container.read(workspacePrefsProvider));
+    check(WorkspacePrefs.fromJson(jsonDecode((await SharedPreferences.getInstance()).getString(key)!)));
+  });
+
+  test('project tree mode is restored per host, with flat mode for older views', () async {
+    const remote = HostRef.ssh('project-tree');
+    SharedPreferences.setMockInitialValues({
+      WorkspacePrefsController.keyFor(remote): jsonEncode({'byProject': true}),
+    });
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await container.read(activeHostProvider.notifier).ready;
+    await container.read(workspacePrefsProvider.notifier).showProjects(nested: true);
+    container.read(activeHostProvider.notifier).select(remote);
+    await container.read(workspacePrefsProvider.notifier).selection();
+    expect(container.read(workspacePrefsProvider).byProject, isTrue);
+    expect(container.read(workspacePrefsProvider).nestedProjects, isFalse);
+    container.read(activeHostProvider.notifier).select(HostRef.local);
+    await container.read(workspacePrefsProvider.notifier).selection();
+    expect(container.read(workspacePrefsProvider).nestedProjects, isTrue);
+    await container.read(workspacePrefsProvider.notifier).select(null);
+    expect(container.read(workspacePrefsProvider).byProject, isFalse);
+    expect(container.read(workspacePrefsProvider).nestedProjects, isFalse);
+  });
+
   for (final cold in [true, false]) {
     test('a pending workspace selection stays with its host (${cold ? 'cold storage' : 'cached storage'})', () async {
       const remote = HostRef.ssh('workspace-preference-owner');

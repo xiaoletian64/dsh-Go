@@ -42,6 +42,13 @@ class LogView extends StatelessWidget {
               itemCount: lines.length,
               itemBuilder: (context, index) {
                 final line = stripAnsi(lines[lines.length - 1 - index]);
+                final removed = _missingProotTemp.firstMatch(line);
+                if (removed != null) {
+                  return Tooltip(
+                    message: line,
+                    child: Text('${l10n.phoneLogProotTempGone} · ${removed[1]}', style: base),
+                  );
+                }
                 final Color color;
                 if (line.startsWith('[dsh-app]')) {
                   color = accent;
@@ -63,6 +70,12 @@ class LogView extends StatelessWidget {
       child: ClipRSuperellipse(borderRadius: AppShape.radiusMd, child: body),
     );
   }
+
+  // Some builds call chmod after removing their own scratch directory.
+  // Keep the exact stderr in the tooltip, copied logs and diagnostic files.
+  static final _missingProotTemp = RegExp(
+    r"^proot error: can't chmod '/[^'\r\n]+/cache/proot-tmp/(proot-[1-9][0-9]*-[A-Za-z0-9]{6})': No such file or directory$",
+  );
 
   static bool _looksLikeError(String line) {
     final lower = line.toLowerCase();

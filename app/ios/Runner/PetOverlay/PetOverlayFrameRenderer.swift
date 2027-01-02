@@ -37,7 +37,8 @@ final class PetOverlayFrameRenderer {
 
   func render(state: PetOverlayState, frame: PetOverlayFrameSelection,
     phoneTask: PetOverlayPhoneTask?, paused: Bool, nowMilliseconds: Double,
-    size: CGSize = CGSize(width: 480, height: 318), dark: Bool = false) throws -> CGImage {
+    into cg: CGContext, dark: Bool = false) throws {
+    let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
     guard let pack, pack.id == state.packID, frame.animation.frames.indices.contains(frame.index),
       size.width >= 160, size.height >= 106, size.width <= 960, size.height <= 640 else {
       throw PetOverlayPackFailure("overlay_render_invalid")
@@ -72,48 +73,39 @@ final class PetOverlayFrameRenderer {
       width: box.width * k, height: box.height * k)
     let actualTop = CGFloat(originY + min(pack.contentBox.y, box.y) * k)
     let title = paused ? Self.pausedLine : state.visibleBubble(at: nowMilliseconds)
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    format.opaque = true
-    format.preferredRange = .standard
-    let rendered = UIGraphicsImageRenderer(size: size, format: format).image { context in
-      let background = dark ? UIColor(red: 0.07, green: 0.10, blue: 0.14, alpha: 1)
-        : UIColor(red: 0.94, green: 0.97, blue: 0.98, alpha: 1)
-      background.setFill()
-      context.fill(CGRect(origin: .zero, size: size))
-      let cg = context.cgContext
-      // PetSprite's current painter uses nearest-neighbour for pixelArt,
-      // including the lossless 5x Deepy sheets; no tint, outline or mirroring.
-      cg.interpolationQuality = pack.pixelArt ? .none : .medium
-      cg.setShouldAntialias(false)
-      UIImage(cgImage: cropped).draw(in: destination)
-      cg.setShouldAntialias(true)
-      if let title {
-        let bubbleHeight = min(headerHeight, max(24, actualTop - margin - 8))
-        let rect = CGRect(x: margin, y: max(margin, actualTop - bubbleHeight - 8),
-          width: size.width - 2 * margin, height: bubbleHeight)
-        (dark ? UIColor(white: 0.19, alpha: 1) : UIColor.white).setFill()
-        UIBezierPath(roundedRect: rect, cornerRadius: 12 * size.width / 480).fill()
-        draw(title, in: rect.insetBy(dx: 10, dy: 4), size: 18 * size.width / 480,
-          color: dark ? .white : UIColor(white: 0.16, alpha: 1), weight: .medium)
-      }
-      if !state.quiet, let line = phoneTask?.line {
-        draw(line, in: CGRect(x: margin, y: size.height - footerHeight - 2,
-          width: size.width - 2 * margin, height: 18 * size.width / 480),
-          size: 15 * size.width / 480,
-          color: dark ? UIColor(white: 0.82, alpha: 1) : UIColor(white: 0.30, alpha: 1), weight: .regular)
-      }
-      if let progress = phoneTask?.progress {
-        let track = CGRect(x: margin, y: size.height - 7, width: size.width - 2 * margin, height: 3)
-        UIColor(white: dark ? 0.28 : 0.83, alpha: 1).setFill()
-        UIBezierPath(roundedRect: track, cornerRadius: 1.5).fill()
-        UIColor(red: 0.12, green: 0.48, blue: 0.62, alpha: 1).setFill()
-        UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY,
-          width: track.width * CGFloat(progress), height: track.height), cornerRadius: 1.5).fill()
-      }
+    let background = dark ? UIColor(red: 0.07, green: 0.10, blue: 0.14, alpha: 1)
+      : UIColor(red: 0.94, green: 0.97, blue: 0.98, alpha: 1)
+    background.setFill()
+    cg.fill(CGRect(origin: .zero, size: size))
+    // PetSprite's current painter uses nearest-neighbour for pixelArt,
+    // including the lossless 5x Deepy sheets; no tint, outline or mirroring.
+    cg.interpolationQuality = pack.pixelArt ? .none : .medium
+    cg.setShouldAntialias(false)
+    UIImage(cgImage: cropped).draw(in: destination)
+    cg.setShouldAntialias(true)
+    if let title {
+      let bubbleHeight = min(headerHeight, max(24, actualTop - margin - 8))
+      let rect = CGRect(x: margin, y: max(margin, actualTop - bubbleHeight - 8),
+        width: size.width - 2 * margin, height: bubbleHeight)
+      (dark ? UIColor(white: 0.19, alpha: 1) : UIColor.white).setFill()
+      UIBezierPath(roundedRect: rect, cornerRadius: 12 * size.width / 480).fill()
+      draw(title, in: rect.insetBy(dx: 10, dy: 4), size: 18 * size.width / 480,
+        color: dark ? .white : UIColor(white: 0.16, alpha: 1), weight: .medium)
     }
-    guard let result = rendered.cgImage else { throw PetOverlayPackFailure("overlay_render_failed") }
-    return result
+    if !state.quiet, let line = phoneTask?.line {
+      draw(line, in: CGRect(x: margin, y: size.height - footerHeight - 2,
+        width: size.width - 2 * margin, height: 18 * size.width / 480),
+        size: 15 * size.width / 480,
+        color: dark ? UIColor(white: 0.82, alpha: 1) : UIColor(white: 0.30, alpha: 1), weight: .regular)
+    }
+    if let progress = phoneTask?.progress {
+      let track = CGRect(x: margin, y: size.height - 7, width: size.width - 2 * margin, height: 3)
+      UIColor(white: dark ? 0.28 : 0.83, alpha: 1).setFill()
+      UIBezierPath(roundedRect: track, cornerRadius: 1.5).fill()
+      UIColor(red: 0.12, green: 0.48, blue: 0.62, alpha: 1).setFill()
+      UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY,
+        width: track.width * CGFloat(progress), height: track.height), cornerRadius: 1.5).fill()
+    }
   }
 
   private func visibleReach(_ pack: PetOverlayPack) -> PetOverlayBox {

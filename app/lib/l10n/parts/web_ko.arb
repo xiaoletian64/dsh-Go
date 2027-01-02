@@ -1,7 +1,12 @@
 {
   "webTitle": "DSH Web",
   "webSshAppOnly": "SSH 터널 주소는 앱 안에서만 열 수 있어요",
-  "webRelayUnavailable": "DSH Remote 릴레이로 연결 중에는 DSH Web을 열 수 없어요. 해당 컴퓨터에서 직접 열어 주세요",
+  "webRelayUnavailable": "여기서는 DSH Remote로 DSH Web을 열 수 없어요. 컴퓨터에서 열거나 SSH로 연결하세요.",
+  "webLegacyEngine": "웹 엔진이 오래됐을 수 있어요. Android 시스템 WebView를 업데이트하거나 기본 화면으로 전환하세요.",
+  "webCompatibility": "웹 화면 호환 모드",
+  "webCompatibilityHint": "페이지나 컴패니언 하우스가 이상하게 보일 때 켜세요. 페이지를 다시 불러오니 초안을 먼저 저장하세요. 하우스는 다시 들어가면 적용돼요.",
+  "webMissingStructuredClone": "웹 엔진이 오래돼(structuredClone 없음) 플러그인을 불러오지 못했어요. Android 시스템 WebView를 업데이트하세요.",
+  "webWindowsUnavailable": "이 PC에서 DSH 웹을 열 수 없습니다. Microsoft Edge WebView2 런타임이 설치되어 있는지 확인하세요.",
   "webSshHost": "SSH 호스트",
   "webLocalAppOnly": "로컬 주소에는 시작 토큰이 포함되어 앱 안에서만 열 수 있어요",
   "webEngineStatus": "엔진 상태",
@@ -40,5 +45,16 @@
   "webTargetNewChatFailed": "새 채팅을 만들지 못해 DSH Web 홈 화면에 머물렀어요",
   "webTargetPageFailed": "이 페이지를 바로 열지 못해 DSH Web 홈 화면에 머물렀어요",
   "webConnectHostFirst": "아직 '{name}'에 연결되지 않았어요. 연결한 뒤 DSH Web을 열어 주세요",
-  "webTargetTabMissing": "이 탭을 찾지 못했어요. 관련 플러그인이 꺼져 있을 수 있어요"
+  "webTargetTabMissing": "이 탭을 찾지 못했어요. 관련 플러그인이 꺼져 있을 수 있어요",
+  "webSshUnauthorized": "SSH는 연결됐지만 웹 로그인에 실패했어요. 이 인스턴스의 DSH Web 토큰을 확인하세요. 데스크톱 SSH 토큰은 맞지 않을 수 있어요.",
+  "webPageBlank": "아직 페이지에 내용이 표시되지 않아요. 다시 시도하거나 네이티브 화면으로 돌아가세요.",
+  "webMicrophoneUnsupported": "이 페이지에서는 마이크를 쓸 수 없어요. 기본 채팅에서 음성 입력을 사용하세요.",
+  "webLocalAuthRejected": "로컬 엔진이 웹 로그인을 거부했어요. 다시 시작해 보고, 계속되면 로그인을 바꾸는 플러그인을 확인하세요.",
+  "webPluginImportFailed": "웹 플러그인을 불러오지 못했어요. 다시 시도하거나 업데이트를 확인하세요.",
+  "webReopenPage": "웹페이지 다시 열기",
+  "webReopenTitle": "페이지를 다시 열까요?",
+  "webReopenConfirm": "보내지 않은 텍스트와 첨부 파일이 사라질 수 있어요.",
+  "webPluginBootSlow": "웹 플러그인 로딩이 오래 걸려요. 기다리거나 다시 시도하세요.",
+  "webSidebarBrowser": "내장 브라우저 사용",
+  "webSidebarBrowserHint": "사이드바 주소를 앱에서 열어요 (계정 인증 제외)"
 }

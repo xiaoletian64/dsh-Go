@@ -4,13 +4,16 @@ import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/pets/pet_prefs.dart';
 import 'package:dsh_app/ui/pets/pet_stage.dart';
 import 'package:dsh_app/pets/pet_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/live_activity_state.dart';
+import 'package:dsh_app/state/notify_state.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support.dart' show testApp, FixedPetPrefs;
+import 'fake_overlay_native.dart';
 
 class _State extends Notifier<PetState> {
   @override
@@ -46,6 +49,57 @@ Widget _app(ValueNotifier<_View> view, List<PetState> pushes) => testApp(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('changing notification privacy replaces a visible desktop bubble without changing the chat', () async {
+    final native = FakeOverlayNative()..install();
+    final container = ProviderContainer(
+      overrides: [
+        petStateProvider.overrideWith((ref) => ref.watch(_state)),
+        petOverlayActionBridgeProvider.overrideWith((ref) {}),
+        liveActivityBridgeProvider.overrideWith((ref) {}),
+      ],
+    );
+    addTearDown(container.dispose);
+    final preferences = container.read(notifyPrefsProvider.notifier);
+    await preferences.setHideDetails(false);
+    container.listen(petOverlayBridgeProvider, (_, _) {});
+    Map lastPush() => native.calls.lastWhere((call) => call.method == 'push').arguments as Map;
+    const target = PetTarget(HostRef.local, 'session-1');
+    final request = PetBubble(
+      id: 'request',
+      kind: PetBubbleKind.approval,
+      target: target,
+      until: DateTime(2030),
+      title: 'private chat',
+      ask: const PetAsk(eventId: 'private event', text: 'private action', approvable: true),
+    );
+    container.read(_state.notifier).set(PetState(bubble: request));
+    await container.pump();
+    expect(lastPush().toString(), contains('private action'));
+
+    await preferences.setHideDetails(true);
+    await container.pump();
+    final bubble = lastPush()['bubble'] as Map;
+    expect(lastPush().toString(), isNot(contains('private')));
+    expect(bubble['text'], request.verb);
+    expect(bubble['id'], request.id);
+    expect(bubble['sessionId'], target.sessionId);
+    expect(container.read(petStateProvider).bubble, request);
+
+    final reply = PetBubble(
+      id: 'reply',
+      kind: PetBubbleKind.done,
+      target: target,
+      until: DateTime(2030),
+      preview: 'private reply',
+    );
+    container.read(_state.notifier).set(PetState(bubble: reply));
+    await container.pump();
+    expect(lastPush().toString(), isNot(contains('private')));
+    await preferences.setHideDetails(false);
+    await container.pump();
+    expect(lastPush().toString(), contains('private reply'));
+  });
+
   for (final enabled in [true, false]) {
     testWidgets('production PetStage keeps overlay pushes active with TickerMode $enabled', (tester) async {
       final view = ValueNotifier<_View>((enabled: true, shown: true, revision: 0));

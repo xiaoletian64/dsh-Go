@@ -22,12 +22,12 @@
 "Close caption" = "Cerrar subtítulos";
 "Always show the pet?" = "¿Mostrar siempre la mascota?";
 "Enable the picture-in-picture pet?" = "¿Activar la mascota en imagen dentro de imagen?";
-"The pet may keep its video and audio session active after phone control ends, allowing the local engine to continue while Picture in Picture is playing. iOS may interrupt it. This uses more battery; you can turn it off at any time." = "La mascota puede mantener activa su sesión de video y audio tras finalizar el control del teléfono para que el motor local siga funcionando mientras se reproduce Imagen dentro de imagen. iOS puede interrumpirlo. Consume más batería; puedes desactivarlo en cualquier momento.";
-"While a phone-control task is running, a visible pet video can continue in Picture in Picture when you leave DSH Go. iOS may interrupt it. This uses an audio session and may affect other audio. It stops when the task ends unless you separately choose Always show." = "Mientras se ejecuta una tarea de control del teléfono, el video de la mascota puede continuar en Imagen dentro de imagen al salir de DSH Go. iOS puede interrumpirlo. Usa una sesión de audio y puede afectar otros sonidos. Se detiene al acabar la tarea salvo que elijas Mostrar siempre.";
+"The pet stays in Picture in Picture after phone control ends, keeping the local engine running. This uses more battery." = "La mascota sigue en Imagen dentro de imagen al terminar el control del teléfono y mantiene activo el motor local. Consume más batería.";
+"During phone control, the pet stays in Picture in Picture when you leave DSH Go, until the task ends. Other audio may be affected." = "Durante el control del teléfono, la mascota sigue en Imagen dentro de imagen al salir de DSH Go y se cierra al acabar la tarea. Puede afectar a otros sonidos.";
 "Cancel" = "Cancelar";
 "Enable" = "Activar";
 "Phone control paused" = "Control del teléfono en pausa";
-"Choose whether to continue this task or stop it. Returning to DSH Go is not approval for another action." = "Elige si quieres continuar esta tarea o detenerla. Volver a DSH Go no aprueba ninguna otra acción.";
+"Continue this task or stop it?" = "¿Continuar esta tarea o detenerla?";
 "Keep paused" = "Seguir en pausa";
 "Continue" = "Continuar";
 "Stop task" = "Detener tarea";

@@ -1,12 +1,14 @@
 import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/onboarding/runtime_setup_page.dart';
 import 'package:dsh_app/ui/shell/root_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../safe_mode/support.dart';
 import 'golden_harness.dart';
@@ -22,6 +24,7 @@ void main() {
   Future<RecordingRuntime> pump(
     WidgetTester tester, {
     bool autoStart = true,
+    bool explicit = true,
     int strikes = 0,
     bool autoSafe = true,
     RuntimePhase phase = RuntimePhase.installed,
@@ -50,7 +53,9 @@ void main() {
           localRuntimeProvider.overrideWith(() => runtime),
           localRuntimeLogsProvider.overrideWith(() => logs),
           settingsProvider.overrideWith(
-            () => FakeSettings(AppSettings(loaded: true, apiKey: 'key', autoStartLocal: autoStart)),
+            () => FakeSettings(
+              AppSettings(loaded: true, apiKey: 'key', autoStartLocal: autoStart, autoStartLocalExplicit: explicit),
+            ),
           ),
         ],
       ),
@@ -67,6 +72,43 @@ void main() {
       await tester.pump();
     }
     expect(runtime.starts, ['start']);
+  });
+
+  for (final (explicit, restore, start, expected) in [
+    (false, true, true, false),
+    (true, true, true, true),
+    (false, false, true, true),
+    (true, false, false, false),
+  ]) {
+    testWidgets('#4605 remote startup explicit=$explicit restore=$restore start=$start', (tester) async {
+      const host = HostRef.ssh('lab');
+      SharedPreferences.setMockInitialValues({
+        ActiveHostController.prefsKey: host.encode(),
+        RemoteAutoConnectController.prefsKey: restore,
+      });
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      final runtime = await pump(tester, autoStart: start, explicit: explicit);
+      final container = ProviderScope.containerOf(tester.element(find.byType(RootGate)));
+      await container.read(activeHostProvider.notifier).ready;
+      await tester.pump();
+      expect(container.read(activeHostProvider), restore ? host : HostRef.local);
+      expect(runtime.starts, expected ? ['start'] : isEmpty);
+      if (restore && !expected) {
+        container.read(activeHostProvider.notifier).select(HostRef.local);
+        await container.read(localRuntimeProvider.notifier).start();
+        await tester.pump();
+        expect(runtime.starts, ['start']);
+      }
+    });
+  }
+
+  testWidgets('#4605 restoring a remote host leaves a running engine alone', (tester) async {
+    SharedPreferences.setMockInitialValues({ActiveHostController.prefsKey: const HostRef.direct('lab').encode()});
+    addTearDown(() => SharedPreferences.setMockInitialValues({}));
+    final runtime = await pump(tester, explicit: false, phase: RuntimePhase.running);
+    await tester.pump();
+    expect(runtime.starts, isEmpty);
+    expect(runtime.stops, 0);
   });
 
   testWidgets('auto start disabled does not start', (tester) async {

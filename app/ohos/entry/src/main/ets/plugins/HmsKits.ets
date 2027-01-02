@@ -50,10 +50,14 @@ export class SpeechKit {
 export class ScanKit {
   startScan: (context: common.Context, options: scanBarcode.ScanOptions) => Promise<scanBarcode.ScanResult>;
   qrCode: scanCore.ScanType;
+  supportsDefault?: () => boolean;
   constructor(barcode: ESObject, core: ESObject) {
     this.startScan = (context: common.Context, options: scanBarcode.ScanOptions): Promise<scanBarcode.ScanResult> =>
       barcode.startScanForResult(context, options);
     this.qrCode = core.ScanType.QR_CODE;
+    if (typeof core.isDefaultScanSupported === 'function') {
+      this.supportsDefault = (): boolean => core.isDefaultScanSupported();
+    }
   }
 }
 

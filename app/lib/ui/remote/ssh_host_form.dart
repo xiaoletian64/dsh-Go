@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/ssh/ssh_link.dart';
 import '../../state/android_features.dart';
@@ -14,13 +13,15 @@ import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../common/field_paste.dart';
 import '../providers/provider_widgets.dart' show FormFieldBlock, FormFieldGroup;
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../settings/credential_recovery_dialog.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'host_key_dialog.dart';
+import 'host_removal.dart';
+import 'paste_dsh_link.dart';
 import 'link_progress.dart';
 import '../common/discard_guard.dart';
 import '../common/smooth_size.dart';
@@ -45,6 +46,8 @@ class SshHostFormPage extends ConsumerStatefulWidget {
   ConsumerState<SshHostFormPage> createState() => _SshHostFormPageState();
 }
 
+typedef _AttachDestination = ({(String, int)? ssh, String? host, int? port});
+
 class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPaste<SshHostFormPage> {
   late final String _id = widget.existing?.id ?? SshHostConfig.newId();
   late final _name = TextEditingController(text: widget.existing?.name ?? '');
@@ -57,6 +60,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   final _privateKey = TextEditingController();
   final _passphrase = TextEditingController();
   final _attachToken = TextEditingController();
+  late final _tokenFile = TextEditingController(text: widget.existing?.attachTokenFile ?? '');
+  late bool _useTokenFile = widget.existing?.attachTokenFile != null;
+  late final _remoteHost = TextEditingController(text: widget.existing?.remoteHost ?? defaultDshHost);
   late final _remotePort = TextEditingController(text: '${widget.existing?.remotePort ?? 3080}');
   late SshDshMode _dshMode = widget.existing?.dshMode ?? widget.initialDshMode ?? SshDshMode.managed;
   late bool _joinHive = widget.existing?.joinHive ?? (widget.initialDshMode == SshDshMode.none);
@@ -65,6 +71,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   late SshAuthMethod _auth = widget.existing?.auth ?? SshAuthMethod.password;
   late String? _keyType = widget.existing?.hostKeyType;
   late String? _keyFingerprint = widget.existing?.hostKeyFingerprint;
+  bool _keyFromTest = false;
 
   /// `host:port` the pinned key belongs to; a key never follows the host to
   /// another address.
@@ -72,6 +79,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   bool _obscure = true;
   bool _saving = false;
   bool _secretsLoaded = false;
+  bool _readFailed = false;
 
   /// Saved secrets loaded from secure storage; kept out of TextEditingControllers
   /// so editing an existing host never exposes stored credentials in plaintext.
@@ -79,13 +87,30 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   String? _savedPrivateKey;
   String? _savedPassphrase;
   String? _savedAttachToken;
+  _AttachDestination? _pastedFor;
   bool _clearSavedPrivateKey = false;
   bool _clearSavedPassphrase = false;
 
   bool get _hasSavedPassword => _savedPassword != null && _savedPassword!.isNotEmpty;
   bool get _hasSavedPrivateKey => _savedPrivateKey != null && _savedPrivateKey!.isNotEmpty && !_clearSavedPrivateKey;
   bool get _hasSavedPassphrase => _savedPassphrase != null && _savedPassphrase!.isNotEmpty && !_clearSavedPassphrase;
-  bool get _hasSavedAttachToken => _savedAttachToken != null && _savedAttachToken!.isNotEmpty;
+  _AttachDestination get _attachDestination {
+    final host = _host.text.trim();
+    final port = int.tryParse(_port.text.trim());
+    return (
+      ssh: host.isEmpty || port == null ? null : (host, port),
+      host: SshDshMode.attachOnly.resolveRemoteHost(_remoteHost.text),
+      port: int.tryParse(_remotePort.text.trim()),
+    );
+  }
+
+  // A new destination must not receive an earlier host's saved login token.
+  bool get _hasSavedAttachToken {
+    final saved = widget.existing;
+    return _savedAttachToken != null &&
+        saved != null &&
+        _attachDestination == (ssh: (saved.host, saved.port), host: saved.remoteHost, port: saved.remotePort);
+  }
 
   String get _effectivePassword => _password.text.isNotEmpty ? _password.text : (_savedPassword ?? '');
   String get _effectivePrivateKey =>
@@ -93,7 +118,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   String get _effectivePassphrase =>
       _passphrase.text.isNotEmpty ? _passphrase.text : (_hasSavedPassphrase ? _savedPassphrase! : '');
   String get _effectiveAttachToken =>
-      _attachToken.text.trim().isNotEmpty ? _attachToken.text.trim() : (_savedAttachToken ?? '');
+      _attachToken.text.trim().isNotEmpty ? _attachToken.text.trim() : (_hasSavedAttachToken ? _savedAttachToken! : '');
 
   /// A problem that isn't about one field (saving failed).
   String? _formError;
@@ -123,6 +148,8 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     _privateKey,
     _passphrase,
     _attachToken,
+    _tokenFile,
+    _remoteHost,
     _remotePort,
   ]);
 
@@ -141,8 +168,10 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     'auth': _auth.name,
     'dshMode': _dshMode.name,
     'joinHive': _joinHive,
+    'remoteHost': _remoteHost.text,
     'remotePort': _remotePort.text,
     'attachToken': _attachToken.text,
+    'tokenFile': _useTokenFile ? _tokenFile.text : null,
     'compression': _compression,
     'keyType': _keyType,
     'keyFingerprint': _keyFingerprint,
@@ -157,6 +186,8 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     // The pinned key only shows while the address it belongs to is entered.
     _host.addListener(_onAddress);
     _port.addListener(_onAddress);
+    _remoteHost.addListener(_onAddress);
+    _remotePort.addListener(_onAddress);
   }
 
   bool get _keyMatches => _keyFingerprint != null && _keyFor == '${_host.text.trim()}:${_port.text.trim()}';
@@ -164,14 +195,48 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
 
   void _onAddress() {
     if (_keyMatches != _lastKeyMatches) setState(() => _lastKeyMatches = _keyMatches);
+    final pasted = _pastedFor;
+    if (pasted == null) return;
+    final current = _attachDestination;
+    if (pasted.host != current.host || pasted.port != current.port || pasted.ssh != null && pasted.ssh != current.ssh) {
+      _pastedFor = null;
+      _attachToken.clear();
+      setState(() => _testStatus = null);
+    }
   }
 
-  Future<void> _loadSecrets() async {
+  Future<void> _reenterSecrets() async {
+    final l10n = context.l10n;
+    final replace = await showConfirm(
+      context,
+      title: l10n.remoteSshReenterTitle,
+      body: l10n.remoteSshReenterHint,
+      action: l10n.remoteSshReenter,
+    );
+    if (replace && mounted) await _loadSecrets(reenter: true);
+  }
+
+  Future<void> _loadSecrets({bool reenter = false}) async {
+    if (_readFailed) {
+      setState(() {
+        _readFailed = false;
+        _formError = null;
+      });
+    }
     final SshSecrets secrets;
     try {
-      secrets = await ref.read(hostsProvider.notifier).loadSecrets(_id, throwOnReadError: true);
+      // Keep every readable credential. Only an explicit decision to
+      // re-enter the rest permits a partial read to reach Save.
+      secrets = await ref.read(hostsProvider.notifier).loadSecrets(_id, throwOnReadError: !reenter);
     } catch (e) {
-      if (mounted) setState(() => _formError = context.l10n.remoteErrReadKey('$e'));
+      if (!mounted) return;
+      setState(() {
+        _readFailed = true;
+        // The Android plugin includes native exception details in its reply.
+        _formError = e is PlatformException && e.code == 'secrets_io' && e.message != null
+            ? context.l10n.remoteErrReadKey(e.message!)
+            : context.l10n.remoteSshCredentialsReadFailed;
+      });
       return;
     }
     if (!mounted) return;
@@ -203,6 +268,8 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
       _privateKey,
       _passphrase,
       _attachToken,
+      _tokenFile,
+      _remoteHost,
       _remotePort,
     ]) {
       c.dispose();
@@ -215,18 +282,20 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     final host = _host.text.trim();
     final user = _user.text.trim();
     final port = int.tryParse(_port.text.trim());
-    final remotePort = int.tryParse(_remotePort.text.trim());
+    final remoteHost = _dshMode.resolveRemoteHost(_remoteHost.text);
+    final remotePort = _dshMode.resolveRemotePort(int.tryParse(_remotePort.text.trim()));
     final errors = <_F, String>{
       if (host.isEmpty) _F.host: context.l10n.remoteSshAddressRequired,
       if (user.isEmpty) _F.user: context.l10n.remoteSshUsernameRequired,
       if (port == null || port <= 0 || port > 65535) _F.port: '1–65535',
       if (_auth == SshAuthMethod.password && _effectivePassword.isEmpty)
         _F.password: context.l10n.remoteSshPasswordRequired,
-      if (_auth == SshAuthMethod.privateKey && _effectivePrivateKey.isEmpty)
-        _F.key: context.l10n.remoteSshKeyRequired,
-      if (_dshMode == SshDshMode.attachOnly && (remotePort == null || remotePort < 1 || remotePort > 65535))
-        _F.remotePort: '1–65535',
-      if (_dshMode == SshDshMode.attachOnly && _effectiveAttachToken.isEmpty)
+      if (_auth == SshAuthMethod.privateKey && _effectivePrivateKey.isEmpty) _F.key: context.l10n.remoteSshKeyRequired,
+      if (remoteHost == null) _F.remoteHost: context.l10n.remoteSshAddressRequired,
+      if (remotePort == null) _F.remotePort: '1–65535',
+      if (_dshMode == SshDshMode.attachOnly && _useTokenFile && _tokenFile.text.trim().isEmpty)
+        _F.attachToken: context.l10n.remoteTokenFileRequired,
+      if (_dshMode == SshDshMode.attachOnly && !_useTokenFile && _effectiveAttachToken.isEmpty)
         _F.attachToken: context.l10n.remoteErrAttachSettings,
     };
     setState(() {
@@ -249,6 +318,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
       });
       return null;
     }
+    // A link can be pasted before filling in SSH. Bind that first destination
+    // once the completed form is used, not on the first character typed.
+    if (_pastedFor != null) _pastedFor = _attachDestination;
     final keyValid = _keyFor == '$host:$port';
     return SshHostConfig(
       id: _id,
@@ -258,7 +330,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
       user: user,
       auth: _auth,
       dshMode: _dshMode,
-      remotePort: remotePort ?? 3080,
+      remoteHost: remoteHost!,
+      remotePort: remotePort!,
+      attachTokenFile: _dshMode == SshDshMode.attachOnly && _useTokenFile ? _tokenFile.text.trim() : null,
       compression: _compression,
       joinHive: _joinHive,
       launchCommand: _command.text.trim().isEmpty ? defaultDshLaunchCommand : _command.text.trim(),
@@ -270,7 +344,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
 
   /// Typing in a field clears its error.
   void _edited(_F field) {
-    if (_errors.containsKey(field)) setState(() => _errors = {..._errors}..remove(field));
+    if (_errors.containsKey(field) || (_savedAttachToken != null && _dshMode == SshDshMode.attachOnly)) {
+      setState(() => _errors = {..._errors}..remove(field));
+    }
   }
 
   void _editedSecret(_F? field, bool hasSaved) {
@@ -297,10 +373,10 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   }
 
   SshSecrets get _secrets => SshSecrets(
-    password: _effectivePassword,
-    privateKey: _effectivePrivateKey,
-    passphrase: _effectivePassphrase,
-    attachToken: _effectiveAttachToken,
+    password: _auth == SshAuthMethod.password ? _effectivePassword : null,
+    privateKey: _auth == SshAuthMethod.privateKey ? _effectivePrivateKey : null,
+    passphrase: _auth == SshAuthMethod.privateKey ? _effectivePassphrase : null,
+    attachToken: _useTokenFile ? null : _effectiveAttachToken,
   );
 
   Future<void> _runTest({bool restart = false}) async {
@@ -319,6 +395,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
           setState(() {
             _keyType = key.type;
             _keyFingerprint = key.fingerprint;
+            _keyFromTest = true;
             _keyFor = '${config.host}:${config.port}';
           });
         }
@@ -354,25 +431,15 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   }
 
   Future<void> _confirmRestart() async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.remoteRestartManaged),
-        content: Text(context.l10n.remoteRestartManagedWarning),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.remoteRestartManaged),
-          ),
-        ],
-      ),
+    final l10n = context.l10n;
+    final ok = await showConfirm(
+      context,
+      title: l10n.remoteRestartManagedTitle(_name.text.trim().isEmpty ? _host.text.trim() : _name.text.trim()),
+      body: l10n.remoteManagedRestartConfirm,
+      action: l10n.pluginsRestartNow,
+      danger: true,
     );
-    if (ok == true && mounted) await _runTest(restart: true);
+    if (ok && mounted) await _runTest(restart: true);
   }
 
   Future<void> _save() async {
@@ -382,15 +449,26 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     if (config == null) return;
     setState(() => _saving = true);
     try {
-      final saved = await ref.read(hostsProvider.notifier).saveSsh(config, secrets: _secrets);
-      if (!mounted) return;
+      final secrets = _secrets;
+      final credentialsChanged =
+          widget.existing?.connectionKey == config.connectionKey &&
+          (secrets.password != _savedPassword ||
+              secrets.privateKey != _savedPrivateKey ||
+              (secrets.passphrase ?? '') != (_savedPassphrase ?? '') ||
+              (secrets.attachToken ?? '') != (_savedAttachToken ?? ''));
+      final container = ProviderScope.containerOf(context, listen: false);
+      final saved = await ref.read(hostsProvider.notifier).saveSsh(config, secrets: secrets);
+      if (credentialsChanged) {
+        container.invalidate(hostLinkProvider(HostRef.ssh(config.id)));
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (!saved) {
         setState(() => _formError = context.l10n.commonSaveFailed);
         return;
       }
       Navigator.of(context).pop(config);
     } catch (e) {
-      if (mounted) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         setState(() => _formError = context.l10n.commonSaveFailed);
         // Cleared or not, nothing was saved: the form stays filled in.
         await offerCredentialRecovery(context, ref, e);
@@ -401,64 +479,70 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   }
 
   Future<void> _resetKey() async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.remoteHostKeyResetTitle),
-        content: Text(context.l10n.remoteHostKeyResetBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          // Weakens the one check against an impostor: the danger colour, as
-          // 「重新信任」 has.
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.remoteReset),
-          ),
-        ],
-      ),
+    final l10n = context.l10n;
+    // Weakens the one check against an impostor: the danger colour, as 「重新信任」 has.
+    final ok = await showConfirm(
+      context,
+      title: l10n.remoteHostKeyResetTitle,
+      body: l10n.remoteHostKeyResetBody,
+      action: l10n.remoteReset,
+      danger: true,
     );
-    if (ok != true) return;
+    if (!ok || !mounted) return;
+    // A key accepted during "Test" belongs to the draft until Save.
+    if (_editing && !_keyFromTest) {
+      final saved = await ref.read(hostsProvider.notifier).resetHostKey(widget.existing!);
+      if (!mounted) return;
+      if (!saved) {
+        setState(() => _formError = context.l10n.commonSaveFailed);
+        return;
+      }
+    }
     setState(() {
       _keyType = null;
       _keyFingerprint = null;
       _testStatus = null;
     });
-    if (_editing) await ref.read(hostsProvider.notifier).resetHostKey(_id);
   }
 
   Future<void> _delete() async {
-    final name = widget.existing!.name;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.remoteDeleteHostTitle(name)),
-        content: Text(context.l10n.remoteDeleteHostBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    Feel.thud();
-    final removed = await ref.read(hostsProvider.notifier).removeSsh(_id);
-    if (!mounted) return;
+    final removed = await removeSshHost(context, ref, widget.existing!);
+    if (removed == null || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
     if (!removed) {
       setState(() => _formError = context.l10n.featuresDeleteFailed);
       return;
     }
     Navigator.of(context).pop();
+  }
+
+  Future<void> _pasteAddress() async {
+    final text = await readClipboard();
+    if (text == null || !mounted) return;
+    final config = text.trim().contains('\n') || RegExp(r'^\s*host[\s=]', caseSensitive: false).hasMatch(text);
+    final block = config ? parseSshHostBlock(text) : null;
+    final address = switch (block) {
+      final entry? => (host: entry.host, user: entry.user, port: entry.port),
+      null when !config => parseSshDestination(text),
+      null => null,
+    };
+    if (address == null) {
+      final reason = config ? context.l10n.remoteSshSingleHostBlock : context.l10n.remoteSshPasteFormat;
+      setState(() => _errors = {..._errors, _F.host: reason});
+      return;
+    }
+    if (block != null) {
+      if (_name.text.isEmpty) _name.text = block.alias;
+      if (block.usesKey) ScaffoldMessenger.maybeOf(context)?.showBriefNotice(context.l10n.remoteSshChooseKeyHere);
+    }
+    _host.text = address.host;
+    if (address.user.isNotEmpty) _user.text = address.user;
+    if (address.port != null) _port.text = address.port.toString();
+    setState(() {
+      _testStatus = null;
+      _errors = {..._errors}..remove(_F.host);
+      if (address.port != null) _errors.remove(_F.port);
+      if (address.user.isNotEmpty) _errors.remove(_F.user);
+    });
   }
 
   Future<void> _pasteKey() async {
@@ -536,6 +620,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                       key: _fieldKeys[_F.host],
                       error: _errors[_F.host],
                       label: l10n.remoteHost,
+                      trailing: _editing
+                          ? null
+                          : _SmallTextButton(label: l10n.remotePasteSsh, onPressed: _pasteAddress),
                       child: TextField(
                         controller: _host,
                         keyboardType: TextInputType.url,
@@ -598,13 +685,12 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
             ),
             SettingsSection(
               title: l10n.remoteAuthentication,
-              footer: Text(switch ((_auth == SshAuthMethod.password, ref.watch(operatingSystemProvider))) {
-                (true, 'ohos') => l10n.harmonyPasswordStorageHelp,
-                (false, 'ohos') => l10n.harmonyKeyStorageHelp,
-                (true, 'ios') => l10n.remotePasswordStorageHelpIos,
-                (false, 'ios') => l10n.remoteKeyStorageHelpIos,
-                (true, _) => l10n.remotePasswordStorageHelp,
-                (false, _) => l10n.remoteKeyStorageHelp,
+              footer: Text(switch ((_auth, ref.watch(operatingSystemProvider))) {
+                (SshAuthMethod.none, _) => l10n.remoteSshNoCredentialsHelp,
+                (SshAuthMethod.password, 'ohos') => l10n.harmonyPasswordStorageHelp,
+                (SshAuthMethod.privateKey, 'ohos') => l10n.harmonyKeyStorageHelp,
+                (SshAuthMethod.password, _) => l10n.remotePasswordStorageHelp,
+                (SshAuthMethod.privateKey, _) => l10n.remoteKeyStorageHelp,
               }),
               children: [
                 FormFieldGroup(
@@ -615,6 +701,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                         segments: [
                           PillSegment(SshAuthMethod.password, l10n.remotePassword),
                           PillSegment(SshAuthMethod.privateKey, l10n.remotePrivateKey),
+                          PillSegment(SshAuthMethod.none, l10n.remoteSshNoCredentials),
                         ],
                         selected: _auth,
                         onChanged: (v) => setState(() => _auth = v),
@@ -645,7 +732,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                           ),
                         ),
                       )
-                    else ...[
+                    else if (_auth == SshAuthMethod.privateKey) ...[
                       FormFieldBlock(
                         key: _fieldKeys[_F.key],
                         error: _errors[_F.key],
@@ -779,10 +866,38 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                     if (_dshMode == SshDshMode.managed)
                       FormFieldBlock(
                         label: l10n.remoteStartCommand,
-                        helper: l10n.remoteStartCommandHelp,
-                        child: TextField(controller: _command, autocorrect: false, style: mono),
+                        helper: RegExp(r'\btmux\b').hasMatch(_command.text)
+                            ? l10n.remoteTmuxStartHelp
+                            : l10n.remoteStartCommandHelp,
+                        child: TextField(
+                          controller: _command,
+                          autocorrect: false,
+                          style: mono,
+                          onChanged: (_) => setState(() => _testStatus = null),
+                        ),
                       )
                     else if (_dshMode == SshDshMode.attachOnly) ...[
+                      FormFieldBlock(
+                        key: _fieldKeys[_F.remoteHost],
+                        error: _errors[_F.remoteHost],
+                        label: l10n.remoteDshHost,
+                        helper: _dshMode.resolveRemoteHost(_remoteHost.text) == defaultDshHost
+                            ? null
+                            : l10n.remoteDshHostHint,
+                        child: TextField(
+                          key: const ValueKey('ssh-dsh-host'),
+                          controller: _remoteHost,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          decoration: const InputDecoration(hintText: defaultDshHost),
+                          style: mono,
+                          onChanged: (_) => setState(() {
+                            _errors = {..._errors}..remove(_F.remoteHost);
+                            _testStatus = null;
+                          }),
+                        ),
+                      ),
                       FormFieldBlock(
                         key: _fieldKeys[_F.remotePort],
                         error: _errors[_F.remotePort],
@@ -799,16 +914,76 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                         key: _fieldKeys[_F.attachToken],
                         error: _errors[_F.attachToken],
                         label: l10n.remoteDshToken,
-                        helper: _hasSavedAttachToken && _attachToken.text.trim().isEmpty
+                        trailing: _useTokenFile
+                            ? null
+                            : PasteDshLink(
+                                onPaste: (link) {
+                                  final url = link?.baseUri;
+                                  if (link == null ||
+                                      url == null ||
+                                      url.scheme != 'http' ||
+                                      url.host.isEmpty ||
+                                      url.path.isNotEmpty) {
+                                    setState(() => _errors = {..._errors, _F.attachToken: l10n.remotePasteDshSshError});
+                                    return;
+                                  }
+                                  setState(() {
+                                    _remoteHost.text = url.host;
+                                    _remotePort.text = url.port.toString();
+                                    _attachToken.text = link.token;
+                                    _pastedFor = _attachDestination;
+                                    _testStatus = null;
+                                    _errors = {..._errors}
+                                      ..remove(_F.remoteHost)
+                                      ..remove(_F.remotePort)
+                                      ..remove(_F.attachToken);
+                                  });
+                                },
+                              ),
+                        helper: _useTokenFile
+                            ? l10n.remoteTokenFileHelp
+                            : _hasSavedAttachToken && _attachToken.text.trim().isEmpty
                             ? l10n.remoteAttachTokenSavedKeep
                             : l10n.remoteDshTokenHelp,
-                        child: TextField(
-                          controller: _attachToken,
-                          obscureText: true,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          enableIMEPersonalizedLearning: false,
-                          onChanged: (_) => _editedSecret(_F.attachToken, _hasSavedAttachToken),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SegmentedPill<bool>(
+                              segments: [
+                                PillSegment(false, l10n.remoteTokenManual),
+                                PillSegment(true, l10n.remoteTokenFile),
+                              ],
+                              selected: _useTokenFile,
+                              onChanged: (v) => setState(() {
+                                _useTokenFile = v;
+                                _errors = {..._errors}..remove(_F.attachToken);
+                                _testStatus = null;
+                              }),
+                            ),
+                            const SizedBox(height: 8),
+                            if (_useTokenFile)
+                              TextField(
+                                key: const ValueKey('ssh-token-file'),
+                                controller: _tokenFile,
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                style: mono,
+                                decoration: const InputDecoration(hintText: '~/.dsh/web.token'),
+                                onChanged: (_) => _edited(_F.attachToken),
+                              )
+                            else
+                              TextField(
+                                controller: _attachToken,
+                                obscureText: true,
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                enableIMEPersonalizedLearning: false,
+                                onChanged: (_) {
+                                  _pastedFor = null;
+                                  _editedSecret(_F.attachToken, _hasSavedAttachToken);
+                                },
+                              ),
+                          ],
                         ),
                       ),
                     ],
@@ -843,9 +1018,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                   onChanged: (v) => setState(() => _compression = v),
                 ),
                 if (_dshMode == SshDshMode.managed)
-                  TextButton(
-                    onPressed: testing || _saving ? null : _confirmRestart,
-                    child: Text(l10n.remoteRestartManaged),
+                  SettingsTile(
+                    title: l10n.remoteRestartManaged,
+                    onTap: testing || _saving ? null : _confirmRestart,
                   ),
               ],
             ),
@@ -905,6 +1080,14 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
                 child: Text(error, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
               ),
+            if (_readFailed)
+              Wrap(
+                alignment: WrapAlignment.center,
+                children: [
+                  TextButton(onPressed: _loadSecrets, child: Text(l10n.commonRetry)),
+                  TextButton(onPressed: _reenterSecrets, child: Text(l10n.remoteSshReenter)),
+                ],
+              ),
             if (_editing)
               Center(
                 child: TextButton.icon(
@@ -955,7 +1138,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
 }
 
 /// The fields of a form page.
-enum _F { host, user, port, password, key, remotePort, attachToken }
+enum _F { host, user, port, password, key, remoteHost, remotePort, attachToken }
 
 /// A compact text action in a field label row; its label ends flush with the
 /// field's edge.

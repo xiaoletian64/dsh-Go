@@ -175,6 +175,41 @@ void main() {
     expect(find.text('问你：用哪个数据库？'), findsNothing);
   });
 
+  testWidgets('only the latest banner or notification opens when taps share a discard prompt', (tester) async {
+    final draft = TextEditingController(text: 'draft');
+    addTearDown(draft.dispose);
+    final container = await pumpHome(
+      tester,
+      page: DiscardGuard(
+        listenable: draft,
+        isDirty: () => draft.text.isNotEmpty,
+        child: const Scaffold(body: Text('设置页')),
+      ),
+    );
+    await openPage(tester);
+    final hosts = <HostRef>[];
+    final sessions = <String?>[];
+    final hostSub = container.listen(activeHostProvider, (_, next) => hosts.add(next));
+    final sessionSub = container.listen(currentSessionProvider, (_, next) => sessions.add(next));
+    addTearDown(hostSub.close);
+    addTearDown(sessionSub.close);
+    source.emit(approval('e1', 's1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('修复登录按钮'));
+    await tester.pumpAndSettle();
+    expect(find.text('放弃'), findsOneWidget);
+    channel.tapController.add(const NotifyTap(host: HostRef.ssh('older'), sessionId: 'older', kind: 'done'));
+    await tester.pumpAndSettle();
+    channel.tapController.add(const NotifyTap(host: HostRef.local, sessionId: 'latest', kind: 'done'));
+    await tester.pumpAndSettle();
+    expect(find.text('放弃'), findsOneWidget);
+    await tester.tap(find.text('放弃'));
+    await tester.pumpAndSettle();
+    expect(hosts, isNot(contains(const HostRef.ssh('older'))));
+    expect(sessions, ['latest']);
+    expect(find.text('设置页'), findsNothing);
+  });
+
   testWidgets('通知先确认：取消保留表单、主机和对话，放弃才切换', (tester) async {
     final text = TextEditingController();
     addTearDown(text.dispose);

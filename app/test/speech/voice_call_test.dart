@@ -4,9 +4,12 @@ import 'package:dsh_app/speech/call/voice_call.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
+import 'package:dsh_app/speech/voice_cloud.dart';
+import 'package:dsh_client/dsh_client.dart' show DshClient, SpeechCatalog;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../chat/support/composer_fakes.dart' show FakeRpcCarrier, readySpeechCatalog;
 import 'speech_fakes.dart';
 
 // The native audio stream can change volume only after playback has opened.
@@ -51,7 +54,7 @@ class _Rig {
         outs.add(out);
         return out;
       },
-      choices: () async => (bargeIn: bargeIn, speaker: true, spokenHint: '（语音通话）', pause: pause),
+      choices: () async => (bargeIn: bargeIn, speaker: true, spokenHint: '（语音通话）', pause: pause, volumeGate: false),
       keepInBackground: () async => background,
       callTitle: title,
       cutNote: (heard) => '（被打断在：$heard）',
@@ -68,7 +71,7 @@ class _Rig {
   FakeCloud? next;
 
   /// Or, answered later: the recognizer as the provider would find it.
-  Future<FakeCloud> Function()? pick;
+  Future<VoiceCloud?> Function()? pick;
   final conversation = FakeConversation();
   final outs = <FakeOut>[];
   int cues = 0;
@@ -85,6 +88,258 @@ class _Rig {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('idle hang-up is opt-in and switching it off cancels the pending timer', (tester) async {
+    final rig = _Rig(background: true);
+    await rig.call.start();
+    rig.call.backgrounded();
+    await tester.pump(const Duration(hours: 2));
+    expect(rig.call.phase, CallPhase.listening);
+    rig.call.setIdleMinutes(5);
+    await tester.pump(const Duration(minutes: 4));
+    rig.call.setIdleMinutes(0);
+    await tester.pump(const Duration(minutes: 10));
+    expect(rig.call.phase, CallPhase.listening);
+    rig.call.setIdleMinutes(5);
+    await tester.pump(const Duration(minutes: 4));
+    rig.audio.emit(const MicLevel(0.01));
+    await tester.pump(const Duration(minutes: 1));
+    expect(rig.call.ended, CallEnd.idle);
+    rig.call.dispose();
+    expect(rig.audio.calls.where((event) => event == 'callStop'), hasLength(1));
+  });
+
+  testWidgets('speech, recognition, waiting for the model and playback never count as idle', (tester) async {
+    final recognition = Completer<void>();
+    final rig = _Rig(cloud: FakeCloud()..wait = recognition.future);
+    rig.call.setIdleMinutes(5);
+    await rig.call.start();
+    await tester.pump(const Duration(minutes: 4));
+    rig.audio.emit(const SpeechStart(over: false));
+    await tester.pump(const Duration(minutes: 6));
+    expect(rig.call.phase, CallPhase.hearing);
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+    await tester.pump(const Duration(minutes: 6));
+    expect(rig.call.phase, CallPhase.thinking);
+    recognition.complete();
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 6));
+    expect(rig.call.phase, CallPhase.thinking);
+    rig.conversation.reply('reply', done: true);
+    rig.outs.single.emit(const SpeechOutStarted());
+    await tester.pump(const Duration(minutes: 6));
+    expect(rig.call.phase, CallPhase.speaking);
+    rig.outs.single.emit(const SpeechOutDone());
+    await tester.pump(const Duration(minutes: 4, seconds: 59));
+    expect(rig.call.phase, CallPhase.listening);
+    await tester.pump(const Duration(seconds: 1));
+    expect(rig.call.ended, CallEnd.idle);
+    rig.call.dispose();
+  });
+
+  for (final early in [true, false]) {
+    testWidgets('skipping ${early ? 'during recognition' : 'speech'} keeps the call active until the turn ends', (
+      tester,
+    ) async {
+      final recognition = Completer<void>();
+      final rig = _Rig(cloud: FakeCloud()..wait = recognition.future);
+      await rig.call.start();
+      rig.call.setIdleMinutes(5);
+      rig.audio.emit(const SpeechStart(over: false));
+      rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+      if (early) {
+        rig.call.skip();
+        await tester.pump(const Duration(minutes: 6));
+        expect(rig.call.ended, isNull);
+      }
+      recognition.complete();
+      await tester.pump();
+      expect(rig.conversation.sent, hasLength(1));
+      rig.conversation.reply('我来查一下。');
+      if (!early) {
+        rig.outs.single.emit(const SpeechOutStarted());
+        rig.call.skip();
+        expect(rig.outs.single.stopped, isTrue);
+      }
+      await tester.pump(const Duration(minutes: 6));
+      expect(rig.call.ended, isNull);
+      expect(rig.conversation.interrupts, 0);
+      rig.conversation.reply('我来查一下。查到了。', done: true);
+      expect(rig.outs, hasLength(early ? 0 : 1));
+      await tester.pump(const Duration(minutes: 4, seconds: 59));
+      expect(rig.call.phase, CallPhase.listening);
+      await tester.pump(const Duration(seconds: 1));
+      expect(rig.call.ended, CallEnd.idle);
+      rig.call.dispose();
+    });
+  }
+
+  testWidgets('a playback failure does not start the idle timer while a reply is still streaming', (tester) async {
+    final rig = _Rig();
+    await rig.call.start();
+    rig.call.setIdleMinutes(5);
+    rig.audio.emit(const SpeechStart(over: false));
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+    await tester.pump();
+    rig.conversation.reply('partial');
+    rig.outs.single.emit(const SpeechOutFailed('playback'));
+    await tester.pump(const Duration(minutes: 10));
+    expect(rig.call.phase, CallPhase.listening);
+    rig.conversation.reply('partial', done: true);
+    await tester.pump(const Duration(minutes: 5));
+    expect(rig.call.ended, CallEnd.idle);
+    rig.call.dispose();
+  });
+
+  testWidgets('the last clip can fail before starting after an earlier error returned the call to listening', (
+    tester,
+  ) async {
+    final rig = _Rig();
+    await rig.call.start();
+    rig.call.setIdleMinutes(5);
+    rig.audio.emit(const SpeechStart(over: false));
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+    await tester.pump();
+    rig.conversation.reply('partial');
+    rig.outs.single.emit(const SpeechOutFailed('playback'));
+    rig.conversation.reply('partial reply', done: true);
+    await tester.pump(const Duration(minutes: 6));
+    expect(rig.call.ended, isNull);
+    expect(rig.outs, hasLength(2));
+    rig.outs.last.emit(const SpeechOutFailed('playback'));
+    await tester.pump(const Duration(minutes: 5));
+    expect(rig.call.ended, CallEnd.idle);
+    rig.call.dispose();
+  });
+
+  test('diagnostics record the recognizer actually used, including failures', () async {
+    const channel = MethodChannel('dsh/diagnostics');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final events = <(String, String)>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final fields = call.arguments as Map;
+      final stage = fields['stage'] as String;
+      if (const {'recognizing', 'recognized', 'failed'}.contains(stage)) {
+        events.add((stage, fields['backend'] as String));
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final client = DshClient.withCarrier(
+      FakeRpcCarrier({
+        'speech/transcribe': (_) => {'text': 'test', 'audioSeconds': 1.0},
+      }),
+    );
+    addTearDown(client.close);
+    final catalog = SpeechCatalog.fromJson(readySpeechCatalog())!;
+    final local = _Rig()..pick = () async => EngineVoiceCloud(client, catalog);
+    await local.call.start();
+    await local.say();
+    local.call.dispose();
+    final unavailable = _Rig()..pick = () async => DeepSeekVoiceCloud(() async => null);
+    await unavailable.call.start();
+    await unavailable.say();
+    unavailable.call.dispose();
+    expect(events, [
+      ('recognizing', 'local'),
+      ('recognized', 'local'),
+      ('recognizing', 'deepseek'),
+      ('failed', 'deepseek'),
+    ]);
+  });
+
+  test('system capture pauses and focus changes stay distinct from mute and hangup', () async {
+    final rig = _Rig(background: true);
+    addTearDown(rig.call.dispose);
+    const channel = MethodChannel('test/call-policy');
+    final native = SpeechAudio(channel);
+    addTearDown(native.dispose);
+    final sub = native.events.listen(rig.audio.emit);
+    addTearDown(sub.cancel);
+    const diag = MethodChannel('dsh/diagnostics');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final changes = <(String, int)>[];
+    messenger.setMockMethodCallHandler(diag, (call) async {
+      final args = call.arguments as Map;
+      if (args['stage'] == 'call_mic_silenced' || args['stage'] == 'call_audio_focus') {
+        changes.add((args['stage'] as String, args['code'] as int));
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(diag, null));
+
+    Future<void> emit(Map<String, Object> state) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('event', state)),
+        (_) {},
+      );
+      await pumpEventQueue();
+    }
+
+    await rig.call.start();
+    rig.call.backgrounded();
+    await emit({'type': 'callAudioFocus', 'code': -2});
+    expect(rig.call.micSilenced, isFalse);
+    await emit({'type': 'callMicSilenced', 'silenced': true});
+    await emit({'type': 'callMicSilenced', 'silenced': true});
+    rig.audio.emit(const MicLevel(0.7));
+    expect(rig.call.micSilenced, isTrue);
+    expect(rig.call.micLevel, 0);
+    expect(rig.call.muted, isFalse);
+    expect(rig.call.phase, CallPhase.listening);
+    rig.call.setMuted(true);
+    await emit({'type': 'callMicSilenced', 'silenced': false});
+    await emit({'type': 'callAudioFocus', 'code': 1});
+    expect(rig.call.micSilenced, isFalse);
+    expect(rig.call.muted, isTrue);
+    rig.call.setMuted(false);
+    await rig.say();
+    expect(rig.conversation.sent.single, endsWith('今天天气怎么样'));
+
+    rig.audio.emit(const CallMicSilenced(true));
+    rig.call.hangUp();
+    await emit({'type': 'callMicSilenced', 'silenced': true});
+    expect(rig.call.micSilenced, isFalse);
+    expect(rig.call.ended, CallEnd.hungUp);
+    expect(changes, [
+      ('call_audio_focus', -2),
+      ('call_mic_silenced', 1),
+      ('call_mic_silenced', 0),
+      ('call_audio_focus', 1),
+      ('call_mic_silenced', 1),
+    ]);
+  });
+
+  test('call end diagnostics distinguish user actions, task removal and page disposal', () async {
+    const channel = MethodChannel('dsh/diagnostics');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final codes = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final data = call.arguments as Map<Object?, Object?>;
+      if (data['stage'] == 'call_ended') codes.add(data['code'] as int);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    for (final event in [null, const CallActionEvent('hangUp'), const CallActionEvent('hangUp', taskRemoved: true)]) {
+      final rig = _Rig(background: true);
+      await rig.call.start();
+      rig.call.backgrounded();
+      if (event == null) {
+        rig.call.hangUp();
+      } else {
+        rig.audio.emit(event);
+        await pumpEventQueue();
+      }
+      expect(rig.call.ended, CallEnd.hungUp);
+      rig.call.dispose();
+    }
+    final closing = _Rig();
+    await closing.call.start();
+    closing.call.dispose();
+    await pumpEventQueue();
+    expect(codes, [0, 10, 11, 13]);
+  });
 
   test('persistent call stages contain no transcript, reply or audio content', () async {
     const channel = MethodChannel('dsh/diagnostics');
@@ -254,6 +509,125 @@ void main() {
     await pumpEventQueue();
   }
 
+  test('speaker echo matching played words never becomes a new user turn', () async {
+    final rig = await speaking();
+    addTearDown(rig.call.dispose);
+    rig.outs.single.heard = '好的，我来详细说一说。';
+    await over(rig, '我来详细说一说');
+    expect(rig.conversation.sent, hasLength(1));
+    expect(rig.conversation.interrupts, 0);
+    expect(rig.outs.single.ducks, [true, false]);
+    expect(rig.call.phase, CallPhase.speaking);
+    await over(rig, '你来详细说一说');
+    expect(rig.conversation.sent.last, endsWith('你来详细说一说'));
+  });
+
+  test('live speaker echo does not cut in and a later real request still can', () async {
+    final rig = await speaking();
+    addTearDown(rig.call.dispose);
+    rig.outs.single.heard = '好的，我来详细说一说。';
+    rig.audio.emit(const SpeechStart(over: true));
+    rig.call.live('我来详细说一说');
+    expect(rig.conversation.interrupts, 0);
+    rig.call.live('我来详细说一说别的');
+    expect(rig.conversation.interrupts, 1);
+  });
+
+  test('a speaker voice with fixed volume waits for the words before cutting off', () async {
+    final rig = await speaking(makeVoice: () => FakeOut()..canDuck = false);
+    addTearDown(rig.call.dispose);
+    rig.outs.single.heard = '好的，我来详细说一说。';
+    await over(rig, '我来详细说一说');
+    expect(rig.conversation.sent, hasLength(1));
+    expect(rig.call.phase, CallPhase.speaking);
+    expect(rig.outs.single.stopped, isFalse);
+    await over(rig, '等一下');
+    expect(rig.outs.single.stopped, isTrue);
+    expect(rig.call.phase, CallPhase.listening);
+    rig.cloud.text = '我来详细说一说';
+    await rig.say();
+    expect(rig.conversation.sent.last, endsWith('我来详细说一说'));
+    expect(rig.conversation.sent, hasLength(2));
+  });
+
+  Future<_Rig> overlap(WidgetTester tester) async {
+    final rig = _Rig();
+    addTearDown(rig.call.dispose);
+    await rig.call.start();
+    rig.audio.emit(const SpeechStart(over: false));
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+    await tester.pump();
+    rig.conversation.reply('好的，我来详细说一说。先说第一点。');
+    rig.outs.single.emit(const SpeechOutStarted());
+    rig.outs.single.heard = '好的，我来详细说一说。';
+    rig.audio.emit(const SpeechStart(over: true));
+    return rig;
+  }
+
+  testWidgets('confirmed live echo survives the interruption deadline and advancing playback', (tester) async {
+    final rig = await overlap(tester);
+    rig.call.live('我来详细说一说');
+    rig.outs.single.heard += '先说第一点。';
+    rig.call.live('我来详细说一说。');
+    await tester.pump(const Duration(seconds: 2));
+    expect(rig.conversation.interrupts, 0);
+    rig.cloud.text = '我来详细说一说。';
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 2)));
+    await tester.pump();
+    expect(rig.conversation.sent, hasLength(1));
+    expect(rig.call.phase, CallPhase.speaking);
+    expect(rig.outs.single.ducks, [true, false]);
+  });
+
+  testWidgets('echo after a hard cut is not forwarded or applied to the next speech', (tester) async {
+    final rig = await overlap(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(rig.conversation.interrupts, 1);
+    rig.cloud.text = '我来详细说一说';
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 2)));
+    await tester.pump();
+    expect(rig.conversation.sent, hasLength(1));
+    rig.audio.emit(const SpeechStart(over: false));
+    rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 1)));
+    await tester.pump();
+    expect(rig.conversation.sent, hasLength(2));
+    rig.call.hangUp();
+  });
+
+  for (final control in ['mute', 'notification', 'bargeIn']) {
+    testWidgets('$control retires a pending overlap and its delayed utterance', (tester) async {
+      final rig = await overlap(tester);
+      switch (control) {
+        case 'mute':
+          rig.call.setMuted(true);
+        case 'notification':
+          rig.audio.emit(const CallActionEvent('mute', muted: true));
+        case 'bargeIn':
+          rig.call.setBargeIn(false);
+      }
+      await tester.pump(const Duration(seconds: 2));
+      rig.audio.emit(Utterance(_Rig.second, const Duration(seconds: 2)));
+      await tester.pump();
+      expect(rig.conversation.interrupts, 0);
+      expect(rig.outs.single.ducks, [true, false]);
+      expect(rig.call.phase, CallPhase.speaking);
+      expect(rig.cloud.heard, hasLength(1));
+    });
+  }
+
+  test('earpiece and words not yet spoken still count as interruptions', () async {
+    final rig = await speaking();
+    addTearDown(rig.call.dispose);
+    await rig.call.setSpeaker(false);
+    rig.outs.single.heard = '好的，我来详细说一说。';
+    await over(rig, '我来详细说一说');
+    expect(rig.conversation.sent, hasLength(2));
+    final fresh = await speaking();
+    addTearDown(fresh.call.dispose);
+    await over(fresh, '我来详细说一说');
+    expect(fresh.conversation.sent, hasLength(2));
+  });
+
   test('agreement over her: she steps back, then carries on; nothing is sent', () async {
     final rig = await speaking();
     rig.audio.emit(const SpeechStart(over: true));
@@ -297,6 +671,46 @@ void main() {
     expect(rig.call.turns.last.her, isEmpty);
     rig.call.hangUp();
   });
+
+  for (final starting in [true, false]) {
+    test('a failed recognizer lookup ends the call without uploading, starting=$starting', () async {
+      final rig = _Rig();
+      if (!starting) await rig.call.start();
+      rig.pick = () async => throw Exception('unavailable');
+      if (starting) {
+        await rig.call.start();
+      } else {
+        await rig.call.refreshRecognizer();
+      }
+      expect(rig.call.ended, CallEnd.noRecognizer);
+      await rig.say();
+      expect(rig.cloud.heard, isEmpty);
+      rig.call.dispose();
+    });
+  }
+
+  for (final available in [true, false]) {
+    test('a pending recognition change never sends new audio to the previous service, ready=$available', () async {
+      final rig = _Rig();
+      await rig.call.start();
+      final next = Completer<VoiceCloud?>();
+      rig.pick = () => next.future;
+      final changing = rig.call.refreshRecognizer();
+      await rig.say();
+      expect(rig.cloud.heard, isEmpty);
+      final selected = FakeCloud('新服务');
+      next.complete(available ? selected : null);
+      await changing;
+      await pumpEventQueue();
+      expect(rig.cloud.heard, isEmpty);
+      if (available) {
+        expect(selected.heard, hasLength(1));
+      } else {
+        expect(rig.call.ended, CallEnd.noRecognizer);
+      }
+      rig.call.dispose();
+    });
+  }
 
   test('another recognition setting during the call takes the next sentence', () async {
     final rig = _Rig();
@@ -454,12 +868,66 @@ void main() {
     expect(rig.call.phase, CallPhase.listening);
   });
 
+  test('a typed correction replaces pending recognition, keeping the mic and the next turn usable', () async {
+    final pending = Completer<void>();
+    final rig = _Rig(cloud: FakeCloud('stale')..wait = pending.future);
+    addTearDown(rig.call.dispose);
+    expect(await rig.call.sendText('not yet'), isFalse);
+    await rig.call.start();
+    await rig.say();
+    expect(await rig.call.sendText('  corrected  '), isTrue);
+    pending.complete();
+    await pumpEventQueue();
+    expect(rig.conversation.sent.single, endsWith('corrected'));
+    expect(rig.call.turns.single.you, 'corrected');
+    rig.conversation.reply('got it', done: true);
+    expect(rig.call.turns.single.her, 'got it');
+    rig.cloud.text = 'next';
+    await rig.say();
+    expect(rig.conversation.sent.last, 'next');
+    rig.call.hangUp();
+    expect(await rig.call.sendText('too late'), isFalse);
+    expect(rig.conversation.sent, hasLength(2));
+  });
+
+  test('a rejected typed line can be retried without duplicating it in the transcript', () async {
+    final rig = _Rig(verbatim: true);
+    addTearDown(rig.call.dispose);
+    await rig.call.start();
+    expect(await rig.call.sendText(' '), isFalse);
+    rig.conversation.accept = false;
+    expect(await rig.call.sendText('retry'), isFalse);
+    expect(rig.call.turns, isEmpty);
+    expect(rig.call.error, isA<CallSendFailed>());
+    rig.conversation.accept = true;
+    expect(await rig.call.sendText('retry'), isTrue);
+    expect(rig.call.turns.single.you, 'retry');
+    expect(rig.conversation.sent, ['retry', 'retry']);
+    expect(rig.call.error, isNull);
+  });
+
+  test('first typed call hint is still included after submission fails', () async {
+    final rig = _Rig();
+    addTearDown(rig.call.dispose);
+    await rig.call.start();
+    rig.conversation.accept = false;
+    expect(await rig.call.sendText('retry'), isFalse);
+    rig.conversation.accept = true;
+    expect(await rig.call.sendText('retry'), isTrue);
+    expect(rig.conversation.sent, ['（语音通话）\nretry', '（语音通话）\nretry']);
+  });
+
   test('nothing recognized: back to listening, nothing sent', () async {
     final rig = _Rig(cloud: FakeCloud(''));
     await rig.call.start();
     await rig.say();
     expect(rig.conversation.sent, isEmpty);
     expect(rig.call.phase, CallPhase.listening);
+    expect(rig.call.error, isNotNull);
+    rig.cloud.text = 'new words';
+    await rig.say();
+    expect(rig.conversation.sent.single, endsWith('new words'));
+    expect(rig.call.error, isNull);
   });
 
   test('recognition fails: the call goes on and says why', () async {
@@ -519,6 +987,7 @@ void main() {
     expect(rig.call.muted, isTrue);
     await rig.call.setSpeaker(false);
     expect(rig.call.speaker, isFalse);
+    expect(rig.audio.speakerOverrides, [false, true]);
     rig.call.hangUp();
     expect(rig.call.phase, CallPhase.ended);
     expect(rig.audio.calls, containsAllInOrder(['mute:true', 'speaker:false', 'callStop']));
@@ -679,6 +1148,34 @@ void main() {
     rig.audio.emit(const CallError('background'));
     expect(rig.call.phase, CallPhase.ended);
     expect(rig.call.ended, CallEnd.background);
+  });
+
+  test('a speaker choice before capture starts is applied as a manual selection', () async {
+    final rig = _Rig();
+    final starting = rig.call.start();
+    await rig.call.setSpeaker(false);
+    await starting;
+    expect(rig.audio.calls.where((call) => call.startsWith('speaker:')), ['speaker:false']);
+    expect(rig.audio.speakerOverrides, [true]);
+    expect(rig.call.speaker, isFalse);
+    rig.call.hangUp();
+  });
+
+  test('a delayed initial route reply cannot undo a newer speaker tap', () async {
+    final gate = Completer<void>();
+    final rig = _Rig();
+    rig.audio.speakerWait = gate.future;
+    final starting = rig.call.start();
+    await pumpEventQueue();
+    expect(rig.audio.calls, contains('speaker:true'));
+
+    rig.audio.speakerWait = null;
+    await rig.call.setSpeaker(false);
+    gate.complete();
+    await starting;
+    expect(rig.call.phase, CallPhase.listening);
+    expect(rig.call.speaker, isFalse);
+    rig.call.hangUp();
   });
 
   test('turning off background while start waits for speaker still drops native keepalive', () async {

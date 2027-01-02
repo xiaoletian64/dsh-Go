@@ -7,26 +7,37 @@
 import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/widgets.dart' show CharacterRange;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'chat_state.dart';
 import 'connection_state.dart';
 import 'phone_state.dart';
 
-/// The words worth showing from [items]: in the turn since the person last
-/// spoke, the newest assistant reply's last paragraph — or, while it has said
-/// nothing yet, the last paragraph of its reasoning. Plain text (no Markdown
-/// marks), on one line; null when there is nothing.
+/// Keep the previous spoken step visible when the next tool call or reasoning
+/// starts. Each excerpt is one line, always from the current user turn.
 String? phoneThoughtOf(List<ChatItem> items) {
+  String? latest;
   for (var i = items.length - 1; i >= 0; i--) {
     final item = items[i];
-    if (item is UserChatItem) return null;
-    if (item is AssistantChatItem) {
-      final words = _lastParagraph(item.text) ?? _lastParagraph(item.reasoning);
-      if (words != null) return words;
+    if (item is UserChatItem) break;
+    if (item is! AssistantChatItem) continue;
+    final spoken = _lastParagraph(item.text);
+    if (latest == null) {
+      latest = spoken ?? _lastParagraph(item.reasoning);
+    } else if (spoken != null) {
+      if (spoken == latest) return latest;
+      const half = maxPhoneThought ~/ 2;
+      return '${_tail(spoken, half - 1)}\n${_tail(latest, half)}';
     }
   }
-  return null;
+  return latest;
+}
+
+String _tail(String text, int limit) {
+  if (text.length <= limit) return text;
+  // A cut inside an accent or joined emoji drops the whole cluster, keeping the UTF-16 budget.
+  return CharacterRange.at(text, text.length - limit).stringAfter;
 }
 
 final _linePrefix = RegExp(r'^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)', multiLine: true);
@@ -81,7 +92,7 @@ String? _lastParagraph(String text) {
   words = words.replaceAll(_linePrefix, '').replaceAllMapped(_link, (m) => m[1] ?? '').replaceAll(_marks, '');
   words = words.replaceAll(_space, ' ').trim();
   if (words.isEmpty) return null;
-  return words.length > maxPhoneThought ? words.substring(words.length - maxPhoneThought) : words;
+  return _tail(words, maxPhoneThought);
 }
 
 /// Native keeps this much from the end (PhoneThoughts.MAX_CHARS).

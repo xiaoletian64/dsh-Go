@@ -128,6 +128,25 @@ test('actual production HTTP guard precedes media handler; finite same-host medi
   assert.equal(calls, 1); assert.ok(f.guardCalls() >= 8);
 });
 
+test('sequential clips share one lease restricted to this answer until the final audio event', async t => {
+  const f = await fixture(t), w = await f.ws(['audio']), events = [];
+  f.service.media('clip', (_, { key }) => ({ body: Buffer.from(key), contentType: 'audio/mpeg' }));
+  f.service.on('go', () => ['first', 'second'].map(key => ({
+    type: 'audio', op: 'play', instance: 'reading', src: 'media:clip', key,
+  })));
+  f.service.onCapability((_, event) => events.push(event.event));
+  const { effects } = await f.invoke(w);
+  assert.deepEqual(effects.map(e => e.key), ['first', 'second']);
+  const { lease } = effects[0];
+  assert.equal(effects[1].lease, lease);
+  assert.equal((await f.request(f.mediaPath({ lease, key: 'other' }))).status, 404);
+  for (const effect of effects) assert.equal(await (await f.request(f.mediaPath(effect))).text(), effect.key);
+  w.send({ t: 'cap.event', lease, seq: 1, event: 'audio.ended' });
+  await until(() => events.length === 1, 'final audio event missing');
+  assert.deepEqual(events, ['audio.ended']);
+  for (const effect of effects) assert.equal((await f.request(f.mediaPath(effect))).status, 404);
+});
+
 test('lease rejects cross-connection/stale/duplicate events and ignores handler effects', async t => {
   const f = await fixture(t), events = [];
   let marker = 0;

@@ -18,6 +18,7 @@ import 'package:dsh_app/ui/chat/chat_header.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart';
+import 'package:dsh_app/ui/chat/usage_sheet.dart';
 import 'package:dsh_app/ui/chat/widgets/live_clock.dart';
 import 'package:dsh_app/ui/session/session_detail_page.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -95,6 +96,95 @@ void main() {
   });
   setUp(() => runClock = () => agentsNow);
   tearDown(() => runClock = DateTime.now);
+
+  testWidgets('#3756 usage lists reported child models and totals separately from the parent', (tester) async {
+    usePhoneView(tester);
+    final sessions = sampleAgentSessions();
+    final child = sessions[reviewerId]!;
+    sessions[reviewerId] = child.copyWith(
+      projections: SessionProjections(11, {
+        ...child.projections.values,
+        'modelSelection': {
+          'lastUsed': {'provider': 'custom', 'model': 'vendor/last-model'},
+          'next': {'provider': 'custom', 'model': 'future-model'},
+        },
+        'tokenUsage': {'uncachedInputTokens': 200, 'cacheReadTokens': 300, 'cacheWriteTokens': 400, 'outputTokens': 100},
+      }),
+    );
+    for (final id in [parentId, reviewerId]) {
+      await tester.pumpWidget(
+        testApp(
+          Consumer(builder: (_, ref, _) {
+            ref.watch(hostSessionsProvider);
+            return Scaffold(body: UsageSheet(sessionId: id));
+          }),
+          overrides: [..._harness(id).overrides, ...agentsOverrides(sessions)],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.textContaining('vendor/last-model'), findsOneWidget);
+      expect(find.textContaining('future-model'), findsNothing);
+      if (id == parentId) {
+        expect(find.text('审查改动'), findsOneWidget);
+        expect(find.textContaining('已用 1K tokens'), findsOneWidget);
+      } else {
+        expect(find.text('审查改动'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('lineage shows reported child usage and last request, never a pending model', (tester) async {
+    usePhoneView(tester);
+    tester.view.physicalSize = const Size(640, 1460);
+    final sessions = sampleAgentSessions();
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(body: LineageSheet(sessionId: parentId)),
+        overrides: [
+          hostSessionsProvider.overrideWith((ref) => {...sessions}),
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(LineageSheet)));
+    final title = find.text('审查改动');
+    final oldWidth = tester.getSize(title).width;
+    final child = sessions[reviewerId]!;
+    Future<void> refresh(Map<String, Object?> values) async {
+      sessions[reviewerId] = child.copyWith(
+        projections: SessionProjections(11, {...child.projections.values, ...values}),
+      );
+      container.invalidate(hostSessionsProvider);
+      await pumpFrames(tester);
+    }
+
+    // An older or idle host reports only the next selection, if any.
+    expect(find.textContaining('deepseek-flash'), findsNothing);
+    expect(find.textContaining('tokens'), findsNothing);
+    await refresh({
+      'modelSelection': {
+        'lastUsed': {'provider': 'custom', 'model': 'vendor/model-that-actually-ran'},
+        'next': {'provider': 'custom', 'model': 'pending-model'},
+      },
+      'tokenUsage': {'uncachedInputTokens': 200, 'cacheReadTokens': 300, 'cacheWriteTokens': 400, 'outputTokens': 100},
+    });
+    expect(find.textContaining('vendor/model-that-actually-ran'), findsOneWidget);
+    expect(find.textContaining('pending-model'), findsNothing);
+    expect(find.text('已用 1K tokens'), findsOneWidget);
+    expect(tester.getSize(title).width, oldWidth);
+    expect(tester.takeException(), isNull);
+
+    // A new list is authoritative even if it no longer carries these hints.
+    await refresh({
+      'tokenUsage': {'outputTokens': 15},
+    });
+    expect(find.textContaining('vendor/model-that-actually-ran'), findsNothing);
+    expect(find.text('已用 15 tokens'), findsOneWidget);
+    await refresh({});
+    expect(find.textContaining('tokens'), findsNothing);
+  });
 
   group('details tab', () {
     testWidgets('the tree: states, nesting, the dispatch log under it', (tester) async {
@@ -189,6 +279,43 @@ void main() {
       await tester.tap(find.byType(HeaderBackKey));
       await pumpFrames(tester, 4);
       expect(container.read(currentSessionProvider), parentId);
+      expect(ModalRoute.of(tester.element(find.byType(ChatScreen)))!.willHandlePopInternally, isFalse);
+    });
+
+    testWidgets('#4153 system back closes an overlay first, then climbs one parent at a time', (tester) async {
+      usePhoneView(tester);
+      final blocked = ValueNotifier(true);
+      addTearDown(blocked.dispose);
+      await tester.pumpWidget(
+        testApp(
+          ValueListenableBuilder(
+            valueListenable: blocked,
+            builder: (context, open, child) => PopScope(
+              canPop: !open,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop) blocked.value = false;
+              },
+              child: child!,
+            ),
+            child: const ChatScreen(),
+          ),
+          overrides: _overrides(_harness(nestedId)),
+        ),
+      );
+      await pumpFrames(tester, 6);
+      final context = tester.element(find.byType(ChatScreen));
+      final container = ProviderScope.containerOf(context, listen: false);
+      Future<void> backTo(String expected) async {
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await pumpFrames(tester, 6);
+        expect(container.read(currentSessionProvider), expected);
+      }
+
+      await backTo(nestedId);
+      expect(blocked.value, isFalse);
+      await backTo(reviewerId);
+      await backTo(parentId);
+      expect(ModalRoute.of(context)!.willHandlePopInternally, isFalse);
     });
 
     testWidgets('a chat opened over another page goes back to it from 「‹」', (tester) async {

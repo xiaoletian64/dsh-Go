@@ -72,14 +72,15 @@ try {
   facts.helperGuestDefaultMapping = { replacements: replacements.map(([literal, target]) => ({ literal, target, count: 1 })),
     originalSha256: createHash('sha256').update(originalHelper).digest('hex'), mappedSha256: createHash('sha256').update(mappedHelper).digest('hex') };
   await fs.writeFile(helper, mappedHelper, { mode: 0o700 });
-  const [{ Context }, { Session }, jsonl, { createUserMessage }] = await Promise.all(['cordis', 'dsh-session', 'dsh-session-persistence-jsonl', 'dsh-llm'].map(load));
+  const [{ Context }, { buildSessionHeader }, jsonl, { createUserMessage }] = await Promise.all(['cordis', 'dsh-session', 'dsh-session-persistence-jsonl', 'dsh-llm'].map(load));
   const writer = new Context();
   await jsonl.apply(writer, { root: join(originalHome, 'sessions'), compression: 'zstd', listConcurrency: 2 });
-  const session = Session.create('original-conversation', undefined, { ...Session.create('original-conversation').header, cwd: workspace });
-  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Synthetic original conversation to preserve. 原始对话。' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
-  const handle = await writer.sessionPersistence.create(session.header);
-  await handle.append(session.snapshotEvents()); await handle.flush(); await handle.close();
-  const originalLog = (await writer.sessionPersistence.stat(session.id)).location.path;
+  const header = buildSessionHeader('original-conversation', { cwd: workspace });
+  const message = createUserMessage({ content: [{ type: 'text', text: 'Synthetic original conversation to preserve. 原始对话。' }], source: { kind: 'user' } });
+  const handle = await writer.sessionPersistence.create(header);
+  await handle.append([{ type: 'user/message', seq: 0, time: Date.now(), data: message, surfaceOp: 'append' }]);
+  await handle.close();
+  const originalLog = (await writer.sessionPersistence.stat(header.id)).location.path;
   await writer.fiber.dispose();
   await fs.mkdir(join(originalHome, 'storages'), { recursive: true });
   await fs.writeFile(join(originalHome, 'storages/workspace.json'), '{broken workspace storage');
@@ -139,9 +140,9 @@ try {
   }
   const created = await rpc('session/create', { request: { sessionId: 'rescue-user-session', cwd: workspace } });
   assert.equal(created.sessionId, 'rescue-user-session');
-  assert.equal(created.agentPreset, 'ptc');
-  const minimal = await rpc('session/create', { request: { sessionId: 'rescue-minimal', cwd: workspace, agentPreset: 'minimal' } });
-  assert.equal(minimal.agentPreset, 'minimal'); facts.createdPresets = [created.agentPreset, minimal.agentPreset];
+  assert.equal(created.agentPreset, 'minimal');
+  const chat = await rpc('session/create', { request: { sessionId: 'rescue-chat', cwd: workspace, agentPreset: 'chat' } });
+  assert.equal(chat.agentPreset, 'chat'); facts.createdPresets = [created.agentPreset, chat.agentPreset];
   facts.sessionCreatedWithoutCredentials = true;
   const terminalId = 'rescue-terminal';
   const info = await rpc('terminal/create', { agentId: created.sessionId, request: { id: terminalId, cols: 120, rows: 32 } });

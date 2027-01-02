@@ -37,6 +37,31 @@ test('real file sync precedes resolved records; one native flock rejects another
   assert.equal(again.records.at(-1).body.kind, 'dispatch');
 });
 
+test('pause flush joins pending writes without syncing the same log twice', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let syncs = 0;
+  const f = await fixture(t, { fs: { ...fs, async open(path, ...args) {
+    const file = await fs.open(path, ...args);
+    if (String(path).endsWith('boundary.jsonl')) {
+      const sync = file.sync.bind(file);
+      file.sync = async () => {
+        if (++syncs === 2) { entered.resolve(); await release.promise; }
+        return sync();
+      };
+    }
+    return file;
+  } } });
+  const pause = f.journal.append({ kind: 'pause', bootId: 'boot-A', manualPaused: false });
+  await entered.promise;
+  let flushed = false;
+  const barrier = f.journal.flush().then(() => { flushed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  assert.equal(flushed, false);
+  await Promise.all([pause, barrier]);
+  assert.equal(syncs, 2, 'one sync for the header, one for the pause');
+});
+
 test('outcomes reference synced exact JSON bytes; identical concurrent results share verified content', async t => {
   const f = await fixture(t);
   const result = { content: [{ type: 'text', text: '中文\u0000完整结果' }], isError: false };
@@ -95,6 +120,7 @@ test('a real partial append failure poisons later requests and leaves a nonempty
   } } });
   await f.journal.append(body('prepared')); armed = true;
   await assert.rejects(f.journal.append(body('dispatch')), { code: 'EIO' });
+  await assert.rejects(f.journal.flush(), { code: 'ERR_OHOS_LIFECYCLE_POISONED' });
   await assert.rejects(f.journal.append(body('dispatch')), { code: 'ERR_OHOS_LIFECYCLE_POISONED' });
   await f.journal.close();
   const again = await f.open({ fs });

@@ -1,6 +1,5 @@
 package io.github.ccch1mneyyy.dsh_app.phone.skydive
 
-import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -144,16 +143,14 @@ internal class SkydiveUiAssist(
         val size = geometry.load()
         val stamp = SkydiveUiStamp(revision, gen, size, started)
         if (displayId == Display.DEFAULT_DISPLAY) {
-            val physical = Point()
-            @Suppress("DEPRECATION")
-            service.getSystemService(DisplayManager::class.java).getDisplay(displayId)?.getRealSize(physical)
-            if (physical.x != size.videoW || physical.y != size.videoH) return null
+            val screen = service.getSystemService(DisplayManager::class.java).mainScreenGeometry() ?: return null
+            if (!size.matches(screen)) return null
         }
         val all = if (displayId != Display.DEFAULT_DISPLAY) {
             if (displayId < 0 || Build.VERSION.SDK_INT < 30) return null
             service.windowsOnAllDisplays
         } else null
-        val windows = if (all != null) all.get(displayId).orEmpty() else service.windows
+        val windows = if (all != null) all.get(displayId).orEmpty() else TreeCapture.mainWindows(service) ?: return null
         val controls = try {
             val occlusions = mutableListOf<Box>()
             val screen = Box(0, 0, size.videoW, size.videoH)

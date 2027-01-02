@@ -76,10 +76,10 @@
 - **只加便宜的效果**：位移、缩放、按压光晕。不加模糊，不加持续的离屏层，不加循环动画。
 - **回弹只给位移和缩放**，透明度永远不越过 1；回弹量用 `AppMotion` 里的弹簧，不手写。跟手之后的落位用 `AppMotion.settle` 接住手指速度。
 - **两档都要成立**：新效果先判断 `AppMotion.fluid(context)`，标准档走原来的路径；树结构两档保持一致，切换时子树状态不丢。
-- **效果都有对应的省电手段**：防跳帧时钟（`FrameClock`）让卡顿后的动画接着走而不是跳到半路；被盖住的页面移动时画快照（`_Recede`），玻璃不用每帧重新采样。
+- **效果都有对应的省电手段**：防跳帧时钟（`FrameClock`）缓和单次卡顿，连续慢帧按实际时间推进，避免动画迟迟不能结束；被盖住的页面移动时画快照（`_Recede`），玻璃不用每帧重新采样。
 - 聊天列表不回弹：回弹不发 `OverscrollNotification`，`OverscrollForwarder` 依赖它。
 
-现有效果：按压光晕（`AppInkGlow`，`rowSplash`）、松手回弹（`Pressable`）、对话框弹出（`showAppDialog`，新对话框都走它）、卡片展开成页面（`CardOrigin`，`FeatureCard` / `OverviewCard` 已接）、深浅色从手指处揭开（`ThemeRevealHost`）、气泡从输入框升起（`StreamFadeIn.rise`）、列表回弹（`AppMotion.scrollPhysics`）、分段滑块回弹、长按抬起（`HoldLift`）、对勾一笔画出（`DrawnCheck`）、数字滚动（`RollingCount`）、发送键飞出、列表弹性入场（`FadeSlideIn`）、抽屉视差（只平移，不缩放）。
+现有效果：按压光晕（`AppInkGlow`，`rowSplash`）、松手回弹（`Pressable`）、对话框、提示条和电脑上居中弹层的液态弹出与缩小淡出（`LiquidPop`；新对话框都走 `showAppDialog`）、卡片展开成页面（`CardOrigin`，`FeatureCard` / `OverviewCard` 已接）、深浅色从手指处揭开（`ThemeRevealHost`）、气泡从输入框升起（`StreamFadeIn.rise`）、列表回弹（`AppMotion.scrollPhysics`）、分段滑块回弹、长按抬起（`HoldLift`）、对勾一笔画出（`DrawnCheck`）、数字滚动（`RollingCount`）、发送键飞出、列表弹性入场（`FadeSlideIn`）、抽屉视差（只平移，不缩放）。
 
 流式输出：正文走 gpt_markdown 自带的 reveal（`MarkdownBody.reveal`：匀速、新字淡入、只重建尾部；没有光标，停顿时下方出现呼吸小点），列表跟随是滑过去而不是跳过去（`_ChatListState._startGlide`，上翻、按住立刻交还），思考窗口连续上滑（`_FluidTicker`），工具运行中是细圆弧（`QuietArc`），刚成功时画一个对勾再归于安静。不做逐字弹跳、模糊、扫光和庆祝动画。
 
@@ -109,6 +109,10 @@
 | 网页版 | Web UI |
 
 ## 4. 可复用组件
+
+- **确认**：`showConfirm`（`common/confirm_dialog.dart`），标题是问题、正文一句后果、按钮是动词；扩大 AI 权限用 `confirmRisk`，表单和多选用 `showAppSheet`，不再手写 `AlertDialog`。
+- **提示条**：照常 `showSnackBar` / `showBriefNotice`，外观由 `AppMessenger` 统一。页面自己的输入框登记到 `NoticeClearance`，提示条就不会挡住它。
+- **关闭**：弹层和对话框点旁边、返回键、Esc 都等于取消；有没保存的输入时用 `DiscardGuard` 先问。
 
 `SegmentedPill`、`SettingsSegmentTile`（分段选择）· `GlassSurface`、`GlassIconButton` · `SheetGroup`、`SettingsTile`、`SettingsSwitchTile` · `AppPage`、`showAppSheet`、`SheetHeader` · `TopFade`（实心背景后 16dp 羽化）、`BackdropVeil`（页面顶栏默认遮罩） · `ThinkGlyph`、`WhaleTail`。新的通用组件放 `app/lib/ui/common/` 的**新文件**里，名字别撞。
 

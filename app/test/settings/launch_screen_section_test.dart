@@ -79,7 +79,7 @@ Widget _page() => Scaffold(
         Builder(
           builder: (context) => SettingsSection(
             title: '启动画面',
-            footer: const Text('图片、动图 8 MB 以内，视频 30 MB 以内。冷启动时完整播放一遍，轻点可跳过'),
+            footer: const Text('图片 8 MB、视频 30 MB 以内。启动时播放一遍，轻点可跳过'),
             children: const [LaunchScreenSection()],
           ),
         ),
@@ -199,6 +199,23 @@ void main() {
       expect(selected(tester, '自定义'), isTrue);
       expect(import.picks, 0);
       handle.dispose();
+    });
+
+    testWidgets('turning off playback keeps the chosen picture available for preview and re-enabling', (tester) async {
+      final image = (await tester.runAsync(() => _photo(dir)))!;
+      await pump(tester, stored: CustomLaunch(kind: LaunchMediaKind.image, path: image, width: 540, height: 960));
+      final switchTile = find.byKey(const ValueKey('launch-play-on-startup'));
+      await tester.ensureVisible(switchTile);
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      final before = prefs.getString(CustomLaunch.prefsKey);
+      for (final enabled in [false, true]) {
+        await tester.tap(switchTile);
+        await tester.pumpAndSettle();
+        expect(prefs.getBool('launch_play_on_startup'), enabled);
+        expect(prefs.getString(CustomLaunch.prefsKey), before);
+        expect(find.text('预览'), findsOneWidget);
+      }
     });
 
     testWidgets('fit and background are stored as they are picked', (tester) async {

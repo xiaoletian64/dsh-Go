@@ -139,11 +139,21 @@
   "viewUiNonFiniteValues": "{count} 个值不是有限的数，已留空",
   "viewUiNotStarted": "未开始",
   "viewUiOptionLimit": "{first} 个选项，超过上限 {second}",
+  "viewUiPlotEmpty": "没有能画的函数、点或标记",
+  "viewUiPlotRange": "范围要写成 [最小, 最大]",
+  "viewUiQuizAnswer": "answer 要指向一个选项：从 0 数的序号，或选项原文",
+  "viewUiQuizAnswerIs": "正确答案：{value}",
+  "viewUiQuizCheck": "核对答案",
+  "viewUiQuizCorrect": "答对了",
+  "viewUiQuizPickAll": "选出所有正确的",
+  "viewUiQuizRetry": "再试一次",
+  "viewUiQuizWrong": "再想想",
   "viewUiReplied": "已回复",
   "viewUiReplyAfterEnd": "回复结束后可选",
   "viewUiReplyCancel": "取消：{value}",
   "viewUiReplyChoice": "选择：{value}",
   "viewUiReplyConfirm": "确认：{value}",
+  "viewUiReplyForm": "提交：{value}",
   "viewUiReplyOther": "其他：{value}",
   "viewUiResend": "让它重发",
   "viewUiResendMessage": "上一个 dsh-ui 视图无法显示：{value}。请修正后重发。",
@@ -156,6 +166,9 @@
   "viewUiSkippedStep": "应该是 {shape}，已跳过",
   "viewUiSkippedStepLabel": "应该是字符串，这步已跳过",
   "viewUiStepLimit": "{first} 步，超过上限 {second}",
+  "viewUiSubmitAfterEnd": "回复结束后可以提交",
+  "viewUiSubmitted": "已提交",
+  "viewUiSubmittedValue": "已提交：{value}",
   "viewUiSummaryBody": "[视图] {value}",
   "viewUiSummaryCallout": "提示：{value}",
   "viewUiSummaryChart": "图表：{summary}",
@@ -163,6 +176,8 @@
   "viewUiSummaryConfirm": "确认：{first}/{second}",
   "viewUiSummaryInvalid": "[视图]（格式有误，未能显示）",
   "viewUiSummaryOptions": "选项：{value}",
+  "viewUiSummaryPlot": "函数图：{value}",
+  "viewUiSummaryQuiz": "测验：{value}",
   "viewUiSummarySteps": "步骤：{value}",
   "viewUiSummaryText": "文字：{value}",
   "viewUiSummaryTitleBody": "[视图] {first}：{second}",
@@ -328,11 +343,21 @@
   "viewUiNonFiniteValues": "{count, plural, =1{1 non-finite value} other{{count} non-finite values}} left blank",
   "viewUiNotStarted": "Not started",
   "viewUiOptionLimit": "{first, plural, =1{1 option} other{{first} options}}, exceeding the limit of {second}",
+  "viewUiPlotEmpty": "Nothing to draw: no function, point or mark",
+  "viewUiPlotRange": "Write the range as [min, max]",
+  "viewUiQuizAnswer": "answer must name an option: its index from 0, or its text",
+  "viewUiQuizAnswerIs": "Answer: {value}",
+  "viewUiQuizCheck": "Check",
+  "viewUiQuizCorrect": "Correct",
+  "viewUiQuizPickAll": "Pick all that apply",
+  "viewUiQuizRetry": "Try again",
+  "viewUiQuizWrong": "Not quite",
   "viewUiReplied": "Replied",
   "viewUiReplyAfterEnd": "Choose when the reply is complete",
   "viewUiReplyCancel": "Cancel: {value}",
   "viewUiReplyChoice": "Select: {value}",
   "viewUiReplyConfirm": "Confirm: {value}",
+  "viewUiReplyForm": "Submit: {value}",
   "viewUiReplyOther": "Other: {value}",
   "viewUiResend": "Ask to resend",
   "viewUiResendMessage": "The previous dsh-ui view couldn’t be displayed: {value}. Fix it and resend.",
@@ -345,6 +370,9 @@
   "viewUiSkippedStep": "Expected {shape}; step skipped",
   "viewUiSkippedStepLabel": "Expected a string; step skipped",
   "viewUiStepLimit": "{first, plural, =1{1 step} other{{first} steps}}, exceeding the limit of {second}",
+  "viewUiSubmitAfterEnd": "Submit when the reply is complete",
+  "viewUiSubmitted": "Submitted",
+  "viewUiSubmittedValue": "Submitted: {value}",
   "viewUiSummaryBody": "[View] {value}",
   "viewUiSummaryCallout": "Note: {value}",
   "viewUiSummaryChart": "Chart: {summary}",
@@ -352,6 +380,8 @@
   "viewUiSummaryConfirm": "Confirm: {first}/{second}",
   "viewUiSummaryInvalid": "[View] (formatting error, couldn’t display)",
   "viewUiSummaryOptions": "Options: {value}",
+  "viewUiSummaryPlot": "Plot: {value}",
+  "viewUiSummaryQuiz": "Quiz: {value}",
   "viewUiSummarySteps": "Steps: {value}",
   "viewUiSummaryText": "Text: {value}",
   "viewUiSummaryTitleBody": "[View] {first}: {second}",
@@ -566,6 +596,9 @@
    "first",
    "second"
   ],
+  "viewUiQuizAnswerIs": [
+   "value"
+  ],
   "viewUiReplyCancel": [
    "value"
   ],
@@ -573,6 +606,9 @@
    "value"
   ],
   "viewUiReplyConfirm": [
+   "value"
+  ],
+  "viewUiReplyForm": [
    "value"
   ],
   "viewUiReplyOther": [
@@ -599,6 +635,9 @@
    "first",
    "second"
   ],
+  "viewUiSubmittedValue": [
+   "value"
+  ],
   "viewUiSummaryBody": [
    "value"
   ],
@@ -616,6 +655,12 @@
    "second"
   ],
   "viewUiSummaryOptions": [
+   "value"
+  ],
+  "viewUiSummaryPlot": [
+   "value"
+  ],
+  "viewUiSummaryQuiz": [
    "value"
   ],
   "viewUiSummarySteps": [

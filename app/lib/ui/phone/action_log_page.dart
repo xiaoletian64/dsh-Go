@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../l10n/phone_tools.dart';
 import '../../state/phone_state.dart';
 import '../common/list_page_row.dart';
 import '../features/feature_kit.dart';
@@ -11,26 +12,10 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
-/// Chinese name of a phone tool (`tap`, `mcp__phone__tap`, …).
+/// Localized name of a phone tool (`tap`, `mcp__phone__tap`, …).
 String phoneToolLabel(String tool) {
   final name = tool.startsWith('mcp__phone__') ? tool.substring('mcp__phone__'.length) : tool;
-  return switch (name) {
-    'screen' => appL10n.phoneToolScreen,
-    'collect' => appL10n.phoneToolCollect,
-    'tap' => appL10n.phoneToolTap,
-    'type' => appL10n.phoneToolType,
-    'scroll' => appL10n.phoneToolScroll,
-    'key' => appL10n.phoneToolKey,
-    'tap_xy' => appL10n.phoneToolTapCoordinates,
-    'handoff' => appL10n.phoneToolHandoff,
-    'open' => appL10n.phoneToolOpenApp,
-    'apps' => appL10n.phoneToolListApps,
-    'intent' => appL10n.phoneToolIntent,
-    'notify' => appL10n.phoneToolNotify,
-    'clipboard' => appL10n.phoneToolClipboard,
-    '' => appL10n.phoneToolAction,
-    _ => name,
-  };
+  return name.isEmpty ? appL10n.phoneToolAction : phoneActionLabel(name) ?? name;
 }
 
 String phoneDecisionLabel(PhoneLogEntry e) => switch (e.decision) {
@@ -53,6 +38,12 @@ String phoneDecisionLabel(PhoneLogEntry e) => switch (e.decision) {
     'unsupported' => appL10n.systemActionsNotSupported,
     final raw => raw ?? '',
   },
+};
+
+String phoneLogEmptyTitle(L10n l10n, bool? available) => switch (available) {
+  null => l10n.phoneControlLoading,
+  false => l10n.phoneActionLogUnavailable,
+  true => l10n.phoneActionLogEmpty,
 };
 
 String formatLogTime(DateTime? t, {DateTime? now}) {
@@ -120,7 +111,7 @@ class _PhoneActionLogPageState extends ConsumerState<PhoneActionLogPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final log = ref.watch(phoneProvider.select((s) => s.log));
+    final (log, available) = ref.watch(phoneProvider.select((s) => (s.log, s.logAvailable)));
     return AppPage.list(
       title: l10n.phoneActionLogTitle,
       subtitle: Text(l10n.phoneActionLogSubtitle),
@@ -135,8 +126,8 @@ class _PhoneActionLogPageState extends ConsumerState<PhoneActionLogPage> {
         if (log.isEmpty)
           EmptyView(
             icon: AppIcons.history,
-            title: l10n.phoneActionLogEmpty,
-            message: l10n.phoneActionLogEmptyHint,
+            title: phoneLogEmptyTitle(l10n, available),
+            message: available == true ? l10n.phoneActionLogEmptyHint : null,
             padding: EdgeInsets.fromLTRB(32, 40, 32, 24),
           )
         else

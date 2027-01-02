@@ -6,6 +6,7 @@ import 'package:dsh_app/media/gallery.dart';
 import 'package:dsh_app/media/video.dart';
 import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
+import 'package:dsh_app/ui/chat/artifact_preview.dart' show PreviewMode, previewModeOf;
 import 'package:dsh_app/ui/chat/media/media_video_viewer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -58,6 +59,7 @@ class _Video extends MediaVideoChannel {
   int seeks = 0;
   bool playing = false;
   bool failOpen = false;
+  String? playFailure;
   String failCode = 'failed';
   Completer<MediaVideoHandle>? delayedOpen;
   @override
@@ -76,6 +78,7 @@ class _Video extends MediaVideoChannel {
   @override
   Future<void> play(int texture) async {
     plays++;
+    if (playFailure case final code?) throw PlatformException(code: code);
     playing = true;
   }
 
@@ -121,6 +124,35 @@ Future<void> _pumpViewer(WidgetTester tester, _Files files, MediaVideoChannel vi
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('iOS attachments use the local media channel through pause and dismissal', (tester) async {
+    expect(previewModeOf('clip.MOV'), PreviewMode.video);
+    expect(previewModeOf('audio.m4a'), PreviewMode.audio);
+    expect(previewModeOf('score.mid'), PreviewMode.unsupported);
+    const channel = MethodChannel('dsh/media_video');
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return switch (call.method) {
+        'open' => {'texture': 17, 'width': 1080, 'height': 1920, 'durationMs': 5000},
+        'state' => {'positionMs': 1800, 'durationMs': 5000, 'playing': true},
+        _ => null,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _pumpViewer(tester, _Files(), const MediaVideoChannel());
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, 17);
+    expect(calls.singleWhere((call) => call.method == 'open').arguments, {'path': '/phone/movie.mp4'});
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(calls.map((call) => call.method), containsAllInOrder(['open', 'play', 'state', 'pause', 'close']));
+    expect(calls.where((call) => call.method == 'close').single.arguments, {'texture': 17});
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   test('missing native video decoder is reported as unsupported', () async {
     const video = MediaVideoChannel(MethodChannel('dsh/test-unregistered-video'));
     await expectLater(
@@ -128,6 +160,24 @@ void main() {
       throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'unsupported')),
     );
     expect(await video.poster('/phone/movie.mp4'), isNull);
+  });
+
+  test('the idle poster queue releases the previous request scheduling zone', () async {
+    const video = MediaVideoChannel(MethodChannel('dsh/test-unused-video'));
+    var retired = false;
+    var lateCallbacks = 0;
+    final old = Zone.current.fork(
+      specification: ZoneSpecification(
+        scheduleMicrotask: (self, parent, zone, callback) {
+          if (retired) lateCallbacks++;
+          parent.scheduleMicrotask(zone, callback);
+        },
+      ),
+    );
+    await old.run(() => video.poster('/first.mp4'));
+    retired = true;
+    await video.poster('/second.mp4');
+    expect(lateCallbacks, 0);
   });
 
   test('channel rejects URL and relative paths without platform invocation', () async {
@@ -392,6 +442,45 @@ void main() {
     expect(video.playing, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     expect([playbackBuilds, dragBuilds], [0, 0]);
+  });
+
+  testWidgets('losing foreground during autoplay or replay keeps the prepared video and position', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final files = _Files();
+    final video = _Video()
+      ..position = 2100
+      ..playFailure = 'background';
+    await _pumpViewer(tester, files, video);
+    expect(video.plays, 1);
+    expect(video.closes, 0);
+    expect(find.byType(Texture), findsOneWidget);
+    await tester.tap(find.byIcon(AppIcons.mediaPlay));
+    await tester.pump();
+    expect(video.plays, 2);
+    expect(video.closes, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(video.plays, 2, reason: 'coming back must not restart playback');
+    video.playFailure = null;
+    await tester.tap(find.byIcon(AppIcons.mediaPlay));
+    await tester.pump();
+    expect(video.playing, isTrue);
+    expect(video.position, 2100);
+    expect(video.opens, 1);
+    expect(files.reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(video.closes, 1);
+  });
+
+  testWidgets('a real play error still closes the failed handle and offers retry', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final video = _Video()..playFailure = 'playback';
+    await _pumpViewer(tester, _Files(), video);
+    expect(video.closes, 1);
+    expect(find.text(appL10n.mediaVideoCannotPlay), findsOneWidget);
+    expect(find.text(appL10n.commonRetry), findsOneWidget);
   });
 
   testWidgets('background transition pauses and disposal releases playback', (tester) async {

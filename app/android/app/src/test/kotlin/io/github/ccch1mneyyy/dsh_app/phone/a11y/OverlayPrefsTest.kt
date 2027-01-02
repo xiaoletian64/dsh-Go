@@ -15,12 +15,27 @@ class OverlayPrefsTest {
         assertTrue(p.edgeGlow)
         assertTrue(p.systemIsland)
         assertEquals(
-            mapOf("idleOpacity" to 0.7f.toDouble(), "autoCollapse" to false, "edgeGlow" to true, "systemIsland" to true),
+            mapOf("idleOpacity" to 0.7f.toDouble(), "autoCollapse" to false, "edgeGlow" to true,
+                "systemIsland" to true, "glowOnActionOnly" to false, "actionCursor" to false),
             p.toMap(),
         )
+        assertTrue(p.copy(actionCursor = true).toMap()["actionCursor"] as Boolean)
         assertTrue(p.copy(autoFold = true).toMap()["autoCollapse"] as Boolean)
         assertFalse(p.copy(edgeGlow = false).toMap()["edgeGlow"] as Boolean)
         assertFalse(p.copy(systemIsland = false).toMap()["systemIsland"] as Boolean)
+    }
+
+    @Test fun actionOnlyGlowFollowsTheExecutingCallAndRespectsTheMainSwitch() {
+        val normal = OverlayPrefs()
+        assertTrue(normal.showEdgeGlow(executing = false, paused = false, waiting = false))
+        assertTrue(normal.showEdgeGlow(executing = true, paused = true, waiting = true))
+        val only = normal.copy(glowOnActionOnly = true)
+        assertEquals(true, only.toMap()["glowOnActionOnly"])
+        assertFalse(only.showEdgeGlow(executing = false, paused = false, waiting = false))
+        assertTrue(only.showEdgeGlow(executing = true, paused = false, waiting = false))
+        assertFalse(only.showEdgeGlow(executing = true, paused = true, waiting = false))
+        assertFalse(only.showEdgeGlow(executing = true, paused = false, waiting = true))
+        assertFalse(only.copy(edgeGlow = false).showEdgeGlow(executing = true, paused = false, waiting = false))
     }
 
     @Test fun opacityStaysWithin30And100Percent() {

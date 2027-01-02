@@ -50,6 +50,7 @@ class CompanionLogRow {
     this.gap = 0,
     this.stamp,
     this.newDay = false,
+    this.newChat = false,
     this.named = false,
     this.follows = false,
     this.followed = false,
@@ -72,6 +73,7 @@ class CompanionLogRow {
   /// When it was said, where that is worth saying: after a long pause, or on [newDay].
   final DateTime? stamp;
   final bool newDay;
+  final bool newChat;
 
   /// Under someone's name (the tavern's log, or someone other than her).
   final bool named;
@@ -97,6 +99,7 @@ class CompanionLogRow {
     gap: gap,
     stamp: stamp,
     newDay: newDay,
+    newChat: newChat,
     named: named,
     follows: follows,
     followed: followed,
@@ -129,6 +132,7 @@ List<CompanionLogRow> companionLogRows(
   Object turn = 'before';
   CompanionLogEntry? before;
   DateTime? lastAt;
+  String? lastSession;
 
   void add(
     Object key,
@@ -139,10 +143,15 @@ List<CompanionLogRow> companionLogRows(
   }) {
     DateTime? stamp;
     var newDay = false;
+    var newChat = false;
     if (stamps && entry.at != null) {
       final at = entry.at!.toLocal();
       newDay = lastAt == null ? !DateUtils.isSameDay(at, DateTime.now()) : !DateUtils.isSameDay(at, lastAt);
-      if (lastAt == null || newDay || at.difference(lastAt!) >= _pause) stamp = at;
+      if (entry.lightSessionId case final session?) {
+        newChat = lastSession != null && lastSession != session;
+        lastSession = session;
+      }
+      if (lastAt == null || newDay || newChat || at.difference(lastAt!) >= _pause) stamp = at;
       lastAt = at;
     }
     final side = _side(entry);
@@ -156,6 +165,7 @@ List<CompanionLogRow> companionLogRows(
           gap: above.gap,
           stamp: above.stamp,
           newDay: above.newDay,
+          newChat: above.newChat,
           named: above.named,
           follows: above.follows,
           followed: true,
@@ -173,6 +183,7 @@ List<CompanionLogRow> companionLogRows(
             : _gap(_side(before!), _side(entry), rich: before!.rich || entry.rich, talk: talk),
         stamp: stamp,
         newDay: newDay,
+        newChat: newChat,
         named: before == null || before!.speaker != entry.speaker || before!.who != entry.who,
         follows: follows,
       ),
@@ -692,10 +703,11 @@ class CompanionScreenMark extends StatelessWidget {
 /// The time after a long pause, small and in the middle; where a day begins it sits on a line
 /// of water.
 class CompanionLogTime extends StatelessWidget {
-  const CompanionLogTime({super.key, required this.at, this.newDay = false, this.first = false});
+  const CompanionLogTime({super.key, required this.at, this.newDay = false, this.newChat = false, this.first = false});
 
   final DateTime at;
   final bool newDay;
+  final bool newChat;
   final bool first;
 
   @override
@@ -712,12 +724,13 @@ class CompanionLogTime extends StatelessWidget {
     final style = AppType.tabular(
       Theme.of(context).textTheme.labelSmall!.copyWith(color: DshColors.of(context).textTertiary, letterSpacing: 0.3),
     );
-    if (!newDay) {
+    if (!newDay && !newChat) {
       return Padding(
         padding: EdgeInsets.only(top: first ? 0 : 30, bottom: 16),
         child: Text(time, textAlign: TextAlign.center, style: style),
       );
     }
+    final stamp = newDay ? '$day  $time' : time;
     return Padding(
       padding: EdgeInsets.only(top: first ? 4 : 38, bottom: 22),
       child: Row(
@@ -725,7 +738,7 @@ class CompanionLogTime extends StatelessWidget {
           const Expanded(child: CompanionWaterline(fadeStart: true)),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Text('$day  $time', style: style),
+            child: Text(newChat ? '${l10n.commonNewChat}\n$stamp' : stamp, textAlign: TextAlign.center, style: style),
           ),
           const Expanded(child: CompanionWaterline(fadeEnd: true)),
         ],

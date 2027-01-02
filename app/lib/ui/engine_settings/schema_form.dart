@@ -60,6 +60,9 @@ abstract class SchemaFormSource {
 
   SettingsEditor editor(WidgetRef ref, EngineSettings snapshot);
 
+  /// An optional action supplied by the form that owns the field.
+  Widget? fieldAction(SchemaFieldSpec spec, SchemaNode node) => null;
+
   /// What a secret that holds a value reads.
   String secretSetLabel(L10n l10n) => l10n.engineFieldConfigured;
 
@@ -109,10 +112,13 @@ class SchemaFieldTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final settings = SchemaFormScope.of(context).select(ref, (settings) => SchemaFieldWatch(settings, spec)).settings;
+    final source = SchemaFormScope.of(context);
+    final settings = source.select(ref, (settings) => SchemaFieldWatch(settings, spec)).settings;
     final node = spec.fallbackNode ?? settings?.nodeOf(spec.ref);
     if (settings == null || node == null) return const SizedBox.shrink();
-    return SchemaFieldView(spec: spec, node: node, settings: settings);
+    final field = SchemaFieldView(spec: spec, node: node, settings: settings);
+    final action = source.fieldAction(spec, node);
+    return action == null ? field : Column(children: [field, action]);
   }
 }
 
@@ -709,7 +715,7 @@ class EngineFormScaffold extends ConsumerWidget {
         else if (settings == null && async.isLoading)
           const FeatureLoading()
         else if (settings == null)
-          const FeatureOffline()
+          const DshFeatureOffline()
         else if (!served)
           FeatureMessage(
             icon: AppIcons.unsupported,

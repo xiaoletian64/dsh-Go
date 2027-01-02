@@ -31,9 +31,9 @@ function fixture(t, Hub = AgentHub) {
   const backend = (id, label = id) => ({
     id, descriptor: { label },
     async detect() { detected.push(id); return { installed: true }; },
-    async open(target) {
+    async open(target, host) {
       const session = {
-        ref: { backendId: id, sessionId: 'session-1' }, cwd: target.cwd,
+        ref: { backendId: id, sessionId: 'session-1' }, cwd: target.cwd, servers: host.mcpServers,
         status: 'idle', capabilities: {}, history: async () => [],
         subscribe: () => () => {},
         async dispose() { session.status = 'disposed'; },
@@ -47,8 +47,8 @@ function fixture(t, Hub = AgentHub) {
     ACP_PRESETS: [{ key: 'agy', label: 'Antigravity', command: 'agy', args: ['acp'] }],
     createAcpBackend(spec) { specs.push(spec); return backend(`acp:${spec.key}`, spec.label); },
   };
-  const makeHub = (load = async () => module) => {
-    const hub = new Hub({ dataRoot: root, load });
+  const makeHub = (load = async () => module, options = {}) => {
+    const hub = new Hub({ dataRoot: root, load, ...options });
     hubs.push(hub);
     return hub;
   };
@@ -137,13 +137,35 @@ for (const [name, Hub] of [['host', AgentHub], ['bridge', BridgeAgentHub]]) {
   });
 }
 
+for (const Hub of [AgentHub, BridgeAgentHub]) {
+  test(`#3945 ${Hub === AgentHub ? 'host' : 'bridge'}: a custom ACP agent can opt out of all Host MCP servers`, async t => {
+    const { root, hub, makeHub, opened } = fixture(t, Hub);
+    const only = await hub.addCustomAgent({ ...spec('ACP only'), hostMcp: false });
+    const normal = await hub.addCustomAgent(spec('Default'));
+    const calls = [];
+    const options = {
+      mcpServers: () => { calls.push('own'); return [{ name: 'own' }]; },
+      mcpLenders: [{ lend: () => { calls.push('loan'); return { servers: [{ name: 'loan' }] }; } }],
+    };
+    const restarted = makeHub(undefined, { ...options, peers: [] });
+    const target = { kind: 'create', cwd: root };
+    await restarted.start({ backendId: only.id, target });
+    assert.deepEqual(calls, []);
+    assert.equal(opened[0].servers, undefined);
+    assert.equal((await restarted.customAgents()).find(agent => agent.id === only.id).hostMcp, false);
+    await makeHub(undefined, options).start({ backendId: normal.id, target });
+    assert.deepEqual(calls, ['own', 'loan']);
+    assert.deepEqual(opened[1].servers.map(item => item.name), ['own', 'loan']);
+  });
+}
+
 test('the owner channel exposes custom configuration through add, list and remove', async t => {
   const { hub } = fixture(t);
   const socket = new Socket();
   serve(socket, hub);
   const added = await socket.request({ id: 1, op: 'custom-agent-add', agent: spec('From channel') });
   assert.equal(added.ok, true);
-  assert.deepEqual(await socket.request({ id: 2, op: 'custom-agents' }), { id: 2, ok: true, result: { agents: [added.result] } });
+  assert.deepEqual(await socket.request({ id: 2, op: 'custom-agents' }), { id: 2, ok: true, result: { agents: [added.result], canDisableHostMcp: true } });
   assert.deepEqual(await socket.request({ id: 3, op: 'custom-agent-remove', backend: added.result.id }), { id: 3, ok: true, result: {} });
   assert.deepEqual(await hub.customAgents(), []);
   socket.emit('close');

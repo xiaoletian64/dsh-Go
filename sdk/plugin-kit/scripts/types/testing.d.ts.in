@@ -17,7 +17,7 @@ export class HostError extends Error {
 export interface TestFeed<D = unknown> {
   id: string
   scope: Scope
-  /** Latest value as the app would hold it (nulls dropped; strip text cut to 24). */
+  /** Latest value as the app would hold it (nulls dropped; strip text cut to 60). */
   data: D | null | undefined
   /** Every emitted value, in order (no 4 Hz throttling here). */
   history: Array<D | null>

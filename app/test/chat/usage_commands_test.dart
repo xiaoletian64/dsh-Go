@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/state/account_api.dart' show AccountBalance, AccountWallet;
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/balance_state.dart';
@@ -68,6 +69,28 @@ void main() {
         ('compact', 'compact', 'Mine', null),
         ('deploy', 'deploy', 'Ship it', '<env>'),
       ]);
+    });
+
+    test('a host compact input descriptor without a hint still waits for arguments', () {
+      final commands = parseCommandList([
+        {
+          'definitionId': '@deepseek-ai/dsh-command-compact',
+          'name': 'compact',
+          'input': {'attachments': true},
+        },
+      ]);
+      final compact = resolveSlashCommand(commands, '压缩')!;
+      expect(compact.acceptsAttachments, isTrue);
+      expect(compact.takesInput, isTrue);
+      expect(compactCommandName(commands), isNull);
+      expect(PaletteContent.of(commands, '/压缩 '), isNull);
+    });
+
+    test('compact fallback only fills a gap during a context warning', () {
+      const plugin = SlashCommand(name: 'compact', label: 'Mine', description: '', kind: SlashCommandKind.plugin);
+      expect(mergeSlashCommands([]).where((c) => c.name == 'compact'), isEmpty);
+      final commands = mergeSlashCommands([], plugins: [plugin], contextNearlyFull: true);
+      expect(commands.where((c) => c.name == 'compact').single, same(plugin));
     });
 
     test('palette order: app commands, first-party, then the rest', () {
@@ -276,6 +299,57 @@ void main() {
       }
 
       Future<void> settle() => Future<void>.delayed(Duration.zero);
+
+      test('an official key route without a local key cannot borrow a signed-in account', () async {
+        final c = ProviderContainer(
+          overrides: [
+            settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true))),
+            accountWalletBalanceProvider.overrideWithValue(
+              const AccountBalance(recharge: [AccountWallet(currency: 'CNY', balance: '1.50')]),
+            ),
+          ],
+        );
+        addTearDown(c.dispose);
+        final key = chatBalanceSource('deepseek-official', onDevice: true)!;
+        final account = chatBalanceSource('deepseek-account', onDevice: true)!;
+        expect(c.read(key).balance, isNull);
+        expect(c.read(key).showBanner, isFalse);
+        expect(c.read(account).balance?.total, 1.5);
+      });
+
+      test('account and key use distinct wallets but keep one warning threshold', () async {
+        final c = ProviderContainer(
+          overrides: [
+            settingsProvider.overrideWith(() => TestSettings(const AppSettings(loaded: true, apiKey: testKey))),
+            balanceFetcherProvider.overrideWithValue((key) async {
+              requests.add(key);
+              return healthyBalance;
+            }),
+            accountWalletBalanceProvider.overrideWithValue(
+              const AccountBalance(
+                recharge: [AccountWallet(currency: 'CNY', balance: '3.80')],
+              ),
+            ),
+          ],
+        );
+        addTearDown(c.dispose);
+        final account = chatBalanceSource('deepseek-account', onDevice: true)!;
+        final key = chatBalanceSource('deepseek-official', onDevice: true)!;
+        expect(c.read(account).balance?.total, 3.8);
+        await settle();
+        expect(requests, isEmpty);
+        expect(c.read(account).showBanner, isTrue);
+        c.read(key);
+        await settle();
+        expect(requests, [testKey]);
+        expect(c.read(key).balance?.total, 110);
+        await c.read(key.notifier).setThreshold(0);
+        expect(c.read(account).showBanner, isFalse);
+        await c.read(account.notifier).setThreshold(10);
+        expect(c.read(key).threshold, 10);
+        expect(requests, [testKey]);
+        expect(chatBalanceSource('deepseek-account', onDevice: false), isNull);
+      });
 
       test('asks on first read, then at most once a minute', () async {
         final c = container();

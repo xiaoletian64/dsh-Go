@@ -10,11 +10,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../phone/phone_channel.dart';
+import '../../phone/phone_skill_skip.dart';
+import '../../runtime/runtime_state.dart' show localRuntimeLogsProvider;
 import '../../state/phone_skills_state.dart';
 import '../../state/phone_state.dart' show phoneChannelProvider;
 import '../../state/sessions_state.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../common/segmented_pill.dart';
 import '../shell/page_frame.dart';
@@ -127,7 +130,15 @@ class _PhoneSkillsPageState extends ConsumerState<PhoneSkillsPage> {
     final skills = [...data.skills]..sort(_byState);
     return [
       if (skills.isEmpty)
-        PageFootnote(l10n.phoneSkillsEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: EmptyView(
+            icon: AppIcons.skill,
+            title: l10n.phoneSkillsEmptyTitle,
+            message: l10n.phoneSkillsEmpty,
+            compact: true,
+          ),
+        )
       else
         ListPageCard(children: [for (final skill in skills) _SkillRow(skill: skill)]),
       if (data.legacy.isNotEmpty) ...[
@@ -150,7 +161,7 @@ class _PhoneSkillsPageState extends ConsumerState<PhoneSkillsPage> {
         ),
         PageFootnote(l10n.phoneSkillLegacyHint),
       ],
-      PageFootnote(l10n.phoneSkillsFootnote),
+      if (skills.isNotEmpty) PageFootnote(l10n.phoneSkillsFootnote),
     ];
   }
 
@@ -158,7 +169,19 @@ class _PhoneSkillsPageState extends ConsumerState<PhoneSkillsPage> {
     final hidden = ref.watch(hiddenSkillDraftsProvider);
     final drafts = [...data.drafts.where((d) => !hidden.contains(d.id))]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    if (drafts.isEmpty) return [PageFootnote(context.l10n.phoneSkillsDraftsEmpty)];
+    if (drafts.isEmpty) {
+      final l10n = context.l10n;
+      final reason = data.learn && data.drafts.isEmpty
+          ? ref.watch(localRuntimeLogsProvider.select((lines) => recentPhoneSkillSkip(lines, l10n)))
+          : null;
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: EmptyView(icon: AppIcons.skill, title: l10n.phoneSkillsDraftsEmpty, compact: true),
+        ),
+        if (reason != null) PageFootnote('${l10n.phoneSkillsRecentSkip}\n$reason'),
+      ];
+    }
     return [
       for (final (i, draft) in drafts.indexed) ...[
         if (i > 0) const SizedBox(height: 12),
@@ -266,43 +289,71 @@ Future<String?> _pickSkillMarkdown() async {
   return markdown;
 }
 
-Future<bool?> _confirmSkillImport(BuildContext context, PhoneSkillImportPreview preview) {
-  final l10n = context.l10n;
-  return showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.phoneSkillImportPreview),
-      scrollable: true,
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 12,
+Future<bool?> _confirmSkillImport(BuildContext context, PhoneSkillImportPreview preview) =>
+    showAppSheet<bool>(context, isScrollControlled: true, builder: (_) => _SkillImportSheet(preview));
+
+class _SkillImportSheet extends StatelessWidget {
+  const _SkillImportSheet(this.preview);
+
+  final PhoneSkillImportPreview preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final text = Theme.of(context).textTheme;
+    final colors = DshColors.of(context);
+    return SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(l10n.phoneSkillImportPreviewHint),
-          Text(preview.display, style: Theme.of(dialog).textTheme.titleMedium),
-          if (preview.name != preview.display) Text(preview.name),
-          Text(l10n.phoneSkillApps(preview.apps.join(l10n.viewListSeparator))),
-          for (final (title, value) in [
-            (l10n.phoneSkillFieldDescription, preview.description),
-            (l10n.phoneSkillFieldWhen, preview.whenToUse),
-            for (final (title, read) in skillSections(dialog)) (title, read(preview.sections)),
-          ])
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [Text(title, style: Theme.of(dialog).textTheme.titleSmall), Text(value)],
+          SheetHeader(preview.display),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 16,
+                children: [
+                  Text(
+                    [
+                      if (preview.name != preview.display) preview.name,
+                      l10n.phoneSkillApps(preview.apps.join(l10n.viewListSeparator)),
+                    ].join(' · '),
+                    style: text.bodySmall?.copyWith(color: colors.textTertiary),
+                  ),
+                  for (final (title, value) in [
+                    (l10n.phoneSkillFieldDescription, preview.description),
+                    (l10n.phoneSkillFieldWhen, preview.whenToUse),
+                    for (final (title, read) in skillSections(context)) (title, read(preview.sections)),
+                  ])
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        Text(title, style: text.labelLarge?.copyWith(color: colors.textTertiary)),
+                        Text(value, style: text.bodyMedium?.copyWith(height: 1.5)),
+                      ],
+                    ),
+                ],
+              ),
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
+            child: FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              onPressed: () {
+                if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, true);
+              },
+              child: Text(l10n.phoneSkillImportConfirm),
+            ),
+          ),
         ],
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonClose)),
-        FilledButton(
-          onPressed: () {
-            if (ModalRoute.of(dialog)?.isCurrent == true) Navigator.pop(dialog, true);
-          },
-          child: Text(l10n.phoneSkillImportConfirm),
-        ),
-      ],
-    ),
-  );
+    );
+  }
 }
 
 class _SkillRow extends ConsumerWidget {
@@ -364,22 +415,14 @@ String skillErrorText(BuildContext context, PhoneSkillException e) {
 
 Future<void> confirmDeleteSkill(BuildContext context, WidgetRef ref, String name, String display) async {
   final l10n = context.l10n;
-  final yes = await showAppDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(l10n.phoneSkillDeleteTitle(display)),
-      content: Text(l10n.phoneSkillDeleteBody),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l10n.commonCancel)),
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: DshColors.of(context).danger),
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(l10n.commonDelete),
-        ),
-      ],
-    ),
+  final yes = await showConfirm(
+    context,
+    title: l10n.phoneSkillDeleteTitle(display),
+    body: l10n.phoneSkillDeleteBody,
+    action: l10n.commonDelete,
+    danger: true,
   );
-  if (yes != true) return;
+  if (!yes) return;
   Feel.thud();
   try {
     await ref.read(phoneSkillsProvider.notifier).delete(name);

@@ -6,6 +6,7 @@ import { APP_LIFECYCLE_EVENTS, LIFECYCLE_EVENTS, LIMITS, PKG, PROTOCOL } from ".
 import { call, chars, cleanBlock, cleanLine, errorText, isPlainObject, matchesBackend, normalizeScope, truncateChars, utf8Bytes, withTimeout } from "./util.js";
 
 const MAX_TOOL_NAMES = 256;
+const toolKey = (sessionId, callId) => JSON.stringify([sessionId, callId]);
 const RESOURCE_SURFACES = new Set(["media", "micro", "overlays", "themes"]);
 
 /** Whether a plugin's declared contribution `backends` allow running hooks for `backend`. */
@@ -29,7 +30,7 @@ export class HooksRuntime {
     this.inHook = new AsyncLocalStorage();
     this.eventBuckets = new Map();     // pkg -> { tokens, at, inflight }
     this.appEventBuckets = new Map();  // sourceKey -> { tokens, at }
-    this.toolNames = new Map();        // callId -> toolName (bounded FIFO)
+    this.toolNames = new Map();        // [sessionId, callId] -> toolName (bounded FIFO)
     this.disposed = false;
   }
 
@@ -147,18 +148,20 @@ export class HooksRuntime {
     const sessionId = typeof session?.id === "string" ? session.id : (typeof session === "string" ? session : undefined);
     if (!sessionId) return;
     if (event.type === "tool/call") {
-      const callId = event.data?.id ?? event.data?.callId;
+      const callId = event.data?.callId ?? event.data?.id;
       const toolName = event.data?.name ?? event.data?.tool;
-      if (typeof callId === "string" && typeof toolName === "string") this.#rememberTool(callId, toolName);
+      if (typeof callId === "string" && typeof toolName === "string") this.#rememberTool(sessionId, callId, toolName);
       return;
     }
+    if (event.type !== "turn/end" && event.type !== "tool/result") return;
+    const scope = { sessionId, backend: "dsh" };
+    const turn = event.data?.turn ?? event.turn;
+    if (typeof turn === "string" || typeof turn === "number") scope.turnId = String(turn);
     if (event.type === "turn/end") {
-      const rawReason = event.data?.reason ?? event.data?.status;
+      const rawReason = event.data?.reason?.kind ?? event.data?.reason ?? event.data?.status;
       const reason = rawReason === "stopped" || rawReason === "interrupted" ? "stopped"
         : rawReason === "failed" || rawReason === "error" ? "failed"
         : rawReason === "refused" ? "refused" : "completed";
-      const scope = { sessionId, backend: "dsh" };
-      if (typeof event.turn === "string" || typeof event.turn === "number") scope.turnId = String(event.turn);
       const usage = isPlainObject(event.data?.usage) ? {
         ...(typeof event.data.usage.inputTokens === "number" ? { inputTokens: event.data.usage.inputTokens } : {}),
         ...(typeof event.data.usage.outputTokens === "number" ? { outputTokens: event.data.usage.outputTokens } : {}),
@@ -166,15 +169,16 @@ export class HooksRuntime {
       this.emitEvent("turn.completed", { scope, reason, ...(usage && Object.keys(usage).length > 0 ? { usage } : {}) });
       return;
     }
-    if (event.type === "tool/result") {
-      if (event.data?.isSurfaceReplacement === true) return;
-      const callId = event.data?.callId ?? event.data?.id;
-      const toolName = typeof event.data?.name === "string" ? event.data.name : (typeof callId === "string" ? this.toolNames.get(callId) : undefined) ?? "unknown";
-      const scope = { sessionId, backend: "dsh" };
-      if (typeof callId === "string" && callId.length > 0 && callId.length <= 256) scope.callId = callId;
-      if (typeof event.turn === "string" || typeof event.turn === "number") scope.turnId = String(event.turn);
-      this.emitEvent("agent.toolDone", { scope, toolName: cleanLine(toolName).slice(0, 64), isError: event.data?.isError === true });
-    }
+    if (event.data?.isSurfaceReplacement === true || event.surfaceOp?.op === "replace") return;
+    const message = event.data?.message;
+    const callId = message?.toolCallId ?? message?.source?.callId ?? event.data?.callId ?? event.data?.id;
+    if (typeof callId === "string" && callId.length > 0 && callId.length <= 256) scope.callId = callId;
+    const toolName = typeof event.data?.name === "string" ? event.data.name
+      : (typeof callId === "string" ? this.toolNames.get(toolKey(sessionId, callId)) : undefined) ?? "unknown";
+    this.emitEvent("agent.toolDone", {
+      scope, toolName: cleanLine(toolName).slice(0, 64),
+      isError: message?.isError === true || event.data?.isError === true,
+    });
   }
 
   /** Tracks external AgentHub live session events and emits turn.completed / agent.toolDone. */
@@ -184,7 +188,7 @@ export class HooksRuntime {
     const backend = typeof info?.backendId === "string" ? info.backendId : "external";
     if (!sessionId) return;
     if (event.type === "tool.call") {
-      if (typeof event.callId === "string" && typeof event.name === "string") this.#rememberTool(event.callId, event.name);
+      if (typeof event.callId === "string" && typeof event.name === "string") this.#rememberTool(sessionId, event.callId, event.name);
       return;
     }
     if (event.type === "turn.end") {
@@ -200,7 +204,7 @@ export class HooksRuntime {
     }
     if (event.type === "tool.result") {
       const callId = typeof event.callId === "string" ? event.callId : undefined;
-      const toolName = typeof event.name === "string" ? event.name : (callId ? this.toolNames.get(callId) : undefined) ?? "unknown";
+      const toolName = typeof event.name === "string" ? event.name : (callId ? this.toolNames.get(toolKey(sessionId, callId)) : undefined) ?? "unknown";
       const scope = { sessionId, backend };
       if (callId && callId.length <= 256) scope.callId = callId;
       if (event.turn !== undefined && event.turn !== null) scope.turnId = String(event.turn);
@@ -208,9 +212,9 @@ export class HooksRuntime {
     }
   }
 
-  #rememberTool(callId, name) {
+  #rememberTool(sessionId, callId, name) {
     if (this.toolNames.size >= MAX_TOOL_NAMES) this.toolNames.delete(this.toolNames.keys().next().value);
-    this.toolNames.set(callId, name);
+    this.toolNames.set(toolKey(sessionId, callId), name);
   }
 
   /**

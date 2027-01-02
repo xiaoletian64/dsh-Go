@@ -15,6 +15,40 @@ void main() {
     expect(events, ['{"text":\n"你好🐋"}', '[DONE]']);
   });
 
+  test('direct OpenAI uses a single completion limit without changing relay requests', () {
+    final direct = config(deepseek: false, baseUrl: 'https://api.openai.com/v1');
+    final body = {'max_tokens': 3200, 'presence_penalty': 0};
+    final request = prepareModelRequestBody(direct, body);
+    expect(request['max_completion_tokens'], 3200);
+    expect(request, isNot(contains('max_tokens')));
+    expect(request['presence_penalty'], 0);
+    final overridden = prepareModelRequestBody(direct, {...body, 'max_completion_tokens': 200});
+    expect(overridden['max_completion_tokens'], 200);
+    expect(overridden, isNot(contains('max_tokens')));
+    for (final target in [config(), config(deepseek: false, baseUrl: 'https://api.openai.com.example/v1')]) {
+      final other = prepareModelRequestBody(target, body);
+      expect(other['max_tokens'], 3200);
+      expect(other, isNot(contains('max_completion_tokens')));
+    }
+  });
+
+  test('Gemini v1beta uses the OpenAI endpoint and omits only neutral penalties', () {
+    const root = 'https://generativelanguage.googleapis.com/v1beta';
+    for (final suffix in ['', '/openai/', '/openai/chat/completions']) {
+      final gemini = config(deepseek: false, baseUrl: '$root$suffix?alt=test#notes');
+      expect(TavernModelClient.endpoint(gemini), Uri.parse('$root/openai/chat/completions?alt=test'));
+      final request = prepareModelRequestBody(gemini, {'presence_penalty': 0.0, 'frequency_penalty': 0});
+      expect(request, isNot(contains('presence_penalty')));
+      expect(request, isNot(contains('frequency_penalty')));
+      final configured = prepareModelRequestBody(gemini, {'presence_penalty': -0.2, 'frequency_penalty': 0.5});
+      expect(configured['presence_penalty'], -0.2);
+      expect(configured['frequency_penalty'], 0.5);
+    }
+    final relay = config(deepseek: false, baseUrl: 'https://example.test/v1beta/');
+    expect(TavernModelClient.endpoint(relay).path, '/v1beta/chat/completions');
+    expect(prepareModelRequestBody(relay, {'frequency_penalty': 0})['frequency_penalty'], 0);
+  });
+
   test('DeepSeek URL normalizes beta and generic services retain their API prefix', () {
     expect(TavernModelClient.endpoint(config()), Uri.parse('https://api.deepseek.com/beta/chat/completions'));
     expect(

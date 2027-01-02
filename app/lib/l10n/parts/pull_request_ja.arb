@@ -39,14 +39,14 @@
   "pullRequestOpenFailed": "ブラウザを開けませんでした",
   "pullRequestRefresh": "更新",
   "pullRequestStale": "現在GitHubに接続できません。以下は前回取得した結果です。",
-  "pullRequestRateLimited": "未ログイン時、GitHubは同一ネットワークあたり1時間60回までに制限されます（{time}に回復）。ログインすると1時間5000回になります。",
-  "pullRequestSignInNeeded": "{repo}は非公開リポジトリの可能性があります。PRとチェックを見るにはGitHubにログインしてください。",
-  "pullRequestNoAccess": "GitHubアカウント @{login} からは {repo} を閲覧できません。組織リポジトリの場合はGitHub側でこのアプリを承認するか、権限のあるアカウントに切り替えてください。",
+  "pullRequestRateLimited": "GitHub の回数制限に達しました。{time} に回復します。ログインすると上限が上がります",
+  "pullRequestSignInNeeded": "{repo} の PR を表示できません。GitHub にログインして再試行してください",
+  "pullRequestNoAccess": "@{login} には {repo} の権限がありません。別のアカウントを使うか、組織にこのアプリの承認を依頼してください",
   "pullRequestSignIn": "GitHubにログイン",
   "pullRequestSwitchAccount": "アカウントを切り替え",
   "pullRequestSignedIn": "GitHubアカウント @{login} で取得中",
-  "pullRequestAnonymous": "GitHub未ログイン：公開リポジトリのみ閲覧可能（同一ネットワークで1時間60回まで）",
+  "pullRequestAnonymous": "未ログイン。公開リポジトリのみ",
   "pullRequestSignOut": "ログアウト",
   "pullRequestSignInTitle": "GitHubにログインしてPRを確認",
-  "pullRequestSignInLead": "ログインすると非公開リポジトリのPRとCIも表示されます。GitHubのrepoスコープには書き込み権限も含まれますが、本アプリはPR・チェック・レビューの読み取りのみに使用します。トークンはこの端末にのみ保存され、api.github.com以外へは送信されません。不要になったらGitHubの「Settings › Applications」からいつでも取り消せます。"
+  "pullRequestSignInLead": "非公開リポジトリの PR と CI を表示できます。権限には書き込みも含まれますが、アプリは読み取りにのみ使います。トークンはこの端末に保存され、GitHub にのみ送信されます。GitHub の Settings › Applications でいつでも取り消せます。"
 }

@@ -10,6 +10,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/plugins/native/native_model.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
 import 'package:dsh_app/state/attachments.dart';
@@ -861,7 +862,7 @@ void main() {
       final blockFuture = runNativeBeforeSendGuard(ctx, ref, text: 'secret=123', sessionId: 's1');
       await tester.pumpAndSettle();
       expect(find.textContaining('Found API key'), findsOneWidget);
-      await tester.tap(find.byType(FilledButton));
+      await tester.tap(find.text(appL10n.plugslotsBeforeSendSendAnyway));
       await tester.pumpAndSettle();
       final dOverride = await blockFuture;
       expect(dOverride, isA<BeforeSendProceed>());

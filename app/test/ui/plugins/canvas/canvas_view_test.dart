@@ -14,6 +14,7 @@ import 'package:dsh_app/ui_config/ui_config.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/plugins/canvas/canvas_host.dart';
 import 'package:dsh_app/ui/plugins/canvas/canvas_protocol.dart';
+import 'package:dsh_app/ui/plugins/canvas/canvas_server.dart';
 import 'package:dsh_app/ui/plugins/canvas/canvas_view.dart';
 import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
 import 'package:dsh_app/ui/plugins/native/chat_plugins_sheet.dart';
@@ -31,6 +32,20 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import '../../../chat/support/harness.dart';
 import '../../../plugins/islands/support/fakes.dart';
 import '../../../plugins/native/support.dart';
+
+class _FakeCanvasServer extends Fake implements CanvasServer {
+  @override
+  final entryUrl = Uri.parse('http://127.0.0.1:8765/mock/index.html');
+
+  @override
+  bool owns(String url) => url.startsWith('http://127.0.0.1:8765/mock/');
+
+  @override
+  bool isEntryUrl(String url) => Uri.parse(url).removeFragment() == entryUrl;
+
+  @override
+  Future<void> close() async {}
+}
 
 class _CanvasFakeWebViewPlatform extends FakeWebViewPlatform {
   final canvasControllers = <_CanvasFakeWebViewController>[];
@@ -208,6 +223,163 @@ void main() {
   ];
 
   group('NativeCanvasView security & fallback', () {
+    Future<_CanvasFakeWebViewController> pumpMock(WidgetTester tester, CanvasHost host) async {
+      usePhoneView(tester);
+      final web = _CanvasFakeWebViewPlatform();
+      WebViewPlatform.instance = web;
+      debugNativeCanvasWebView = true;
+      debugCanvasRpcNonce = () => 'mock-nonce';
+      addTearDown(host.dispose);
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(body: NativeCanvasView(canvas: _canvas())),
+          overrides: [
+            ...nativeOverrides(_canvasBridge()),
+            canvasHostProvider.overrideWithValue(host),
+            canvasServerFactoryProvider.overrideWithValue(
+              ({required bridge, required pkg, required canvasId, required rpcNonce, bool initialHidden = false}) async =>
+                  _FakeCanvasServer(),
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 4);
+      return web.canvasControllers.single;
+    }
+
+    testWidgets('mock canvas starts when the same Host connects after the page opens', (tester) async {
+      usePhoneView(tester);
+      debugNativeCanvasWebView = true;
+      final host = CanvasHost(observeLifecycle: false);
+      addTearDown(host.dispose);
+      final web = _CanvasFakeWebViewPlatform();
+      WebViewPlatform.instance = web;
+      final bridge = _canvasBridge();
+      NativeBridge? available;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(body: NativeCanvasView(canvas: _canvas())),
+          overrides: [
+            installedPluginsProvider.overrideWith(() => FixedBundles(const [])),
+            uiOverridesProvider.overrideWithValue(UiOverrides(host: HostRef.local, config: const UiConfig())),
+            activeHostProvider.overrideWith(LocalHost.new),
+            nativeBridgeProvider.overrideWith((_) => available),
+            canvasHostProvider.overrideWithValue(host),
+            canvasServerFactoryProvider.overrideWithValue(
+              ({
+                required bridge,
+                required pkg,
+                required canvasId,
+                required rpcNonce,
+                bool initialHidden = false,
+              }) async => _FakeCanvasServer(),
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(web.canvasControllers, isEmpty);
+      final container = ProviderScope.containerOf(tester.element(find.byType(NativeCanvasView)));
+      available = bridge;
+      container.invalidate(nativeBridgeProvider);
+      await pumpFrames(tester);
+      expect(web.canvasControllers.single.loads, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('mock canvas cannot trip a script circuit breaker before downloading its assets', (tester) async {
+      usePhoneView(tester);
+      debugNativeCanvasWebView = true;
+      final host = CanvasHost(observeLifecycle: false, faultThreshold: 1);
+      addTearDown(host.dispose);
+      final web = _CanvasFakeWebViewPlatform();
+      WebViewPlatform.instance = web;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(body: NativeCanvasView(canvas: _canvas())),
+          overrides: [
+            ...nativeOverrides(_canvasBridge()),
+            canvasHostProvider.overrideWithValue(host),
+            canvasServerFactoryProvider.overrideWithValue(
+              ({
+                required bridge,
+                required pkg,
+                required canvasId,
+                required rpcNonce,
+                bool initialHidden = false,
+              }) async => throw const DshTransportException('connection unavailable'),
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(web.canvasControllers, isEmpty);
+      expect(host.isCircuitOpen('viz', 'board'), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('mock canvas resumes JS timers before ready on foreground', (tester) async {
+      final host = CanvasHost(observeLifecycle: false)..setBackground(true);
+      final ctrl = await pumpMock(tester, host);
+      host.setBackground(false);
+      expect(ctrl.scripts, contains(canvasDeliverScript('quiet', {'hidden': false})));
+      // A resume sent while the boot script is still loading can be lost.
+      ctrl.scripts.clear();
+      await ctrl.finish();
+      expect(ctrl.scripts, contains(canvasDeliverScript('quiet', {'hidden': false})));
+      ctrl.postCanvas({'nonce': 'mock-nonce', 'seq': 1, 't': 'ready'});
+      await pumpFrames(tester, 2);
+      expect(host.active?.isReady, isTrue);
+      expect(ctrl.scripts.any((s) => s.contains('"t":"init"')), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('mock canvas ignores a tap on the loading surface', (tester) async {
+      final ctrl = await pumpMock(tester, CanvasHost(observeLifecycle: false));
+      await tester.tap(find.byKey(const ValueKey('canvas-listener|viz|board')));
+      ctrl.postCanvas({'nonce': 'mock-nonce', 'seq': 1, 't': 'ready'});
+      await pumpFrames(tester, 2);
+      ctrl.postCanvas({'nonce': 'mock-nonce', 'seq': 2, 't': 'invoke', 'reqId': 'r1', 'actionId': 'refresh'});
+      await pumpFrames(tester, 2);
+      expect(ctrl.scripts.any((s) => s.contains('"error":"gesture-required"')), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a cold WebView does not consume the ready window for plugin scripts', (tester) async {
+      final host = CanvasHost(observeLifecycle: false);
+      final ctrl = await pumpMock(tester, host);
+      await tester.pump(const Duration(seconds: 7));
+      expect(host.active?.isReady, isFalse);
+      await ctrl.finish();
+      await tester.pump(const Duration(seconds: 4));
+      ctrl.postCanvas({'nonce': 'mock-nonce', 'seq': 1, 't': 'ready'});
+      await tester.pump(const Duration(seconds: 2));
+      expect(host.active?.isReady, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a WebView that never loads still releases its slot', (tester) async {
+      final host = CanvasHost(observeLifecycle: false);
+      await pumpMock(tester, host);
+      await tester.pump(const Duration(seconds: 15));
+      expect(host.active, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('mock canvas counts a timeout and its late load failure only once', (tester) async {
+      final host = CanvasHost(observeLifecycle: false);
+      final ctrl = await pumpMock(tester, host);
+      await ctrl.finish();
+      await tester.pump(const Duration(seconds: 3));
+      await ctrl.finish();
+      await tester.pump(const Duration(seconds: 2));
+      expect(host.active, isNull);
+      ctrl.fail();
+      await pumpFrames(tester, 2);
+      expect(host.isCircuitOpen('viz', 'board'), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('blocks invoke without real pointer gesture, allows within 1500ms pointer window', (tester) async {
       usePhoneView(tester);
       final web = _CanvasFakeWebViewPlatform();

@@ -1,14 +1,20 @@
 {
   "agentCustomTitle": "Custom agents",
-  "agentCustomIntro": "Any command-line agent that speaks ACP can be added. It runs on this host.",
+  "agentCustomIntro": "Add any command-line agent that speaks ACP. It runs on this host.",
   "agentCustomEmpty": "No custom agents yet",
   "agentCustomAdd": "Add agent",
   "agentCustomAdding": "Adding…",
   "agentCustomLoadFailed": "Couldn't load custom agents",
   "agentCustomPresets": "Common",
   "agentCustomCommand": "Command",
+  "agentCustomHostMcp": "Use host MCP servers",
+  "agentCustomHostMcpHint": "Gives it collaboration tools. Turn off for ACP-only commands",
+  "agentCustomHostMcpOff": "Host MCP servers disabled",
   "agentCustomCommandHelper": "Runs on the host. Install it there first.",
   "agentCustomRuns": "Runs",
+  "agentCustomAvatarPick": "Choose avatar (this device only)",
+  "agentCustomAvatarReset": "Restore default avatar",
+  "agentCustomAvatarFailed": "Couldn’t update the avatar. Try again.",
   "agentCustomCopyCommand": "Copy command",
   "agentCustomRemoveTitle": "Remove “{name}”?",
   "@agentCustomRemoveTitle": {
@@ -18,7 +24,7 @@
       }
     }
   },
-  "agentCustomRemoveBody": "It only leaves this host's agent list. The program stays installed.",
+  "agentCustomRemoveBody": "It leaves the list; the program stays on the host.",
   "agentCustomRemoveFailed": "Couldn't remove: {detail}",
   "@agentCustomRemoveFailed": {
     "placeholders": {

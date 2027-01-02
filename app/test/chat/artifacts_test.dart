@@ -42,8 +42,51 @@ class _CountedMessage extends Message {
 }
 
 void main() {
+  test('workspace replies offer only local deliverables from this folder', () {
+    const text = '''
+[doc](a%20b.pdf) [not a document](README.md)
+[web](https://example.org/a.pdf) [foreign](file://remote/etc/a.pdf)
+[escape](../secret.pdf) [other](/work-other/secret.pdf)
+`/work/report.xlsx`
+```sh
+/work/script.pdf
+```
+''';
+    expect(workspaceReplyFiles(text, '/work'), ['/work/a b.pdf', '/work/report.xlsx']);
+    expect(workspaceReplyFiles(r'[x](report.pdf)', r'D:\docs'), [r'D:\docs\report.pdf']);
+    expect(workspaceReplyFiles(r'[x](../private.pdf)', r'D:\docs'), isEmpty);
+  });
+
+  test('tool and standalone paths keep literal filenames while Markdown links decode once', () {
+    for (final (cwd, prefix) in [('/work', '/work/'), (r'C:\work', r'C:\work\')]) {
+      final text = '[report](a%20b.pdf#page=2)\n`${prefix}a%20b.pdf`\n${prefix}chart#2.png';
+      final changed = ['v1.pdf#2.pdf', 'report%25.pdf', 'https://example.org/a.pdf'];
+      expect(workspaceReplyFiles(text, cwd, changed: changed), [
+        '${prefix}a b.pdf',
+        '${prefix}v1.pdf#2.pdf',
+        '${prefix}report%25.pdf',
+        '${prefix}a%20b.pdf',
+        '${prefix}chart#2.png',
+      ]);
+    }
+  });
+
   test('finished artifact inputs are read once until that turn changes', () {
     final transcript = _load(_fixture);
+    // The export command names its phone copy, but the listing arrives later.
+    final export = transcript.events.whereType<ToolCallEvent>().firstWhere((event) => event.callId == 'c-export');
+    transcript.apply(
+      ToolCallEvent(
+        export.seq,
+        export.time,
+        export.data,
+        turn: export.turn,
+        step: export.step,
+        callId: export.callId,
+        name: 'bash',
+        arguments: jsonEncode({'command': 'python3 export.py --copy $phoneOutputDir/new.pdf'}),
+      ),
+    );
     final messages = <_CountedMessage>[];
     for (final event in transcript.events.toList()) {
       if (event is! AssistantMessageEvent) continue;
@@ -131,7 +174,7 @@ void main() {
     expect(withOutput[1].files.last.path, '$phoneOutputDir/new.pdf');
   });
 
-  test('invalid bash arguments do not affect a write create artifact', () {
+  void expectWriteArtifact(String path) {
     final transcript = ChatTranscript();
     var seq = 0;
     void event(String type, Map<String, Object?> data) {
@@ -155,13 +198,21 @@ void main() {
       'turn': 1,
       'step': 2,
       'message': {'id': 'r2', 'role': 'tool', 'toolCallId': 'write', 'content': [], 'isError': false},
-      'meta': {'operation': 'create', 'path': '/root/workspace/report.pdf'},
+      'meta': {'operation': 'create', 'path': path},
     });
     event('turn/end', {
       'turn': 1,
       'reason': {'kind': 'completed'},
     });
-    expect(_derive(transcript).single.files.single.path, '/root/workspace/report.pdf');
+    expect(_derive(transcript).single.files.single.path, path);
+  }
+
+  test('invalid bash arguments do not affect a write create artifact', () {
+    expectWriteArtifact('/root/workspace/report.pdf');
+  });
+
+  test('Windows drive paths in write metadata do not need tool arguments', () {
+    expectWriteArtifact(r'D:\输出\report.pdf');
   });
 
   group('file types', () {
@@ -240,24 +291,86 @@ void main() {
       );
     });
 
-    test('files that appeared in the phone output folder while the turn ran', () {
-      final trace3 = t.turns.firstWhere((tr) => tr.turn == 3);
+    test('concurrent downloads are not evidence this turn produced a file', () {
+      final trace = t.turns.firstWhere((tr) => tr.turn == 2);
       final outputs = [
-        PhoneOutput(
-          path: '$phoneOutputDir/summary.xlsx',
-          modified: trace3.start.add(const Duration(seconds: 2)),
-          bytes: 18432,
-        ),
+        PhoneOutput(path: '$phoneOutputDir/other-session.apk', modified: trace.start),
+        // This turn exported a file with the same name into a different folder.
+        PhoneOutput(path: '$phoneOutputDir/summary.xlsx', modified: trace.start),
+      ];
+      final groups = _derive(t, outputs: outputs);
+      expect(groups.firstWhere((g) => g.turn == 2).files.map((f) => f.path), [
+        '$_ws/site/index.html',
+        '$_ws/out/summary.xlsx',
+      ]);
+    });
+
+    test('a successful copy to the phone folder picks up only the named output', () {
+      final trace3 = t.turns.firstWhere((tr) => tr.turn == 3);
+      const folder = '/sdcard/Download/DSH'; // The fixture copies to the legacy folder.
+      final outputs = [
+        PhoneOutput(path: '$folder/summary.xlsx', modified: trace3.start.add(const Duration(seconds: 2)), bytes: 18432),
+        PhoneOutput(path: '$folder/other-session.apk', modified: trace3.start),
+        PhoneOutput(path: '$folder/mary.xlsx', modified: trace3.start),
+        PhoneOutput(path: '$phoneOutputDir/summary.xlsx', modified: trace3.start),
         PhoneOutput(path: '$phoneOutputDir/old.pdf', modified: t.turns.first.start.subtract(const Duration(days: 1))),
       ];
       final groups = _derive(t, outputs: outputs);
       final turn3 = groups.firstWhere((g) => g.turn == 3);
-      expect(turn3.files.single.path, '$phoneOutputDir/summary.xlsx');
+      expect(turn3.files.single.path, '$folder/summary.xlsx');
       expect(turn3.files.single.origin, ArtifactOrigin.phoneOutput);
       expect(turn3.files.single.bytes, 18432);
       expect(groups.expand((g) => g.files).where((f) => f.path.endsWith('old.pdf')), isEmpty);
       // Without the listing the turn made nothing for the user.
       expect(_derive(t).map((g) => g.turn), [1, 2]);
+    });
+
+    test('listing a shared directory and failing a copy do not claim a concurrent download', () {
+      final call = t.events.whereType<ToolCallEvent>().singleWhere((event) => event.callId == 'c-cp');
+      final result = t.events.whereType<ToolResultEvent>().singleWhere((event) => event.callId == call.callId);
+      final output = PhoneOutput(path: '$phoneOutputDir/report.pdf', modified: call.time);
+      Iterable<Artifact> phone(String command, String text, {bool failed = false}) {
+        t.apply(
+          ToolCallEvent(
+            call.seq,
+            call.time,
+            call.data,
+            turn: call.turn,
+            step: call.step,
+            callId: call.callId,
+            name: call.name,
+            arguments: jsonEncode({'command': command}),
+          ),
+        );
+        t.apply(
+          ToolResultEvent(
+            result.seq,
+            result.time,
+            result.data,
+            turn: result.turn,
+            step: result.step,
+            message: Message.fromJson({
+              'id': result.message.id,
+              'role': 'tool',
+              'toolCallId': call.callId,
+              'isError': failed,
+              'content': [
+                {'type': 'text', 'text': text},
+              ],
+            }),
+          ),
+        );
+        return _derive(t, outputs: [output]).where((g) => g.turn == 3).expand((g) => g.files);
+      }
+
+      expect(phone('ls $phoneOutputDir/', 'report.pdf'), isEmpty);
+      expect(phone('find $phoneOutputDir/', output.path), isEmpty);
+      expect(phone('ls -l ${output.path}', 'report.pdf'), isEmpty);
+      expect(phone('cp out/report.pdf /workspace$phoneOutputDir/', ''), isEmpty);
+      expect(phone('cp out/report.pdf $phoneOutputDir/', 'failed', failed: true), isEmpty);
+      expect(phone('cp out/report.pdf $phoneOutputDir/renamed.pdf', ''), isEmpty);
+      expect(phone('cp out/report.pdf $phoneOutputDir', '').single.path, output.path);
+      expect(phone('python3 export.py', 'Saved to ${output.path}').single.path, output.path);
     });
 
     test('a running turn shows nothing yet, its declaration included', () {
@@ -287,6 +400,39 @@ void main() {
 
     List<ChatRow> rows({bool fold = false, bool running = false}) =>
         deriveRows(items: t.items, turns: t.turns, running: running, foldTurns: fold, artifacts: artifacts);
+
+    test('multiple delivered files and a long explanation survive reload and folding', () {
+      final transcript = ChatTranscript();
+      final explanation = '${"文件说明与校验方法、变动摘要。\n" * 9500}[报告](out/report.pdf) [图](out/chart.png) [表](out/data.csv)';
+      var presented = false;
+      for (final line in File(_fixture).readAsLinesSync()) {
+        final frame = jsonDecode(line);
+        if (frame case {'event': {'type': 'deliverables/presented', 'data': {'files': List files}}}) {
+          files.add({'path': '$_ws/out/data.csv'});
+          presented = true;
+        }
+        if (frame case {'event': {'type': 'assistant/message', 'data': {'message': Map message}}} when presented) {
+          message['content'] = [
+            {'type': 'text', 'text': explanation},
+          ];
+        }
+        transcript.apply(parseFollowFrame('s', frame));
+        if (frame case {'event': {'type': 'turn/end'}}) break;
+      }
+      for (final fold in [false, true]) {
+        final rows = deriveRows(
+          items: transcript.items,
+          turns: transcript.turns,
+          running: false,
+          foldTurns: fold,
+          artifacts: _derive(transcript),
+        );
+        expect(rows.whereType<AssistantRow>().last.item.text, explanation);
+        final card = rows.whereType<ArtifactCardRow>().single;
+        expect(card.group.files.map((f) => f.path), ['$_ws/out/report.pdf', '$_ws/out/chart.png', '$_ws/out/data.csv']);
+        expect(rows.indexOf(card), greaterThan(rows.indexOf(rows.whereType<AssistantRow>().last)));
+      }
+    });
 
     test('each card follows its turn, after the change card', () {
       final all = rows(running: true);

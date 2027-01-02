@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 
 const marketDisclaimerAcceptedKey = 'plugin_market_disclaimer_accepted_v1';
 
@@ -31,35 +31,15 @@ class MarketDisclaimer extends AsyncNotifier<bool> {
     if (!context.mounted) return false;
     if (alreadyAccepted) return true;
 
-    final accepted = await showAppDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialog) {
-        final l10n = dialog.l10n;
-        return AlertDialog(
-          scrollable: true,
-          title: Text(l10n.marketDisclaimerTitle),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(l10n.marketDisclaimerBody),
-              const SizedBox(height: 16),
-              OverflowBar(
-                alignment: MainAxisAlignment.end,
-                overflowAlignment: OverflowBarAlignment.end,
-                spacing: 8,
-                children: [
-                  TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.marketDisclaimerLeave)),
-                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.marketDisclaimerAccept)),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+    final l10n = context.l10n;
+    final accepted = await showConfirm(
+      context,
+      title: l10n.marketDisclaimerTitle,
+      body: l10n.marketDisclaimerBody,
+      action: l10n.marketDisclaimerAccept,
+      cancel: l10n.marketDisclaimerLeave,
     );
-    if (accepted != true) return false;
+    if (!accepted) return false;
     // A storage failure may require acknowledgement again, but does not invalidate this one.
     final prefs = _prefs;
     try {

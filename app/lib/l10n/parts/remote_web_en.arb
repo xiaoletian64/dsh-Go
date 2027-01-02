@@ -5,7 +5,7 @@
   "remoteWebRefresh": "Refresh home page",
   "remoteWebBusy": "Too many people are using this right now. Please try again later.",
   "remoteWebPairingRequired": "Connection authorization expired. Reconnect or pair the Host again.",
-  "remoteWebHostNotReady": "The Host web page is not ready. Start DSH Web and update the Remote plugin to 0.6.6 or later.",
+  "remoteWebHostNotReady": "The host’s web page isn’t ready. Start DSH Web and update the Remote plugin to 0.6.6 or later",
   "remoteWebReconnect": "Disconnected. Reconnect to the Host before reopening.",
   "remoteWebUnsafeUrl": "The web address could not be verified. Opening was stopped. Check the Host configuration.",
   "remoteWebExchangeRejected": "Access verification failed. Try again.",

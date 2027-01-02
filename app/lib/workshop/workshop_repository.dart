@@ -775,11 +775,18 @@ class _WorkshopDownloadHttp implements UpdateHttp {
   @override
   Future<UpdateHttpResponse> get(Uri requested, {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 15)}) async {
     if (requested != url) _fail('workshop_untrusted_origin');
-    final response = await inner.get(
-      requested,
-      headers: {...headers, marketClientTelemetryHeader: '1'},
-      timeout: timeout,
-    );
+    final UpdateHttpResponse response;
+    try {
+      response = await inner.get(
+        requested,
+        headers: {...headers, marketClientTelemetryHeader: '1'},
+        timeout: timeout,
+      );
+    } on Object catch (error) {
+      // The shared downloader reduces all connection failures to "unreachable".
+      failure = workshopTransportError(error);
+      rethrow;
+    }
     if (response.status != 200 && response.status != 206 && response.status != 416) {
       failure = await workshopResponseError(response);
       throw failure!;

@@ -111,7 +111,7 @@ class _DirectorWatchHub {
       while (_open && _dirty && _active) {
         // Wait outside _operations: backup capture drains admitted readers,
         // so registering a reader that awaits this gate would self-deadlock.
-        final captureDone = owner.engine._backupCaptureDone;
+        final captureDone = owner.engine._storageIdle;
         if (captureDone != null) {
           await captureDone.future;
           continue;

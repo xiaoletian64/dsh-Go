@@ -2,11 +2,45 @@ package io.github.ccch1mneyyy.dsh_app.pet
 
 import android.accessibilityservice.AccessibilityService
 import org.junit.Assert.*
+import io.github.ccch1mneyyy.dsh_app.shortcuts.ScreenshotFiles
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
 class PetScreenshotTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test fun detachingWhileDartChoosesTheTargetDiscardsTheFrameAndReleasesTheGate() {
+        val capture = PetCaptureState()
+        val request = capture.begin()!!
+        var discarded = 0
+        request.discardWhileWaiting = { discarded++ }
+        capture.invalidate()
+        capture.invalidate()
+        assertFalse(request.valid)
+        assertFalse(capture.inFlight)
+        assertEquals(1, discarded)
+        val next = capture.begin()!!
+        assertFalse(capture.finish(request))
+        assertTrue(capture.finish(next))
+    }
+
+    @Test fun floatingAskConsumesOnlyItsPrivateScreenshotOnce() {
+        val cache = temp.root
+        val slot = ScreenshotFiles.createSlot(cache)
+        val bytes = byteArrayOf(1, 2, 3)
+        val frame = File(slot, "screenshot.png").apply { writeBytes(bytes) }
+        val outside = File(cache, "screenshot.png").apply { writeBytes(bytes) }
+        assertTrue(runCatching { PetScreenshot.readCapture(cache, outside.path) }.isFailure)
+        assertTrue(outside.exists())
+        assertArrayEquals(bytes, PetScreenshot.readCapture(cache, frame.path))
+        assertFalse(slot.exists())
+        assertTrue(runCatching { PetScreenshot.readCapture(cache, frame.path) }.isFailure)
+    }
+
     @Test fun errorsHaveStableUserFacingCategories() {
         assertEquals(PetScreenshot.Error.ACCESSIBILITY_REQUIRED,
             PetScreenshotPolicy.error(AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS))

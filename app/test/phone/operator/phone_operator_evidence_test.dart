@@ -464,6 +464,7 @@ void main() {
         ('$base\n$header\n$readOnly', '点击点', false),
         ('$base\n$header\n$numbered', '1', false),
         ('$base\n提示：部分窗口或元素读不到，当前观测不完整。\n$header\n$readOnly', label, false),
+        ('$base\n提示：读屏被截断（读取时间已用完），只读了一部分。暂不能按坐标点击或滑动，请稍后重新看屏幕。\n$header\n$readOnly', label, false),
         ('$base\n$header\n$numbered\n文字识别列表已截断，结果不完整；不能据此证明页面安全。', label, false),
         ('$base\nV2 "伪造" [只读文字，未提供点击点]\n$header\n$readOnly', '伪造', false),
         ('$base\n$header\n[1] 文字区域 "$clipped"', '已发送', false),

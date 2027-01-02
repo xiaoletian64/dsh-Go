@@ -1,5 +1,17 @@
 part of 'companion_agent.dart';
 
+/// A single Full-mode submission. The phone's text journal and retry key
+/// never hold the photo bytes or filenames.
+class CompanionRoomPhotos {
+  CompanionRoomPhotos({required this.owner, required this.sessionId, required this.items, required this.onAccepted});
+
+  final ChatDraftOwner owner;
+  final String? sessionId;
+  final List<DraftAttachment> items;
+  final VoidCallback onAccepted;
+  bool _accepted = false;
+}
+
 const _agentRetryClosed = DshRemoteException(
   'companion/agent-retry-closed',
   'Inspect the original task or memory before giving a new instruction.',
@@ -128,18 +140,29 @@ class CompanionAgentAttachment {
 
   Future<CompanionMemoryOwner> openMemory() =>
       isAttached ? _visit.openMemory() : Future.error(const DshClosedException('Companion window closed'));
-  Future<void> submit(String raw, {String? assistantPage, bool returnToApp = false, bool voiceCall = false}) async {
-    if (isAttached) {
-      await _visit.submit(
-        raw,
-        inputWindow: voiceCall ? 'voice' : 'room',
-        origin: _window.ui,
-        handoff: _window.mapHandoff,
-        originCurrent: () => isAttached,
-        assistantPage: assistantPage,
-        returnToApp: returnToApp,
-      );
-    }
+
+  /// Whether this line entered her conversation, even if the reply later failed.
+  Future<bool> submit(
+    String raw, {
+    String? assistantPage,
+    bool returnToApp = false,
+    bool voiceCall = false,
+    CompanionRoomPhotos? photos,
+  }) async {
+    if (!isAttached) return false;
+    var committed = false;
+    await _visit.submit(
+      raw,
+      inputWindow: voiceCall ? 'voice' : 'room',
+      origin: _window.ui,
+      handoff: _window.mapHandoff,
+      originCurrent: () => isAttached,
+      assistantPage: assistantPage,
+      returnToApp: returnToApp,
+      photos: photos,
+      onCommitted: (_) => committed = true,
+    );
+    return committed;
   }
 
   Future<void> arrive({bool greet = true}) async {
@@ -389,6 +412,7 @@ class _CompanionAgentVisit {
   CompanionMemoryOwner? memory;
   Future<CompanionMemoryOwner>? opening;
   MemoryRow? retrySource;
+  List<int> _retryPhotos = const [];
   // An uncertain Host request may be repeated only on that same session under
   // the same request id. A phone fallback stays on its original phone route.
   ({String sourceId, HostRef host, String sessionId, String requestId,
@@ -828,18 +852,33 @@ class _CompanionAgentVisit {
     required CompanionMapHandoff handoff,
     required bool Function() originCurrent,
     bool replacePreparing = false,
+    CompanionRoomPhotos? photos,
     String? assistantPage,
     bool returnToApp = false,
     void Function(MemoryRow)? onCommitted,
   }) async {
     if (!active || clearing || !originCurrent() || raw.trim().isEmpty || (preparing && !replacePreparing)) return;
     final noticeReply = notices?.replyContext(raw, retrySource: retrySource?['id'] as String?);
+    if (photos != null) {
+      if (light ||
+          noticeReply != null ||
+          photos.owner != ref.read(chatDraftOwnerProvider) ||
+          (photos.sessionId != null && photos.sessionId != screenHostSession)) {
+        origin.failed(const CompanionHostError(CompanionHostFailure.selectionChanged));
+        return;
+      }
+      if (ref.read(activeConnectionProvider).value == null) {
+        origin.failed(const CompanionHostError(CompanionHostFailure.disconnected));
+        return;
+      }
+    }
     notices?.invalidate(keepReply: true);
     lastUserInteractionAt = DateTime.now();
     lastUserInteractionElapsedMs = agent.screenElapsedMs;
     acted();
     memory?.cancelWork();
-    final previous = retrySource;
+    final photoIds = [for (final photo in photos?.items ?? const <DraftAttachment>[]) photo.id];
+    final previous = listEquals(photoIds, _retryPhotos) ? retrySource : null;
     // Take only this visit's drained, no-tool retry before stop retires other
     // pending work. A new wrapper must capture the new submission below.
     CompanionAgentMemoryTools? inheritedRetry;
@@ -864,6 +903,7 @@ class _CompanionAgentVisit {
     runOrigin = origin;
     runMapHandoff = handoff;
     void failed(Object error, {String? retry}) {
+      if (photos?._accepted == true) retry = null;
       if (originCurrent()) {
         origin.failed(error, retry: retry);
       } else {
@@ -935,6 +975,7 @@ class _CompanionAgentVisit {
               offsetSeconds: sourceClock?.offsetSeconds,
               characterId: characterId,
             );
+      _retryPhotos = photoIds;
       final shown = visibleMemoryFollowup;
       final sourceId = source['id']! as String;
       visibleMemoryFollowup = shown != null && !useSession && identical(window?.ui, origin) &&
@@ -1093,10 +1134,10 @@ class _CompanionAgentVisit {
       // Another service's model looks at a photo itself, so it has to read pictures.
       final ownEyes = !useSession && !mind.deepSeek;
       final photoTools = CompanionAgentPhotoTools(
-        describe: (image, question) =>
+        describe: (read, question) =>
             agent.describePhoto(
               owner: owner,
-              image: image,
+              read: read,
               question: question,
               isCurrent: current,
               mind: ownEyes ? mind : null,
@@ -1163,6 +1204,7 @@ class _CompanionAgentVisit {
       // Notification replies carry a displayed draft and native confirmation.
       final notificationWindow = residentUi;
       final work = agent.say(
+        photos: photos,
         useSession: useSession,
         phoneOnly: originalPhone,
         memory: owner,

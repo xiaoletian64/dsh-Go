@@ -15,6 +15,7 @@ import 'package:dsh_app/ui/common/page_hero.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -55,6 +56,20 @@ void main() {
     near(face.left - pill.left, face.top - pill.top, 'face left vs top');
     near(face.top - pill.top, pill.bottom - face.bottom, 'face top vs bottom');
     near(pill.left - back.right, 8, 'gap after back');
+  });
+
+  testWidgets('Shift+Up extends the group draft while the @ picker is open', (tester) async {
+    await pump(tester, const RoomChatPage(roomId: 'r1'));
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'first line\n@');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(BotMentionPicker), findsOneWidget);
+    final input = tester.widget<TextField>(field).controller!;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(input.selection.baseOffset, input.text.length);
+    expect(input.selection.extentOffset, lessThan(input.text.indexOf('\n')));
   });
 
   testWidgets('the @ picker keeps the same air on both sides of its rows', (tester) async {

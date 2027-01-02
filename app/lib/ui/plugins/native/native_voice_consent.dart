@@ -11,6 +11,7 @@ import '../../../plugins/native/native_capabilities.dart';
 import '../../../plugins/native/native_state.dart';
 import '../../../state/hosts_state.dart';
 import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
 
 /// True when [package] may listen: allowed before, or allowed now. A
 /// dismissed question is no answer (asked again next time).
@@ -24,13 +25,11 @@ Future<bool> askNativeVoiceConsent(BuildContext context, WidgetRef ref, String p
   final title = ref.read(nativePluginTitleProvider(package));
   final answer = await showAppDialog<bool>(
     context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.plugslotsVoiceAsk(title)),
-      content: Text(l10n.plugslotsVoiceWhen),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.plugslotsVoiceDeny)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.plugslotsAllow)),
-      ],
+    builder: (_) => ConfirmDialog(
+      title: l10n.plugslotsVoiceAsk(title),
+      body: l10n.plugslotsVoiceWhen,
+      action: l10n.plugslotsAllow,
+      cancel: l10n.plugslotsVoiceDeny,
     ),
   );
   if (answer == null) return false;

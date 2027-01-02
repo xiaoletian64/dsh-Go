@@ -111,6 +111,8 @@ class RemoteAccountHost {
     this.fingerprint,
     this.harnessVersion,
     this.connected = false,
+    this.roomTextNode,
+    this.roomTextLink,
   });
 
   final String id;
@@ -124,6 +126,10 @@ class RemoteAccountHost {
   final String? harnessVersion;
   final bool connected;
 
+  /// Announced together only on an authenticated, text-capable sibling link.
+  final String? roomTextNode;
+  final String? roomTextLink;
+
   @override
   bool operator ==(Object other) =>
       other is RemoteAccountHost &&
@@ -134,10 +140,23 @@ class RemoteAccountHost {
       identityKey == other.identityKey &&
       fingerprint == other.fingerprint &&
       harnessVersion == other.harnessVersion &&
-      connected == other.connected;
+      connected == other.connected &&
+      roomTextNode == other.roomTextNode &&
+      roomTextLink == other.roomTextLink;
 
   @override
-  int get hashCode => Object.hash(id, name, platform, online, identityKey, fingerprint, harnessVersion, connected);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    platform,
+    online,
+    identityKey,
+    fingerprint,
+    harnessVersion,
+    connected,
+    roomTextNode,
+    roomTextLink,
+  );
 
   static RemoteAccountHost fromJson(JsonMap json) => RemoteAccountHost(
     id: asString(json['id']) ?? '',
@@ -148,6 +167,8 @@ class RemoteAccountHost {
     fingerprint: asString(json['fingerprint']),
     harnessVersion: asString(json['harnessVersion']),
     connected: json['connected'] == true,
+    roomTextNode: asString(json['roomTextNode']),
+    roomTextLink: asString(json['roomTextLink']),
   );
 }
 

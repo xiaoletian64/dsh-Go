@@ -2,8 +2,11 @@
 
 import 'dart:io';
 
+import 'package:dsh_app/share_code/guest_fs.dart';
 import 'package:dsh_app/share_code/profile_export.dart';
+import 'package:dsh_app/share_code/share_code_state.dart';
 import 'package:dsh_app/share_code/share_codec.dart';
+import 'package:dsh_app/share_code/share_import.dart';
 import 'package:dsh_app/share_code/share_link.dart';
 import 'package:dsh_app/share_code/share_models.dart';
 import 'package:dsh_app/share_code/share_net.dart';
@@ -18,6 +21,7 @@ import 'package:dsh_app/ui/share/share_content.dart';
 import 'package:dsh_app/ui/share/share_image_page.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../shell/golden_harness.dart';
@@ -293,6 +297,107 @@ void main() {
     });
   });
 
+  testWidgets('two confirmations before the next frame run a local import only once', (tester) async {
+    final engine = FakeEngine();
+    await _pump(
+      tester,
+      (c) => showShareImportSheet(c, const PluginShare(notesPlugin)),
+      shareOverrides(net: sampleNet(), targets: [localTarget(DshClient.withCarrier(engine))]),
+    );
+    final confirm = tester.widget<FilledButton>(find.byKey(const ValueKey('share-import-primary'))).onPressed!;
+    confirm();
+    confirm();
+    await _settle(tester);
+    expect(engine.argsOf('pluginManager/installBundle'), hasLength(1));
+  });
+
+  testWidgets('safe mode on the same host updates the preview and drops a stale confirmation', (tester) async {
+    final engine = FakeEngine();
+    var target = localTarget(DshClient.withCarrier(engine));
+    await _pump(tester, (c) => showShareImportSheet(c, const PluginShare(notesPlugin)), [
+      shareNetProvider.overrideWithValue(sampleNet()),
+      guestFsProvider.overrideWith((ref) async => null),
+      importTargetsProvider.overrideWith((ref) => [target]),
+    ]);
+    final button = find.byKey(const ValueKey('share-import-primary'));
+    final confirm = tester.widget<FilledButton>(button).onPressed!;
+    final container = ProviderScope.containerOf(tester.element(button), listen: false);
+    target = ImportTarget(target.connection, isActive: false, safeMode: true);
+    container.invalidate(importTargetsProvider);
+    confirm();
+    await _settle(tester);
+    expect(engine.argsOf('pluginManager/installBundle'), isEmpty);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+
+    target = ImportTarget(target.connection, isActive: false);
+    container.invalidate(importTargetsProvider);
+    await _settle(tester);
+    await tester.tap(button);
+    await _settle(tester);
+    expect(engine.argsOf('pluginManager/installBundle'), hasLength(1));
+  });
+
+  testWidgets('an import confirmation cannot follow a host change before the next frame', (tester) async {
+    final old = FakeEngine();
+    final next = FakeEngine();
+    var target = localTarget(DshClient.withCarrier(old));
+    await _pump(tester, (c) => showShareImportSheet(c, const PluginShare(notesPlugin)), [
+      shareNetProvider.overrideWithValue(sampleNet()),
+      guestFsProvider.overrideWith((ref) async => null),
+      importTargetsProvider.overrideWith((ref) => [target]),
+      pluginRunnerFactoryProvider.overrideWithValue((_, t) => DirectPluginRunner(t.client, isLocal: t.isLocal)),
+    ]);
+    final button = find.byKey(const ValueKey('share-import-primary'));
+    final confirm = tester.widget<FilledButton>(button).onPressed!;
+    final container = ProviderScope.containerOf(tester.element(button), listen: false);
+    target = remoteTarget(DshClient.withCarrier(next));
+    container.invalidate(importTargetsProvider);
+    confirm();
+    await _settle(tester);
+    expect(old.argsOf('pluginManager/installBundle'), isEmpty);
+    expect(next.argsOf('pluginManager/installBundle'), isEmpty);
+    await tester.tap(button);
+    await _settle(tester);
+    expect(next.argsOf('pluginManager/installBundle'), hasLength(1));
+  });
+
+  testWidgets('changing engines before the next frame protects the original skill', (tester) async {
+    final fs = (await tester.runAsync(() async => sampleGuest(existingOutline: true)))!;
+    addTearDown(() => fs.root.parent.deleteSync(recursive: true));
+    final file = fs.file('/root/.dsh/skills/outline/SKILL.md');
+    final previous = file.readAsStringSync();
+    var target = localTarget(DshClient.withCarrier(FakeEngine()));
+    const payload = ProfileShare(
+      skills: [
+        SharedSkill(name: 'outline', files: {'SKILL.md': 'new skill'}),
+      ],
+    );
+    await _pump(tester, (c) => showShareImportSheet(c, payload), [
+      shareNetProvider.overrideWithValue(sampleNet()),
+      guestFsProvider.overrideWith((ref) async => fs),
+      importTargetsProvider.overrideWith((ref) => [target]),
+    ]);
+    final skill = find.byKey(const ValueKey('share-change-skill:outline'));
+    await tester.ensureVisible(skill);
+    await tester.pump();
+    await tester.tap(skill);
+    await tester.pump();
+    final button = find.byKey(const ValueKey('share-import-primary'));
+    final confirm = tester.widget<FilledButton>(button).onPressed!;
+    final container = ProviderScope.containerOf(tester.element(button), listen: false);
+    target = localTarget(DshClient.withCarrier(FakeEngine()));
+    container.invalidate(importTargetsProvider);
+    confirm();
+    await _settle(tester);
+    expect(file.readAsStringSync(), previous);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tester.tap(skill);
+    await tester.pump();
+    await tester.tap(button);
+    await _settle(tester);
+    expect(file.readAsStringSync(), 'new skill');
+  });
+
   testWidgets('安装插件: a changed package can not be installed', (tester) async {
     final engine = FakeEngine();
     final net = FakeShareNet()..npm['@acme/dsh-notes@1.4.2'] = const NpmFacts(integrity: 'sha512-OTHER');
@@ -391,6 +496,25 @@ void main() {
     expect(cells.first.left, moreOrLessEquals(20, epsilon: 0.01));
     expect(width - cells.last.right, moreOrLessEquals(20, epsilon: 0.01));
     expect(keys.first.left, moreOrLessEquals(width - keys.last.right, epsilon: 0.01));
+  });
+
+  testWidgets('an external import target offers manual restart steps instead of restarting the phone', (tester) async {
+    final engine = FakeEngine()..restartRequired = true;
+    final client = DshClient.withCarrier(engine);
+    addTearDown(client.close);
+    await _pump(
+      tester,
+      (c) => showShareImportSheet(c, const ProfileShare(plugins: [notesPlugin])),
+      shareOverrides(net: sampleNet(), targets: [remoteTarget(client)]),
+    );
+    await tester.tap(find.byKey(const ValueKey('share-import-primary')));
+    await _settle(tester);
+    expect(find.text('如何重启'), findsOneWidget);
+    expect(find.text('重启引擎'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('share-import-restart')));
+    await _settle(tester);
+    expect(find.textContaining('Ctrl+C'), findsOneWidget);
+    expect(find.textContaining('dsh web'), findsOneWidget);
   });
 
   testWidgets('geometry: the done buttons are equal halves, 12 apart, on the gutters', (tester) async {

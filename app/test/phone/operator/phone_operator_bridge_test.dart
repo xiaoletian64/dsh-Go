@@ -102,6 +102,35 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
+  test('failed fast model requests keep HTTP status and last screen without response text or credentials', () async {
+    final statuses = [400, 401, 429, 503];
+    var count = 0;
+    bridge = PhoneOperatorBridge(
+      requestLog: log,
+      loadModel: (_) async => PhoneOperatorModel(
+        endpoint: model.endpoint,
+        protocol: model.protocol,
+        model: 'hy4-flash',
+        apiKey: 'fake-private-key',
+        headers: const {'x-opencode-session': 'private-session-header'},
+      ),
+      clientFactory: () => MockClient((request) async {
+        expect(request.headers['x-opencode-session'], 'private-session-header');
+        return http.Response('{"message":"private-body","code":"private-code"}', statuses[count++]);
+      }),
+    )..attach();
+    for (final status in statuses) {
+      final result = await push('operatorStart', start('failed-$status')) as Map;
+      final text = result['text'] as String;
+      expect(text, contains('HTTP $status'));
+      expect(text, contains('列表'));
+      expect(text, isNot(contains('private')));
+      expect(text, isNot(contains('example.invalid')));
+    }
+    expect(count, statuses.length);
+    expect(calls.where((call) => call.method == 'operatorStep'), isEmpty);
+  });
+
   test('optional dispatch metadata preserves the model request and native steps', () async {
     final bodies = <List<int>>[];
     bridge = PhoneOperatorBridge(

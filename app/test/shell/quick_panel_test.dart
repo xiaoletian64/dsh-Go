@@ -6,15 +6,22 @@
 //
 //   flutter test test/shell/quick_panel_test.dart
 
-import 'dart:ui' show GestureSettings;
+import 'dart:ui' show GestureSettings, SemanticsAction;
 
 import 'package:dsh_app/state/adaptive_layout_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/quick_panel_state.dart';
+import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/render/code_block.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/features/all_features_page.dart';
+import 'package:dsh_app/ui/features/skills_page.dart';
+import 'package:dsh_app/ui/files/files_page.dart';
+import 'package:dsh_app/ui/plugins/config/plugin_settings_page.dart';
+import 'package:dsh_app/ui/plugins/connectors_page.dart';
+import 'package:dsh_app/ui/features/schedules_page.dart';
 import 'package:dsh_app/ui/plugins/plugins_screen.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:dsh_app/ui/session/session_detail_page.dart';
@@ -24,6 +31,8 @@ import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/quick_panel.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/web/local_web_screen.dart';
+import 'package:dsh_app/ui/workspace/workspace_switcher.dart';
+import 'package:dsh_app/ui/workspace/workspaces_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -58,12 +67,15 @@ Future<void> _pump(
   WidgetTester tester, {
   Size size = _phone,
   LayoutPrefs prefs = const LayoutPrefs(loaded: true),
+  WorkspacesState workspaces = const WorkspacesState(),
   String? reply,
 }) async {
   useWindow(tester, size);
   _androidSlop(tester);
   mockClipboard(tester);
-  await tester.pumpWidget(homeApp(prefs: prefs, chat: reply == null ? null : (_) => _reply(reply)));
+  await tester.pumpWidget(
+    homeApp(prefs: prefs, workspaces: workspaces, chat: reply == null ? null : (_) => _reply(reply)),
+  );
   await pumpFrames(tester, 8);
 }
 
@@ -227,6 +239,34 @@ void main() {
       expect(_panelIn(tester), _panelWidth);
     });
 
+    for (final right in [false, true]) {
+      testWidgets('#2105 only the visible scrim can be focused to close the ${right ? 'panel' : 'drawer'}', (
+        tester,
+      ) async {
+        await _pump(tester);
+        await _swipe(tester, _chatMiddle, Offset(right ? -6 : 6, 0));
+        final menu = right ? _panel : _drawer;
+        expect(menu, findsOneWidget);
+        expect(
+          find.semantics.byPredicate(
+            (node) => node.rect.size == _phone && node.getSemanticsData().hasAction(SemanticsAction.tap),
+          ),
+          findsNothing,
+          reason: 'a full-screen tap target intercepts touch exploration between menu items',
+        );
+        final label = MaterialLocalizations.of(tester.element(menu)).modalBarrierDismissLabel;
+        final close = find.semantics.byPredicate(
+          (node) => node.label == label && node.getSemanticsData().hasAction(SemanticsAction.dismiss),
+        );
+        expect(close, findsOne);
+        expect(close.evaluate().single.rect.width, closeTo(_phone.width - tester.getSize(menu).width, 0.01));
+        tester.semantics.tap(close);
+        await pumpFrames(tester, 8);
+        expect(menu, findsNothing);
+        expect(close, findsNothing);
+      });
+    }
+
     testWidgets('a tap on the scrim closes it', (tester) async {
       await _pump(tester);
       await _swipeOpen(tester);
@@ -247,6 +287,22 @@ void main() {
       await pumpFrames(tester, 8);
       expect(_drawer, findsNothing);
       expect(_panel, findsNothing);
+    });
+
+    testWidgets('a second pointer cannot strand the drag and leave a partial drawer blocking chat', (tester) async {
+      await _pump(tester);
+      await tester.tap(find.byKey(const ValueKey('chat-menu')));
+      await pumpFrames(tester, 8);
+      final first = await tester.startGesture(const Offset(370, 420));
+      await _move(tester, first, const Offset(-8, 0), steps: 29);
+      final second = await tester.startGesture(const Offset(370, 530));
+      await _move(tester, second, const Offset(0, 12), steps: 4);
+      await second.up();
+      await tester.pump(const Duration(milliseconds: 400));
+      await first.up();
+      await pumpFrames(tester, 8);
+      expect(_drawer, findsNothing);
+      expect(find.byKey(const ValueKey('chat-menu')).hitTestable(), findsOneWidget);
     });
 
     testWidgets('with the drawer open a left swipe closes it and goes no further', (tester) async {
@@ -318,6 +374,13 @@ void main() {
         await finger.up();
         await pumpFrames(tester, 8);
         expect(_panel, findsNothing);
+
+        // A fresh drag starts a new gesture arena with the left drawer.
+        code.jumpTo(94);
+        await tester.pump();
+        await _swipe(tester, from, Offset(android ? 8 : 6, 0), steps: 24);
+        expect(code.pixels, closeTo(0, 1));
+        expect(_drawer, findsNothing);
       });
 
       if (android) {
@@ -344,8 +407,51 @@ void main() {
         await _swipe(tester, tester.getCenter(cell), const Offset(-6, 0), steps: 20);
         expect(table.pixels, greaterThan(90));
         expect(_panel, findsNothing);
+
+        // A new finger must still be able to pan back to the first column.
+        final from = Offset(150, tester.getCenter(cell).dy);
+        await _swipe(tester, from, const Offset(4, 0), steps: 40);
+        expect(table.pixels, closeTo(0, 1));
+        expect(_drawer, findsNothing);
       });
     }
+
+    testWidgets('a four-column reply on iOS can pan to the last column and back with a new finger', (tester) async {
+      await _pump(
+        tester,
+        size: const Size(402, 874),
+        reply: '''
+| 方案 | iPhone 能否使用 | 能否自动连点 | 适合程度 |
+| --- | --- | --- | --- |
+| iOS 语音控制 + 快捷指令 | 能 | 不能 | 仅适合打开 App |
+| DSH Go 手机操控 | 能 | 目前不适合秒杀 | 一般代办 |''',
+      );
+      tester.view
+        ..devicePixelRatio = 3
+        ..physicalSize = const Size(1206, 2622)
+        ..resetGestureSettings();
+      await tester.pump();
+      final first = find.textContaining('语音控制', findRichText: true).first;
+      final last = find.textContaining('仅适合打开', findRichText: true).first;
+      final table = _scrollAround(tester, first);
+      final y = tester.getCenter(first).dy;
+      expect(tester.getRect(first).left, greaterThanOrEqualTo(0));
+      expect(table.maxScrollExtent, greaterThan(0));
+      for (var i = 0; i < 2; i++) {
+        await _swipe(tester, Offset(330, y), const Offset(-6, 0), steps: 50);
+        expect(_panel, findsNothing);
+      }
+      await pumpFrames(tester, 40);
+      expect(table.pixels, closeTo(table.maxScrollExtent, 1));
+      expect(tester.getRect(last).right, lessThanOrEqualTo(402));
+      for (var i = 0; i < 2; i++) {
+        await _swipe(tester, Offset(64, y), const Offset(6, 0), steps: 50);
+        expect(_drawer, findsNothing);
+      }
+      await pumpFrames(tester, 40);
+      expect(table.pixels, closeTo(0, 1));
+      expect(tester.getRect(first).left, greaterThanOrEqualTo(0));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets('any sideways drag under the finger, not only a scroll view', (tester) async {
       useWindow(tester, _phone);
@@ -430,6 +536,25 @@ void main() {
       expect(_panel, findsNothing);
     });
 
+    testWidgets('the sidebar takes over a half-pulled drawer without leaving its scrim on the chat', (tester) async {
+      await _pump(tester, prefs: _foldedDetail);
+      final finger = await tester.startGesture(_chatMiddle);
+      await _move(tester, finger, const Offset(6, 0), steps: 16);
+      expect(_drawer, findsOneWidget);
+
+      useWindow(tester, _wide);
+      await pumpFrames(tester, 4);
+      await finger.up();
+      await pumpFrames(tester, 8);
+      expect(find.byKey(const ValueKey('persistent-sidebar')), findsOneWidget);
+      expect(_drawer, findsOneWidget);
+
+      useWindow(tester, _phone);
+      await pumpFrames(tester, 8);
+      expect(_drawer, findsNothing);
+      expect(find.byKey(const ValueKey('chat-menu')).hitTestable(), findsOneWidget);
+    });
+
     testWidgets('open when the window grows a sidebar, it goes at once and stays gone', (tester) async {
       await _pump(tester, prefs: _foldedDetail);
       await _swipeOpen(tester);
@@ -481,6 +606,32 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('moving a landscape window between cutouts keeps the right panel flush and chat width stable', (
+      tester,
+    ) async {
+      await _pump(tester);
+      const dpr = 2.625;
+      const size = Size(2048, 1024);
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = size;
+      double? width;
+      for (final right in [false, true, false]) {
+        final inset = FakeViewPadding(left: right ? 0 : 100, right: right ? 100 : 0);
+        tester.view.viewPadding = inset;
+        tester.view.padding = inset;
+        await pumpFrames(tester, 8);
+        final current = tester.getSize(find.byType(Composer)).width;
+        width ??= current;
+        expect(current, closeTo(width, 0.01));
+        await _swipe(tester, const Offset(400, 200), const Offset(-8, 0));
+        expect(tester.getTopRight(_panel).dx, closeTo(size.width / dpr, 0.01));
+        // The app mirrors a landscape cutout onto the opposite side.
+        expect(tester.getSize(_panel).width, closeTo(QuickPanel.conversationWidth + 100 / dpr, 0.01));
+        await _back(tester);
+        expect(find.byKey(const ValueKey('chat-menu')).hitTestable(), findsOneWidget);
+      }
+    });
+
     testWidgets('a finger still pulling it when the window grows lets go of it', (tester) async {
       await _pump(tester, prefs: _foldedDetail);
       final finger = await tester.startGesture(_chatMiddle);
@@ -514,9 +665,28 @@ void main() {
         DrawerDestination.remote,
         DrawerDestination.settingsSearch,
         DrawerDestination.features,
+        DrawerDestination.schedules,
+        DrawerDestination.workspaces,
+        DrawerDestination.pluginSettings,
       ]) {
         expect(_row(other), findsNothing);
       }
+    });
+
+    testWidgets('a ready host opens the workspace switcher straight from the quick panel', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        QuickPanelController.itemsKey: [DrawerDestination.workspaces.name],
+      });
+      await _pump(tester, workspaces: const WorkspacesState(status: WorkspacesStatus.ready));
+      await _swipeOpen(tester);
+      await tester.tap(_row(DrawerDestination.workspaces));
+      await pumpFrames(tester, 8);
+      expect(find.byType(WorkspaceSheet), findsOneWidget);
+      expect(_panel, findsNothing);
+      await tester.tap(find.descendant(of: find.byType(WorkspaceSheet), matching: find.text('全部对话')));
+      await pumpFrames(tester, 8);
+      expect(find.byType(WorkspaceSheet), findsNothing);
+      expect(find.byType(HomeShell), findsOneWidget);
     });
 
     final pages = <DrawerDestination, Type>{
@@ -527,6 +697,12 @@ void main() {
       DrawerDestination.settings: SettingsScreen,
       DrawerDestination.settingsSearch: SettingsSearchPage,
       DrawerDestination.features: AllFeaturesPage,
+      DrawerDestination.files: WorkspaceFilesPage,
+      DrawerDestination.skills: SkillsPage,
+      DrawerDestination.connectors: ConnectorsPage,
+      DrawerDestination.schedules: SchedulesPage,
+      DrawerDestination.workspaces: WorkspacesPage,
+      DrawerDestination.pluginSettings: PluginSettingsPage,
     };
     for (final MapEntry(key: destination, value: page) in pages.entries) {
       testWidgets('${destination.name} opens its page; back lands on the chat', (tester) async {

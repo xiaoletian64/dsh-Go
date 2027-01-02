@@ -169,6 +169,33 @@ void main() {
     expect(logs.last, 'line 1004');
   });
 
+  test('a skipped chat file is announced once without exposing its path', () {
+    const log = RuntimeLogsEvent([
+      RuntimeLogEntry(
+        1,
+        'sessionPersistence: skipped unreadable session entry "/private/path": '
+            'SessionPersistenceCorruptionError: corrupt Zstandard session log: first frame is not exactly one header line',
+        'stderr',
+      ),
+    ]);
+    bridge.stream.add(log);
+    final first = container.read(localRuntimeProvider).notice!;
+    expect(container.read(localRuntimeProvider).storageIssues, {RuntimeStorageIssue.unreadableSession});
+    expect(first.text, contains('对话文件'));
+    expect(first.text, isNot(contains('/private/path')));
+    bridge.stream.add(log);
+    expect(container.read(localRuntimeProvider).notice, same(first));
+    bridge.stream.add(const RuntimeStatusEvent(RuntimeStatus(phase: RuntimePhase.starting)));
+    expect(container.read(localRuntimeProvider).storageIssues, isEmpty);
+    bridge.stream.add(
+      const RuntimeLogsEvent([
+        RuntimeLogEntry(2, 'sessionPersistence: skipped session entry "/bad": no readable compatible header', 'stderr'),
+      ]),
+    );
+    expect(container.read(localRuntimeProvider).storageIssues, {RuntimeStorageIssue.unreadableSession});
+    expect(container.read(localRuntimeProvider).notice, same(first));
+  });
+
   test('leaving installation clears progress and notices advance sequence', () {
     bridge.stream.add(const RuntimeStatusEvent(RuntimeStatus(phase: RuntimePhase.installing)));
     bridge.stream.add(const RuntimeProgressEvent(step: 'extract', done: 1, total: 2));
@@ -179,6 +206,21 @@ void main() {
     expect(container.read(localRuntimeProvider).notice?.seq, 1);
     bridge.stream.add(const RuntimeNoticeEvent('已启动'));
     expect(container.read(localRuntimeProvider).notice?.seq, 2);
+  });
+
+  test('foreground retry notices do not queue over later engine messages', () {
+    const text = '前后台状态尚未同步，本机任务可能仍在暂停或运行；正在重试。';
+    const retry = RuntimeNoticeEvent(text);
+    bridge.stream.add(retry);
+    final first = container.read(localRuntimeProvider).notice!;
+    expect(first.text, text);
+    bridge.stream.add(retry);
+    expect(container.read(localRuntimeProvider).notice, same(first));
+    bridge.stream.add(const RuntimeNoticeEvent('已启动'));
+    final other = container.read(localRuntimeProvider).notice!;
+    expect(other.text, '已启动');
+    bridge.stream.add(retry);
+    expect(container.read(localRuntimeProvider).notice, same(other));
   });
 
   group('a start HarmonyOS can only do in a new process', () {

@@ -9,7 +9,8 @@
 
 import 'dart:async';
 
-import 'package:dsh_client/dsh_client.dart' show DshGoData, DshGoEvent, DshGoScope;
+import 'package:dsh_client/dsh_client.dart'
+    show DshClosedException, DshGoData, DshGoEvent, DshGoScope, DshTransportException;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -21,7 +22,6 @@ import '../../../plugins/native/native_icons.dart';
 import '../../../plugins/native/native_model.dart';
 import '../../../plugins/native/native_state.dart';
 import '../../../state/hosts_state.dart';
-import '../../chat/dsh_ui/dsh_ui_app_session.dart' show dshAppHiddenOpacity;
 import '../../common/app_sheet.dart';
 import '../../common/empty_view.dart';
 import '../../common/list_page_row.dart';
@@ -35,6 +35,9 @@ import '../view/plugin_view.dart' show PluginFrame;
 import 'canvas_host.dart';
 import 'canvas_protocol.dart';
 import 'canvas_server.dart';
+
+/// Offline asset source for a canvas launch.
+final canvasServerFactoryProvider = Provider((ref) => CanvasServer.startFromBridge);
 
 /// Opens [canvas] in a full page or resizable bottom sheet (per `canvas.sheet`),
 /// falling back immediately to its declared `fallbackPanel` when WebView is
@@ -368,9 +371,8 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
     final next = _tickerVisible && !_host.isBackground;
     if (next == _effectiveVisible) return;
     _effectiveVisible = next;
-    final controller = _controller;
-    if (controller != null && _phase == _CanvasPhase.ready) {
-      unawaited(_quiet(() => controller.runJavaScript(canvasDeliverScript('quiet', {'hidden': !next}))));
+    _deliver(_generation, 'quiet', {'hidden': !next});
+    if (_phase == _CanvasPhase.ready) {
       if (next) {
         unawaited(_guard?.resume());
       } else {
@@ -406,16 +408,20 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
 
     final CanvasServer server;
     try {
-      server = await CanvasServer.startFromBridge(
+      server = await ref.read(canvasServerFactoryProvider)(
         bridge: bridge,
         pkg: widget.canvas.package,
         canvasId: widget.canvas.id,
         rpcNonce: rpcNonce,
         initialHidden: !_effectiveVisible,
       );
-    } catch (_) {
+    } catch (error) {
       if (!mounted || gen != _generation) return;
-      final tripped = _host.recordFault(widget.canvas.package, widget.canvas.id, CanvasFaultKind.loadError);
+      // Losing the Host during the download says nothing about the canvas:
+      // its page hasn't run yet. Keep actual asset and renderer faults counted.
+      final disconnected = error is DshTransportException || error is DshClosedException;
+      final tripped =
+          !disconnected && _host.recordFault(widget.canvas.package, widget.canvas.id, CanvasFaultKind.loadError);
       setState(() => _phase = tripped ? _CanvasPhase.circuitOpen : _CanvasPhase.offline);
       return;
     }
@@ -426,6 +432,7 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
     }
 
     final lease = _host.acquire(
+      loadingPage: true,
       package: widget.canvas.package,
       id: widget.canvas.id,
       onRelease: (reason) => _onHostReleased(gen, reason),
@@ -470,6 +477,14 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
           NavigationDelegate(
             onNavigationRequest: (req) => _onNavigation(gen, req),
             onPageStarted: (url) => _onPageStarted(gen, url),
+            onPageFinished: (url) {
+              // The boot script captured visibility before the asset download.
+              // Restore timers even if the plugin schedules ready() on a timer.
+              if (_phase == _CanvasPhase.loading && _server?.isEntryUrl(url) == true) {
+                _host.markPageLoaded(lease);
+                _deliver(gen, 'quiet', {'hidden': !_effectiveVisible});
+              }
+            },
             onWebResourceError: (err) {
               if (err.isForMainFrame == true) {
                 unawaited(_onMainFrameError(gen));
@@ -516,18 +531,19 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
 
   Future<void> _onHostReleased(int gen, CanvasReleaseReason reason) async {
     if (gen != _generation) return;
+    final released = ++_generation;
     await _teardown(releaseLease: false);
-    if (!mounted || gen != _generation) return;
-    if (reason == CanvasReleaseReason.closed) return;
+    if (!mounted || released != _generation || reason == CanvasReleaseReason.closed) return;
     final circuitOpen = _host.isCircuitOpen(widget.canvas.package, widget.canvas.id);
     setState(() => _phase = circuitOpen ? _CanvasPhase.circuitOpen : _CanvasPhase.crashed);
   }
 
   Future<void> _onMainFrameError(int gen) async {
     if (!mounted || gen != _generation || _phase == _CanvasPhase.ready) return;
+    final failed = ++_generation;
     final tripped = _host.recordFault(widget.canvas.package, widget.canvas.id, CanvasFaultKind.loadError);
     await _teardown(releaseLease: true);
-    if (!mounted || gen != _generation) return;
+    if (!mounted || failed != _generation) return;
     setState(() => _phase = tripped ? _CanvasPhase.circuitOpen : _CanvasPhase.offline);
   }
 
@@ -625,10 +641,8 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
           'rev': _latestRev,
           'locale': ref.read(nativeLocaleProvider),
         });
-        if (!_effectiveVisible) {
-          _deliver(gen, 'quiet', {'hidden': true});
-          unawaited(_guard?.pause());
-        }
+        _deliver(gen, 'quiet', {'hidden': !_effectiveVisible});
+        if (!_effectiveVisible) unawaited(_guard?.pause());
 
       case CanvasPong(:final id):
         final lease = _lease;
@@ -709,12 +723,9 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
     unawaited(_dataSub?.cancel());
     _dataSub = null;
 
+    _lastPointerDown = null;
     final lease = _lease;
     _lease = null;
-    if (releaseLease && lease != null && !lease.isReleased) {
-      await _host.release(lease, reason: CanvasReleaseReason.closed);
-    }
-
     final guard = _guard;
     final controller = _controller;
     _guard = null;
@@ -725,6 +736,9 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
 
     final server = _server;
     _server = null;
+    if (releaseLease && lease != null && !lease.isReleased) {
+      await _host.release(lease);
+    }
     if (server != null) await server.close();
   }
 
@@ -738,6 +752,12 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
 
   @override
   Widget build(BuildContext context) {
+    // The page can open before the current Host has supplied its bridge.
+    ref.listen(nativeBridgeProvider, (previous, next) {
+      if (previous == null && next != null && _phase == _CanvasPhase.offline && !_useFallback) {
+        unawaited(_start());
+      }
+    });
     // Reload when the active host switches so assets, token, and scope match the new host.
     ref.listen<HostRef>(activeHostProvider, (prev, next) {
       if (prev != null && prev != next) {
@@ -817,24 +837,29 @@ class _NativeCanvasViewState extends ConsumerState<NativeCanvasView> {
     return Listener(
       key: ValueKey('canvas-listener|${widget.canvas.package}|${widget.canvas.id}'),
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => _lastPointerDown = ref.read(nativeClockProvider)(),
+      onPointerDown: _phase == _CanvasPhase.ready ? (_) => _lastPointerDown = ref.read(nativeClockProvider)() : null,
       child: Stack(
         fit: StackFit.expand,
         children: [
+          // A zero-opacity platform view is skipped during paint. Keep the
+          // WebView mounted behind the loading surface until JS reports ready.
           if (controller != null)
-            Opacity(
-              opacity: _phase == _CanvasPhase.ready ? 1.0 : dshAppHiddenOpacity,
+            ExcludeSemantics(
+              excluding: _phase != _CanvasPhase.ready,
               child: WebViewWidget(controller: controller),
             ),
           if (_phase == _CanvasPhase.loading)
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
-                  const SizedBox(height: 12),
-                  Text(l10n.plugslotsCanvasLoading, style: Theme.of(context).textTheme.bodySmall),
-                ],
+            ColoredBox(
+              color: Theme.of(context).colorScheme.surface,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                    const SizedBox(height: 12),
+                    Text(l10n.plugslotsCanvasLoading, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
               ),
             ),
         ],

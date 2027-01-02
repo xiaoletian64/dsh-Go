@@ -44,8 +44,7 @@ class RoomDigest extends StatefulWidget {
   static RoomDigest? of(HiveRoom room, HiveModel model, L10n l10n, int now) {
     final view = room.view;
     String nameOf(String? seat) => view.seats[seat] == null ? '' : hiveSeatName(view.seats[seat]!);
-    final done = view.tasks.values.where((task) => task.state == RoomTaskState.done).toList()
-      ..sort((a, b) => b.time.compareTo(a.time));
+    final done = room.latestTasksFirst.where((task) => task.state == RoomTaskState.done).toList();
     final held = <String>[
       if (view.paused) l10n.roomPaused,
       for (final task in view.tasks.values)
@@ -211,7 +210,7 @@ class _RoomChronicleState extends State<RoomChronicle> {
     final entries = <_Entry>[];
     for (final event in widget.model.events.where((event) => event.room == widget.room.id)) {
       final talk = event.kind == HiveEventKind.say, last = entries.lastOrNull;
-      if (last != null && last.talk == talk && event.time - last.events.last.time <= RoomChronicle.burst) {
+      if (last != null && last.talk == talk && event.replayTime - last.events.last.replayTime <= RoomChronicle.burst) {
         last.events.add(event);
       } else {
         entries.add((talk: talk, events: [event]));
@@ -254,8 +253,8 @@ class _RoomChronicleState extends State<RoomChronicle> {
               // A burst that ran on for a while says for how long.
               sub: entry.talk
                   ? l10n.roomChronicleSaid(entry.events.length)
-                  : entry.events.last.time - entry.events.first.time >= 60_000
-                  ? roomSpan(l10n, entry.events.first.time, entry.events.last.time)
+                  : entry.events.last.replayTime - entry.events.first.replayTime >= 60_000
+                  ? roomSpan(l10n, entry.events.first.replayTime, entry.events.last.replayTime)
                   : null,
               above: index > 0,
               below: index < shown.length - 1 || shown.length < entries.length,
@@ -265,7 +264,7 @@ class _RoomChronicleState extends State<RoomChronicle> {
               child: entry.talk ? _Talk(entry.events, model: widget.model) : _Work(entry.events, model: widget.model),
             ),
           if (index < shown.length - 1)
-            if (entry.events.first.time - shown[index + 1].events.last.time case final gap
+            if (entry.events.first.replayTime - shown[index + 1].events.last.replayTime case final gap
                 when gap >= RoomChronicle.idle)
               _Gap(l10n.roomChronicleGap(roomSpan(l10n, 0, gap))),
         ],

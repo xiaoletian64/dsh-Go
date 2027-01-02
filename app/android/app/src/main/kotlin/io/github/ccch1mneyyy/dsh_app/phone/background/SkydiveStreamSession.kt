@@ -32,6 +32,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import io.github.ccch1mneyyy.dsh_app.phone.skydive.SkydiveAppAliases
+import io.github.ccch1mneyyy.dsh_app.phone.skydive.mainScreenGeometry
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -150,7 +151,7 @@ internal class SkydiveStreamSession(private val context: Context) {
     @Volatile private var cachedConfig: StreamPacket? = null
     @Volatile private var cachedIdr: StreamPacket? = null
 
-    private var activeTouchDownTime: Long = 0L
+    private val drag = SkydiveDragInput(::sendSingleMotion)
 
     fun handle(op: String, request: Bundle): Bundle {
         return try {
@@ -190,7 +191,6 @@ internal class SkydiveStreamSession(private val context: Context) {
             val (physW, physH) = defaultDisplaySize()
             streamWidth = physW
             streamHeight = physH
-            activeTouchDownTime = 0L
             return@synchronized Bundle().apply {
                 putBoolean(Proto.OK, true)
                 putString(Proto.SKYDIVE_MODE, MODE_MAIN_PRIVILEGED)
@@ -315,7 +315,6 @@ internal class SkydiveStreamSession(private val context: Context) {
             targetDisplayId = displayId
             streamWidth = width
             streamHeight = height
-            activeTouchDownTime = 0L
 
             startAcceptThreads(gen, token, expectedUid)
             startTxWriterThread(gen)
@@ -361,11 +360,11 @@ internal class SkydiveStreamSession(private val context: Context) {
     private fun stopLocked() {
         sessionGen.incrementAndGet()
         active = false
+        synchronized(inputLock) { runCatching { drag.cancel() } }
         activeMode = null
         targetDisplayId = -1
         streamWidth = 0
         streamHeight = 0
-        activeTouchDownTime = 0L
         clientAccepted.set(true)
 
         closeListenersLocked()
@@ -536,9 +535,13 @@ internal class SkydiveStreamSession(private val context: Context) {
         val gen = sessionGen.get()
         val dispId = targetDisplayId
         if (!active || dispId < 0) throw SessionFault("notActive")
+        val action = request.getString(Proto.SKYDIVE_ACTION) ?: throw SessionFault("invalidArguments")
+        if (action == "touch_cancel") {
+            drag.cancel()
+            return@synchronized Bundle().apply { putBoolean(Proto.OK, true) }
+        }
         if (runCatching { isKeyguardLocked() }.getOrDefault(false)) throw SessionFault("locked")
 
-        val action = request.getString(Proto.SKYDIVE_ACTION) ?: throw SessionFault("invalidArguments")
         when (action) {
             "tap" -> {
                 val x = request.getInt(Proto.X)
@@ -551,30 +554,14 @@ internal class SkydiveStreamSession(private val context: Context) {
                 val dur = request.getLong(Proto.DURATION_MS, 650L).coerceIn(100L, 10_000L)
                 injectLongPress(dispId, x, y, dur, gen)
             }
-            "touch_down" -> {
-                val x = request.getInt(Proto.X)
-                val y = request.getInt(Proto.Y)
-                val down = SystemClock.uptimeMillis()
-                activeTouchDownTime = down
-                sendSingleMotion(dispId, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), down)
-            }
-            "touch_move" -> {
-                val x = request.getInt(Proto.X)
-                val y = request.getInt(Proto.Y)
-                val down = if (activeTouchDownTime > 0L) activeTouchDownTime else {
-                    val now = SystemClock.uptimeMillis()
-                    activeTouchDownTime = now
-                    sendSingleMotion(dispId, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), now)
-                    now
+            "touch_down", "touch_move", "touch_up" -> {
+                val x = request.getInt(Proto.X).toFloat()
+                val y = request.getInt(Proto.Y).toFloat()
+                when (action) {
+                    "touch_down" -> drag.down(dispId, x, y, SystemClock.uptimeMillis())
+                    "touch_move" -> drag.move(x, y)
+                    else -> drag.up(x, y)
                 }
-                sendSingleMotion(dispId, MotionEvent.ACTION_MOVE, x.toFloat(), y.toFloat(), down)
-            }
-            "touch_up" -> {
-                val x = request.getInt(Proto.X)
-                val y = request.getInt(Proto.Y)
-                val down = if (activeTouchDownTime > 0L) activeTouchDownTime else SystemClock.uptimeMillis()
-                activeTouchDownTime = 0L
-                sendSingleMotion(dispId, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat(), down)
             }
             "swipe" -> {
                 val x0 = request.getInt(Proto.X)
@@ -1129,13 +1116,17 @@ internal class SkydiveStreamSession(private val context: Context) {
     }
 
     private fun sendSingleMotion(displayId: Int, action: Int, x: Float, y: Float, downTime: Long) {
-        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            injectEvent(displayId, event)
-        } finally {
-            event.recycle()
+        val finger = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
         }
+        val point = MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
+            size = 1f
+        }
+        sendMultiMotion(displayId, action, 1, arrayOf(finger), arrayOf(point), downTime)
     }
 
     private fun sendMultiMotion(
@@ -1323,21 +1314,8 @@ internal class SkydiveStreamSession(private val context: Context) {
         return defaultDisplaySize()
     }
 
-    private fun defaultDisplaySize(): Pair<Int, Int> {
-        val disp = displays.getDisplay(Display.DEFAULT_DISPLAY)
-        if (disp != null) {
-            val mode = disp.mode
-            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
-                val rot = disp.rotation
-                return if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) {
-                    mode.physicalHeight to mode.physicalWidth
-                } else {
-                    mode.physicalWidth to mode.physicalHeight
-                }
-            }
-        }
-        return 1080 to 2400
-    }
+    private fun defaultDisplaySize(): Pair<Int, Int> =
+        displays.mainScreenGeometry()?.let { it.width to it.height } ?: (1080 to 2400)
 
     @SuppressLint("PrivateApi")
     private fun clipboardService(): Any? {
@@ -1551,4 +1529,34 @@ internal inline fun typeSkydiveAsciiPrefix(text: String, typeChunk: (String) -> 
         offset = end
     }
     return ""
+}
+
+/** Only serial input calls own the finger. Cancellation cannot become an Up (and thus a tap). */
+internal class SkydiveDragInput(private val send: (Int, Int, Float, Float, Long) -> Unit) {
+    private data class Held(val display: Int, val x: Float, val y: Float, val downTime: Long)
+    private var held: Held? = null
+
+    fun down(display: Int, x: Float, y: Float, now: Long) {
+        cancel()
+        send(display, MotionEvent.ACTION_DOWN, x, y, now)
+        held = Held(display, x, y, now)
+    }
+
+    fun move(x: Float, y: Float) {
+        val touch = held ?: return
+        send(touch.display, MotionEvent.ACTION_MOVE, x, y, touch.downTime)
+        held = touch.copy(x = x, y = y)
+    }
+
+    fun up(x: Float, y: Float) {
+        val touch = held ?: return
+        send(touch.display, MotionEvent.ACTION_UP, x, y, touch.downTime)
+        held = null
+    }
+
+    fun cancel() {
+        val touch = held ?: return
+        held = null
+        send(touch.display, MotionEvent.ACTION_CANCEL, touch.x, touch.y, touch.downTime)
+    }
 }

@@ -36,6 +36,22 @@ class PetPackTest {
          "roam": {"anim": "swim", "flip": false, "facing": "front"}}
     """.trimIndent()
 
+    @Test fun dockedPosesAreOptionalAndOnlyReplaceIdleAtTheEdge() {
+        val original = PetPack.parse(json)
+        assertEquals("idle", original.overlayState("idle", Side.RIGHT))
+        assertEquals("idle", original.overlayState("roam", Side.LEFT))
+        val custom = PetPack.parse(json.replace(
+            """"states": {""",
+            """"states": {"docked": ["idle-look"], "dockedLeft": ["idle-spout"], """,
+        ))
+        assertEquals("dockedLeft", custom.overlayState("idle", Side.LEFT))
+        assertEquals("docked", custom.overlayState("idle", Side.RIGHT))
+        assertEquals("idle-look", custom.primary(custom.overlayState("roam", Side.RIGHT), 0).name)
+        assertEquals("idle", custom.overlayState("idle", null))
+        assertEquals("working", custom.overlayState("working", Side.LEFT))
+        assertEquals("sleeping", custom.overlayState("sleeping", Side.LEFT))
+    }
+
     @Test fun parsesTheRuntimeFormat() {
         val p = PetPack.parse(json)
         assertEquals("whale-girl", p.id)
@@ -248,6 +264,20 @@ class PetPackTest {
         assertEquals(2110L, p.playMsOf(p.animations.getValue("poke-left")))
         // Without playMs: two cycles of a loop.
         assertEquals(2 * 800L, p.playMsOf(p.animations.getValue("music")))
+    }
+
+    @Test fun optionalLandingPlaysOnceThenReturnsToTheWorkingState() {
+        assertNull(PetPack.parse(json).reaction("drop", Random(0)))
+        val pack = PetPack.parse(json.replace("\"drag\": \"drag\"", "\"drag\": \"drag\", \"drop\": \"happy\", \"drop2\": \"waking\""))
+        assertEquals(listOf("happy", "waking"), pack.reactions["drop"])
+        val player = PetPlayer(Random(1))
+        player.setState(pack.primary("working", 1), null, null, now = 0)
+        player.react(pack.reaction("drag")!!, loop = true, now = 0)
+        player.endReaction()
+        val landing = pack.reaction("drop", Random(1))!!
+        player.react(landing, loop = false, now = 1000)
+        assertEquals(landing, player.frame(1000)!!.anim)
+        assertEquals("typing", player.frame(1000 + landing.totalMs)!!.anim.name)
     }
 
     @Test fun reactionsTakeOneAnimationOrSeveral() {

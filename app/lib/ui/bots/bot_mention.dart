@@ -159,6 +159,7 @@ class BotMentionController extends ChangeNotifier {
       dismiss();
       return KeyEventResult.handled;
     }
+    if (HardwareKeyboard.instance.isShiftPressed) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.arrowDown) {
       _highlight = (_highlight + 1) % all.length;
       notifyListeners();

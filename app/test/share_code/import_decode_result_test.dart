@@ -113,6 +113,81 @@ void main() {
     });
   }
 
+  testWidgets('settings opens a profile in the normal confirmation sheet from a streamed pick', (tester) async {
+    const profile = ProfileShare(
+      name: 'Synthetic',
+      settings: {
+        'ui-chat': {'value': 1},
+      },
+    );
+    final bytes = utf8.encode(encodeShareFile(profile));
+    final opener = await _pump(tester);
+    unawaited(
+      pickProfileShare(opener, pick: () async => Stream.fromIterable([bytes.take(7).toList(), bytes.sublist(7)])),
+    );
+    await _until(tester, find.byType(ShareImportSheet));
+    final sheet = tester.widget<ShareImportSheet>(find.byType(ShareImportSheet));
+    expect(sheet.payload.toJson(), profile.toJson());
+    expect(sheet.origin, ShareOrigin.file);
+    expect(find.byType(ReplayPage), findsNothing);
+  });
+
+  testWidgets('a UTF-8 SKILL.md opens a single validated skill for review', (tester) async {
+    final opener = await _pump(tester);
+    const text = '---\r\nname: "weekly"\r\ndescription: 每周\r\n---\r\n内容';
+    final bytes = [0xef, 0xbb, 0xbf, ...utf8.encode(text)];
+    unawaited(pickProfileShare(opener, skillsOnly: true, pick: () async => Stream.value(bytes)));
+    await _until(tester, find.byType(ShareImportSheet));
+    final sheet = tester.widget<ShareImportSheet>(find.byType(ShareImportSheet));
+    final skill = (sheet.payload as ProfileShare).skills.single;
+    expect(skill.name, 'weekly');
+    expect(skill.files, {'SKILL.md': text});
+    expect(sheet.origin, ShareOrigin.file);
+  });
+
+  testWidgets('the skills picker omits unrelated profile settings and plugins', (tester) async {
+    final opener = await _pump(tester);
+    const skill = SharedSkill(name: 'weekly', files: {'SKILL.md': 'summary', 'refs/intro.md': 'notes'});
+    const profile = ProfileShare(
+      skills: [skill],
+      plugins: [SharedPlugin(name: 'test-bundle', source: PluginSourceKind.official)],
+      settings: {
+        'ui-chat': {'value': 1},
+      },
+      agentsMd: 'other content',
+    );
+    final bytes = utf8.encode(encodeShareFile(profile));
+    unawaited(pickProfileShare(opener, skillsOnly: true, pick: () async => Stream.value(bytes)));
+    await _until(tester, find.byType(ShareImportSheet));
+    final sheet = tester.widget<ShareImportSheet>(find.byType(ShareImportSheet));
+    expect(sheet.payload.toJson(), const ProfileShare(skills: [skill]).toJson());
+  });
+
+  for (final text in [
+    '---\nname: ../weekly\n---\nbody',
+    '---\ndescription: no-name\n---\nbody',
+    encodeShareFile(const ProfileShare(agentsMd: 'nothing else')),
+  ]) {
+    testWidgets('the skills picker rejects invalid or missing skills: 0', (tester) async {
+      final opener = await _pump(tester);
+      unawaited(pickProfileShare(opener, skillsOnly: true, pick: () async => Stream.value(utf8.encode(text))));
+      await _until(tester, find.text(appL10n.featuresSkillImportHint));
+      expect(find.byType(ShareImportSheet), findsNothing);
+    });
+  }
+
+  testWidgets('profile picker cancellation does nothing and a plugin never opens for installation', (tester) async {
+    final opener = await _pump(tester);
+    await pickProfileShare(opener, pick: () async => null);
+    expect(find.byType(SnackBar), findsNothing);
+    const plugin = PluginShare(SharedPlugin(name: 'test-bundle', source: PluginSourceKind.official));
+    final bytes = utf8.encode(encodeShareFile(plugin).replaceFirst('"plugin"', '"profile"'));
+    unawaited(pickProfileShare(opener, pick: () async => Stream.value(bytes)));
+    await _until(tester, find.text(appL10n.pluginsShareUnusable));
+    expect(find.byType(ShareImportSheet), findsNothing);
+    expect(find.byType(ReplayPage), findsNothing);
+  });
+
   testWidgets('a non-UTF8 file retains the file-read error', (tester) async {
     final opener = await _pump(tester);
     unawaited(openShareFile(opener, await _file(tester, [0xff, 0xfe, 0x00])));

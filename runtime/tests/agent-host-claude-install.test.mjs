@@ -46,8 +46,15 @@ if (failure && !args.some(arg => arg.includes('registry.npmmirror.com'))) {
 const root = process.cwd();
 const target = path.join(root, 'node_modules/@anthropic-ai/claude-agent-sdk');
 fs.mkdirSync(target, {recursive:true});
-fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({name:'@anthropic-ai/claude-agent-sdk', version:process.env.INSTALLED_VERSION || '${VERSION}', type:'module', exports:'./index.js'}));
+const platform = '@anthropic-ai/claude-agent-sdk-' + process.platform + '-' + process.arch;
+const optionalDependencies = process.env.SDK_RUNTIME ? {[platform]:'${VERSION}'} : undefined;
+fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({name:'@anthropic-ai/claude-agent-sdk', version:process.env.INSTALLED_VERSION || '${VERSION}', type:'module', exports:'./index.js', optionalDependencies}));
 fs.writeFileSync(path.join(target, 'index.js'), 'export const installed = true;');
+if (process.env.SDK_RUNTIME === 'nested' && args.includes('--include=optional')) {
+  const nested = path.join(target, 'node_modules', platform);
+  fs.mkdirSync(nested, {recursive:true});
+  fs.writeFileSync(path.join(nested, process.platform === 'win32' ? 'claude.exe' : 'claude'), 'fixture');
+}
 `;
 
 async function installFixture(options = {}) {
@@ -63,11 +70,11 @@ async function installFixture(options = {}) {
       mkdirSync(cli, { recursive: true });
       writeFileSync(join(cli, 'npm-cli.js'), managerSource);
     }
-    if (options.pnpm && WINDOWS) {
-      // Windows runs no shebang scripts: a PATH entry resolving to a .cjs file runs with node.
-      writeFileSync(join(bin, 'pnpm.cjs'), managerSource);
-      symlinkSync(join(bin, 'pnpm.cjs'), join(bin, 'pnpm'));
-    } else if (options.pnpm) writeFileSync(join(bin, 'pnpm'), `#!${process.execPath}\n${managerSource}`, { mode: 0o755 });
+    if (options.pnpm) {
+      const cli = join(root, 'node', 'lib', 'node_modules', 'pnpm', 'bin');
+      mkdirSync(cli, { recursive: true });
+      writeFileSync(join(cli, 'pnpm.cjs'), managerSource);
+    }
     const body = options.disposeProbe ? `
       const {AgentHub} = await import(${JSON.stringify(hubModule)});
       const {readFileSync} = await import('node:fs');
@@ -107,14 +114,16 @@ async function installFixture(options = {}) {
     `;
     const script = `
       process.execPath = ${JSON.stringify(node)};
+      process.env.SDK_RUNTIME = ${JSON.stringify(options.runtime ?? '')};
       const {installClaudeSdk} = await import(${JSON.stringify(installer)});
       const root = ${JSON.stringify(root)}, version = ${JSON.stringify(VERSION)};
       const progress = [];
       ${body}
     `;
     const { stdout } = await run(process.execPath, ['--input-type=module', '-e', script], {
-      // Only the fake managers are on PATH (Windows spells the variable Path).
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')), PATH: bin, CALLS: join(root, 'calls.jsonl'), REGISTRY: options.registry ?? '', SCOPE_REGISTRY: options.scope ?? '', FAILURE: options.failure ?? '', LIFECYCLE: options.lifecycle ? '1' : '', INSTALLED_VERSION: options.version ?? '', EXTRA_OUTPUT: options.output ?? '', STUBBORN: options.disposeProbe ? '1' : '', PID_FILE: join(root, 'installer.pid') },
+      // Only the fake managers are on PATH (Windows spells the variable Path). Without npm it is empty:
+      // any other PATH also searches /usr/local/bin, where GitHub's runners have a real npm.
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')), PATH: options.npm === false ? '' : bin, CALLS: join(root, 'calls.jsonl'), REGISTRY: options.registry ?? '', SCOPE_REGISTRY: options.scope ?? '', FAILURE: options.failure ?? '', LIFECYCLE: options.lifecycle ? '1' : '', INSTALLED_VERSION: options.version ?? '', EXTRA_OUTPUT: options.output ?? '', STUBBORN: options.disposeProbe ? '1' : '', PID_FILE: join(root, 'installer.pid') },
     });
     const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     return { ...JSON.parse(stdout.trim()), calls: calls.filter(call => call.args[0] !== 'config') };
@@ -137,6 +146,43 @@ test('SDK install uses pnpm only when npm is absent', async () => {
   assert.equal(calls[0].args[0], 'add');
   assert.ok(calls[0].args.includes('--prod'));
   assert.ok(!calls[0].args.includes('--omit=dev'));
+});
+
+test('#3998 npm installs the optional Claude binary and accepts nested packages', async () => {
+  const { result, calls } = await installFixture({ runtime: 'nested' });
+  assert.ok(calls[0].args.includes('--include=optional'));
+  assert.equal(result.ok, true);
+});
+
+test('#3998 a successful npm exit cannot mask a missing SDK platform package', async () => {
+  const { result, progress } = await installFixture({ runtime: 'missing' });
+  assert.equal(result.ok, false);
+  assert.match(result.tail.at(-1), /claude-agent-sdk-/);
+  assert.equal(progress.at(-1).stage, 'failed');
+});
+
+test('#3998 a missing declared Claude binary offers installation, preserving a working separate CLI', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'claude-check-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sdk = join(root, 'claude-sdk', 'node_modules', '@anthropic-ai', 'claude-agent-sdk');
+  mkdirSync(sdk, { recursive: true });
+  const platform = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
+  writeFileSync(join(sdk, 'package.json'), JSON.stringify({version:VERSION, optionalDependencies:{[platform]:VERSION}}));
+  let executablePath;
+  const backend = {id:'claude', descriptor:{label:'Claude'}, detect: async () =>
+    ({ installed: true, source: executablePath ? 'path' : 'native', executablePath })};
+  for (const Hub of [AgentHub, (await import('../bridge/dsh-go-bridge/lib/agents/hub.js')).AgentHub]) {
+    const hub = new Hub({dataRoot:root, load: async () => ({
+      CLAUDE_SDK_VERSION:VERSION, claudeBackend:backend, codexBackend:{...backend,id:'codex'}, ACP_PRESETS:[], useClaudeSdkModule() {},
+    })});
+    t.after(() => hub.dispose());
+    executablePath = undefined;
+    const row = (await hub.list({only:['claude']}))[0];
+    assert.equal(row.installed, false);
+    assert.equal(row.install.kind, 'claude-sdk');
+    executablePath = '/fixture/claude';
+    assert.equal((await hub.list({only:['claude'], refresh:true}))[0].installed, true);
+  }
 });
 
 test('a public registry download failure gets one mirror attempt', async () => {

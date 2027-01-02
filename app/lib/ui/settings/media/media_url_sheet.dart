@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../state/media_settings.dart';
-import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
+import '../../common/discard_guard.dart';
 import '../../engine_settings/field_sheets.dart';
 
 String? mediaUrlIssueText(L10n l10n, MediaUrlIssue? issue) => switch (issue) {
@@ -23,18 +24,12 @@ Future<bool> confirmMediaTarget(BuildContext context, String before, String afte
         : l10n.mediaConfigKeyUnknown;
   }
 
-  return await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.mediaConfigTargetTitle),
-          content: Text(l10n.mediaConfigTargetBody(target(before), target(after))),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.mediaConfigTargetConfirm)),
-          ],
-        ),
-      ) ==
-      true;
+  return showConfirm(
+    context,
+    title: l10n.mediaConfigTargetTitle,
+    body: l10n.mediaConfigTargetBody(target(before), target(after)),
+    action: l10n.mediaConfigTargetConfirm,
+  );
 }
 
 /// Only edits a root. The captured editor in onSave preserves host affinity.
@@ -88,40 +83,44 @@ class _MediaUrlSheetState extends State<MediaUrlSheet> {
     final l10n = context.l10n;
     final issue = mediaBaseUrlIssue(_controller.text, widget.service.profile);
     final preview = mediaRequestPreview(_controller.text, widget.service.profile, widget.catalog);
-    return FieldSheetFrame(
-      title: l10n.mediaSettingsBaseUrl,
-      actions: SheetActions(
-        primary: FilledButton(onPressed: _busy || issue != null ? null : _save, child: Text(l10n.commonDone)),
-        secondary: widget.defaultUrl == null
-            ? null
-            : OutlinedButton(
-                onPressed: _busy
-                    ? null
-                    : () => setState(() {
-                        _controller.text = widget.defaultUrl!;
-                        _error = null;
-                      }),
-                child: Text(l10n.engineFieldRestoreDefault),
-              ),
-      ),
-      children: [
-        Text(l10n.mediaConfigUrlHint),
-        const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('media-url-input'),
-          controller: _controller,
-          enabled: !_busy,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          onChanged: (_) => setState(() => _error = null),
-          onSubmitted: (_) => _save(),
-          decoration: InputDecoration(errorText: mediaUrlIssueText(l10n, issue), errorMaxLines: 4),
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => _controller.text.trim() != widget.service.baseUrl.trim(),
+      child: FieldSheetFrame(
+        title: l10n.mediaSettingsBaseUrl,
+        actions: SheetActions(
+          primary: FilledButton(onPressed: _busy || issue != null ? null : _save, child: Text(l10n.commonDone)),
+          secondary: widget.defaultUrl == null
+              ? null
+              : OutlinedButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                          _controller.text = widget.defaultUrl!;
+                          _error = null;
+                        }),
+                  child: Text(l10n.engineFieldRestoreDefault),
+                ),
         ),
-        const SizedBox(height: 12),
-        Text(l10n.mediaConfigPreview),
-        SelectableText(preview == null ? l10n.mediaConfigPreviewUnavailable : 'POST $preview'),
-        SheetHelper(helper: l10n.mediaConfigPreviewNote, error: _error),
-      ],
+        children: [
+          Text(l10n.mediaConfigUrlHint),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('media-url-input'),
+            controller: _controller,
+            enabled: !_busy,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            onChanged: (_) => setState(() => _error = null),
+            onSubmitted: (_) => _save(),
+            decoration: InputDecoration(errorText: mediaUrlIssueText(l10n, issue), errorMaxLines: 4),
+          ),
+          const SizedBox(height: 12),
+          Text(l10n.mediaConfigPreview),
+          SelectableText(preview == null ? l10n.mediaConfigPreviewUnavailable : 'POST $preview'),
+          SheetHelper(helper: l10n.mediaConfigPreviewNote, error: _error),
+        ],
+      ),
     );
   }
 }

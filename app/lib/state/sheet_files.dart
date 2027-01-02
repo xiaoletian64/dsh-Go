@@ -9,6 +9,10 @@ import 'dart:convert';
 import 'dart:io' show ZLibDecoder;
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart' as archive;
+
+part 'word_files.dart';
+
 /// One sheet: [rows] of cell text, ragged rows padded to [columns].
 class SheetGrid {
   const SheetGrid({required this.name, required this.rows, this.truncated = false});
@@ -691,6 +695,9 @@ class _Xml {
     if (space >= 0) {
       for (final m in _attr.allMatches(body.substring(space))) {
         var key = m.group(1)!;
+        // PresentationML has a numeric id and a separate namespaced
+        // relationship id on the same element, in either attribute order.
+        if (name == 'sldId' && key == 'id') continue;
         final keyColon = key.indexOf(':');
         if (keyColon >= 0 && !key.startsWith('xmlns')) key = key.substring(keyColon + 1);
         attrs[key] = _entities(m.group(3) ?? m.group(4) ?? '');
@@ -755,7 +762,7 @@ class _Zip {
   final Map<String, ({int method, int compressed, int size, int local})> _entries = {};
 
   /// Entry [name] (case-insensitive, no leading `/`); null when missing.
-  Uint8List? read(String name) {
+  Uint8List? read(String name, {int? maxBytes}) {
     final entry = _entries[(name.startsWith('/') ? name.substring(1) : name).toLowerCase()];
     if (entry == null) return null;
     final data = ByteData.sublistView(bytes);
@@ -768,7 +775,9 @@ class _Zip {
     if (end > bytes.length) throw const SheetFormatException('truncated zip entry');
     final raw = Uint8List.sublistView(bytes, start, end);
     return switch (entry.method) {
+      0 when maxBytes != null && raw.length > maxBytes => throw const SheetFormatException('oversized part'),
       0 => raw,
+      8 when maxBytes != null => const archive.ZLibDecoder().decodeBytes(raw, raw: true, maxOutputSize: maxBytes),
       8 => Uint8List.fromList(ZLibDecoder(raw: true).convert(raw)),
       _ => throw const SheetFormatException('unsupported zip compression'),
     };

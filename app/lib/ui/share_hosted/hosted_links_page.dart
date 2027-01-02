@@ -13,7 +13,7 @@ import '../../l10n/l10n.dart';
 import '../../share_hosted/hosted_client.dart' show HostedShareError;
 import '../../share_hosted/hosted_link.dart';
 import '../../share_hosted/hosted_links_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../common/smooth_size.dart';
 import '../features/feature_kit.dart';
@@ -82,25 +82,15 @@ class _HostedLinksPageState extends ConsumerState<HostedLinksPage> {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref, HostedLink link) async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.remoteHostedDeleteTitle),
-        content: Text(context.l10n.remoteHostedDeleteBody(link.title)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
+    final l10n = context.l10n;
+    final ok = await showConfirm(
+      context,
+      title: l10n.remoteHostedDeleteTitle,
+      body: l10n.remoteHostedDeleteBody(link.title),
+      action: l10n.commonDelete,
+      danger: true,
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     Feel.thud();
     // Undo can come after the page closed: hold on to the notifier.
     final links = ref.read(hostedLinksProvider.notifier);

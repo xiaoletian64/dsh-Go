@@ -17,15 +17,28 @@ class _Socket extends StreamView<dynamic> implements WebSocket {
   final _Host host;
   final StreamController<dynamic> incoming;
   HiveLink? link;
+  final opens = <String, List<int>>{};
+  final positions = <String, List<Map<String, Object?>>>{};
+  final lengths = <int, int>{};
 
   void send(Object? message) {
+    if (message case ['data', final int id, final List<Object?> rows, ...]) {
+      lengths[id] = (lengths[id] ?? 0) + rows.length;
+    }
     if (!incoming.isClosed) incoming.add(jsonEncode(message));
   }
 
   @override
   void add(dynamic data) {
     final message = jsonDecode(data as String);
-    if (message is List<Object?>) return link!.receive(message);
+    if (message is List<Object?>) {
+      if (message.first == 'open') {
+        final name = message[2]! as String;
+        (opens[name] ??= []).add(message[1]! as int);
+        (positions[name] ??= []).add(message[3]! as Map<String, Object?>);
+      }
+      return link!.receive(message);
+    }
     final request = message as Map<String, Object?>;
     void answer(Object? result) => send({'id': request['id'], 'ok': true, 'result': result});
     if (request['op'] == 'link') {
@@ -33,7 +46,19 @@ class _Socket extends StreamView<dynamic> implements WebSocket {
       link = host.node.link(request['node']! as String, send);
     } else {
       host.asked.add(request);
-      answer(host.replies[request['op']] ?? {'room': 'r2'});
+      final reply = host.replies[request['op']];
+      if (reply is DshRemoteException) {
+        return send({
+          'id': request['id'],
+          'ok': false,
+          'error': {'code': reply.code, 'message': reply.message},
+        });
+      }
+      if (reply is Future<Object?>) {
+        unawaited(reply.then(answer));
+      } else {
+        answer(reply ?? {'room': 'r2'});
+      }
     }
   }
 
@@ -47,6 +72,53 @@ class _Socket extends StreamView<dynamic> implements WebSocket {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _EmptyFirstDirectorySocket extends _Socket {
+  _EmptyFirstDirectorySocket(super.host);
+  bool intercepted = false;
+  @override
+  void send(Object? message) {
+    if (message case ['data', final int channel, final List<Object?> entries, final Map<String, Object?> first]) {
+      if (!intercepted && entries.isNotEmpty && opens['host-1/hive']?.contains(channel) == true) {
+        intercepted = true;
+        super.send(['data', channel, [], first]);
+        super.send(['data', channel, entries]);
+        return;
+      }
+    }
+    super.send(message);
+  }
+}
+
+class _Cache implements HiveRoomCache {
+  @override
+  String? identity = 'owner';
+
+  final rooms = <String, Map<String, Object?>>{};
+  int reads = 0;
+  @override
+  Future<Map<String, Object?>?> read(String key) async {
+    reads++;
+    return rooms[key];
+  }
+
+  @override
+  Future<void> write(String key, Map<String, Object?>? snapshot) async {
+    if (snapshot == null) {
+      rooms.remove(key);
+    } else {
+      rooms[key] = snapshot;
+    }
+  }
+}
+
+Map<String, Object?> _speech(int n) => {
+  'id': 'm$n',
+  'at': [n, 'pc'],
+  'by': 'a',
+  'time': n,
+  'say': 'line $n',
+};
+
 class _Host {
   var node = HiveNode('host-1');
   final asked = <Map<String, Object?>>[];
@@ -57,6 +129,7 @@ class _Host {
     bool busy, {
     List<Map<String, Object?>>? asks,
     Map<String, Object?>? files,
+    bool archive = false,
     String? mode,
     String? model,
     String? effort,
@@ -68,6 +141,7 @@ class _Host {
         'id': 'pc',
         'name': 'study',
         'files': ?files,
+        if (archive) 'features': {'boardArchive': 1},
         'agents': [
           {'id': 'codex', 'label': 'Codex'},
         ],
@@ -91,6 +165,20 @@ class _Host {
     },
     {'k': 'here', 'x': 'here'},
   );
+
+  void recent(String id, int start, int end) {
+    if (start == 1) {
+      node.append('hive', {'room': id, 'recent': 1}, {'k': 'r/$id', 'x': 'r/$id'});
+      record('$id/recent', 0, {
+        'by': 'you',
+        'open': {'title': 'recent', 'cwd': '/w'},
+      });
+    }
+    for (var n = start; n <= end; n++) {
+      final slot = 'say/${n % 30}';
+      node.append('t/$id/recent', _speech(n), {'n': n, 'k': slot, 'x': slot});
+    }
+  }
 
   void room(String id) {
     node.append('hive', {'room': id, 'title': 'fix it'}, {'k': 'r/$id', 'x': 'r/$id'});
@@ -119,6 +207,509 @@ void main() {
 
   Future<HiveHostView> until(bool Function(HiveHostView) test) async =>
       test(watch.view) ? watch.view : await watch.changes.firstWhere(test).timeout(const Duration(seconds: 5));
+
+  final cache = _Cache();
+
+  Future<void> reopen() async {
+    await watch.dispose();
+    watch = HiveWatch(AgentChannel(() async => host.socket = _Socket(host)), cache: cache);
+    expect(await watch.start(), isTrue);
+  }
+
+  setUp(() {
+    cache.rooms.clear();
+    cache.reads = 0;
+    cache.identity = 'owner';
+  });
+
+  test('#4533 restore the last room first, read exactly one new row, and get other approvals live', () async {
+    host
+      ..here(
+        false,
+        asks: [
+          {'id': 'old'},
+        ],
+      )
+      ..room('r1')
+      ..room('long');
+    for (var i = 2; i <= 201; i++) {
+      host.record('long', i, {'say': 'line $i'});
+    }
+    await reopen();
+    await until((v) => v.rooms['long']?.all.length == 201);
+    watch.preferRoom('long');
+    await watch.dispose();
+    final cached = cache.rooms.values.single;
+    expect(cached.keys, unorderedEquals(['room', 'position', 'count', 'records']));
+    expect(jsonEncode(cached), isNot(contains('"asks"')));
+
+    host
+      ..here(
+        true,
+        asks: [
+          {'id': 'new'},
+        ],
+      )
+      ..record('long', 202, {'say': 'since'});
+    watch = HiveWatch(AgentChannel(() async => host.socket = _Socket(host)), cache: cache);
+    expect(await watch.start(), isTrue);
+    final view = await until((v) => v.rooms['long']?.all.length == 202 && v.rooms['r1']?.all.length == 1);
+    final socket = host.socket!;
+    final names = socket.opens.keys.where((k) => k.startsWith('host-1/t/'));
+    expect(names, ['host-1/t/long', 'host-1/t/r1']);
+    expect(socket.positions[names.first]!.single['after'], 201);
+    expect(socket.lengths[socket.opens[names.first]!.single], 1);
+    expect(view.rooms['long']!.all.last.say, 'since');
+    expect(view.sessions.single.asks.single.id, 'new');
+    expect(host.asked, isEmpty);
+    host.here(
+      true,
+      asks: [
+        {'id': 'next'},
+      ],
+    );
+    await until((v) => v.sessions.single.asks.single.id == 'next');
+    await watch.deleteRoom('long');
+    expect(cache.rooms, isEmpty);
+  });
+
+  test('#4533 absent proof, changed owners and damaged records all read live', () async {
+    host
+      ..here(false)
+      ..room('r');
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    watch.preferRoom('r');
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    expect(host.socket!.positions['host-1/t/r']!.single['after'], 1);
+
+    cache.identity = 'other';
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    expect(host.socket!.positions['host-1/t/r']!.single, isEmpty);
+    cache.identity = null;
+    final reads = cache.reads;
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    watch.preferRoom('r');
+    expect(cache.reads, reads);
+    cache.identity = 'owner';
+    cache.rooms['owner/host-1']!['records'] = [
+      {'invalid': true},
+    ];
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    expect(host.socket!.positions['host-1/t/r']!.single, isEmpty);
+  });
+
+  test('#4533 live directory and cursor reject replaced hosts, rolled back heads and deleted rooms', () async {
+    host
+      ..here(false)
+      ..room('r');
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    watch.preferRoom('r');
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    await watch.dispose();
+    final data = cache.rooms.values.single;
+    // JS room feeds are ephemeral and have no journal mark.
+    (data['position']! as Map)
+      ..remove('mark')
+      ..['after'] = 90;
+    watch = HiveWatch(AgentChannel(() async => host.socket = _Socket(host)), cache: cache);
+    await watch.start();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    expect(host.socket!.positions['host-1/t/r']!.map((e) => e['after']), [90, null]);
+    host.node = HiveNode('host-1');
+    host
+      ..here(false)
+      ..room('r')
+      ..record('r', 2, {'say': 'reset'});
+    await reopen();
+    final live = await until((v) => v.rooms['r']?.all.length == 2);
+    expect(live.rooms['r']!.all.last.say, 'reset');
+    host.node.append('hive', {'room': 'r', 'deleted': true}, {'k': 'r/r', 'x': 'r/r'});
+    await until((v) => v.deletedRooms.contains('r'));
+    expect(cache.rooms, isEmpty);
+    host.node = HiveNode('host-2');
+    host
+      ..here(false)
+      ..room('r');
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 1);
+    expect(host.socket!.positions['host-2/t/r']!.single, isEmpty);
+  });
+
+  test('#4535 a live message while paging is neither lost nor counted twice, including after restart', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 76);
+    await reopen();
+    final view = await until((v) => v.rooms['r']?.all.length == 31);
+    expect(view.rooms['r']!.all[1].say, 'line 47');
+    expect(watch.hasEarlier('r'), isTrue);
+    watch.preferRoom('r');
+    final delayed = Completer<Object?>();
+    host.replies['room-earlier'] = delayed.future;
+    final page = watch.earlier('r');
+    await watch.earlier('r');
+    host.recent('r', 77, 77);
+    await until((v) => v.rooms['r']?.all.length == 32);
+    expect(host.asked.single['before'], 47);
+    expect(host.asked.single['epoch'], host.node.feed('t/r/recent').epoch);
+    delayed.complete({
+      'before': 17,
+      'records': [for (var i = 17; i < 47; i++) _speech(i)],
+    });
+    await page;
+    await until((v) => v.rooms['r']?.all.length == 62);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 62);
+    expect(host.socket!.positions['host-1/t/r/recent']!.single['after'], 78);
+    host.replies['room-earlier'] = {
+      'before': 1,
+      'records': [for (var i = 1; i < 17; i++) _speech(i)],
+    };
+    await watch.earlier('r');
+    final log = (await until((v) => v.rooms['r']?.all.length == 78)).rooms['r']!;
+    expect(log.all.skip(1).map((e) => e.say), [for (var i = 1; i <= 77; i++) 'line $i']);
+    expect(watch.hasEarlier('r'), isFalse);
+    await watch.earlier('r');
+    expect(host.asked, hasLength(2));
+  });
+
+  test('#4535 resume after rotation reads a fresh tail and expired page cursors resubscribe', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 80);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    await watch.dispose();
+    host.recent('r', 81, 145);
+    watch = HiveWatch(AgentChannel(() async => host.socket = _Socket(host)), cache: cache);
+    await watch.start();
+    final log = (await until((v) => v.rooms['r']?.all.length == 31)).rooms['r']!;
+    expect(log.all[1].say, 'line 116');
+    final opens = host.socket!.positions['host-1/t/r/recent']!;
+    expect(opens.map((e) => e['after']), [81, null]);
+    host.replies['room-earlier'] = {'reset': true};
+    await watch.earlier('r');
+    expect(opens, hasLength(3));
+    final refreshed = await watch.changes.firstWhere((v) => v.rooms['r']?.all.length == 31);
+    expect(refreshed.rooms['r']!.all.last.say, 'line 145');
+    expect(watch.hasEarlier('r'), isTrue);
+  });
+
+  test('#4535 an old host still serves its original feed, late pages cannot revive deleted rooms', () async {
+    host
+      ..here(false)
+      ..room('legacy')
+      ..recent('r', 1, 50);
+    host.node.append('hive', {'room': 'legacy', 'recent': 1}, {'k': 'r/legacy', 'x': 'r/legacy'});
+    await watch.start();
+    await until((v) => v.rooms['legacy']?.all.length == 1 && v.rooms['r']?.all.length == 31);
+    expect(watch.hasEarlier('legacy'), isFalse);
+    final delayed = Completer<Object?>();
+    host.replies['room-earlier'] = delayed.future;
+    final page = watch.earlier('r');
+    await watch.deleteRoom('r');
+    delayed.complete({
+      'before': 1,
+      'records': [for (var i = 1; i <= 20; i++) _speech(i)],
+    });
+    await page;
+    expect((await until((v) => v.deletedRooms.contains('r'))).rooms.containsKey('r'), isFalse);
+  });
+
+  test('#4533 a pending earlier page cannot cross the owner or seed the next login', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 60);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    final firstOwner = watch.roomOwner;
+    expect(firstOwner, isNotNull);
+    cache.identity = null;
+    expect(watch.roomOwner, firstOwner);
+    cache.identity = 'owner';
+    final delayed = Completer<Object?>();
+    host.replies['room-earlier'] = delayed.future;
+    final page = watch.earlier('r');
+    cache.identity = 'other';
+    delayed.complete({
+      'before': 1,
+      'records': [for (var i = 1; i <= 30; i++) _speech(i)],
+    });
+    await page;
+    expect(watch.hasEarlier('r'), isTrue);
+    expect(watch.view.rooms['r']!.all, hasLength(31));
+
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    expect(watch.roomOwner, isNot(firstOwner));
+    expect(host.socket!.positions['host-1/t/r/recent']!.single, isEmpty);
+    watch.preferRoom('r');
+    await watch.earlier('r');
+    await until((v) => v.rooms['r']?.all.length == 61);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 61);
+    expect((cache.rooms['owner/host-1']!['records'] as List), hasLength(31));
+    expect((cache.rooms['other/host-1']!['records'] as List), hasLength(61));
+    expect(host.socket!.positions['host-1/t/r/recent']!.single['after'], 61);
+  });
+
+  test('#4535 a direct room can still page with no account proof', () async {
+    cache.identity = null;
+    host
+      ..here(false)
+      ..recent('r', 1, 40);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    host.replies['room-earlier'] = {
+      'before': 1,
+      'records': [for (var i = 1; i <= 10; i++) _speech(i)],
+    };
+    await watch.earlier('r');
+    await until((v) => v.rooms['r']?.all.length == 41);
+    expect(cache.rooms, isEmpty);
+    expect(cache.reads, 0);
+  });
+
+  test('#4533 owner changes before pending save cannot write a new row into prior owner', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 5);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 6);
+    watch.preferRoom('r');
+    cache.identity = 'other';
+    host.recent('r', 6, 6);
+    await until((v) => v.rooms['r']?.all.length == 7);
+    await watch.dispose();
+    expect(jsonEncode(cache.rooms['owner/host-1']), isNot(contains('line 6')));
+  });
+
+  test('#4533 same id new epoch must not retain replaced legacy rows', () async {
+    host
+      ..here(false)
+      ..room('old')
+      ..room('r')
+      ..record('r', 2, {'by': 'you', 'say': 'old text'});
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 2 && v.rooms.containsKey('old'));
+    final old = host.socket!;
+    host.node = HiveNode('host-1');
+    host
+      ..here(true)
+      ..room('r')
+      ..record('r', 2, {'by': 'you', 'say': 'new text'});
+    await old.close();
+    final v = await until((v) => v.sessions.isNotEmpty && v.sessions.single.busy && v.rooms['r']?.all.length == 2);
+    expect(v.rooms['r']!.all.last.say, 'new text');
+    expect(v.rooms.containsKey('old'), isFalse);
+  });
+
+  test('#4533 partial paged cache with valid json must not skip the missing record', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 76);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    await watch.dispose();
+    (cache.rooms['owner/host-1']!['records'] as List).removeAt(12);
+    host.recent('r', 77, 77);
+    watch = HiveWatch(AgentChannel(() async => host.socket = _Socket(host)), cache: cache);
+    await watch.start();
+    final v = await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 77');
+    expect(v.rooms['r']!.all.map((e) => e.say), contains('line 58'));
+  });
+
+  test('#4535 disconnected during backfill fresh speech survives reconnect', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 61);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    final delayed = Completer<Object?>();
+    host.replies['room-earlier'] = delayed.future;
+    final page = watch.earlier('r').catchError((Object _) {});
+    await host.socket!.close();
+    host.recent('r', 62, 65);
+    await page;
+    final v = await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 65');
+    expect(v.rooms['r']!.all.skip(1).map((e) => e.say), [for (int i = 32; i <= 65; i++) 'line $i']);
+    host.replies['room-earlier'] = {
+      'before': 2,
+      'records': [for (int i = 2; i <= 31; i++) _speech(i)],
+    };
+    await watch.earlier('r');
+    final all = await until((v) => v.rooms['r']?.all.length == 65);
+    expect(all.rooms['r']!.all.skip(1).map((e) => e.say), [for (int i = 2; i <= 65; i++) 'line $i']);
+  });
+
+  test('#4533 replacing the directory on the same node drops a room missing from the full replay', () async {
+    host
+      ..here(false)
+      ..recent('old', 1, 3)
+      ..room('legacy');
+    await reopen();
+    await until((v) => v.rooms['old']?.all.length == 4 && v.rooms['legacy']?.all.length == 1);
+    final old = host.socket!;
+    host.node = HiveNode('host-1');
+    host
+      ..here(true)
+      ..recent('fresh', 1, 6);
+    await old.close();
+    await until((v) => v.rooms['fresh']?.all.length == 7);
+    await Future<void>.delayed(const Duration(milliseconds: 140));
+    expect(watch.view.rooms.keys, ['fresh']);
+  });
+
+  test('#4533 replacing paged epoch on same node waits for the new live feed', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 59);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    final old = host.socket!;
+    host.node = HiveNode('host-1');
+    host
+      ..here(true)
+      ..recent('r', 1, 3);
+    await old.close();
+    final v = await until((v) => v.rooms['r']?.all.length == 4 && v.sessions.single.busy);
+    expect(v.rooms['r']!.all.skip(1).map((e) => e.say), ['line 1', 'line 2', 'line 3']);
+    expect(watch.hasEarlier('r'), isFalse);
+    await watch.dispose();
+    expect((cache.rooms.values.single['records'] as List), hasLength(4));
+  });
+
+  test('#4533 owner changes during timer before any dispose', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 5);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 6);
+    watch.preferRoom('r');
+    cache.identity = null;
+    host.recent('r', 6, 6);
+    await until((v) => v.rooms['r']?.all.length == 7);
+    await Future<void>.delayed(const Duration(milliseconds: 530));
+    expect(jsonEncode(cache.rooms['owner/host-1']), isNot(contains('line 6')));
+  });
+
+  test('#4533 restart after backfill and growth, longer than page, keeps all fetched lines', () async {
+    host
+      ..here(false)
+      ..recent('r', 1, 76);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    host.replies['room-earlier'] = {
+      'before': 17,
+      'records': [for (int i = 17; i < 47; i++) _speech(i)],
+    };
+    await watch.earlier('r');
+    host.recent('r', 77, 98);
+    await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 98');
+    host.recent('r', 99, 122);
+    await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 122');
+    await reopen();
+    final v = await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 122');
+    expect(v.rooms['r']!.all.skip(1).map((e) => e.say), [for (int i = 17; i <= 122; i++) 'line $i']);
+    expect(watch.hasEarlier('r'), isTrue);
+  });
+
+  test('#4533 under backpressure a first empty directory frame should wait for the announced head', () async {
+    host
+      ..here(false)
+      ..room('legacy')
+      ..recent('r', 1, 59);
+    await reopen();
+    await until((v) => v.rooms['r']?.all.length == 31);
+    watch.preferRoom('r');
+    await watch.dispose();
+    host.recent('r', 60, 60);
+    watch = HiveWatch(AgentChannel(() async => host.socket = _EmptyFirstDirectorySocket(host)), cache: cache);
+    await watch.start();
+    final v = await until((v) => v.rooms['r']?.all.lastOrNull?.say == 'line 60');
+    expect((host.socket! as _EmptyFirstDirectorySocket).intercepted, isTrue);
+    expect(host.socket!.positions['host-1/t/r/recent']!.single['after'], 60);
+    expect(v.rooms['r']!.all, hasLength(32));
+  });
+
+  test('#4548 archive requires host support in the UI and uses the room command', () async {
+    host.here(false);
+    expect(await watch.start(), isTrue);
+    expect((await until((view) => view.id == 'pc')).boardArchive, isFalse);
+    host.here(false, archive: true);
+    await until((view) => view.boardArchive);
+    await watch.archiveBoard('r1');
+    expect(host.asked.single['op'], 'room-board-archive');
+    expect(host.asked.single['room'], 'r1');
+  });
+
+  test('#4187 a room announced before its feed can be followed when announced again', () async {
+    host.here(false);
+    host.node.append('hive', {'room': 'late'});
+    expect(await watch.start(), isTrue);
+    await until((view) => view.rooms.containsKey('late'));
+    host.room('late');
+    final view = await until((view) => view.rooms['late']?.all.length == 1);
+    expect(view.rooms['late']!.view().title, 'fix it');
+    expect(host.socket!.opens['host-1/t/late'], hasLength(2));
+  });
+
+  test('#4187 an acknowledged send resumes a lost room feed once without resending', () async {
+    host
+      ..here(false)
+      ..room('r1');
+    expect(await watch.start(), isTrue);
+    await until((view) => view.rooms['r1']?.all.length == 1);
+    final socket = host.socket!;
+    final opens = socket.opens['host-1/t/r1']!;
+    final lost = opens.single;
+    socket.send(['data', lost, null]);
+    // Wait for a subsequent frame before writing into the Host log.
+    host.here(true);
+    await until((view) => view.sessions.single.busy);
+    host.record('r1', 2, {'by': 'you', 'say': 'sent'});
+    await watch.say('r1', 'sent');
+    final recovered = await until((view) => view.rooms['r1']?.all.length == 2);
+    expect(recovered.rooms['r1']!.all.last.say, 'sent');
+    expect(host.asked.where((request) => request['op'] == 'room-say'), hasLength(1));
+    expect(opens, hasLength(2));
+
+    // A late end frame from the old channel cannot retire the new one.
+    socket.send(['data', lost, null]);
+    host.node.append('hive', {'room': 'r1'});
+    host.record('r1', 3, {'by': 'codex', 'say': 'answer'});
+    final view = await until((view) => view.rooms['r1']?.all.length == 3);
+    expect(view.rooms['r1']!.all.last.say, 'answer');
+    expect(opens, hasLength(2));
+  });
+
+  test('#4392 a quiet room announces a dropped link and same-node recovery without new records', () async {
+    host
+      ..here(false)
+      ..room('quiet');
+    expect(await watch.start(), isTrue);
+    await until((view) => view.rooms['quiet']?.all.length == 1);
+    expect(watch.connectionLost, isFalse);
+    final lost = watch.changes.firstWhere((_) => watch.connectionLost);
+    await host.socket!.close();
+    expect((await lost.timeout(const Duration(seconds: 3))).rooms['quiet']?.all.length, 1);
+    final restored = await watch.changes.firstWhere((_) => !watch.connectionLost).timeout(const Duration(seconds: 5));
+    expect(restored.rooms['quiet']?.all.length, 1);
+    expect(host.asked, isEmpty);
+  });
 
   test('who is here, what they say and their rooms, as it happens and after a restart', () async {
     host
@@ -151,6 +742,29 @@ void main() {
     expect(view.talk, isEmpty);
   });
 
+  test('a new hive node cannot inherit private rooms, colliding records or reset authority from its predecessor', () async {
+    host
+      ..here(false)
+      ..room('r1')
+      ..room('old')
+      ..record('r1', 2, {'by': 'you', 'say': 'old text'});
+    await watch.start();
+    await until((v) => v.rooms['r1']?.all.length == 2 && v.rooms.containsKey('old'));
+    await watch.keepDefaults({'codex': (model: 'previous', mode: null, effort: null)});
+    final previous = host.socket!;
+    host.node = HiveNode('replacement-node');
+    host.node.append('hive', {'here': {'id': 'replacement'}}, {'k': 'here', 'x': 'here'});
+    host
+      ..room('r1')
+      ..record('r1', 2, {'by': 'you', 'say': 'new text'});
+    await previous.close();
+    final view = await until((v) => v.id == 'replacement' && v.rooms['r1']?.all.length == 2);
+    expect(view.rooms.keys, ['r1']);
+    expect(view.rooms['r1']!.all.last.say, 'new text');
+    await watch.keepDefaults({'codex': (model: null, mode: null, effort: null)});
+    expect(host.asked.last['defaults'], {'codex': null});
+  });
+
   test('live talk keeps the latest 500 across batches', () async {
     host.here(false);
     void say(int i) => host.node.append('talk', {'time': i, 'from': 'a', 'to': 'b'});
@@ -163,6 +777,33 @@ void main() {
     final view = await until((view) => view.talk.lastOrNull?.time == 505);
     expect(view.talk, hasLength(500));
     expect(view.talk.first.time, 6);
+  });
+
+  test('seat options use the owning live session without attaching or mutating it', () async {
+    host.replies['capabilities'] = {
+      'models': {
+        'current': 'fast',
+        'options': [
+          {'id': 'fast', 'label': 'Fast'},
+          {'id': 'large', 'label': 'Large'},
+        ],
+      },
+      'effort': {
+        'levels': [
+          {'id': 'high', 'label': 'High'},
+        ],
+      },
+    };
+    final caps = await watch.sessionCapabilities('acp:agy/s2');
+    expect(caps.models.map((m) => m.id), ['fast', 'large']);
+    expect(caps.efforts.single.id, 'high');
+    expect(host.asked.single['op'], 'capabilities');
+    expect(host.asked.single['key'], 'acp:agy/s2');
+    expect(host.asked.single.containsKey('refreshModels'), isFalse);
+    await watch.refreshSessionModels('acp:agy/s2');
+    expect(host.asked.last['op'], 'capabilities');
+    expect(host.asked.last['key'], 'acp:agy/s2');
+    expect(host.asked.last['refreshModels'], isTrue);
   });
 
   test('speaks in rooms', () async {
@@ -268,8 +909,69 @@ void main() {
         host.asked.last,
         allOf(containsPair('op', 'room-made'), containsPair('task', 't1'), containsPair('path', 'out/a.md')),
       );
+      expect(host.asked.last.containsKey('allowMetadata'), isFalse);
+      final old = await watch.roomMadePreview('r1', 't1', 'out/a.md');
+      expect(old.bytes, [1, 2, 3]);
+      expect(old.changed, isFalse);
+      expect(old.mtimeMs, isNull);
+      expect(host.asked.last['allowMetadata'], true);
+
+      host.replies['room-made'] = {'size': 4 << 20, 'mtimeMs': 1700000000000, 'changed': true};
+      final large = await watch.roomMadePreview('r1', 't1', 'out/a.md');
+      expect(large, (bytes: null, size: 4 << 20, mtimeMs: 1700000000000, changed: true));
+      await expectLater(watch.roomMade('r1', 't1', 'out/a.md'), throwsA(isA<DshProtocolException>()));
     },
   );
+
+  test('a made file is read in windows; an older Host is told apart from a refusal', () async {
+    host.here(false);
+    await watch.start();
+    host.replies['room-made-read'] = {
+      'name': 'a.css',
+      'mediaType': 'text/css',
+      'size': 9,
+      'mtimeMs': 1700000000000,
+      'version': '9-1',
+      'offset': 4,
+      'data': 'AQID',
+      'changed': true,
+    };
+    final window = (await watch.readMade('r1', 't1', 'out/a.html', asset: 'css/a.css', offset: 4, length: 3))!;
+    expect(window.data, [1, 2, 3]);
+    expect((window.offset, window.size, window.mtimeMs, window.version, window.changed), (
+      4,
+      9,
+      1700000000000,
+      '9-1',
+      true,
+    ));
+    expect(host.asked.last..remove('id'), {
+      'op': 'room-made-read',
+      'room': 'r1',
+      'task': 't1',
+      'path': 'out/a.html',
+      'asset': 'css/a.css',
+      'offset': 4,
+      'length': 3,
+    });
+
+    host.replies['room-made-read'] = {'size': 9, 'version': '9-1', 'offset': 0, 'data': ''};
+    final head = (await watch.readMade('r1', 't1', 'out/a.html', length: 0))!;
+    expect((head.data.length, head.mtimeMs, head.changed), (0, null, false));
+    expect(host.asked.last.containsKey('asset'), isFalse);
+
+    host.replies['room-made-read'] = const DshRemoteException('unknown-op', 'unknown op room-made-read');
+    expect(await watch.readMade('r1', 't1', 'out/a.html', length: 1), isNull);
+    for (final code in ['not-found', 'bad-request']) {
+      host.replies['room-made-read'] = DshRemoteException(code, '');
+      await expectLater(
+        watch.readMade('r1', 't1', 'out/a.html', length: 1),
+        throwsA(isA<DshRemoteException>().having((e) => e.code, 'code', 'agent-backends/$code')),
+      );
+    }
+    host.replies['room-made-read'] = {'size': 9};
+    await expectLater(watch.readMade('r1', 't1', 'out/a.html', length: 1), throwsA(isA<DshProtocolException>()));
+  });
 
   test('an older Host takes no attachments: nothing in its entry says it does', () async {
     host
@@ -338,6 +1040,19 @@ void main() {
     );
   });
 
+  test('unconfigured agents preserve Host picks and clearing a prior pick is explicit', () async {
+    const empty = (model: null, mode: null, effort: null);
+    await watch.keepDefaults({'codex': empty, 'claude': empty});
+    expect(host.asked.single['defaults'], {'codex': null, 'claude': null});
+    const picked = (model: 'new', mode: null, effort: null);
+    await watch.keepDefaults({'codex': picked, 'claude': empty});
+    expect(host.asked.last['defaults'], {'codex': {'model': 'new'}, 'claude': null});
+    await watch.keepDefaults({'codex': empty, 'claude': empty});
+    expect(host.asked.last['defaults'], {'codex': {'reset': true}, 'claude': null});
+    await watch.keepDefaults({'codex': empty});
+    expect(host.asked.last['defaults'], {'codex': null});
+  });
+
   test('a Host without rooms is told apart', () async {
     expect(await watch.start(), isFalse);
   });
@@ -371,29 +1086,84 @@ void main() {
     expect((rejectAsk['op'], rejectAsk['option'], rejectAsk['text']), ('ask-answer', 'reject', 'do not delete'));
   });
 
+  void Function() linkNodes(HiveNode a, HiveNode b) {
+    var up = true;
+    late HiveLink linkA;
+    late HiveLink linkB;
+    void forward(HiveLink Function() target, List<Object?> frame) {
+      final wire = jsonDecode(jsonEncode(frame)) as List<Object?>;
+      scheduleMicrotask(() {
+        if (up) target().receive(wire);
+      });
+    }
+
+    linkA = a.link(b.id, (frame) => forward(() => linkB, frame));
+    linkB = b.link(a.id, (frame) => forward(() => linkA, frame));
+    return () {
+      up = false;
+      linkA.down();
+      linkB.down();
+    };
+  }
+
+  test('#4533 a new neighbour room epoch replaces reused record IDs on the same link', () async {
+    host.here(false);
+    final peer = _Host()..node = HiveNode('peer');
+    peer.node.append('hive', {
+      'here': {'id': 'phone'},
+    });
+    peer
+      ..room('r')
+      ..record('r', 2, {'say': 'old'})
+      ..record('r', 3, {'say': 'old tail'});
+    addTearDown(linkNodes(host.node, peer.node));
+    expect(await watch.start(), isTrue);
+    await until((v) => v.neighbours.singleOrNull?.rooms['r']?.all.length == 3);
+
+    peer.node.feed('t/r').restart('next-log');
+    peer
+      ..record('r', 1, {
+        'by': 'you',
+        'open': {'title': 'new room'},
+      })
+      ..record('r', 2, {'say': 'new'})
+      ..record('r', 4, {'say': 'follow-up'});
+    final latest = await until((v) => v.neighbours.singleOrNull?.rooms['r']?.all.lastOrNull?.say == 'follow-up');
+    final rows = latest.neighbours.single.rooms['r']!.all;
+    expect(rows.map((row) => row.say).whereType<String>(), ['new', 'follow-up']);
+    expect(host.socket!.opens['peer/t/r'], hasLength(1));
+  });
+
+  test('#4533 a neighbour directory reset retires omitted rooms and old tombstones', () async {
+    host.here(false);
+    final peer = _Host()..node = HiveNode('peer');
+    void here() => peer.node.append('hive', {
+      'here': {'id': 'phone'},
+    });
+    here();
+    peer.room('gone');
+    peer.node.append('hive', {'room': 'restored', 'deleted': true});
+    addTearDown(linkNodes(host.node, peer.node));
+    expect(await watch.start(), isTrue);
+    final old = await until((v) => v.neighbours.singleOrNull?.rooms['gone']?.all.length == 1);
+    expect(old.neighbours.single.deletedRooms, {'restored'});
+
+    peer.node.feed('hive').restart('next-directory');
+    here();
+    peer
+      ..room('restored')
+      ..room('fresh');
+    final latest = await until((v) => v.neighbours.singleOrNull?.rooms['fresh']?.all.length == 1);
+    final phone = latest.neighbours.single;
+    expect(phone.rooms.keys, unorderedEquals(['restored', 'fresh']));
+    expect(phone.deletedRooms, isEmpty);
+    expect(peer.node.feed('t/gone').readers, isEmpty);
+    expect(host.socket!.opens['peer/hive'], hasLength(1));
+  });
+
   test(
     'discovers reachable mesh neighbours behind the linked Host, follows live updates, and cleans up on disconnect',
     () async {
-      void Function() linkNodes(HiveNode a, HiveNode b) {
-        var up = true;
-        late HiveLink linkA;
-        late HiveLink linkB;
-        void forward(HiveLink Function() target, List<Object?> frame) {
-          final wire = jsonDecode(jsonEncode(frame)) as List<Object?>;
-          scheduleMicrotask(() {
-            if (up) target().receive(wire);
-          });
-        }
-
-        linkA = a.link(b.id, (frame) => forward(() => linkB, frame));
-        linkB = b.link(a.id, (frame) => forward(() => linkA, frame));
-        return () {
-          up = false;
-          linkA.down();
-          linkB.down();
-        };
-      }
-
       void publishPhone(HiveNode node, {required bool busy}) {
         node.append(
           'hive',
@@ -494,6 +1264,86 @@ void main() {
     },
   );
 
+  test('a reachable neighbour retries a missing hive feed until published, disconnected or disposed', () {
+    fakeAsync((async) {
+      final desktop = _Host()..here(false);
+      final observer = HiveWatch(AgentChannel(() async => _Socket(desktop)));
+      final opens = <String>[];
+      void Function() connect(HiveNode peer) {
+        late HiveLink incoming;
+        final outgoing = desktop.node.link(peer.id, (frame) {
+          if (frame.first == 'open' && frame[2] == '${peer.id}/hive') opens.add(peer.id);
+          scheduleMicrotask(() => incoming.receive(frame));
+        });
+        incoming = peer.link(desktop.node.id, (frame) => scheduleMicrotask(() => outgoing.receive(frame)));
+        return () {
+          outgoing.down();
+          incoming.down();
+        };
+      }
+
+      final phone = HiveNode('phone');
+      connect(phone);
+      unawaited(observer.start());
+      async.flushMicrotasks();
+      expect(opens, ['phone']);
+      expect(observer.view.neighbours, isEmpty);
+
+      // Another sync must neither spin nor leave the failed entry stuck.
+      unawaited(observer.start());
+      async.elapse(const Duration(seconds: 1));
+      expect(opens, ['phone']);
+      async.elapse(const Duration(seconds: 1));
+      expect(opens, ['phone', 'phone']);
+      phone.append('hive', {
+        'here': {
+          'id': 'late-phone',
+          'phone': true,
+          'agents': [
+            {'id': 'dsh'},
+          ],
+        },
+      });
+      async.elapse(const Duration(seconds: 4));
+      expect(observer.view.neighbours, isEmpty);
+      async.elapse(const Duration(milliseconds: 1100));
+      expect(opens, ['phone', 'phone', 'phone']);
+      expect(observer.view.neighbours.single.id, 'late-phone');
+      expect(observer.view.neighbours.single.agents.single.id, 'dsh');
+
+      final disconnect = connect(HiveNode('offline'));
+      async.flushMicrotasks();
+      expect(opens.last, 'offline');
+      disconnect();
+      async.elapse(const Duration(seconds: 12));
+      expect(opens, hasLength(4));
+
+      // A relay-only node that never publishes a hive feed stops polling after 3 retries (2s, 5s, 10s),
+      // and resumes cleanly if its route drops and returns.
+      final relayOnly = HiveNode('relay-only');
+      var dropRelay = connect(relayOnly);
+      async.flushMicrotasks();
+      expect(opens.where((id) => id == 'relay-only'), hasLength(1));
+      async.elapse(const Duration(seconds: 18));
+      expect(opens.where((id) => id == 'relay-only'), hasLength(4));
+      async.elapse(const Duration(seconds: 60));
+      expect(opens.where((id) => id == 'relay-only'), hasLength(4));
+      dropRelay();
+      async.flushMicrotasks();
+      dropRelay = connect(relayOnly);
+      async.flushMicrotasks();
+      expect(opens.where((id) => id == 'relay-only'), hasLength(5));
+      dropRelay();
+
+      connect(HiveNode('pending'));
+      async.flushMicrotasks();
+      expect(opens.last, 'pending');
+      unawaited(observer.dispose());
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+    });
+  });
+
   test('shared HiveNode only surfaces neighbours routed behind each watch\'s own Host', () async {
     void linkNodes(HiveNode a, HiveNode b) {
       late HiveLink linkA;
@@ -568,12 +1418,19 @@ void main() {
     host.node.append('hive', {'room': 'r2', 'deleted': true}, {'k': 'r/r2', 'x': 'r/r2'});
     var view = await until((v) => !v.rooms.containsKey('r2') && v.deletedRooms.contains('r2'));
     expect(view.rooms.keys, ['r1']);
+    expect((view.sessions.single.room, view.sessions.single.seat), ('r1', 'codex'));
 
     // Tombstone record on t/r1 drops r1 as well.
     host.record('r1', 2, {'by': 'you', 'deleted': true});
     view = await until((v) => !v.rooms.containsKey('r1') && v.deletedRooms.contains('r1'));
     expect(view.rooms, isEmpty);
     expect(view.deletedRooms, containsAll(['r1', 'r2']));
+    // The room tombstone can arrive before a fresh session inventory (#3917).
+    expect(view.sessions.single.key, 'codex/1');
+    expect((view.sessions.single.room, view.sessions.single.seat), (null, null));
+    host.here(true);
+    view = await until((v) => v.sessions.single.busy);
+    expect((view.sessions.single.room, view.sessions.single.seat), (null, null));
   });
 
   group('link error classification and HiveWatch startup retry recovery', () {
@@ -1156,6 +2013,104 @@ void main() {
       });
     });
 
+    test('a retry queued before engine shutdown retires on the closed HTTP connection', () {
+      fakeAsync((async) {
+        final connection = DshConnection(Uri.parse('http://127.0.0.1:1'));
+        var attempts = 0;
+        final watch = HiveWatch(
+          AgentChannel(() async {
+            if (++attempts == 1) throw const DshTransportException('engine restarting');
+            return connection.connectWebSocket(agentBackendsChannelPath);
+          }),
+        );
+        Object? first;
+        unawaited(watch.start().then((_) {}, onError: (Object error) => first = error));
+        async.flushMicrotasks();
+        expect(first, isA<DshTransportException>());
+        connection.close(force: true);
+        async.elapse(const Duration(seconds: 12));
+        expect(attempts, 2);
+        expect(async.pendingTimers, isEmpty);
+        unawaited(watch.dispose());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('disposing HiveWatch immediately clears a silent link deadline before the next microtask', () {
+      fakeAsync((async) {
+        final host = _RemoteHiveHost()..nextWatchActions.add(const _RemoteWatchAction.silent());
+        final client = DshClient.withCarrier(host.carrier);
+        final watch = HiveWatch(client.openAgentChannel());
+        watch.start().ignore();
+        async.elapse(Duration.zero);
+        expect(host.linkOpens, 1);
+        expect(async.pendingTimers.any((timer) => timer.duration == const Duration(seconds: 30)), isTrue);
+        unawaited(watch.dispose());
+        expect(async.pendingTimers.any((timer) => timer.duration == const Duration(seconds: 30)), isFalse);
+        async.flushMicrotasks();
+        expect(host.linkCancels, 1);
+        unawaited(client.close());
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('a legacy Remote watch reports a cold session like attach over a direct channel', () {
+      fakeAsync((async) {
+        final host = _RemoteHiveHost();
+        host.nextWatchActions.addAll([
+          const _RemoteWatchAction.error('bad-request', 'watch expects a key'),
+          const _RemoteWatchAction.error('not-live', 'session is no longer live'),
+        ]);
+        final client = DshClient.withCarrier(host.carrier);
+        final channel = client.openAgentChannel();
+        final errors = <Object>[];
+        unawaited(channel.attach('codex/1').then<void>((_) => fail('cold session'), onError: errors.add));
+        async.elapse(Duration.zero);
+        expect(host.linkOpens, 2);
+        expect(errors.single, isA<DshRemoteException>().having((e) => e.code, 'code', 'agent-backends/not-live'));
+        unawaited(channel.dispose());
+        unawaited(client.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a silent Remote agent link releases the shared handshake and allows a fresh history request', () {
+      fakeAsync((async) {
+        final host = _RemoteHiveHost();
+        host.nextWatchActions.add(const _RemoteWatchAction.silent());
+        host.node.feed('s/codex/1').append({'type': 'notice', 'text': 'history'});
+        host.replies['attach'] = {
+          'key': 'codex/1',
+          'sessionId': '1',
+          'backendId': 'codex',
+          'feed': '${host.node.id}/s/codex/1',
+        };
+        final client = DshClient.withCarrier(host.carrier);
+        final channel = client.openAgentChannel();
+        final errors = <Object>[];
+        unawaited(channel.attach('codex/1').then<void>((_) => fail('stalled link'), onError: errors.add));
+        unawaited(channel.resume('codex', '2').then<void>((_) => fail('stalled link'), onError: errors.add));
+        async.elapse(const Duration(seconds: 31));
+        expect(errors, hasLength(2));
+        expect(errors, everyElement(isA<DshTransportException>().having((e) => e.message, 'message', contains('timed out'))));
+        expect(host.linkOpens, 1);
+        expect(host.linkCancels, 1);
+        expect(host.asked, isEmpty);
+
+        AgentAttachment? attached;
+        unawaited(channel.attach('codex/1').then((v) => attached = v));
+        async.elapse(Duration.zero);
+        expect(host.linkOpens, 2);
+        expect(host.asked.single['op'], 'attach');
+        expect(attached?.events.single['text'], 'history');
+        unawaited(channel.dispose());
+        unawaited(client.close());
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
     test('HiveWatch.start() schedules retry when Remote tunnel drops mid-open and recovers across multiple failures', () {
       fakeAsync((async) {
         final remoteHost = _RemoteHiveHost()..here(false)..room('r1');
@@ -1439,6 +2394,7 @@ class _SilentHiveSocket extends _Socket {
 sealed class _RemoteWatchAction {
   const _RemoteWatchAction();
   const factory _RemoteWatchAction.error(String code, String message) = _RemoteWatchError;
+  const factory _RemoteWatchAction.silent() = _RemoteWatchSilent;
   const factory _RemoteWatchAction.dropLink() = _RemoteWatchDropLink;
   const factory _RemoteWatchAction.endImmediately() = _RemoteWatchEndImmediately;
   const factory _RemoteWatchAction.helloThenEnd() = _RemoteWatchHelloThenEnd;
@@ -1449,6 +2405,10 @@ final class _RemoteWatchError extends _RemoteWatchAction {
   const _RemoteWatchError(this.code, this.message);
   final String code;
   final String message;
+}
+
+final class _RemoteWatchSilent extends _RemoteWatchAction {
+  const _RemoteWatchSilent();
 }
 
 final class _RemoteWatchDropLink extends _RemoteWatchAction {
@@ -1470,6 +2430,7 @@ final class _RemoteWatchEmptyThenEnd extends _RemoteWatchAction {
 class _RemoteHiveHost extends _Host {
   final nextWatchActions = <_RemoteWatchAction>[];
   var linkOpens = 0;
+  var linkCancels = 0;
   late final carrier = _FakeRemoteCarrier(this);
 }
 
@@ -1501,6 +2462,7 @@ class _FakeRemoteCarrier extends DshCarrier {
       }
       return const RpcOk({'ok': true, 'result': <String, Object?>{}});
     }
+    host.asked.add(req);
     return RpcOk({'ok': true, 'result': host.replies[req['op']] ?? <String, Object?>{}});
   }
 
@@ -1552,6 +2514,8 @@ class _FakeRemoteMuxLink implements DshMuxLink {
             'streamId': streamId,
             'error': {'code': code, 'message': message, 'details': const <String, Object?>{}},
           });
+        case _RemoteWatchSilent():
+          return;
         case _RemoteWatchDropLink():
           _closed = true;
           _onLost?.call(const DshCarrierLostException('remote tunnel dropped mid-open'), null);
@@ -1597,6 +2561,7 @@ class _FakeRemoteMuxLink implements DshMuxLink {
 
   @override
   void cancel(String streamId) {
+    host.linkCancels++;
     _links.remove(streamId)?.down();
   }
 

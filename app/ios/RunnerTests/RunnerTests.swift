@@ -225,7 +225,7 @@ final class NativeToolsTests: XCTestCase {
     // Oversized rejection must not use an accepted-file slot. Duplicate names must
     // remain distinct, and the reserved manifest filename must not overwrite metadata.
     input.attachments = [provider(large, name: "large.bin")]
-      + (0..<10).map { provider(source, name: $0 == 0 ? "manifest.json" : "same.bin") }
+      + (0..<21).map { provider(source, name: $0 == 0 ? "manifest.json" : "same.bin") }
     let inbox = root.appendingPathComponent("inbox")
     let collected = expectation(description: "extension sealed files")
     let collector = ShareViewController()
@@ -243,8 +243,8 @@ final class NativeToolsTests: XCTestCase {
       from: Data(contentsOf: folder.appendingPathComponent(ShareInbox.manifestName)))
     XCTAssertEqual(manifest.subject, "Shared files")
     XCTAssertEqual(manifest.text, "synthetic share")
-    XCTAssertEqual(manifest.files.count, 9)
-    XCTAssertEqual(Set(manifest.files.map(\.name)).count, 9)
+    XCTAssertEqual(manifest.files.count, 20)
+    XCTAssertEqual(Set(manifest.files.map(\.name)).count, 20)
     XCTAssertFalse(manifest.files.contains { $0.name == ShareInbox.manifestName })
     XCTAssertEqual(manifest.skipped.map(\.reason), ["too_large", "too_many"])
     for file in manifest.files {

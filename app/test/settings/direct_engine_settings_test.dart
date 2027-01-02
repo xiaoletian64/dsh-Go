@@ -7,6 +7,7 @@ import 'package:dsh_app/ui/settings/direct_engine_settings.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,7 +45,7 @@ void main() {
   Future<void> show(
     WidgetTester tester,
     _Runtime runtime,
-    _Bridge bridge, {
+    RuntimeBridge bridge, {
     Locale locale = AppLocale.zhCN,
     double scale = 1,
   }) async {
@@ -72,6 +73,94 @@ void main() {
 
   SettingsSwitchTile tile(WidgetTester tester) =>
       tester.widget<SettingsSwitchTile>(find.byType(SettingsSwitchTile).first);
+
+  testWidgets('engine DNS accepts ordered IPs, rejects host names and clears back to automatic', (tester) async {
+    const channel = MethodChannel('dsh/runtime');
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getStatus') return {'phase': 'running', 'guestDns': <String>[]};
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = RuntimeBridge();
+    final runtime = _Runtime(await bridge.status());
+    await show(tester, runtime, bridge);
+    Future<void> open() async {
+      final entry = find.text('本机引擎 DNS');
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enter(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    for (final value in ['dns.invalid', '1.2.3.4:80', '1.2.3.4 5.6.7.8 ::1 192.0.2.53']) {
+      await enter(value);
+      expect(calls, isEmpty);
+      expect(find.byType(TextField), findsOneWidget);
+    }
+    await enter('192.0.2.53， 2001:db8::53, 192.0.2.53');
+    expect(calls.single.method, 'setGuestDns');
+    final servers = (calls.single.arguments as Map)['servers'] as List;
+    expect(servers, [
+      [192, 0, 2, 53],
+      [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 83],
+    ]);
+    final updated = RuntimeStatus.fromMap({
+      'phase': 'running',
+      'guestDns': ['192.0.2.53', '2001:db8::53'],
+    });
+    expect(updated.launchDiagnostics.toString(), isNot(contains('192.0.2.53')));
+    runtime.update(updated);
+    await tester.pumpAndSettle();
+    await open();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '192.0.2.53, 2001:db8::53');
+    await enter('');
+    expect(calls.last.arguments, {'servers': []});
+    expect(calls, hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('startup timeout updates the next launch over the runtime channel without a stop', (tester) async {
+    const channel = MethodChannel('dsh/runtime');
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'getStatus') return {'phase': 'running', 'startupTimeoutMinutes': 3};
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final bridge = RuntimeBridge();
+    final runtime = _Runtime(await bridge.status());
+    await show(tester, runtime, bridge, scale: 1.4);
+    final tile = find.byType(SettingsSegmentTile<int>);
+    expect(tester.widget<SettingsSegmentTile<int>>(tile).selected, 3);
+    final longer = find.text(appL10n.engineFieldMinutes('10'));
+    await tester.ensureVisible(longer);
+    await tester.tap(longer);
+    await tester.pumpAndSettle();
+    expect(calls.map((call) => call.method), ['getStatus', 'setStartupTimeoutMinutes']);
+    expect(calls.last.arguments, {'minutes': 10});
+    final updated = RuntimeStatus.fromMap({'phase': 'running', 'startupTimeoutMinutes': 10});
+    runtime.update(updated);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsSegmentTile<int>>(tile).selected, 10);
+    expect(updated.launchDiagnostics['startupTimeoutMinutes'], 10);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a platform without a token wait setting has no timeout row', (tester) async {
+    await show(tester, _Runtime(stopped), _Bridge());
+    expect(find.byType(SettingsSegmentTile<int>), findsNothing);
+  });
 
   testWidgets('failed direct launch offers original compatible setter, once', (tester) async {
     final bridge = _Bridge()..pending = Completer<void>();
@@ -174,6 +263,26 @@ void main() {
     expect(tile(tester).onChanged, isNull);
     expect(find.text(lookupL10n(AppLocale.zhCN).phoneDirectCompatibleHint), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('#885 a system call filter fallback explains the switch without offering an immediate retry', (
+    tester,
+  ) async {
+    final runtime = _Runtime(
+      const RuntimeStatus(
+        phase: RuntimePhase.running,
+        directEngineAvailable: true,
+        currentExecutionMode: 'proot',
+        launchSelectedMode: 'proot',
+        launchSpawned: true,
+        directEngineFallbackReason: 'directSyscallFilter',
+      ),
+    );
+    final bridge = _Bridge();
+    await show(tester, runtime, bridge);
+    expect(tile(tester).value, isFalse);
+    expect(tile(tester).subtitle, lookupL10n(AppLocale.zhCN).phoneDirectSyscallFilter);
+    expect(bridge.changes, isEmpty);
   });
 
   testWidgets('after Direct failed to launch the switch is off with its reason, and turning it on retries', (
@@ -314,6 +423,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(tawcTile(tester).subtitle, l10n.phoneTawcFailedHint);
     expect(tawcTile(tester).onChanged, isNotNull);
+    final recovered = RuntimeStatus.fromMap({
+      'phase': 'running',
+      'tawcEngineAvailable': true,
+      'directEngineFallbackReason': 'tawcrootFailed',
+      'tawcFallbackExitCode': 159,
+      'currentExecutionMode': 'proot',
+    });
+    runtime.update(recovered);
+    await tester.pumpAndSettle();
+    expect(tawcTile(tester).subtitle, contains(l10n.phoneLaunchExited('159')));
+    expect(tawcTile(tester).onChanged, isNull);
+    expect(recovered.launchDiagnostics['tawcFallbackExitCode'], 159);
+    expect(recovered.launchFailureReason, isNull);
+    expect(const RuntimeStatus.unknown().launchDiagnostics, isNot(contains('tawcFallbackExitCode')));
   });
 
   for (final locale in AppLocale.supported) {

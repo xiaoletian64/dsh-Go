@@ -21,7 +21,7 @@ class MediaVideoChannel {
 
   // One decoder request at a time across channel instances. Queued requests
   // retain paths only, never decoded frames or full video buffers.
-  static Future<void> _posterTail = Future<void>.value();
+  static Future<void>? _posterTail;
 
   /// [audio]: a sound file, played without a picture (width and height 0).
   Future<MediaVideoHandle> open(String path, {bool audio = false}) async {
@@ -47,14 +47,21 @@ class MediaVideoChannel {
 
   Future<Uint8List?> poster(String path) {
     _localPath(path);
-    final request = _posterTail.then((_) async {
+    final request = (_posterTail ?? Future<void>.value()).then((_) async {
       try {
         return await channel.invokeMethod<Uint8List>('poster', {'path': path});
       } on MissingPluginException {
         return null;
       }
     });
-    _posterTail = request.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    // Drop the last completed Future and its scheduling zone once idle.
+    late final Future<void> tail;
+    void finish() {
+      if (identical(_posterTail, tail)) _posterTail = null;
+    }
+
+    tail = request.then<void>((_) => finish(), onError: (Object _, StackTrace _) => finish());
+    _posterTail = tail;
     return request;
   }
 

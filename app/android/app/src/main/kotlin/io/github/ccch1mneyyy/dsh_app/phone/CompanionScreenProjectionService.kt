@@ -34,6 +34,7 @@ import io.github.ccch1mneyyy.dsh_app.phone.a11y.CompanionScreenChange
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.LocalOcrBoundary
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.LocalOcrResult
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.MlKitLocalOcr
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.PhoneA11yService
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.ProtectedPages
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.ScreenMask
 import java.util.concurrent.atomic.AtomicBoolean
@@ -464,7 +465,9 @@ class CompanionScreenProjectionService : Service() {
 
         private fun permitted(control: PhoneControl, excluded: Set<String>, pkg: String): Boolean =
             pkg !in excluded && pkg !in ProtectedPages.packages && pkg !in ProtectedPages.settingsPackages &&
-                !SafetyRules.isSystemPackage(pkg) && control.core.safety.checkRead(pkg, null) == null
+                !SafetyRules.isSystemPackage(pkg) && control.core.safety.checkRead(pkg, null) == null &&
+                // Before Android 11, a connected service can still identify protected windows.
+                PhoneA11yService.instance?.companionScreenCurrent(control, excluded, pkg, requireIdle = false) != false
 
         @Suppress("DEPRECATION")
         private fun currentApplication(context: Context): AppIdentity? {

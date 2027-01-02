@@ -18,8 +18,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_state.dart';
 import '../../../state/attachments.dart' show DraftAttachment;
-import '../../common/app_dialog.dart';
-import '../../theme/theme.dart';
+import '../../common/app_sheet.dart';
+import '../../common/confirm_dialog.dart';
+import '../../engine_settings/field_sheets.dart' show FieldSheetFrame, SheetActions, SheetCard;
 
 /// Decision produced by [runNativeBeforeSendGuard].
 sealed class BeforeSendDecision {
@@ -95,94 +96,49 @@ Future<BeforeSendDecision> runNativeBeforeSendGuard(
 
   // Case 1: Plugin asked to block sending — warn and let user choose cancel or override.
   if (!result.allow) {
-    final sendAnyway = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.plugslotsBeforeSendConfirmTitle(pluginTitle)),
-        content: Text(
-          warning.isNotEmpty
-              ? l10n.plugslotsBeforeSendBlocked(pluginTitle, warning)
-              : l10n.plugslotsBeforeSendBlocked(pluginTitle, confirmPrompt),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.plugslotsBeforeSendSendAnyway)),
-        ],
-      ),
+    final sendAnyway = await showConfirm(
+      context,
+      title: l10n.plugslotsBeforeSendConfirmTitle(pluginTitle),
+      body: l10n.plugslotsBeforeSendBlocked(pluginTitle, warning.isNotEmpty ? warning : confirmPrompt),
+      action: l10n.plugslotsBeforeSendSendAnyway,
     );
     if (stillCurrent?.call() == false) return const BeforeSendCancel();
-    return sendAnyway == true ? BeforeSendProceed(text) : const BeforeSendCancel();
+    return sendAnyway ? BeforeSendProceed(text) : const BeforeSendCancel();
   }
 
   // Case 2: Plugin proposed a safe modification — let user review and pick modified vs original.
   if (safeModified != null) {
-    final choice = await showAppDialog<_ModifiedChoice>(
-      context: context,
-      builder: (dialog) {
-        final theme = Theme.of(dialog);
-        final colors = theme.colorScheme;
-        final lead = confirmPrompt.isNotEmpty
+    final choice = await showAppSheet<_ModifiedChoice>(
+      context,
+      isScrollControlled: true,
+      builder: (_) => _ModifiedSheet(
+        title: l10n.plugslotsBeforeSendConfirmTitle(pluginTitle),
+        lead: confirmPrompt.isNotEmpty
             ? confirmPrompt
             : warning.isNotEmpty
             ? warning
-            : l10n.plugslotsBeforeSendModifiedToast(pluginTitle);
-        return AlertDialog(
-          title: Text(l10n.plugslotsBeforeSendConfirmTitle(pluginTitle)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(lead),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest.withValues(alpha: 0.5),
-                    borderRadius: AppShape.radiusMd,
-                  ),
-                  child: Text(safeModified, style: theme.textTheme.bodyMedium),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, _ModifiedChoice.cancel), child: Text(l10n.commonCancel)),
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, _ModifiedChoice.original),
-              child: Text(l10n.plugslotsBeforeSendSendOriginal),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, _ModifiedChoice.modified),
-              child: Text(l10n.plugslotsBeforeSendUseModified),
-            ),
-          ],
-        );
-      },
+            : l10n.plugslotsBeforeSendModifiedToast(pluginTitle),
+        text: safeModified,
+      ),
     );
     if (stillCurrent?.call() == false) return const BeforeSendCancel();
     return switch (choice) {
       _ModifiedChoice.modified => BeforeSendProceed(safeModified, modified: true),
       _ModifiedChoice.original => BeforeSendProceed(text),
-      _ModifiedChoice.cancel || null => const BeforeSendCancel(),
+      null => const BeforeSendCancel(),
     };
   }
 
   // Case 3: Plugin requested confirmation before sending unchanged text.
   if (confirmPrompt.isNotEmpty) {
-    final proceed = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.plugslotsBeforeSendConfirmTitle(pluginTitle)),
-        content: Text(warning.isNotEmpty && warning != confirmPrompt ? '$confirmPrompt\n\n$warning' : confirmPrompt),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.plugslotsBeforeSendSendOriginal)),
-        ],
-      ),
+    final proceed = await showConfirm(
+      context,
+      title: l10n.plugslotsBeforeSendConfirmTitle(pluginTitle),
+      body: warning.isNotEmpty && warning != confirmPrompt ? '$confirmPrompt\n\n$warning' : confirmPrompt,
+      action: l10n.plugslotsBeforeSendSendOriginal,
     );
     if (stillCurrent?.call() == false) return const BeforeSendCancel();
-    return proceed == true ? BeforeSendProceed(text) : const BeforeSendCancel();
+    return proceed ? BeforeSendProceed(text) : const BeforeSendCancel();
   }
 
   // Case 4: Allowed with an informational warning toast.
@@ -195,4 +151,47 @@ Future<BeforeSendDecision> runNativeBeforeSendGuard(
   return BeforeSendProceed(text);
 }
 
-enum _ModifiedChoice { cancel, original, modified }
+enum _ModifiedChoice { original, modified }
+
+/// The plugin's rewrite, read whole, and the two ways to send; closing it sends nothing.
+class _ModifiedSheet extends StatelessWidget {
+  const _ModifiedSheet({required this.title, required this.lead, required this.text});
+
+  final String title;
+  final String lead;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    return FieldSheetFrame(
+      title: title,
+      actions: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(SheetActions.height)),
+            onPressed: () => Navigator.pop(context, _ModifiedChoice.modified),
+            child: Text(l10n.plugslotsBeforeSendUseModified),
+          ),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(SheetActions.height)),
+            onPressed: () => Navigator.pop(context, _ModifiedChoice.original),
+            child: Text(l10n.plugslotsBeforeSendSendOriginal),
+          ),
+        ],
+      ),
+      children: [
+        Text(lead, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        const SizedBox(height: 12),
+        SheetCard(
+          padding: const EdgeInsets.all(16),
+          child: Text(text, style: theme.textTheme.bodyMedium),
+        ),
+      ],
+    );
+  }
+}

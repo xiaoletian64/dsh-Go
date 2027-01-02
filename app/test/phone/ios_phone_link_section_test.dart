@@ -6,7 +6,9 @@ import 'dart:async';
 import 'package:dsh_app/phone/ios_phone_link.dart';
 import 'package:dsh_app/state/ios_phone_link_state.dart';
 import 'package:dsh_app/ui/phone/ios_phone_link_section.dart';
+import 'package:dsh_app/ui/phone/phone_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../shell/golden_harness.dart';
@@ -21,11 +23,14 @@ class _Link implements PhoneLinkApi {
   /// What the next step comes back with; OK with [current] by default.
   String nextCode = 'OK';
   PhoneLinkStatus? next;
+  Completer<PhoneLinkStatus>? pendingRead;
+  Completer<PhoneLinkResult>? pendingImport;
 
   void emit(PhoneLinkStatus status) => _events.add(current = status);
 
   Future<PhoneLinkResult> _step(String name) async {
     calls.add(name);
+    if (name == 'importPairing' && pendingImport != null) return pendingImport!.future;
     final code = nextCode;
     nextCode = 'OK';
     if (next case final status?) current = status;
@@ -36,7 +41,7 @@ class _Link implements PhoneLinkApi {
   @override
   Stream<PhoneLinkStatus> get events => _events.stream;
   @override
-  Future<PhoneLinkStatus> status() async => current;
+  Future<PhoneLinkStatus> status() => pendingRead?.future ?? Future.value(current);
   @override
   Future<PhoneLinkResult> importPairing() => _step('importPairing');
   @override
@@ -122,12 +127,85 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('a delayed initial status cannot restore a retired pairing or its green check', (tester) async {
+    final read = Completer<PhoneLinkStatus>();
+    link = _Link(_status())..pendingRead = read;
+    await show(tester);
+    link.emit(_status());
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('导入'), findsOneWidget);
+
+    read.complete(_status(paired: true, enabled: true, lastCheckCode: 'OK'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('导入'), findsOneWidget);
+    expect(find.text('更换'), findsNothing);
+    expect(link.calls, isEmpty);
+  }, variant: ios);
+
+  testWidgets('a slow import takes one tap and remains cancellable before the first operation event', (tester) async {
+    final result = Completer<PhoneLinkResult>();
+    link = _Link(_status())..pendingImport = result;
+    await show(tester);
+    await tester.tap(find.text('导入'));
+    await tester.tap(find.text('导入'));
+    await tester.pump();
+    expect(link.calls, ['importPairing']);
+
+    link.emit(_status());
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '导入')).onPressed, isNull);
+    await tapAndSettle(tester, find.text('取消'));
+    expect(link.calls, ['importPairing', 'cancelPreparation']);
+    result.complete(PhoneLinkResult(false, 'ERR_PHONE_CANCELLED', _status()));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('取消'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '导入')).onPressed, isNotNull);
+  }, variant: ios);
+
+  testWidgets('the native check never survives replacement, disable, or a newer failure', (tester) async {
+    final unchecked = _status(paired: true, enabled: true);
+    final checked = _status(paired: true, enabled: true, lastCheckCode: 'OK');
+    link = _Link(unchecked);
+    await show(tester);
+    bool done() => tester.widgetList<PhoneStepRow>(find.byType(PhoneStepRow)).singleWhere((s) => s.step == 3).done;
+
+    link.next = checked;
+    await tapAndSettle(tester, find.text('检查'));
+    expect(done(), isTrue);
+    link.next = unchecked;
+    await tapAndSettle(tester, find.text('更换'));
+    expect(done(), isFalse, reason: 'a new pairing has no checked connection');
+
+    link.next = checked;
+    await tapAndSettle(tester, find.text('检查'));
+    link.next = _status(paired: true);
+    await tapAndSettle(tester, find.byType(Switch).first);
+    expect(done(), isFalse, reason: 'the developer connection was disabled');
+
+    link.emit(checked);
+    await tester.pumpAndSettle();
+    expect(done(), isTrue);
+    link.emit(_status(paired: true, enabled: true, lastCheckCode: 'OK', phase: PhoneLinkPhase.failed));
+    await tester.pumpAndSettle();
+    expect(done(), isFalse, reason: 'a task connection failed after the settings check');
+    link.emit(checked);
+    await tester.pumpAndSettle();
+    link.nextCode = 'ERR_PHONE_TUNNEL';
+    await tapAndSettle(tester, find.text('检查'));
+    expect(done(), isFalse, reason: 'the latest check failed before a new snapshot');
+    expect(link.calls, ['checkConnection', 'importPairing', 'checkConnection', 'setEnabled:false', 'checkConnection']);
+  }, variant: ios);
+
   testWidgets('a limited connection does not promise tapping or typing', (tester) async {
     link = _Link(
       _status(paired: true, enabled: true, lastCheckCode: 'OK', capabilities: {'screenshot': true, 'touch': false}),
     );
     await show(tester);
-    expect(find.text('连接正常，可读屏和打开应用；点按、滚动和输入需使用 XCTest 增强'), findsOneWidget);
+    expect(find.text('上次检查正常。点按、滚动和输入需要 XCTest 增强'), findsOneWidget);
   }, variant: ios);
 
   testWidgets('an older iOS says what it needs and offers nothing else', (tester) async {
@@ -162,6 +240,10 @@ void main() {
     await tapAndSettle(tester, find.text('导入'));
     expect(find.text('用 Mac 或 Windows 电脑生成的远程配对文件（.plist）'), findsOneWidget);
 
+    link.nextCode = 'ERR_PHONE_PROMPT_UNAVAILABLE';
+    await tapAndSettle(tester, find.text('导入'));
+    expect(find.textContaining('系统窗口没能打开'), findsOneWidget);
+
     link.nextCode = 'ERR_PHONE_PAIRING_INVALID';
     await tapAndSettle(tester, find.text('导入'));
     expect(find.text('这个文件不是可用的远程配对凭据。'), findsOneWidget);
@@ -181,10 +263,10 @@ void main() {
     link.nextCode = 'ERR_PHONE_TUNNEL';
     await tapAndSettle(tester, find.text('检查'));
     expect(link.calls.last, 'checkConnection');
-    expect(find.textContaining('LocalDevVPN 已接通'), findsOneWidget);
+    expect(find.textContaining('换过网络就重连 VPN'), findsOneWidget);
 
     await tapAndSettle(tester, find.text('检查'));
-    expect(find.text('连接正常'), findsOneWidget);
+    expect(find.text('上次检查正常'), findsOneWidget);
 
     await tapAndSettle(tester, find.text('准备'));
     expect(link.calls.last, 'mountDDI');
@@ -194,6 +276,10 @@ void main() {
     link = _Link(_status(paired: true, enabled: true));
     await show(tester);
     expect(find.text('先下载镜像缓存'), findsOneWidget);
+    link.nextCode = 'ERR_PHONE_DDI_REQUIRED';
+    await tapAndSettle(tester, find.text('检查'));
+    expect(link.calls, ['checkConnection']);
+    expect(find.text('先挂载开发者镜像，再重新检查。'), findsOneWidget);
 
     link.next = _status(
       paired: true,
@@ -203,11 +289,70 @@ void main() {
     );
     await tapAndSettle(tester, find.text('检查'));
     expect(link.calls.last, 'checkConnection');
-    expect(find.text('连接正常'), findsOneWidget);
+    expect(find.text('上次检查正常'), findsOneWidget);
     expect(find.text('已挂载'), findsOneWidget);
     expect(find.text('已检测到本机开发者镜像，无需重复下载。'), findsOneWidget);
     expect(find.text('准备'), findsNothing);
     expect(find.text('先下载镜像缓存'), findsNothing);
+  }, variant: ios);
+
+  for (final paired in [false, true]) {
+    testWidgets('tunnel failures explain only confirmed checks (pairing verified: $paired)', (tester) async {
+      link = _Link(_status(paired: true, enabled: true));
+      await show(tester);
+      expect(find.textContaining('把 10.7.0.1 回送到本机的 VPN'), findsOneWidget);
+
+      link.nextCode = 'ERR_PHONE_TUNNEL';
+      link.next = _status(
+        paired: true,
+        enabled: true,
+        lastCheckCode: 'ERR_PHONE_TUNNEL',
+        lastCheckChecks: {'vpnReachable': true, 'pairingVerified': paired},
+      );
+      await tapAndSettle(tester, find.text('检查'));
+      final message = paired ? '配对正常' : '连上了本机服务';
+      expect(find.textContaining(message), findsOneWidget);
+      expect(find.textContaining('换过网络就重连 VPN'), findsNothing);
+
+      // A failure before a new native snapshot cannot inherit the old progress.
+      link.nextCode = 'ERR_PHONE_TUNNEL';
+      await tapAndSettle(tester, find.text('检查'));
+      expect(find.textContaining(message), findsNothing);
+      expect(find.textContaining('换过网络就重连 VPN'), findsOneWidget);
+    }, variant: ios);
+  }
+
+  testWidgets('#1609 copy only the fixed DDI error and respect an outstanding clipboard restore', (tester) async {
+    final copied = <String>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add(call.arguments['text'] as String);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    link = _Link(_status(paired: true, enabled: true));
+    await show(tester);
+    expect(find.text('复制'), findsNothing);
+    link.nextCode = 'ERR_PHONE_DDI_DOWNLOAD';
+    await tapAndSettle(tester, find.text('下载'));
+    expect(find.text('ERR_PHONE_DDI_DOWNLOAD'), findsOneWidget);
+    await tester.ensureVisible(find.text('复制'));
+    await tapAndSettle(tester, find.text('复制'));
+    expect(copied, ['ERR_PHONE_DDI_DOWNLOAD']);
+    expect(link.calls, ['downloadDDI']);
+    link.nextCode = 'ERR_PHONE_DDI_INTEGRITY';
+    link.next = _status(paired: true, enabled: true, clipboard: true);
+    await tester.ensureVisible(find.text('下载'));
+    await tapAndSettle(tester, find.text('下载'));
+    expect(find.text('ERR_PHONE_DDI_INTEGRITY'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '复制')).onPressed, isNull);
+    expect(copied, ['ERR_PHONE_DDI_DOWNLOAD']);
+    link.nextCode = 'ERR_PHONE_CANCELLED';
+    link.next = _status(paired: true, enabled: true);
+    await tester.ensureVisible(find.text('下载'));
+    await tapAndSettle(tester, find.text('下载'));
+    expect(find.text('复制'), findsNothing);
+    expect(find.text('ERR_PHONE_DDI_INTEGRITY'), findsNothing);
   }, variant: ios);
 
   testWidgets('split download caches first without VPN, then offers mount and shows row-local errors', (tester) async {
@@ -228,12 +373,20 @@ void main() {
     expect(link.calls.last, 'downloadDDI');
     expect(find.text('先下载镜像缓存'), findsNothing);
     expect(find.text('挂载'), findsOneWidget);
-    expect(find.textContaining('镜像已缓存在本机'), findsOneWidget);
+    expect(find.textContaining('已下载。接通本机回环 VPN'), findsOneWidget);
 
-    link.nextCode = 'ERR_PHONE_DDI_MOUNT';
-    await tapAndSettle(tester, find.text('挂载'));
-    expect(link.calls.last, 'mountDDI');
-    expect(find.text('挂载没成功。已经在用的其他镜像不会被替换。'), findsOneWidget);
+    for (final (code, message) in [
+      ('ERR_PHONE_DDI_MOUNT', '开发者镜像挂载失败。'),
+      ('ERR_PHONE_DDI_PERSONALIZATION', '镜像个性化失败，请检查网络后重试。'),
+      ('ERR_PHONE_DDI_ALREADY_PRESENT', '设备上已有其他镜像，不会自动替换。'),
+      ('ERR_PHONE_FOREIGN_MEDIA_SESSION', '另一条媒体连接正在占用设备，结束后再试。'),
+    ]) {
+      link.nextCode = code;
+      await tapAndSettle(tester, find.text('挂载'));
+      expect(link.calls.last, 'mountDDI');
+      expect(find.text(message), findsOneWidget);
+      expect(find.text(code), findsOneWidget);
+    }
 
     link.next = _status(
       paired: true,
@@ -254,7 +407,7 @@ void main() {
     await show(tester);
     expect(find.text('上一次连接没能确认已经关掉'), findsOneWidget);
     expect(find.textContaining('从后台划掉 App'), findsOneWidget);
-    expect(find.text('连接正常'), findsNothing);
+    expect(find.text('上次检查正常'), findsNothing);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '检查')).onPressed, isNull);
     expect(tester.widget<Switch>(find.byType(Switch).first).onChanged, isNotNull, reason: 'turning it off still works');
   }, variant: ios);
@@ -271,6 +424,46 @@ void main() {
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '更换')).onPressed, isNull);
     await tapAndSettle(tester, find.text('取消'));
     expect(link.calls, ['cancelPreparation']);
+  }, variant: ios);
+
+  testWidgets('a stopped setup is distinct from declining the mount prompt', (tester) async {
+    link = _Link(_status(paired: true, enabled: true, ddiCached: true));
+    await show(tester);
+    link.nextCode = 'ERR_PHONE_PREPARATION_INTERRUPTED';
+    await tapAndSettle(tester, find.text('挂载'));
+    expect(find.textContaining('本机连接准备中断了'), findsOneWidget);
+    link.nextCode = 'ERR_PHONE_CANCELLED';
+    await tapAndSettle(tester, find.text('挂载'));
+    expect(find.textContaining('本机连接准备中断了'), findsNothing);
+    expect(find.textContaining('CANCELLED'), findsNothing);
+  }, variant: ios);
+
+  testWidgets('rechecking a split-view copy offers migration without opening Files or replacing credentials', (
+    tester,
+  ) async {
+    link = _Link(_status(paired: true));
+    await show(tester);
+    await tester.tap(find.text('无法选择配对文件？'));
+    await tester.pumpAndSettle();
+    await tapAndSettle(tester, find.text('检查文稿中的副本'));
+    expect(find.textContaining('没找到 pairingFile.plist'), findsOneWidget);
+    link.current = _status(paired: true, legacy: true);
+    await tapAndSettle(tester, find.text('检查文稿中的副本'));
+    expect(find.text('迁移'), findsOneWidget);
+    expect(link.calls, isEmpty);
+  }, variant: ios);
+
+  testWidgets('manual picker help gives way to migration without importing on its own', (tester) async {
+    link = _Link(_status());
+    await show(tester);
+    await tester.tap(find.text('无法选择配对文件？'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pairingFile.plist'), findsOneWidget);
+    link.emit(_status(legacy: true));
+    await tester.pumpAndSettle();
+    expect(find.text('无法选择配对文件？'), findsNothing);
+    expect(find.text('迁移'), findsOneWidget);
+    expect(link.calls, isEmpty);
   }, variant: ios);
 
   testWidgets('an old plain-text record is offered for moving, never used silently', (tester) async {
@@ -329,6 +522,18 @@ void main() {
     expect(link.calls, ['setXCTestEnabled:true']);
     expect(find.text('iOS 自动化服务'), findsOneWidget);
   }, variant: ios);
+
+  test('a clean stop or startup status alone never counts as a completed service check', () {
+    for (final phase in ['starting', 'idle', 'ready']) {
+      final status = PhoneLinkStatus.fromMap({
+        'lastCheck': {
+          'time': 1794000000,
+          'connection': {'phase': phase, 'code': 'OK'},
+        },
+      });
+      expect(status.lastCheckPassed, phase == 'ready', reason: phase);
+    }
+  });
 
   test('the status map reads what the native side sends', () {
     final status = PhoneLinkStatus.fromMap({

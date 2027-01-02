@@ -16,6 +16,9 @@ import 'package:flutter_test/flutter_test.dart';
 import '../chat/support/harness.dart';
 import '../chat/support/session_sync_host.dart' show RealSyncHttp;
 
+// A one-byte comment identifies the archive without changing its file name.
+List<int> _zip(int marker) => [0x50, 0x4b, 0x05, 0x06, ...List.filled(16, 0), 1, 0, marker];
+
 class _Save {
   _Save(this.path);
   final String path;
@@ -52,7 +55,7 @@ void main() {
     var payload = <int>[];
     var status = 200;
     setUp(() async {
-      payload = [0x50, 0x4b, 1, 1];
+      payload = _zip(1);
       status = 200;
       await HttpOverrides.runWithHttpOverrides(() async {
         server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -82,7 +85,7 @@ void main() {
           final original = PlatformException(code: 'permission', message: 'original native failure');
           final operation = exporter((path) async {
             source = path;
-            expect(await File(path).readAsBytes(), [0x50, 0x4b, 1, 1]);
+            expect(await File(path).readAsBytes(), _zip(1));
             if (missingAtCleanup) await File(path).parent.delete(recursive: true);
             if (failure) throw original;
             return 'Download/DSH-Go/dsh-session-S.zip';
@@ -106,15 +109,15 @@ void main() {
         aPath = path;
         received.complete();
         await release.future;
-        expect(await File(path).readAsBytes(), [0x50, 0x4b, 1, 1]);
+        expect(await File(path).readAsBytes(), _zip(1));
         return 'A';
       }).saveToDownloads('S');
       await received.future;
-      payload = [0x50, 0x4b, 2, 2];
+      payload = _zip(2);
       expect(
         await exporter((path) async {
           bPath = path;
-          expect(await File(path).readAsBytes(), [0x50, 0x4b, 2, 2]);
+          expect(await File(path).readAsBytes(), _zip(2));
           return 'B';
         }).saveToDownloads('S'),
         'B',
@@ -126,6 +129,19 @@ void main() {
       expect(await a, 'A');
       expect(await Directory('${cache.path}/exports').list().toList(), isEmpty);
     });
+    test('a cut-off 200 response never opens a save picker or share sheet', () async {
+      payload = _zip(1)..removeLast();
+      final service = SessionLogExporter(
+        connection: HostConnection(client: client, isLocal: true, label: 'same Host'),
+        channel: const FilesChannel(),
+        cacheRoot: () async => cache,
+        share: (_) async => fail('incomplete ZIP shared'),
+      );
+      await expectLater(service.saveAs('S'), throwsA(isA<DshProtocolException>()));
+      await expectLater(service.share('S'), throwsA(isA<DshProtocolException>()));
+      expect(await cache.list().toList(), isEmpty);
+    });
+
     test('download failure creates no operation directory or native request', () async {
       status = 500;
       var consumed = false;
@@ -150,7 +166,7 @@ void main() {
         late HttpServer server;
         late Directory cache;
         late DshClient client;
-        var payload = <int>[0x50, 0x4b, 1, 1];
+        var payload = _zip(1);
         var requests = 0;
         final saves = <_Save>[];
         const channel = MethodChannel('dsh/files');
@@ -213,8 +229,8 @@ void main() {
           final a = saves.single;
           expect(a.consumed, isNull);
           final bytesAtHandoff = await tester.runAsync(() => File(a.path).readAsBytes());
-          expect(bytesAtHandoff, [0x50, 0x4b, 1, 1]);
-          payload = [0x50, 0x4b, 2, 2];
+          expect(bytesAtHandoff, _zip(1));
+          payload = _zip(2);
           if (reopen) {
             await tester.tap(find.byTooltip('返回'));
             await pumpFrames(tester, 16);
@@ -227,7 +243,7 @@ void main() {
               () => saves.length == 2 && saves[1].consumed != null,
               'B consumed from reopened real page',
             );
-            expect(saves[1].consumed, [0x50, 0x4b, 2, 2]);
+            expect(saves[1].consumed, _zip(2));
             expect(saves[1].path.split('/').last, a.path.split('/').last);
             expect(requests, 2);
           } else {
@@ -238,12 +254,7 @@ void main() {
           }
           a.release.complete();
           await _until(tester, () => a.consumed != null, 'A native consumption resumes');
-          expect(a.consumed, [
-            0x50,
-            0x4b,
-            1,
-            1,
-          ], reason: 'A export must consume its own fetched archive, not reopened B bytes');
+          expect(a.consumed, _zip(1), reason: 'A export must keep its own archive after reopening');
         } finally {
           for (final save in saves) {
             if (!save.release.isCompleted) save.release.complete();

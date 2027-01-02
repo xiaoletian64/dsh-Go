@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:dsh_app/companion/companion_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/github_stars_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/talk_backfill.dart';
 import 'package:dsh_app/state/talk_days_state.dart';
 import 'package:dsh_app/state/visit_days_state.dart';
@@ -25,6 +28,40 @@ class _Stars extends GithubStars {
 
   @override
   Future<void> refresh() async {}
+}
+
+class _Selected extends ActiveHostController {
+  @override
+  HostRef build() => const HostRef.relay('selected');
+}
+
+class _History implements DshClient {
+  final reads = <(int?, int?)>[];
+
+  @override
+  Future<List<SessionSummary>> listSessions() async => [
+    SessionSummary(sessionId: 'one', updatedAt: _today, running: false, blank: false, agentAvailable: true),
+  ];
+
+  @override
+  Future<SessionProjections> projections(String sessionId) async => const SessionProjections(8, {});
+
+  @override
+  Future<HistoryPage> history(
+    String sessionId, {
+    required int throughSeq,
+    int? beforeSeq,
+    int? maxMessages,
+    TurnWindow? turnWindow,
+  }) async {
+    reads.add((maxMessages, beforeSeq));
+    if (maxMessages == 500) throw const DshRemoteException('RESPONSE_TOO_LARGE', 'limit');
+    final seq = beforeSeq == null ? 8 : 7;
+    return HistoryPage([SessionLogEvent.fromJson(_prompt(seq, DateTime(2026, 11, 20)))], seq == 8);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _NoBackfill extends TalkBackfill {
@@ -135,6 +172,28 @@ void main() {
       expect(old, {20260105: 1});
     });
   });
+
+  for (final id in ['selected', 'previous']) {
+    test('backfill uses the selected host and carries a reduced window forward ($id)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = _History();
+      final connection = HostConnection(client: client, isLocal: false, kind: HostKind.relay, hostId: id);
+      final container = ProviderContainer.test(overrides: [
+        visitClockProvider.overrideWithValue(() => _today),
+        activeHostProvider.overrideWith(_Selected.new),
+        activeConnectionProvider.overrideWithValue(AsyncData(connection)),
+        companionSessionFilterProvider.overrideWithValue((_, _, {agentPreset}) => false),
+      ]);
+      await container.read(talkBackfillProvider).run();
+      if (id == 'selected') {
+        expect(client.reads, [(500, null), (250, null), (250, 8)]);
+        expect(container.read(talkDaysProvider).days, {20261120: 2});
+      } else {
+        expect(client.reads, isEmpty);
+        expect(container.read(talkDaysProvider.notifier).filled('host:relay:selected'), isFalse);
+      }
+    });
+  }
 
   group('the turns kept', () {
     ProviderContainer container() {

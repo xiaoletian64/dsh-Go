@@ -214,6 +214,28 @@ class AppIconArt {
   static const start = Offset(7.57, -5.87);
   static const end = Offset(100.43, 113.87);
 
+  /// Both the settings preview and pinned shortcuts use this unmasked 108 dp layer.
+  void paint(Canvas canvas) {
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 108, 108),
+      Paint()..shader = ui.Gradient.linear(AppIconArt.start, AppIconArt.end, [from, to]),
+    );
+    switch (glyph) {
+      case AppIconGlyph.mono:
+        final paint = Paint()..color = mono!;
+        canvas
+          ..drawPath(BrandGlyph.body, paint)
+          ..drawPath(BrandGlyph.bubble, paint);
+      case AppIconGlyph.glassDark || AppIconGlyph.glassLight:
+        final dark = glyph == AppIconGlyph.glassDark;
+        canvas
+          ..drawPath(BrandGlyph.body, Paint()..shader = dark ? BrandGlyph.tailDark : BrandGlyph.tailLight)
+          ..drawPath(BrandGlyph.fin, Paint()..shader = dark ? BrandGlyph.finDark : BrandGlyph.finLight)
+          ..drawPath(BrandGlyph.belly, Paint()..shader = dark ? BrandGlyph.bellyDark : BrandGlyph.bellyLight)
+          ..drawPath(BrandGlyph.bubble, Paint()..shader = dark ? BrandGlyph.bubbleDark : BrandGlyph.bubbleLight);
+    }
+  }
+
   static AppIconArt of(AppIcon icon) => switch (icon) {
     // The default icon; on the phone its glyph is the original art, here the
     // brand master's glass (the same fit).
@@ -261,25 +283,8 @@ class _IconPainter extends CustomPainter {
       ..save()
       // The visible 72 of the 108 grid, as on the launcher.
       ..scale(size.width / 72)
-      ..translate(-18, -18)
-      ..drawRect(
-        const Rect.fromLTWH(0, 0, 108, 108),
-        Paint()..shader = ui.Gradient.linear(AppIconArt.start, AppIconArt.end, [art.from, art.to]),
-      );
-    switch (art.glyph) {
-      case AppIconGlyph.mono:
-        final paint = Paint()..color = art.mono!;
-        canvas
-          ..drawPath(BrandGlyph.body, paint)
-          ..drawPath(BrandGlyph.bubble, paint);
-      case AppIconGlyph.glassDark || AppIconGlyph.glassLight:
-        final dark = art.glyph == AppIconGlyph.glassDark;
-        canvas
-          ..drawPath(BrandGlyph.body, Paint()..shader = dark ? BrandGlyph.tailDark : BrandGlyph.tailLight)
-          ..drawPath(BrandGlyph.fin, Paint()..shader = dark ? BrandGlyph.finDark : BrandGlyph.finLight)
-          ..drawPath(BrandGlyph.belly, Paint()..shader = dark ? BrandGlyph.bellyDark : BrandGlyph.bellyLight)
-          ..drawPath(BrandGlyph.bubble, Paint()..shader = dark ? BrandGlyph.bubbleDark : BrandGlyph.bubbleLight);
-    }
+      ..translate(-18, -18);
+    art.paint(canvas);
     canvas
       ..restore()
       // Half of it falls outside the clip: a 1 px line just inside the edge.

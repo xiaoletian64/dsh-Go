@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Engine changes must not replace the user Linux system or its package database."""
+import hashlib
 import importlib.util
 import io
 import json
@@ -19,6 +20,11 @@ spec.loader.exec_module(rtbuild)
 
 
 class RuntimeUpgradePackaging(unittest.TestCase):
+    def test_launch_shim_digest_matches_the_installed_executable(self):
+        shim = rtbuild.overlay_entries({})['usr/local/bin/dsh']
+        self.assertEqual(shim.mode, 0o755)
+        self.assertEqual(rtbuild.launch_template()['shimSha256'], hashlib.sha256(shim.read()).hexdigest())
+
     def test_system_identity_ignores_engine_versions_and_deb_order(self):
         original = rtbuild.upgrade_descriptor('arm64-v8a', '24.04.5', 'base', ['ca', 'tz'], 'python')
         reordered = rtbuild.upgrade_descriptor('arm64-v8a', '24.04.5', 'base', ['tz', 'ca'], 'python')

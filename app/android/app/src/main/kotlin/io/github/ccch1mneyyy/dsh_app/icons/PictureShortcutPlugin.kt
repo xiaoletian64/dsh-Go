@@ -25,6 +25,8 @@ import io.github.ccch1mneyyy.dsh_app.shortcuts.ShortcutsPlugin
  *
  * - `pin {label, png}` → `{supported, requested}`: asks the launcher (its own confirmation
  *   dialog). `png` is the full 108 dp adaptive layer; the launcher masks the middle.
+ * - `pinChat` also supplies sessionId, host, chatKey. An existing picture shortcut
+ *   to this conversation returns `updated` instead of asking for another pin.
  * Some makers (vivo, Xiaomi) keep a "home screen shortcuts" permission that is off until
  * granted; the Dart side opens their page for it through dsh/runtime `openVendorSettings`.
  * - native → Dart `pinned`: the launcher reported the shortcut added (not every launcher does).
@@ -40,7 +42,8 @@ class PictureShortcutPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         methods = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                main.post { methods.invokeMethod("pinned", null) }
+                val key = intent.getStringExtra(EXTRA_CHAT_KEY)
+                main.post { methods.invokeMethod("pinned", key) }
             }
         }
         try {
@@ -62,15 +65,25 @@ class PictureShortcutPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "pin" -> {
+            "pin", "pinChat" -> {
                 val label = PictureShortcuts.label(call.argument<String>("label"))
                 val png = call.argument<ByteArray>("png")
                 if (png == null || png.isEmpty() || png.size > PictureShortcuts.MAX_PNG_BYTES) {
                     result.error("invalid", "no picture", null)
                     return
                 }
+                val chat = if (call.method == "pinChat") {
+                    val sessionId = call.argument<String>("sessionId")
+                    val host = call.argument<String>("host")
+                    val key = call.argument<String>("chatKey")
+                    if (sessionId.isNullOrEmpty() || host.isNullOrEmpty() || key.isNullOrEmpty()) {
+                        result.error("invalid", "missing conversation", null)
+                        return
+                    }
+                    PictureShortcuts.Chat(sessionId, host, key)
+                } else null
                 ShortcutsPlugin.worker.execute {
-                    val answer = pin(label, png)
+                    val answer = pin(label, png, chat)
                     main.post { result.success(answer) }
                 }
             }
@@ -78,7 +91,7 @@ class PictureShortcutPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun pin(label: String, png: ByteArray): Map<String, Boolean> {
+    private fun pin(label: String, png: ByteArray, chat: PictureShortcuts.Chat?): Map<String, Boolean> {
         val manager = context.getSystemService(ShortcutManager::class.java)
         if (manager == null || !manager.isRequestPinShortcutSupported) {
             return mapOf("supported" to false, "requested" to false)
@@ -86,16 +99,23 @@ class PictureShortcutPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         return try {
             val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
                 ?: return mapOf("supported" to true, "requested" to false)
-            val info = ShortcutInfo.Builder(context, PictureShortcuts.id(System.currentTimeMillis()))
+            val id = chat?.id ?: PictureShortcuts.id(System.currentTimeMillis())
+            val info = ShortcutInfo.Builder(context, id)
                 .setShortLabel(label)
                 .setLongLabel(label)
                 .setIcon(Icon.createWithAdaptiveBitmap(bitmap))
-                .setIntent(EntryActivity.openApp(context))
+                .setIntent(if (chat == null) EntryActivity.openApp(context)
+                    else EntryActivity.openChat(context, chat.sessionId, chat.host))
                 .build()
+            if (chat != null && manager.pinnedShortcuts.any { it.id == id }) {
+                return mapOf("supported" to true, "updated" to manager.updateShortcuts(listOf(info)))
+            }
             val callback = PendingIntent.getBroadcast(
                 context,
-                REQUEST,
-                Intent(ACTION_PINNED).setPackage(context.packageName),
+                chat?.key?.hashCode() ?: REQUEST,
+                Intent(ACTION_PINNED).setPackage(context.packageName).apply {
+                    if (chat != null) putExtra(EXTRA_CHAT_KEY, chat.key)
+                },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             mapOf("supported" to true, "requested" to manager.requestPinShortcut(info, callback.intentSender))
@@ -107,6 +127,7 @@ class PictureShortcutPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     companion object {
         const val CHANNEL = "dsh/picture_shortcut"
         private const val ACTION_PINNED = "io.github.ccch1mneyyy.dsh_app.action.PICTURE_SHORTCUT_PINNED"
+        private const val EXTRA_CHAT_KEY = "chatKey"
         private const val REQUEST = 0x5049
     }
 }
@@ -120,6 +141,11 @@ internal object PictureShortcuts {
     private const val MAX_LABEL = 24
 
     const val PREFIX = "picture:"
+
+    // The dynamic chat:<session> shortcut is replaced with every recent-list refresh.
+    data class Chat(val sessionId: String, val host: String, val key: String) {
+        val id get() = "${PREFIX}chat:$key"
+    }
 
     /** Each picture is its own shortcut (pinning another doesn't replace the first). */
     fun id(now: Long) = "$PREFIX$now"

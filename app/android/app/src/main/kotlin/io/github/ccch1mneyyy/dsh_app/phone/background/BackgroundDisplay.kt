@@ -279,7 +279,8 @@ class BackgroundDisplay internal constructor(
                     putInt(Proto.RELEASE_RECEIPT, 1)
                     putString(Proto.OWNER, ownerToken)
                     putTarget(this, target)
-                    putInt(Proto.SHORT_SIDE, 720)
+                    if (viewport == BackgroundPolicy.Viewport.PORTRAIT || viewport == BackgroundPolicy.Viewport.LANDSCAPE)
+                        putInt(Proto.SHORT_SIDE, 720)
                     putString(Proto.VIEWPORT_PRESET, viewport.preset)
                     putBoolean(Proto.LOCAL_VISUAL, true)
                     putInt(Proto.WANT_IMAGE, 0)
@@ -287,8 +288,12 @@ class BackgroundDisplay internal constructor(
                     deadlineElapsedMs?.let { putLong(Proto.ACTION_DEADLINE_ELAPSED_MS, it) }
                 }
                 val response = if (resourceIo.peer() == null) {
-                    // Optional features only: a missing field turns that feature off, never the screen.
                     val probe = active.execute(Bundle().apply { putString(Proto.OP, Proto.OP_PROBE) })
+                    // Older peers may silently ignore new presets and launch in portrait.
+                    check(viewport.supported(
+                        probe.get(Proto.VIEWPORT_VERSION), probe.get(Proto.DEVICE_VIEWPORT_VERSION),
+                        probe.get(Proto.DEVICE_LANDSCAPE_VIEWPORT_VERSION),
+                    )) { Reasons.of("viewportUnsupported") }
                     coordinateSupported = probe.get(Proto.BACKGROUND_COORDINATES) is Int &&
                         probe.getInt(Proto.BACKGROUND_COORDINATES) == 1
                     afterVisualSupported = BackgroundAfterVisual.supported(probe.get(Proto.AFTER_LOCAL_VISUAL))
@@ -521,14 +526,12 @@ class BackgroundDisplay internal constructor(
         return BackgroundCollect.collect(original.target, original.elements, listElementId, maxPages, until,
             activeAllowed, canRead,
             observe = { fields ->
-                // A list beyond the compact prefix is read in detail on every page: a compact
-                // page would keep showing the same first rows and end the list early.
+                // Even list #1 can have rows beyond the compact prefix. Read each page once
+                // with the bounded detail budget so later rows can contribute to deduplication.
                 val first = firstRead
-                val detail = listElementId > BackgroundTree.COMPACT_ELEMENT_LIMIT ||
-                    first && (maxPages <= 1 || scope?.request?.onBeforeDispatch != null)
                 firstRead = false
                 val snapshot = try {
-                    observeFrame(detail, false, false, referenceTarget = original.target.takeIf { first },
+                    observeFrame(true, false, false, referenceTarget = original.target.takeIf { first },
                         nativeRequest = fields, checkRead = checkRead)
                 } catch (error: ParentReadDeadline) {
                     if (!parentReadStopped(scope)) throw error
@@ -1553,17 +1556,9 @@ class BackgroundDisplay internal constructor(
         if (opened.packageName == shown.packageName) return ""
         val name = appLabel?.let { "「$it」（${shown.packageName}）" } ?: shown.packageName
         // l10n:keep agent target identity
-        return "\n注意：后台屏上现在是$name，不是当初打开的 ${opened.packageName}" + placementNote(placement) +
+        return "\n注意：后台屏上现在是$name，不是当初打开的 ${opened.packageName}" + Reasons.placementNote(opened.packageName, placement) +
             // l10n:keep agent target identity
             "。上面的内容和元素属于现在这个应用，操作按它自己的规则确认。"
-    }
-
-    private fun placementNote(placement: String?): String = when (placement) {
-        // l10n:keep agent target identity
-        "leftDisplay" -> "；${openedTarget?.packageName} 已离开后台屏，现在在主屏上（可能已在主屏运行，或不支持在后台屏运行），可改在主屏操作，或请用户在主屏关掉它后重新打开"
-        // l10n:keep agent target identity
-        "closed" -> "；${openedTarget?.packageName} 已经退出，需要时重新打开"
-        else -> ""
     }
 
     /** The screen has no app on top: say so, and where the opened app went. Nothing to act on. */
@@ -1579,10 +1574,11 @@ class BackgroundDisplay internal constructor(
         coordinateOcrEpoch = null
         val id = "b${++counter}"
         previousLabels = emptySet()
+        val where = Reasons.placementNote(openedTarget?.packageName, response.getString(Proto.SHOWN_NOTE))
         // l10n:keep agent target identity
-        ScreenSnapshot(id, "屏幕 $id · 后台屏 · 现在没有应用界面" + placementNote(response.getString(Proto.SHOWN_NOTE)) +
-            // l10n:keep agent target identity
-            "。可以用 open 重新打开应用。", null, null).also { rememberRuntime(it, response, emptyList(), null) }
+        val next = if (where.isEmpty()) "。可以用 open 重新打开应用。" else "。请先核对原页面，再决定是否重新打开。"
+        // l10n:keep agent target identity
+        ScreenSnapshot(id, "屏幕 $id · 后台屏 · 现在没有应用界面$where$next", null, null).also { rememberRuntime(it, response, emptyList(), null) }
     }
 
     private fun idleSnapshot(): ScreenSnapshot {

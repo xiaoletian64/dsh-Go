@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
+import android.view.MotionEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -7,6 +8,27 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SkydiveStreamSessionTest {
+    @Test fun cancellingAProjectedDragEndsOnlyTheHeldFingerAtItsLastPoint() {
+        val sent = mutableListOf<List<Number>>()
+        val drag = SkydiveDragInput { display, action, x, y, time -> sent += listOf(display, action, x, y, time) }
+        drag.down(0, 12f, 20f, 100L)
+        drag.move(22f, 40f)
+        drag.cancel()
+        drag.cancel()
+        drag.move(28f, 44f)
+        drag.up(28f, 44f)
+        drag.down(3, 2f, 7f, 200L)
+        drag.up(34f, 56f)
+        drag.cancel()
+        assertEquals(listOf(
+            listOf(0, MotionEvent.ACTION_DOWN, 12f, 20f, 100L),
+            listOf(0, MotionEvent.ACTION_MOVE, 22f, 40f, 100L),
+            listOf(0, MotionEvent.ACTION_CANCEL, 22f, 40f, 100L),
+            listOf(3, MotionEvent.ACTION_DOWN, 2f, 7f, 200L),
+            listOf(3, MotionEvent.ACTION_UP, 34f, 56f, 200L),
+        ), sent)
+    }
+
     private fun settingsFailure(pkg: String) = SecurityException(
         "Given calling package $pkg does not match caller's uid 2000"
     ).apply {

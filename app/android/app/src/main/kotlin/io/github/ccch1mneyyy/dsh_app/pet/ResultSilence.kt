@@ -16,8 +16,6 @@ object ResultSilence {
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"
     private const val KEY_FEEL_SOUNDS = "flutter.feel.sounds"
     private const val KEY_FEEL_HAPTICS = "flutter.feel.haptics"
-    private const val KIND_FAILED = "failed"
-    private const val KIND_TEST = "test"
 
     /** The pet is out, lit, not hidden by the system, and bubbles are on. */
     fun petSpeaks(visibility: Visibility, attached: Boolean, systemShown: Boolean, quiet: Boolean): Boolean =
@@ -50,12 +48,14 @@ object ResultSilence {
     fun silenced(
         attention: Boolean,
         petSpeaks: Boolean,
-        kind: String = "",
+        kind: String = "done",
         petFeedbackEnabled: Boolean = true,
+        locked: Boolean = false,
     ): Boolean {
-        if (attention) return false
-        if (kind == KIND_FAILED || kind == KIND_TEST) return false
-        return petSpeaks && petFeedbackEnabled
+        // The keyguard may already be up before the overlay handles SCREEN_OFF.
+        if (locked || attention) return false
+        // Bot and group notices bypass the pet. Only a normal turn completion has a substitute.
+        return kind == "done" && petSpeaks && petFeedbackEnabled
     }
 
     /**
@@ -63,10 +63,18 @@ object ResultSilence {
      * came on in the second her bubble waits for a next round, and the bubble that follows for
      * that conversation has been rung for.
      */
-    private val audible = ConcurrentHashMap<String, Long>()
+    private val audible = ConcurrentHashMap<Triple<String, String, String>, Long>()
 
-    fun rangFor(sessionId: String?, now: Long, withinMs: Long): Boolean =
-        sessionId != null && audible[sessionId]?.let { now - it < withinMs } == true
+    internal fun record(host: String, sessionId: String, kind: String, now: Long) {
+        if (kind !in BubbleSlot.RESULTS) return
+        audible.entries.removeIf { now - it.value > 60_000 }
+        audible[Triple(host, sessionId, kind)] = now
+    }
+
+    fun rangFor(bubble: PetBubble?, now: Long, withinMs: Long): Boolean {
+        if (bubble?.host == null || bubble.sessionId == null) return false
+        return audible[Triple(bubble.host, bubble.sessionId, bubble.kind)]?.let { now - it < withinMs } == true
+    }
 
     /**
      * Silences [builder] when [silenced]: how NotificationCompat's setSilent does it on every API
@@ -77,19 +85,17 @@ object ResultSilence {
     fun apply(
         builder: Notification.Builder,
         group: String,
+        locked: Boolean,
         attention: Boolean,
+        host: String,
         sessionId: String,
-        kind: String = "",
+        kind: String,
         context: Context? = null,
         channelId: String? = null,
     ) {
         val feedbackEnabled = if (context != null) readPetFeedbackEnabled(context, channelId) else true
-        if (!silenced(attention, PetOverlay.speaksForResults, kind = kind, petFeedbackEnabled = feedbackEnabled)) {
-            if (!attention) {
-                val now = SystemClock.uptimeMillis()
-                audible.entries.removeIf { now - it.value > 60_000 }
-                audible[sessionId] = now
-            }
+        if (!silenced(attention, PetOverlay.speaksForResults, kind, feedbackEnabled, locked)) {
+            if (!attention) record(host, sessionId, kind, SystemClock.uptimeMillis())
             return
         }
         builder.setGroup(group).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)

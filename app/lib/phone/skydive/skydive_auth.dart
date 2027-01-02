@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../l10n/l10n.dart';
 import '../../secrets/secure_storage.dart';
 
 const skydiveClientId = 'app_EMoamEEZ73f0CkXaXp7hrann';
@@ -614,10 +615,36 @@ class SkydiveAuthService {
   final int callbackPort;
 
   Future<SkydiveCredentials?>? _refreshInFlight;
+  int _session = 0;
+  Future<void> _writeQueue = Future.value();
 
-  Future<SkydiveCredentials?> loadStoredCredentials() => _store.read();
+  int _newSession() {
+    _refreshInFlight = null;
+    return ++_session;
+  }
 
-  Future<void> logout() => _store.clear();
+  void _checkSession(int session) {
+    if (session != _session) throw SkydiveAuthException('account_changed', appL10n.commonCancelled);
+  }
+
+  // A native write already in progress must finish before logout or the next login writes.
+  Future<void> _enqueueWrite(Future<void> Function() write) {
+    final task = _writeQueue.then((_) => write());
+    _writeQueue = task.catchError((Object _) {});
+    return task;
+  }
+
+  Future<SkydiveCredentials?> loadStoredCredentials() async {
+    final session = _session;
+    await _writeQueue;
+    final credentials = await _store.read();
+    return session == _session ? credentials : null;
+  }
+
+  Future<void> logout() {
+    _newSession();
+    return _enqueueWrite(_store.clear);
+  }
 
   /// Starts a PKCE login session, binds `127.0.0.1:1455` if available, and opens the external browser.
   Future<SkydiveLoginHandle> startBrowserLogin({Random? random}) async {
@@ -657,6 +684,7 @@ class SkydiveAuthService {
     required String code,
     required String codeVerifier,
   }) async {
+    final session = _session;
     final payload = await _postForm({
       'grant_type': 'authorization_code',
       'client_id': skydiveClientId,
@@ -665,8 +693,8 @@ class SkydiveAuthService {
       'code_verifier': codeVerifier,
     });
     final creds = SkydiveCredentials.fromTokenResponse(payload, nowUnixSecs: _nowUnixSecs());
-    await _store.write(creds);
-    return creds;
+    _checkSession(session);
+    return _save(creds, _newSession());
   }
 
   /// Refreshes [current] credentials via `application/x-www-form-urlencoded`.
@@ -675,6 +703,7 @@ class SkydiveAuthService {
     if (refreshToken.isEmpty) {
       throw const SkydiveAuthException('missing_refresh_token', '缺少 refresh_token，请重新登录');
     }
+    final session = _session;
     final payload = await _postForm({
       'grant_type': 'refresh_token',
       'client_id': skydiveClientId,
@@ -685,13 +714,24 @@ class SkydiveAuthService {
       previous: current,
       nowUnixSecs: _nowUnixSecs(),
     );
-    await _store.write(refreshed);
-    return refreshed;
+    _checkSession(session);
+    return _save(refreshed, session);
+  }
+
+  Future<SkydiveCredentials> _save(SkydiveCredentials credentials, int session) async {
+    try {
+      await _enqueueWrite(() => _store.write(credentials));
+    } on Exception {
+      // Keep native storage details out of session and probe diagnostics.
+      throw SkydiveAuthException('credential_save_failed', appL10n.commonSaveFailedRetry);
+    }
+    _checkSession(session);
+    return credentials;
   }
 
   /// Loads credentials and refreshes automatically if within [skydiveRefreshSkewSecs] of expiry.
   Future<SkydiveCredentials?> ensureFreshCredentials() async {
-    final existing = await _store.read();
+    final existing = await loadStoredCredentials();
     if (existing == null) return null;
     if (!existing.isExpired(nowUnixSecs: _nowUnixSecs())) return existing;
 

@@ -10,6 +10,7 @@ class PlanParseException(val path: String, reason: String) : IllegalArgumentExce
 object PhonePlanParser {
     const val MAX_STEPS = 30
     const val MAX_TEXT_CHARS = 2_000
+    const val MAX_MAIN_TEXT_CHARS = 8_192
     const val MAX_BACKGROUND_TEXT_CHARS = 500
     const val MAX_SELECTOR_CHARS = 300
     const val MAX_TOTAL_TEXT_CHARS = 65_536
@@ -80,7 +81,7 @@ object PhonePlanParser {
                 }
                 "tap" -> PlanAction.Tap(selector(raw["on"], "$path.on"), bool(raw, "long", path))
                 "type" -> {
-                    val max = if (screen == PhoneScreen.BACKGROUND) MAX_BACKGROUND_TEXT_CHARS else MAX_TEXT_CHARS
+                    val max = if (screen == PhoneScreen.BACKGROUND) MAX_BACKGROUND_TEXT_CHARS else MAX_MAIN_TEXT_CHARS
                     val text = string(raw["text"], "$path.text", max, empty = true)
                     if (screen == PhoneScreen.BACKGROUND && '\u0000' in text) fail("$path.text", "background input cannot contain NUL")
                     PlanAction.Type(text, optionalSelector(raw, path), bool(raw, "submit", path))

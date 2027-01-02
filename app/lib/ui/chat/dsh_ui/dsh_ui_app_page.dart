@@ -11,6 +11,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../state/chat_state.dart' show ChatState, chatProvider;
+import '../../common/smooth_size.dart';
 import '../../shell/page_frame.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -31,7 +32,7 @@ typedef DshAppReply = ({String sessionId, String messageId, DshUiState state, Ds
 
 /// [DshAppReply] of the scope around [context], if any.
 DshAppReply? dshAppReplyOf(BuildContext context) {
-  final scope = DshUiScope.maybeOf(context);
+  final scope = DshUiScope.forApp(context);
   if (scope == null) return null;
   return (sessionId: scope.sessionId, messageId: scope.messageId, state: scope.state, send: scope.onAskResend);
 }
@@ -121,7 +122,10 @@ class _DshAppPageState extends State<DshAppPage> {
       items: chat.items,
       messageId: reply.messageId,
       running: chat.running,
-      pending: [for (final p in chat.pending) p.text],
+      pending: [
+        for (final p in chat.pending)
+          if (!p.failed) p.text,
+      ],
     ).canAnswer;
     _chat = container.listen<ChatState>(provider, (_, chat) {
       final can = canAnswer(chat);
@@ -214,7 +218,7 @@ class _DshAppPageState extends State<DshAppPage> {
                   ),
                 ),
               ),
-              AnimatedSize(
+              SmoothSize(
                 duration: duration,
                 curve: AppMotion.std,
                 alignment: Alignment.topCenter,

@@ -565,3 +565,45 @@ test("HTTP hooks/before-send, hooks/event and DELETE storage/<pkg> routes work e
     assert.ok(badSurface.json?.error?.message?.includes(s), `expected ${s} in ${badSurface.json?.error?.message}`);
   }
 });
+
+test("draft replacement requires an opted-in composer tap and negotiates per connection", async (t) => {
+  const f = await startFixture(t, [{
+    name: "rewrite",
+    dshGo: {
+      v: 1,
+      wants: ["draft"],
+      contributes: { "composer.actions": [{ id: "now", label: "Rewrite" }, { id: "later", label: "Translate" }] },
+    },
+  }]);
+  const svc = f.serviceOf(0);
+  svc.on("now", (scope) => {
+    scope.draft = "cannot authorize a rewrite";
+    return { replace: "corrected" };
+  });
+  svc.on("later", (scope) => ({
+    pending: { label: "Translating" },
+    result: async () => ({ replace: scope.draft.toUpperCase() }),
+  }));
+  const ws = await f.openWs(["draft.replace"]);
+  const old = await f.openWs([]);
+  const invoke = async (overrides) => {
+    const res = await f.req("/dsh-go/v1/invoke", {
+      method: "POST",
+      body: {
+        v: 1, pkg: "rewrite", id: "now", surface: "composer.actions", stream: ws.conn,
+        userGesture: true, context: { draft: "draft" }, ...overrides,
+      },
+    });
+    assert.equal(res.status, 200);
+    return res.json;
+  };
+  assert.deepEqual((await invoke({})).effects, [{ type: "replace", text: "corrected" }]);
+  const later = await invoke({ id: "later" });
+  const done = await ws.next();
+  assert.equal(done.t, "done");
+  assert.equal(done.pending, later.pending.id);
+  assert.deepEqual(done.effects, [{ type: "replace", text: "DRAFT" }]);
+  assert.deepEqual((await invoke({ stream: old.conn })).effects, []);
+  assert.deepEqual((await invoke({ context: {} })).effects, []);
+  assert.deepEqual((await invoke({ userGesture: false })).effects, []);
+});

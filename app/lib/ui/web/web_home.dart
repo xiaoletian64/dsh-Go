@@ -74,7 +74,21 @@ class WebHome extends ConsumerStatefulWidget {
 class _WebHomeState extends ConsumerState<WebHome> {
   var _link = DshWebLink();
 
-  bool get _scripted => ref.read(activeHostProvider).kind != HostKind.relay;
+  bool get _scripted {
+    final host = ref.read(activeHostProvider);
+    return host.kind != HostKind.relay && host.kind != HostKind.direct && !host.isThisComputer;
+  }
+
+  DshWebTarget? _computerTarget;
+
+  Future<void> _openTarget(DshWebLink link, DshWebTarget target) async {
+    if (!mounted || !identical(link, _link)) return;
+    if (_scripted) {
+      await link.open(target);
+    } else if (ref.read(dshWebAccessProvider) case final ComputerDshWeb access) {
+      await access.open(context, target);
+    }
+  }
 
   /// The conversation the page last reported (or was sent to).
   String? _webSession;
@@ -85,6 +99,7 @@ class _WebHomeState extends ConsumerState<WebHome> {
     if (widget.initial case final target?) {
       _webSession = target.sessionId;
       if (_scripted) unawaited(_link.open(target));
+      if (ref.read(activeHostProvider).isThisComputer) _computerTarget = target;
     }
     // Another host's page has not opened anything yet: a conversation chosen
     // there opens even when its id is the one this page last showed.
@@ -92,21 +107,53 @@ class _WebHomeState extends ConsumerState<WebHome> {
       if (previous == next) return;
       setState(() {
         _webSession = null;
+        _computerTarget = null;
         // A page still attaching, or a switch away and back within one frame,
         // cannot deliver the previous host's queued navigation to this page.
         _link.retire();
         _link = DshWebLink();
       });
     });
+    // A restored layout can precede the first live Windows connection.
+    // Hand off the initial target once, never replay it on reconnect.
+    ref.listenManual(dshWebAccessProvider, (_, access) {
+      if (access is! ComputerDshWeb) return;
+      final link = _link;
+      // Claim the queued selection for this engine now. A disconnect before
+      // the frame must not pass its navigation on to a replacement engine.
+      final target = _computerTarget ?? const DshWebTarget();
+      _computerTarget = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !identical(link, _link) || access.window.isDisposed) return;
+        if (target.sessionId != null && target.sessionId != _webSession) return;
+        unawaited(access.open(context, target));
+      });
+    }, fireImmediately: true);
     // Something chose a conversation (a notification, a recent shortcut, the
     // banner): the page goes there, once it has been rebuilt for the host.
     ref.listenManual(currentSessionProvider, (_, next) {
-      if (next == null || next == _webSession) return;
+      final computer = ref.read(activeHostProvider).isThisComputer;
+      if (next == null) {
+        if (computer) {
+          _webSession = null;
+          _computerTarget = null;
+        }
+        return;
+      }
+      if (next == _webSession) return;
       _webSession = next;
-      if (!_scripted) return;
+      final target = DshWebTarget(sessionId: next);
+      // A newer selection wins over the restored session during startup.
+      // Only queue conversation choices, never plugin actions or shared data.
+      final access = computer ? ref.read(dshWebAccessProvider) : null;
+      if (computer && access is! ComputerDshWeb) {
+        _computerTarget = target;
+        return;
+      }
       final link = _link;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && identical(link, _link)) unawaited(link.open(DshWebTarget(sessionId: next)));
+        if (access is ComputerDshWeb && (access.window.isDisposed || _webSession != next)) return;
+        unawaited(_openTarget(link, target));
       });
     });
     ref.listenManual(webOpenProvider, (_, request) {
@@ -122,20 +169,31 @@ class _WebHomeState extends ConsumerState<WebHome> {
 
   void _take(WebOpenRequest request) {
     final link = _link;
+    // An engine restart replaces the Windows window without switching hosts.
+    // A plugin entry queued by the old engine must not open on the new one.
+    final computer = ref.read(activeHostProvider).isThisComputer ? ref.read(dshWebAccessProvider) : null;
     ref.read(webOpenProvider.notifier).taken(request);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (identical(link, _link)) Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
-      unawaited(_open(request, link));
+      final current =
+          identical(link, _link) && (computer == null || identical(computer, ref.read(dshWebAccessProvider)));
+      if (current) Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
+      unawaited(_open(request, current ? link : null));
     });
   }
 
-  Future<void> _open(WebOpenRequest request, DshWebLink link) async {
+  Future<void> _open(WebOpenRequest request, DshWebLink? link) async {
     // A DSH Remote host's page takes no scripts (remote_web_page.dart), nor
     // does the empty page while it is away: it stays where it is, and a share
     // falls back at once, not in 30 seconds or on some later host's page.
-    final scripted = identical(link, _link) && _scripted;
-    if (scripted) await link.open(request.target);
+    final scripted = link != null && _scripted;
+    if (scripted) {
+      // The bridge pairs a paste with the preceding open. Queue both in
+      // this turn so a second share in the same frame can't get between.
+      unawaited(link.open(request.target));
+    } else if (link != null) {
+      await _openTarget(link, request.target);
+    }
     final compose = request.compose;
     if (compose == null) return;
     final problems = [...compose.problems];
@@ -176,31 +234,48 @@ class _WebHomeState extends ConsumerState<WebHome> {
     await ref.read(uiModeProvider.notifier).set(UiMode.native);
   }
 
-  Widget _handle(double size) => WebHandleButton(size: size, onNative: _toNative);
+  VoidCallback? _captureReopen() {
+    final reopen = _link.captureReopen();
+    if (reopen == null) return null;
+    final session = _webSession;
+    final selected = ref.read(currentSessionProvider);
+    return () {
+      if (mounted && session == _webSession && selected == ref.read(currentSessionProvider)) reopen();
+    };
+  }
+
+  Widget _handle(double size) => WebHandleButton(size: size, onNative: _toNative, captureReopen: _captureReopen);
 
   @override
   Widget build(BuildContext context) {
     final access = ref.watch(dshWebAccessProvider);
     final phoneLayout = ref.watch(settingsProvider.select((s) => s.webPhoneLayout));
+    final hybrid = ref.watch(settingsProvider.select((s) => s.webHybridComposition));
     final link = _link;
     void onSession(String? id) => _onSession(link, id);
     final Widget page = switch (access) {
       LocalDshWeb() => LocalWebScreen(key: ObjectKey(link), handle: _handle, link: link, onSession: onSession),
       SshDshWeb(:final url, :final hostName) => WebViewPage(
         // A new forward (reconnect) or layout switch: a new page.
-        key: ValueKey((link, url, phoneLayout)),
+        key: WebLaunchKey((link, url, phoneLayout, hybrid)),
         url: url,
         title: context.l10n.webTitle,
         subtitle: hostName,
         externalDisabledReason: context.l10n.webSshAppOnly,
+        unauthorizedHint: context.l10n.webSshUnauthorized,
         // Android suspends the page in the background and its socket drops.
         reloadAfterBackground: const Duration(seconds: 60),
         dshWeb: true,
         phoneLayout: phoneLayout,
+        hybridComposition: hybrid,
         leading: _handle,
         root: true,
         link: link,
         onSession: onSession,
+      ),
+      ComputerDshWeb() => _WebStatus(
+        handle: _handle,
+        onOpen: () => unawaited(access.open(context, const DshWebTarget())),
       ),
       // A new Noise session (a reconnect): a new page and lease.
       RelayDshWeb(:final carrier, :final session) => RemoteWebPage(
@@ -209,7 +284,7 @@ class _WebHomeState extends ConsumerState<WebHome> {
         session: session,
         leading: _handle(44),
       ),
-      NoDshWeb(:final reason) => _NoWeb(reason: reason, handle: _handle),
+      NoDshWeb(:final reason) => _WebStatus(reason: reason, handle: _handle),
     };
     return ChatAlertHost(
       child: Stack(
@@ -260,13 +335,13 @@ class _PetHostState extends ConsumerState<_PetHost> {
   }
 }
 
-/// The active host has no web page the app can reach right now (not yet
-/// connected, a DSH Remote host without DSH Web, HarmonyOS over DSH Remote):
-/// say so, with the handle's ways out at hand.
-class _NoWeb extends StatelessWidget {
-  const _NoWeb({required this.reason, required this.handle});
+/// Keep the native mode switch available when the web page is unavailable
+/// or hosted in its own Windows window.
+class _WebStatus extends StatelessWidget {
+  const _WebStatus({this.reason, this.onOpen, required this.handle});
 
-  final String reason;
+  final String? reason;
+  final VoidCallback? onOpen;
   final Widget Function(double size) handle;
 
   @override
@@ -281,7 +356,13 @@ class _NoWeb extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.only(bottom: 80),
             child: Center(
-              child: EmptyView(icon: AppIcons.webApp, title: context.l10n.webHostUnavailable, message: reason),
+              child: EmptyView(
+                icon: AppIcons.webApp,
+                title: onOpen == null ? context.l10n.webHostUnavailable : context.l10n.webTitle,
+                message: reason,
+                actionLabel: onOpen == null ? null : context.l10n.hubInterfaceOpenWeb,
+                onAction: onOpen,
+              ),
             ),
           ),
         ),

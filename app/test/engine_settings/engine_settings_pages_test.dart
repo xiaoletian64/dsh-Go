@@ -3,6 +3,7 @@
 // subagent models, the web-search switch, the plugin detail's 设置 row and
 // the plugin inventory.
 
+import 'package:dsh_app/state/plugins_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/common/status_chip.dart';
 import 'package:dsh_app/ui/engine_settings/engine_settings_hub.dart';
@@ -11,12 +12,15 @@ import 'package:dsh_app/ui/engine_settings/general_settings_page.dart';
 import 'package:dsh_app/ui/engine_settings/runtime_settings_pages.dart';
 import 'package:dsh_app/ui/engine_settings/subagent_settings_page.dart';
 import 'package:dsh_app/ui/engine_settings/web_search_page.dart';
+import 'package:dsh_app/ui/plugins/market_disclaimer.dart';
 import 'package:dsh_app/ui/plugins/plugin_detail_sheet.dart';
 import 'package:dsh_app/ui/plugins/plugin_inventory_page.dart';
+import 'package:dsh_app/ui/plugins/plugins_screen.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../plugins/support/fake_plugin_host.dart' show emptyOfficialMarket;
 import 'support.dart';
 
 void main() {
@@ -298,6 +302,25 @@ void main() {
     ]);
   });
 
+  testWidgets('the native market opens the active host index editor without a web view', (tester) async {
+    final client = DshClient.withCarrier(FakeSettingsHost());
+    addTearDown(client.close);
+    await pumpPage(
+      tester,
+      const PluginsScreen(initialTab: PluginsTab.market),
+      overrides: [
+        ...engineOverrides(client),
+        marketDisclaimerProvider.overrideWithBuild((ref, notifier) => true),
+        officialMarketFetcherProvider.overrideWithValue(() async => emptyOfficialMarket),
+      ],
+    );
+    await tester.tap(find.byTooltip('插件市场索引'));
+    await flush(tester);
+    await tester.tap(find.text('索引源'));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('list-input')), findsOneWidget);
+  });
+
   testWidgets('a list editor adds and removes items, each written at once', (tester) async {
     await open(tester, const EngineSettingsPage(ns: 'plugin-market'));
     expect(find.text('索引源'), findsOneWidget);
@@ -336,6 +359,7 @@ void main() {
       'apiKeyEnv': 'SEARCH_KEY',
     };
     await open(tester, const WebSearchSettingsPage(), fake: fake);
+    expect(find.textContaining('可能单独收费'), findsOneWidget);
     expect(find.text('未配置'), findsOneWidget);
     await tester.tap(find.text('API Key'));
     await settle(tester);
@@ -355,6 +379,119 @@ void main() {
       settings: const AppSettings(loaded: true, apiKey: 'sk-0123456789abcdef'),
     );
     expect(find.text('与模型共用'), findsOneWidget);
+  });
+
+  const webProviders = {
+    'search': [
+      {'id': 'deepseek-official', 'title': 'DeepSeek Messages'},
+      {'id': 'example-search', 'title': 'Tavily'},
+    ],
+    'fetch': [
+      {'id': 'http', 'title': 'HTTP'},
+      {'id': 'example-fetch'},
+    ],
+  };
+
+  testWidgets('host search and fetch plugins are selected independently and respect the inherited id', (tester) async {
+    await open(tester, const WebSearchSettingsPage(), fake: FakeSettingsHost()..webProviders = webProviders);
+    expect(find.text('DeepSeek Messages'), findsOneWidget);
+    expect(find.text('HTTP'), findsOneWidget);
+    expect(find.text('新版搜索 API'), findsNothing);
+    await tester.tap(find.text('搜索服务'));
+    await flush(tester);
+    await tester.tap(find.text('Tavily'));
+    await flush(tester);
+    expect(lastOps(), [
+      {
+        'op': 'set',
+        'path': ['searchProvider'],
+        'value': 'example-search',
+      },
+    ]);
+    expect(find.text('DeepSeek 搜索'), findsNothing);
+    expect(find.text('HTTP'), findsOneWidget);
+    await tester.tap(find.text('网页抓取服务'));
+    await flush(tester);
+    await tester.tap(find.text('example-fetch'));
+    await flush(tester);
+    expect(lastOps().single, {
+      'op': 'set',
+      'path': ['fetchProvider'],
+      'value': 'example-fetch',
+    });
+    expect(find.text('Tavily'), findsOneWidget);
+    await tester.tap(find.text('搜索服务'));
+    await flush(tester);
+    await tester.tap(find.text('DeepSeek Messages'));
+    await flush(tester);
+    expect(lastOps().single, {
+      'op': 'unset',
+      'path': ['searchProvider'],
+    });
+    expect(find.text('example-fetch'), findsOneWidget);
+    expect(find.text('DeepSeek 搜索'), findsOneWidget);
+  });
+
+  testWidgets('a transient catalog error can be retried without writing over a plugin', (tester) async {
+    final fake = FakeSettingsHost()
+      ..webProviders = webProviders
+      ..webListUnavailable = true
+      ..namespaces['web']!.user = {'searchProvider': 'example-search'};
+    await open(tester, const WebSearchSettingsPage(), fake: fake);
+    expect(find.text('example-search'), findsOneWidget);
+    expect(find.text('新版搜索 API'), findsNothing);
+    fake.webListUnavailable = false;
+    await tester.tap(find.byTooltip('刷新'));
+    await flush(tester);
+    expect(find.text('Tavily'), findsOneWidget);
+    expect(fake.mutates(), isEmpty);
+  });
+
+  testWidgets('uninstalling a search plugin while its picker is open rejects the obsolete choice', (tester) async {
+    final fake = FakeSettingsHost()..webProviders = webProviders;
+    final client = DshClient.withCarrier(fake);
+    await client.mux.ready();
+    addTearDown(client.close);
+    await pumpPage(tester, const WebSearchSettingsPage(), overrides: engineOverrides(client), height: 1100);
+    await tester.tap(find.text('搜索服务'));
+    await flush(tester);
+    fake.webProviders = {
+      ...webProviders,
+      'search': [webProviders['search']!.first],
+    };
+    fake.emit('web/providers-changed', []);
+    await flush(tester);
+    expect(fake.calls.where((call) => call.$1 == 'web/listProviders'), hasLength(2));
+    await tester.tap(find.text('Tavily'));
+    await flush(tester);
+    expect(fake.mutates(), isEmpty);
+    expect(find.text('DeepSeek Messages'), findsOneWidget);
+    expect(find.text('Tavily'), findsNothing);
+  });
+
+  testWidgets('a missing saved provider stays visible without silently assigning DeepSeek credentials', (tester) async {
+    final fake = FakeSettingsHost()
+      ..webProviders = webProviders
+      ..namespaces['web']!.user = {'searchProvider': 'old-plugin'};
+    await open(tester, const WebSearchSettingsPage(), fake: fake, local: false);
+    expect(find.text('old-plugin'), findsOneWidget);
+    expect(find.text('主机未注册此服务'), findsOneWidget);
+    expect(find.text('DeepSeek 搜索'), findsNothing);
+    expect(fake.mutates(), isEmpty);
+  });
+
+  testWidgets('a host with only web plugins can expose its choices in read-only mode', (tester) async {
+    final fake = FakeSettingsHost(writable: false)..webProviders = webProviders;
+    fake.namespaces.remove('web-search-deepseek');
+    fake.namespaces.remove('web-deepseek-api');
+    fake.namespaces['web']!.user = {'searchProvider': 'example-search'};
+    await open(tester, const WebSearchSettingsPage(), fake: fake);
+    expect(find.textContaining('可能单独收费'), findsOneWidget);
+    expect(find.text('Tavily'), findsOneWidget);
+    await tester.tap(find.text('搜索服务'));
+    await flush(tester);
+    expect(find.text('DeepSeek Messages'), findsNothing);
+    expect(fake.mutates(), isEmpty);
   });
 
   testWidgets('the web-search switch writes both providers, clearing the composed ones', (tester) async {

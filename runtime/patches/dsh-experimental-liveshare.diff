@@ -1,0 +1,13 @@
+# Reclaim a stale PRoot owner only when procfs confirms absence after EPERM (liveshare-owner-claim.test.mjs).
+--- a/node_modules/@deepseek-ai/dsh-experimental-liveshare/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-experimental-liveshare/lib/index.js
+@@ -4110,1 +4110,8 @@
+-		return error.code === "EPERM";
++		if (error.code !== "EPERM") return false;
++		// Android PRoot can report EPERM for a PID already gone from this guest.
++		if (process.env.DSH_GO_RUNTIME_ROOT) try {
++			readFileSync(`/proc/${pid}/stat`);
++		} catch (statError) {
++			if (statError.code === "ENOENT" || statError.code === "ESRCH") return false;
++		}
++		return true;

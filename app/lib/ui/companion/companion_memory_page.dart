@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../companion/companion_memory.dart';
@@ -13,9 +12,9 @@ import '../../companion/companion_memory_worker.dart' show CompanionMemoryWork;
 import '../../companion/companion_widget.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../settings/settings_widgets.dart';
@@ -24,6 +23,7 @@ import '../theme/app_icons.dart';
 import '../theme/semantic_colors.dart';
 import '../theme/shapes.dart';
 import 'companion_empty.dart';
+import 'companion_memory_exchange.dart';
 import 'companion_under_bar.dart';
 import 'companion_water.dart' show CompanionSceneKind;
 
@@ -42,6 +42,7 @@ class CompanionMemoryPage extends ConsumerStatefulWidget {
 
 class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with WidgetsBindingObserver {
   bool _busy = false;
+  bool _savingAuto = false;
 
   /// 从通知看到的: only her notes from notifications, with where each came from.
   bool _fromNotices = false;
@@ -60,7 +61,7 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
   bool _cachedHasNotices = false;
   List<MemoryRow> _cachedCards = const [];
 
-  bool get _active => mounted && _resumed && _tickerEnabled;
+  bool get _active => mounted && _resumed && _tickerEnabled && widget.memory.autoOrganize;
 
   @override
   void initState() {
@@ -108,8 +109,9 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
 
   Future<void> _checkReadiness() async {
     if (!_active) return;
-    final readiness = await widget.memory.maintenanceReadiness();
-    if (!mounted) return;
+    final memory = widget.memory;
+    final readiness = await memory.maintenanceReadiness();
+    if (!_active || !identical(widget.memory, memory)) return;
     final nextPaused = readiness.available ? null : readiness.reason;
     if (nextPaused != _paused) setState(() => _paused = nextPaused);
     if (_paused == null || !_active) {
@@ -148,6 +150,22 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
     if (mounted) setState(() {});
   }
 
+  Future<void> _changeOrganization(bool on) async {
+    final memory = widget.memory;
+    setState(() => _savingAuto = true);
+    try {
+      final saving = memory.setAutoOrganize(on);
+      _syncRecheck();
+      await saving;
+    } on Object {
+      if (mounted && identical(widget.memory, memory)) {
+        showBriefNotice(context, context.l10n.companionScreenMemoryNotSaved);
+      }
+    } finally {
+      if (mounted) setState(() => _savingAuto = false);
+    }
+  }
+
   Future<void> _clearWidget() async {
     final done = await widget.memory.clearWidget(ref.read(companionWidgetProvider));
     if (!done && mounted) showBriefNotice(context, context.l10n.companionMemoryWidgetPending);
@@ -172,50 +190,29 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
     }
   }
 
-  Future<String?> _editor(String title, String initial, {required int maxLength}) async {
-    var input = initial;
-    String? tooLong;
-    return showAppDialog<String>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, setDialog) => AlertDialog(
-          title: Text(title),
-          content: TextFormField(
-            initialValue: input,
-            onChanged: (value) {
-              input = value;
-              if (tooLong != null) setDialog(() => tooLong = null);
-            },
-            autofocus: true,
-            minLines: 2,
-            maxLines: 6,
-            maxLength: maxLength,
-            maxLengthEnforcement: MaxLengthEnforcement.none,
-            decoration: InputDecoration(hintText: context.l10n.companionMemoryHint, errorText: tooLong),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(
-              onPressed: () {
-                if (input.runes.length > maxLength) {
-                  setDialog(() => tooLong = dialog.l10n.engineFieldMaxCharacters(maxLength));
-                } else if (input.trim().isNotEmpty) {
-                  Navigator.pop(dialog, input);
-                }
-              },
-              child: Text(dialog.l10n.companionMemorySave),
-            ),
-          ],
-        ),
-      ),
+  Future<void> _exchange() async {
+    final memory = widget.memory;
+    final character = widget.characterId;
+    bool current() => mounted && identical(memory, widget.memory) && character == widget.characterId;
+    final imported = await exchangeCompanionMemory(
+      context,
+      () => current() ? memory.store.memoryPageCards(characterId: character) : const [],
     );
+    if (imported != null && current()) await _edit(null, imported);
   }
 
-  Future<void> _edit([MemoryRow? row]) async {
+  Future<void> _edit([MemoryRow? row, String? imported]) async {
     final memory = widget.memory;
+    final character = widget.characterId;
     final initial = row?['text'] as String? ?? '';
-    final text = await _editor(context.l10n.companionMemoryEdit, initial, maxLength: _maxLength);
-    if (!mounted || !identical(memory, widget.memory) || text == null || text == initial) return;
+    final text = await showCompanionMemoryEditor(
+      context,
+      title: row == null ? context.l10n.companionMemoryAdd : context.l10n.companionMemoryEdit,
+      initial: imported ?? initial,
+      maxLength: _maxLength,
+    );
+    if (!mounted || !identical(memory, widget.memory) || character != widget.characterId) return;
+    if (text == null || text == initial) return;
     final changedValue = normalizeMemoryText(text) != normalizeMemoryText(initial);
     await _write(
       (store) => store.saveManual(
@@ -238,50 +235,28 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
 
   Future<void> _delete(MemoryRow row) async {
     final memory = widget.memory;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(dialog.l10n.companionMemoryForgetTitle),
-        content: Text(row['text']! as String),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(dialog.l10n.companionMemoryForget),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: context.l10n.companionMemoryForgetTitle,
+      body: row['text']! as String,
+      action: context.l10n.companionMemoryForget,
+      danger: true,
     );
-    if (!mounted || !identical(memory, widget.memory) || ok != true) return;
+    if (!mounted || !identical(memory, widget.memory) || !ok) return;
     Feel.thud();
     await _write((store) => store.deleteCard(id: row['id']! as String, expectedRowRev: row['row_rev']! as int));
   }
 
   Future<void> _clearNotices() async {
     final memory = widget.memory;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(dialog.l10n.companionMemoryNoticesClearTitle),
-        content: Text(dialog.l10n.companionMemoryNoticesClearBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(dialog.l10n.companionMemoryNoticesClear),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: context.l10n.companionMemoryNoticesClearTitle,
+      body: context.l10n.companionMemoryNoticesClearBody,
+      action: context.l10n.companionMemoryNoticesClear,
+      danger: true,
     );
-    if (!mounted || !identical(memory, widget.memory) || ok != true) return;
+    if (!mounted || !identical(memory, widget.memory) || !ok) return;
     Feel.thud();
     await _write((store) => store.clearNoticeMemories());
   }
@@ -379,13 +354,33 @@ class _CompanionMemoryPageState extends ConsumerState<CompanionMemoryPage> with 
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
       ),
       actions: [
+        if (!fromNotices)
+          IconButton(
+            tooltip: l10n.companionMemoryExchange,
+            icon: const Icon(AppIcons.code),
+            onPressed: _busy ? null : _exchange,
+          ),
         IconButton(tooltip: l10n.companionMemoryAdd, icon: const Icon(AppIcons.add), onPressed: _busy ? null : _edit),
       ],
       slivers: [
         CompanionUnderBar(
           sliver: SliverMainAxisGroup(
             slivers: [
-              if (banner != null) SliverToBoxAdapter(child: banner),
+              SliverToBoxAdapter(
+                child: SheetGroup(
+                  margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  children: [
+                    SettingsSwitchTile(
+                      key: const ValueKey('memory-auto-organize'),
+                      title: l10n.companionMemoryAutoOrganize,
+                      subtitle: l10n.companionMemoryAutoOrganizeHint,
+                      value: widget.memory.autoOrganize,
+                      onChanged: _savingAuto ? null : _changeOrganization,
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.memory.autoOrganize && banner != null) SliverToBoxAdapter(child: banner),
               if (hasNotices)
                 SliverToBoxAdapter(
                   child: Padding(

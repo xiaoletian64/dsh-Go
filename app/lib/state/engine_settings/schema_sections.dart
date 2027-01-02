@@ -45,6 +45,28 @@ class SchemaFormSection {
   final String? footer;
 }
 
+// Resolve visibility against the complete schema: later intersect members
+// can hide a path contributed by an earlier member. Do this before
+// unsupported branches are collapsed into explicit web rows.
+bool schemaPathHidden(SettingsNamespaceView view, List<String> path) {
+  bool hiddenByValue(SchemaNode node) {
+    final when = node.meta.visibleWhen ?? node.effective.meta.visibleWhen ?? schemaValueOf(node).meta.visibleWhen;
+    if (when == null) return false;
+    final dependency = schemaAt(view.schema, when.path);
+    if (dependency == null) return false;
+    final (found, value) = lookupPath(view.value, when.path);
+    if (found) return !when.values.contains(value);
+    final meta = dependency.meta.hasDefault ? dependency.meta : dependency.effective.meta;
+    return meta.hasDefault && !when.values.contains(meta.defaultValue);
+  }
+
+  for (var length = 0; length <= path.length; length++) {
+    final resolved = schemaAt(view.schema, path.take(length).toList());
+    if (resolved != null && (kindOf(resolved) == FieldKind.hidden || hiddenByValue(resolved))) return true;
+  }
+  return false;
+}
+
 /// Fields grouped by their object path. Unsupported intersection branches
 /// get their own local fallback; recursive schemas stop at the repeated node.
 List<SchemaFormSection> schemaSections(
@@ -69,17 +91,6 @@ List<SchemaFormSection> schemaSections(
     );
   }
 
-  // Resolve visibility against the complete schema: later intersect members
-  // can hide a path contributed by an earlier member. Do this before
-  // unsupported branches are collapsed into explicit web rows.
-  bool hiddenPath(List<String> path) {
-    for (var length = 0; length <= path.length; length++) {
-      final resolved = schemaAt(view.schema, path.take(length).toList());
-      if (resolved != null && kindOf(resolved) == FieldKind.hidden) return true;
-    }
-    return false;
-  }
-
   bool nativeField(SchemaFieldSpec field) {
     if (field.fallbackNode != null) return false;
     final node = schemaAt(view.schema, field.path);
@@ -96,7 +107,9 @@ List<SchemaFormSection> schemaSections(
   void walk(SchemaNode source, List<String> prefix, String? heading, Set<SchemaNode> ancestors) {
     // An optional object (`union([object, const(undefined)])`) is its fields.
     final node = schemaValueOf(source);
-    if (source.meta.hidden || source.effective.meta.hidden || node.meta.hidden || hiddenPath(prefix)) return;
+    if (source.meta.hidden || source.effective.meta.hidden || node.meta.hidden || schemaPathHidden(view, prefix)) {
+      return;
+    }
     if (ancestors.contains(node) || ancestors.length >= 32) {
       fallback(source, prefix, heading);
       return;
@@ -123,7 +136,7 @@ List<SchemaFormSection> schemaSections(
     for (final MapEntry(:key, :value) in node.dict.entries) {
       final path = [...prefix, key];
       final dotted = path.join('.');
-      if (value.meta.hidden || value.effective.meta.hidden || hiddenPath(path)) continue;
+      if (value.meta.hidden || value.effective.meta.hidden || schemaPathHidden(view, path)) continue;
       final held = schemaValueOf(value).type;
       if (held == 'object' || held == 'intersect') {
         groups.add((key, value, labelFor(key, value, copy[dotted] ?? const FieldCopy())));

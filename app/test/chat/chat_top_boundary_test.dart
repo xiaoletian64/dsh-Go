@@ -1,7 +1,14 @@
+import 'package:dsh_app/performance/performance_state.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
+import 'package:dsh_app/state/chat_reveal.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
+import 'package:dsh_app/ui/chat/render/markdown_body.dart';
+import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
+import 'package:dsh_app/ui/chat/widgets/message_actions.dart';
+import 'package:dsh_app/ui/chat/widgets/message_selection.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:dsh_app/ui_config/ui_config.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,13 +34,22 @@ ScrollPosition _position(WidgetTester tester) =>
 double _firstTop(WidgetTester tester) => tester.getTopLeft(find.byKey(const ValueKey('u1'))).dy;
 double _expectedTop(WidgetTester tester) => tester.getTopLeft(find.byType(ChatList)).dy + 24 + AppSpace.sm;
 
-Future<FakeChatController> _open(WidgetTester tester, ChatState state, {int frames = 16}) async {
+Future<FakeChatController> _open(WidgetTester tester, ChatState state, {int frames = 16, bool light = false}) async {
   usePhoneView(tester);
   final harness = ChatHarness(session: 's1', states: {'s1': state});
   await tester.pumpWidget(
     testApp(
       const Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 6)),
-      overrides: harness.overrides,
+      overrides: [
+        ...harness.overrides,
+        if (light)
+          performanceDefaultsProvider.overrideWithValue(
+            PerformanceDefaults.resolve(
+              const PerformanceSnapshot(),
+              const PerformancePrefs(mode: PerformanceMode.light),
+            ),
+          ),
+      ],
     ),
   );
   if (frames > 0) await pumpFrames(tester, frames);
@@ -72,6 +88,32 @@ void _expectTop(WidgetTester tester, String scenario, {bool short = false}) {
 }
 
 void main() {
+  testWidgets('compact ui.json tightens native chat gaps on reload and restores the default', (tester) async {
+    usePhoneView(tester);
+    final state = ChatState(loading: false, items: [_user(1, 'A'), _reply(2, 'B'), _user(3, 'C')]);
+    final harness = ChatHarness(session: 's1', states: {'s1': state});
+    var density = UiDensity.comfortable;
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 6)),
+        overrides: [...harness.overrides, uiDensityProvider.overrideWith((_) => UiValue(density))],
+      ),
+    );
+    await pumpFrames(tester, 16);
+    double thirdBottom() => tester.getBottomLeft(find.byKey(const ValueKey('u3'))).dy;
+    final original = thirdBottom();
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatList)), listen: false);
+    density = UiDensity.compact;
+    container.invalidate(uiDensityProvider);
+    await pumpFrames(tester, 16);
+    _expectTop(tester, 'compact', short: true);
+    expect(thirdBottom(), closeTo(original - 12, 0.5));
+    density = UiDensity.comfortable;
+    container.invalidate(uiDensityProvider);
+    await pumpFrames(tester, 16);
+    expect(thirdBottom(), closeTo(original, 0.5));
+  });
+
   testWidgets('new short chat starts at the top and cannot be pulled into a gap', (tester) async {
     final chat = await _open(tester, const ChatState(loading: false));
     chat.emit(ChatState(loading: false, items: [_user(1, 'First prompt'), _reply(2, 'Short reply')]));
@@ -216,6 +258,42 @@ void main() {
     expect(_position(tester).pixels, closeTo(held, 0.5));
   });
 
+  testWidgets('small upward wheel steps stay off the bottom until the wheel returns', (tester) async {
+    final items = <ChatItem>[for (var i = 1; i < 40; i++) _user(i, 'Prompt $i')];
+    final chat = await _open(tester, ChatState(loading: false, items: [...items]));
+    final position = _position(tester);
+    expect(position.extentAfter, closeTo(0, .5));
+    for (var i = 0; i < 3; i++) {
+      position.pointerScroll(-6);
+      final reading = position.pixels;
+      items.add(_user(40 + i, 'Arrived $i'));
+      chat.emit(ChatState(loading: false, items: [...items]));
+      await pumpFrames(tester, 16);
+      expect(position.pixels, closeTo(reading, .5), reason: 'wheel step $i');
+    }
+    position.pointerScroll(position.extentAfter);
+    await pumpFrames(tester);
+    chat.emit(ChatState(loading: false, items: [...items, _user(45, 'Following again')]));
+    await pumpFrames(tester, 24);
+    expect(position.extentAfter, closeTo(0, .5));
+  });
+
+  testWidgets('an older page cannot cascade another page until scrolling or filling short content', (tester) async {
+    final items = <ChatItem>[for (var i = 20; i < 60; i++) _user(i, 'Prompt $i')];
+    final chat = await _open(tester, ChatState(loading: false, items: items, hasMoreHistory: true));
+    final position = _position(tester);
+    expect(chat.loadOlderCalls, 0);
+    position.pointerScroll(position.minScrollExtent + 60 - position.pixels);
+    await pumpFrames(tester);
+    expect(chat.loadOlderCalls, 1);
+    chat.emit(ChatState(loading: false, items: [_user(19, 'Previous'), ...items], hasMoreHistory: true));
+    await pumpFrames(tester, 16);
+    expect(chat.loadOlderCalls, 1);
+    position.pointerScroll(-8);
+    await pumpFrames(tester);
+    expect(chat.loadOlderCalls, 2);
+  });
+
   testWidgets('prepending history preserves the center when the positive bound crosses zero', (tester) async {
     final history = <ChatItem>[_user(1, 'First prompt'), _reply(2, 'Short history')];
     final chat = await _open(tester, ChatState(loading: false, items: history, hasMoreHistory: true));
@@ -240,6 +318,86 @@ void main() {
     expect(_position(tester).minScrollExtent, lessThan(0));
     expect(_position(tester).pixels, closeTo(pixels, 0.5));
     expect(tester.getTopLeft(find.text('First prompt')).dy, closeTo(before, 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a paged long table is laid out only on demand and still copies whole', (tester) async {
+    final recent = [_user(3, 'New prompt'), _reply(4, 'New reply')];
+    final chat = await _open(tester, ChatState(loading: false, items: recent, hasMoreHistory: true), light: true);
+    final text = '## Report\n\n| ID | Detail |\n|---|---|\n${'| 1 | ${'sample text ' * 7} |\n' * 200}';
+    chat.emit(ChatState(loading: false, items: [_user(1, 'Earlier prompt'), _reply(2, text), ...recent]));
+    await pumpFrames(tester);
+    final row = find.byKey(const ValueKey('a2'));
+    Finder inside(Type type) => find.descendant(of: row, matching: find.byType(type));
+    expect(inside(MarkdownBody), findsNothing);
+    expect(tester.widget<ReplyActionRow>(inside(ReplyActionRow)).text(), text.trimRight());
+    expect(tester.widget<MessageSelection>(inside(MessageSelection)).text, text.trimRight());
+    expect(find.textContaining('Report'), findsOneWidget);
+    await tester.ensureVisible(find.text('展开全文'));
+    await tester.tap(find.text('展开全文'));
+    await pumpFrames(tester);
+    expect(tester.widget<MarkdownBody>(inside(MarkdownBody)).text, text.trimRight());
+    await tester.ensureVisible(find.text('收起'));
+    await tester.tap(find.text('收起'));
+    await pumpFrames(tester);
+    expect(inside(MarkdownBody), findsNothing);
+
+    // A search hit always opens the actual reply, even on an old page.
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatList)));
+    container.read(chatRevealProvider.notifier).reveal('s1', searchSnippet: '## Report…', toTurn: true);
+    await pumpFrames(tester, 24);
+    expect(tester.widget<MarkdownBody>(inside(MarkdownBody)).text, text.trimRight());
+  });
+
+  testWidgets('a long reply in the first page still opens in full in light mode', (tester) async {
+    final text = 'A fairly long paragraph. ' * 190;
+    final recent = [_user(3, 'New prompt'), _reply(4, text)];
+    final chat = await _open(tester, ChatState(loading: false, items: recent, hasMoreHistory: true), light: true);
+    chat.emit(ChatState(loading: false, items: [_user(1, 'Old prompt'), _reply(2, 'Short answer'), ...recent]));
+    await pumpFrames(tester);
+    expect(tester.widget<MarkdownBody>(find.byType(MarkdownBody)).text, text.trimRight());
+    expect(find.text('展开全文'), findsNothing);
+  });
+
+  testWidgets('normal mode shows large paged replies directly', (tester) async {
+    final text = 'A fairly long paragraph. ' * 190;
+    final recent = [_user(3, 'New prompt'), _reply(4, text)];
+    final chat = await _open(tester, ChatState(loading: false, items: recent, hasMoreHistory: true));
+    expect(tester.widget<MarkdownBody>(find.byType(MarkdownBody)).text, text.trimRight());
+    chat.emit(ChatState(loading: false, items: [_user(1, 'Old prompt'), _reply(2, text), ...recent]));
+    await pumpFrames(tester);
+    await _dragToTop(tester);
+    final row = find.byKey(const ValueKey('a2'));
+    expect(find.descendant(of: row, matching: find.byType(MarkdownBody)), findsOneWidget);
+    expect(find.text('展开全文'), findsNothing);
+  });
+
+  testWidgets('scrolling back across long replies releases offscreen message trees', (tester) async {
+    final recent = [_user(3101, 'New prompt'), _reply(3102, 'New reply')];
+    final chat = await _open(tester, ChatState(loading: false, items: recent, hasMoreHistory: true), light: true);
+    // Reuse the payload so the test counts mounted messages without allocating a 28 MB log.
+    final text = 'sample text ' * 1500;
+    chat.emit(
+      ChatState(
+        loading: false,
+        items: [
+          for (var i = 0; i < 1550; i++) ...[_user(2 * i + 1, 'Question $i'), _reply(2 * i + 2, text)],
+          ...recent,
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    final position = _position(tester);
+    final replies = find.byType(AssistantMessage, skipOffstage: false);
+    final last = tester.state(replies.last);
+    for (var i = 0; i < 24; i++) {
+      position.jumpTo(position.pixels - position.viewportDimension);
+      await tester.pump();
+      expect(replies.evaluate().length, lessThan(16));
+    }
+    expect(last.mounted, isFalse);
+    expect(replies, findsAtLeastNWidgets(1));
+    expect(find.byType(MarkdownBody, skipOffstage: false), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

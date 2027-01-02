@@ -1,5 +1,7 @@
 {
   "launchScreenTitle": "启动画面",
+  "launchPlayOnStartup": "启动时播放",
+  "launchPlaybackOff": "直接进入应用，已选的画面会保留",
   "launchDefault": "默认",
   "launchCustom": "自定义",
   "launchFit": "适配方式",
@@ -15,7 +17,9 @@
   "launchSoundHint": "视频自带的声音，手机静音或振动时不响",
   "launchReplace": "更换图片或视频",
   "launchPreview": "预览",
-  "launchFooter": "图片、动图 8 MB 以内，视频 30 MB 以内。冷启动时完整播放一遍，轻点可跳过",
+  "launchFooterPictures": "图片最大 8 MB，启动时播放一遍，点击可跳过",
+  "launchPickerUnavailable": "无法打开文件选择器",
+  "launchFooter": "图片 8 MB、视频 30 MB 以内。启动时播放一遍，轻点可跳过",
   "launchChanged": "启动画面已更换",
   "launchChangedSize": "启动画面已更换 · {size}",
   "@launchChangedSize": {
@@ -38,7 +42,11 @@
   "iconShortcutHint": "拖动或双指缩放",
   "iconShortcutName": "名称",
   "iconShortcutAdd": "添加到桌面",
-  "iconShortcutNote": "系统不允许把桌面图标换成任意图片，这里会另放一个打开 DSH Go 的快捷方式；部分桌面会在它的角上加一个小标",
+  "iconShortcutChatAdd": "添加图片快捷方式到桌面",
+  "iconShortcutChatNote": "点按即可打开这个对话，再次添加会更新图片。",
+  "iconShortcutChatUnavailable": "这个对话当前不可用，请回到对话列表重试。",
+  "iconShortcutChatUpdated": "已更新桌面快捷方式",
+  "iconShortcutNote": "会在桌面另放一个快捷方式，应用图标不变",
   "iconShortcutAdded": "已添加到桌面",
   "iconShortcutConfirm": "在弹出的窗口里确认",
   "iconShortcutNoDialog": "没有弹窗？在系统设置里允许 DSH Go 创建桌面快捷方式",
@@ -46,5 +54,8 @@
   "iconShortcutUnsupported": "这个桌面不支持添加快捷方式",
   "iconShortcutFailed": "没能添加，稍后再试",
   "searchKwLaunchScreen": "开屏,启动动画,闪屏,开机画面,欢迎画面,启动声音,开屏视频",
-  "searchKwIconShortcut": "快捷方式,自定义图标,桌面图片,换图标"
+  "searchKwIconShortcut": "快捷方式,自定义图标,桌面图片,换图标",
+  "iconShortcutUseCurrent": "使用当前桌面图标",
+  "launchRefreshStatus": "重新读取引擎状态",
+  "launchWaitingSettings": "正在读取设置。如果太久没反应，请重新打开应用。"
 }

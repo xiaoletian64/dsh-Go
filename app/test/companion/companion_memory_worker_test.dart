@@ -1080,6 +1080,23 @@ void main() {
     },
   );
 
+  test('pausing automatic organization leaves an independent follow-up in flight', () async {
+    final phone = _Phone();
+    final capture = phone.invite();
+    final started = Completer<void>();
+    final answer = Completer<http.Response>();
+    final worker = phone.withHttp((_) {
+      started.complete();
+      return answer.future;
+    });
+    final words = worker.followup(capture, persona: '温柔简短', offsetMinutes: 480, isCurrent: () => true);
+    await started.future;
+    worker.cancelMaintenance();
+    expect(worker.cancellationDrain, isNull);
+    answer.complete(_reply('{"action":"line","text":"那本册子校对完了，想聊聊吗？"}'));
+    expect(await words, '那本册子校对完了，想聊聊吗？');
+  });
+
   test(
     'B03 extraction and wording share one actual request lane while a late cancelled answer is still charged',
     () async {

@@ -214,10 +214,16 @@ PluginFailure describeOperationFailure(
         appL10n.statePluginHasDependents,
         detail: d,
       );
+    case 'stop-profile':
+      return PluginFailure(
+        PluginFailureKind.inUse,
+        appL10n.statePluginInUse,
+        appL10n.statePluginStopProfile,
+        detail: d,
+      );
     case 'not-removable':
     case 'management-required':
     case 'unaddressable':
-    case 'stop-profile':
       return PluginFailure(
         PluginFailureKind.readOnly,
         appL10n.statePluginManagedElsewhere,
@@ -247,6 +253,19 @@ PluginFailure describeOperationFailure(
       detail: d,
       pendingBuilds: result.pendingBuilds,
     );
+  }
+  // Some hosts report these pnpm failures only as "unknown". Keep
+  // package output and local paths in the expandable log.
+  if (run != null && (run.kind == null || run.kind == 'unknown')) {
+    final hint = switch (RegExp(r'\bERR_PNPM_[A-Z0-9_]+\b').firstMatch(run.output)?.group(0)) {
+      'ERR_PNPM_UNSUPPORTED_ENGINE' => appL10n.statePluginPackageEngine,
+      'ERR_PNPM_UNSUPPORTED_PLATFORM' => appL10n.statePluginPackagePlatform,
+      'ERR_PNPM_PEER_DEP_ISSUES' => appL10n.statePluginPackagePeers,
+      _ => null,
+    };
+    if (hint != null) {
+      return PluginFailure(PluginFailureKind.incompatible, appL10n.statePluginPackageMismatch, hint, detail: d);
+    }
   }
   return PluginFailure(
     PluginFailureKind.unknown,

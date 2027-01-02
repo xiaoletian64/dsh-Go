@@ -31,6 +31,8 @@ class ChatRowList extends ConsumerStatefulWidget {
     required this.buildRow,
     this.turns = const [],
     this.waiting = 0,
+    this.onLoadEarlier,
+    this.loadingEarlier = false,
     this.topInset = 0,
     this.bottomInset = 0,
     this.scrolledUnder,
@@ -47,6 +49,10 @@ class ChatRowList extends ConsumerStatefulWidget {
 
   /// Approvals and questions waiting on the person: the jump button names them.
   final int waiting;
+
+  /// Present while there are older turns on the Host.
+  final VoidCallback? onLoadEarlier;
+  final bool loadingEarlier;
 
   /// As [ChatList.topInset]: the header's height.
   final double topInset;
@@ -69,12 +75,15 @@ class ChatRowList extends ConsumerStatefulWidget {
   ConsumerState<ChatRowList> createState() => _ChatRowListState();
 }
 
-class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderStateMixin, _Following<ChatRowList> {
+class _ChatRowListState extends ConsumerState<ChatRowList>
+    with TickerProviderStateMixin, WidgetsBindingObserver, _Following<ChatRowList> {
   @override
   late final _scroll = _TopBoundedScrollController(_leadingBoundary, () => 0);
   @override
   final _centerKey = GlobalKey();
   final _beforeKey = GlobalKey();
+  final _historyKey = GlobalKey();
+  String? _prefetchedHead;
   @override
   double _anchorPixels = 0;
   double? _lastViewport;
@@ -90,10 +99,6 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
   bool _splitChosen = false;
   int _lastPendingCount = 0;
 
-  /// As [ChatList]'s: fold rows to settle, rows to fade in (by their order).
-  final Set<String> _settling = {};
-  final Map<String, int> _fresh = {};
-
   @override
   double get _topInset => widget.topInset;
 
@@ -106,7 +111,22 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
     if (before is! RenderSliver) return null;
     final rows = before.geometry?.scrollExtent;
     if (rows == null) return null;
-    return _anchorPixels - rows - widget.topInset - AppSpace.sm;
+    final header = _historyKey.currentContext?.findRenderObject();
+    final height = header is RenderSliver ? header.geometry?.scrollExtent ?? 0 : 0;
+    return _anchorPixels - rows - height - widget.topInset - AppSpace.sm;
+  }
+
+  @override
+  void _maybeLoadOlder(ScrollMetrics metrics) {
+    if (_pinned && metrics.maxScrollExtent > metrics.minScrollExtent) return;
+    if (metrics.extentBefore > 800 || _prefetchedHead == _rows.firstOrNull?.key) return;
+    _loadEarlier();
+  }
+
+  void _loadEarlier() {
+    if (widget.onLoadEarlier == null || widget.loadingEarlier) return;
+    _prefetchedHead = _rows.firstOrNull?.key;
+    widget.onLoadEarlier!();
   }
 
   void _goToTop() => unawaited(_runToTop());
@@ -160,9 +180,16 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
     _turns = turns;
     _index = {for (var i = 0; i < rows.length; i++) rows[i].key: i};
 
+    // New history goes above the existing centre. Only the tail can add
+    // unread messages or animate fresh rows.
+    final before = previousRows.isEmpty ? 0 : _index[previousRows.first.key] ?? 0;
+    final prepended = before > 0 && rows.length > previousRows.length;
+    if (prepended && _splitKey == null) _splitKey = rows[before - 1].key;
+
     // Another conversation in the same place: it opens as if new.
     if (previousRows.isNotEmpty && rows.isNotEmpty && !previousRows.any((row) => _index.containsKey(row.key))) {
       _splitChosen = false;
+      _prefetchedHead = null;
       _splitKey = null;
       _fresh.clear();
       _settling.clear();
@@ -176,14 +203,16 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
         _hasNew.value = false;
         _newCount.value = 0;
       });
-    } else if (_pinned && hadSplit) {
+    } else if (_pinned && hadSplit && !_restoringSnapshot) {
       // 只在眼前这一轮结束时平滑收起。
       _settling.addAll(_ChatListState._turnsSettling(previousTurns, turns));
     }
     if (_settling.isNotEmpty) _ChatListState._settlePieces(_settling, _rows, _index, _afterFrame);
 
     _fresh.removeWhere((key, _) => !_index.containsKey(key));
-    if (_splitChosen) _ChatListState._markFreshRows(_fresh, _rows, _split, previousKeys, hadPending: hadPending);
+    if (_splitChosen && !_restoringSnapshot) {
+      _ChatListState._markFreshRows(_fresh, _rows, _split, previousKeys, hadPending: hadPending);
+    }
 
     final pending = rows.whereType<PendingRow>().length;
     if (pending > _lastPendingCount) {
@@ -217,7 +246,7 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
       final added = hadSplit
           ? _ChatListState._addedRows(_rows, _split, previousKeys, previousRows: previousRows, hadPending: hadPending)
           : 0;
-      if (added > 0 || _rows.length != previousRows.length || running != null) {
+      if (added > 0 || (!prepended && (_rows.length != previousRows.length || running != null))) {
         _afterFrame(() {
           if (_pinned) return;
           _hasNew.value = true;
@@ -311,6 +340,14 @@ class _ChatRowListState extends ConsumerState<ChatRowList> with TickerProviderSt
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
                     slivers: [
                       SliverToBoxAdapter(child: SizedBox(height: widget.topInset + AppSpace.sm)),
+                      SliverToBoxAdapter(
+                        key: _historyKey,
+                        child: _HistoryHeader(
+                          loading: widget.loadingEarlier,
+                          hasMore: widget.onLoadEarlier != null,
+                          onLoad: _loadEarlier,
+                        ),
+                      ),
                       SliverList(
                         key: _beforeKey,
                         delegate: SliverChildBuilderDelegate(

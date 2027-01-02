@@ -6,12 +6,13 @@ import org.junit.Test
 class PhoneCallerTest {
     @Test fun taskIsListedAndCallableOnlyWithAnExplicitOperatorModel() {
         var stored: String? = null
+        var enabled = true
         val calls = mutableListOf<String>()
         val server = McpServer(PhoneToolCatalog.listJson(), { name, _, _ ->
             calls += name
             ToolOutput("ok")
         }, unavailableTool = { name ->
-            if (name == PhoneToolCatalog.TASK && !PhoneToolCatalog.hasOperatorModel(stored)) PhoneOperatorBridge.unavailable() else null
+            PhoneToolCatalog.unavailableTool(name, enabled) { stored }
         })
         fun result(method: String, name: String? = null): Map<*, *> {
             val wire = Json.write(mapOf("jsonrpc" to "2.0", "id" to 1, "method" to method,
@@ -29,7 +30,17 @@ class PhoneCallerTest {
             assertEquals(!selected, result("tools/call", "task")["isError"])
             assertEquals(false, result("tools/call", "run")["isError"])
         }
+        stored = configured
+        enabled = false
+        val remaining = (result("tools/list")["tools"] as List<*>).map { (it as Map<*, *>)["name"] }
+        assertEquals(listOf(PhoneToolCatalog.DIAGNOSTICS), remaining)
+        for (name in listOf("task", "screen", "run", "android_shell")) {
+            assertEquals(name, true, result("tools/call", name)["isError"])
+        }
         assertEquals(listOf("run", "run", "run", "task", "run", "run"), calls)
+        assertEquals(false, result("tools/call", PhoneToolCatalog.DIAGNOSTICS)["isError"])
+        enabled = true
+        stored = null
 
         // A preference update between subscribing and snapshotting the first list is visible.
         val list = server.dispatch("""{"jsonrpc":"2.0","id":"l","method":"tools/list"}""") { stored = configured }

@@ -4,6 +4,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.systemchannels.ProcessTextChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.text.ProcessTextPlugin
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Other apps' text actions (翻译, 搜索…) for the selection toolbar, asked of [inner] once.
@@ -23,8 +24,24 @@ class CachedTextActions(
     override fun queryTextActions(): Map<String, String> =
         actions ?: inner.queryTextActions().also { actions = it }
 
-    override fun processTextAction(id: String, text: String, readOnly: Boolean, result: MethodChannel.Result) =
-        inner.processTextAction(id, text, readOnly, result)
+    override fun processTextAction(id: String, text: String, readOnly: Boolean, result: MethodChannel.Result) {
+        // Flutter stores the callback before launching the activity. Android can
+        // still send RESULT_CANCELED after the launch itself threw an exception.
+        val reply = ActionReply(result)
+        try {
+            inner.processTextAction(id, text, readOnly, reply)
+        } catch (e: RuntimeException) {
+            reply.error("error", e.message, null)
+        }
+    }
+
+    private class ActionReply(result: MethodChannel.Result) : MethodChannel.Result {
+        private val pending = AtomicReference<MethodChannel.Result?>(result)
+
+        override fun success(result: Any?) { pending.getAndSet(null)?.success(result) }
+        override fun error(code: String, message: String?, details: Any?) { pending.getAndSet(null)?.error(code, message, details) }
+        override fun notImplemented() { pending.getAndSet(null)?.notImplemented() }
+    }
 
     fun forget() {
         actions = null

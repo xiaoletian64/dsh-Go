@@ -271,6 +271,24 @@ extension CompanionTaskStore on CompanionMemoryStore {
     return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
   }
 
+  bool canDeleteFinishedTask(MemoryRow row) {
+    if (!const {'done', 'partial', 'failed', 'cancelled'}.contains(row['state'])) return false;
+    // For an alarm, "done" can mean registered for a time still to come.
+    if (row['kind'] == 'phone.reminder' && row['state'] == 'done') {
+      final at = row['epoch_ms'] as int?;
+      return at != null && at <= _checkedNow();
+    }
+    return true;
+  }
+
+  /// Recheck the displayed revision under the same lock as native receipts.
+  /// The task owns its results and attempts, never the source conversation.
+  void deleteFinishedTask(String taskId, {required int expectedTaskRev}) => _transaction(() {
+    final current = task(taskId);
+    if (current == null || current['task_rev'] != expectedTaskRev || !canDeleteFinishedTask(current)) throw _conflict;
+    _db.execute('DELETE FROM companion_tasks WHERE task_id=?', [taskId]);
+  });
+
   MemoryRow? taskForCommand(String messageId, int itemNo) {
     final rows = _db.select(
       '''

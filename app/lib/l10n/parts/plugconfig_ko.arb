@@ -45,5 +45,7 @@
   "pluginConfigNameWorktree": "워크트리 관리",
   "pluginConfigNameWorktreeTools": "워크트리 도구",
   "pluginConfigNameRalphWorkflow": "워크플로 엔진",
-  "pluginConfigNameRalphTools": "Ralph 도구"
+  "pluginConfigNameRalphTools": "Ralph 도구",
+  "pluginConfigShortcut": "플러그인 설정",
+  "pluginConfigRelayHint": "웹 버전의 플러그인 목록에서 고르세요"
 }

@@ -58,7 +58,9 @@ class _ProbeRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final s = ref.watch(skydiveStateProvider.select((s) => (probing: s.probing, result: s.probeResult)));
+    final s = ref.watch(
+      skydiveStateProvider.select((s) => (probing: s.probing, result: s.probeResult, gateway: s.gateway)),
+    );
     final l10n = context.l10n;
     final colors = DshColors.of(context);
     final text = Theme.of(context).textTheme;
@@ -67,6 +69,8 @@ class _ProbeRow extends ConsumerWidget {
       children: [
         ListPageRow(
           title: l10n.skydiveTest,
+          subtitle: s.gateway == null ? null : l10n.skydiveProbeCost,
+          subtitleMaxLines: 3,
           trailing: s.probing
               ? StatusChip(tone: StatusTone.busy, label: l10n.skydiveTesting)
               : FixButton(label: l10n.skydiveCheck, onPressed: ref.read(skydiveStateProvider.notifier).runProbe),
@@ -107,6 +111,9 @@ class _ProbeRow extends ConsumerWidget {
       ].join(' · ');
       return [if (times.isNotEmpty) times, if (r.sessionId case final id?) 'Session $id'].join('\n');
     }
+    if (r.errorCode == 'gateway_unreadable') return l10n.skydiveGatewayError;
+    if (r.errorCode == 'gateway_unauthorized') return l10n.skydiveGatewayAuth;
+    if (r.errorCode == 'gateway_incompatible') return l10n.skydiveGatewayProtocol;
     final said = '${r.errorCode ?? ''} ${r.errorMessage ?? ''}'.toLowerCase();
     bool about(List<String> words) => words.any(said.contains);
     final hint = about(['403', 'forbidden'])

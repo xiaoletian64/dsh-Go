@@ -17,6 +17,9 @@ abstract interface class GatewayByteChannel {
 class SocketGatewayChannel implements GatewayByteChannel {
   SocketGatewayChannel(this._socket) {
     _socket.setOption(SocketOption.tcpNoDelay, true);
+    // A reset fails both the input stream and the sink. The session handles it
+    // on input, even during the handshake before close() can await the sink.
+    _socket.done.ignore();
   }
 
   final Socket _socket;

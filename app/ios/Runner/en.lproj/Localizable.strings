@@ -22,12 +22,12 @@
 "Close caption" = "Close caption";
 "Always show the pet?" = "Always show the pet?";
 "Enable the picture-in-picture pet?" = "Enable the picture-in-picture pet?";
-"The pet may keep its video and audio session active after phone control ends, allowing the local engine to continue while Picture in Picture is playing. iOS may interrupt it. This uses more battery; you can turn it off at any time." = "The pet may keep its video and audio session active after phone control ends, allowing the local engine to continue while Picture in Picture is playing. iOS may interrupt it. This uses more battery; you can turn it off at any time.";
-"While a phone-control task is running, a visible pet video can continue in Picture in Picture when you leave DSH Go. iOS may interrupt it. This uses an audio session and may affect other audio. It stops when the task ends unless you separately choose Always show." = "While a phone-control task is running, a visible pet video can continue in Picture in Picture when you leave DSH Go. iOS may interrupt it. This uses an audio session and may affect other audio. It stops when the task ends unless you separately choose Always show.";
+"The pet stays in Picture in Picture after phone control ends, keeping the local engine running. This uses more battery." = "The pet stays in Picture in Picture after phone control ends, keeping the local engine running. This uses more battery.";
+"During phone control, the pet stays in Picture in Picture when you leave DSH Go, until the task ends. Other audio may be affected." = "During phone control, the pet stays in Picture in Picture when you leave DSH Go, until the task ends. Other audio may be affected.";
 "Cancel" = "Cancel";
 "Enable" = "Enable";
 "Phone control paused" = "Phone control paused";
-"Choose whether to continue this task or stop it. Returning to DSH Go is not approval for another action." = "Choose whether to continue this task or stop it. Returning to DSH Go is not approval for another action.";
+"Continue this task or stop it?" = "Continue this task or stop it?";
 "Keep paused" = "Keep paused";
 "Continue" = "Continue";
 "Stop task" = "Stop task";

@@ -17,14 +17,21 @@ test('OH implements the Android recordAppError contract and exposes persisted ev
   const f = await diagnosticsFixture(t), i = f.attach();
   const recorded = await f.call(i, 'recordAppError', {
     source: 'flutter', errorType: 'StateError',
-    stack: 'package:dsh_app/main.dart:12:4\nsynthetic secret body',
+    stack: 'package:dsh_app/main.dart:12:4\npackage:dsh_app/ui/settings.dart:42\nsynthetic secret body',
   }).done;
   assert.deepEqual(recorded, { value: null });
   const evidence = (await f.call(i, 'info').done).value.evidence;
   assert.equal(evidence.appErrors.length, 1);
   assert.equal(evidence.appErrors[0].source, 'flutter');
-  assert.equal(evidence.appErrors[0].stack, 'package:dsh_app/main.dart:12:4');
+  assert.equal(evidence.appErrors[0].stack, 'package:dsh_app/main.dart:12:4\npackage:dsh_app/ui/settings.dart:42');
   assert.equal(evidence.availability.appErrors, 'available');
+});
+
+test('#4508 retained AOT frames accept image offsets only', async t => {
+  const f = await diagnosticsFixture(t), i = f.attach();
+  const stack = 'aot:0x000000000006992d\nabs 00007f70139ec92d\naot:0x72b19\naot:0x123 private\naot:0x12345678901234567';
+  await f.call(i, 'recordAppError', { source: 'flutter', errorType: 'TypeError', stack }).done;
+  assert.equal((await info(f, i)).appErrors[0].stack, 'aot:0x000000000006992d\naot:0x72b19');
 });
 
 test('OH implements the Android recordVoiceStage validation and persistence contract', async t => {

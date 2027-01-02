@@ -114,6 +114,13 @@ class _TavernCharacterPageState extends ConsumerState<TavernCharacterPage> with 
     // shows what the list has.
     final full = ref.watch(tavernCharacterDetailProvider(character.id)).value ?? character;
     final greetings = full.greetings.isEmpty ? const [''] : full.greetings;
+    // PageView fixes the card height. End the preview with an ellipsis on
+    // the last complete line even when the system enlarges the text.
+    const greetingHeight = 168.0;
+    const greetingPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 14);
+    final greetingStyle = theme.textTheme.bodyMedium!.copyWith(height: 1.55);
+    final lineHeight = (MediaQuery.textScalerOf(context).scale(greetingStyle.fontSize!) * greetingStyle.height!).ceil();
+    final previewLines = ((greetingHeight - greetingPadding.vertical) ~/ lineHeight).clamp(1, 6);
     return AppPage(
       title: character.name,
       showLargeTitle: false,
@@ -202,7 +209,7 @@ class _TavernCharacterPageState extends ConsumerState<TavernCharacterPage> with 
               child: Column(
                 children: [
                   SizedBox(
-                    height: 168,
+                    height: greetingHeight,
                     child: LayoutBuilder(
                       builder: (context, box) => PageView.builder(
                         key: const ValueKey('tavern-greetings'),
@@ -217,12 +224,12 @@ class _TavernCharacterPageState extends ConsumerState<TavernCharacterPage> with 
                           child: GlassSurface(
                             tier: GlassTier.card,
                             borderRadius: AppShape.radiusLg,
-                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                            padding: greetingPadding,
                             child: Text(
-                              plainPreviewLines(greetings[i], 6),
-                              maxLines: 6,
+                              plainPreviewLines(greetings[i], previewLines),
+                              maxLines: previewLines,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
+                              style: greetingStyle,
                             ),
                           ),
                         ),
@@ -266,6 +273,14 @@ class _TavernCharacterPageState extends ConsumerState<TavernCharacterPage> with 
                             () =>
                                 unawaited(exportTavernChat(context, ref, chat.id, title: _chatTitle(character, chat))),
                           ),
+                          if (ref.read(tavernChatSaveProvider) case final save?)
+                            (
+                              AppIcons.save,
+                              l10n.harmonySaveToFile,
+                              () => unawaited(
+                                exportTavernChat(context, ref, chat.id, title: _chatTitle(character, chat), save: save),
+                              ),
+                            ),
                           (AppIcons.delete, l10n.tavernDeleteChat, () => deleteTavernChat(context, ref, chat.id)),
                         ]),
                       ),

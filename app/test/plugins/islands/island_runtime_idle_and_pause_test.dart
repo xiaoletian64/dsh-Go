@@ -210,7 +210,10 @@ class El {
     });
   }
   closest(sel) { for (let e = this; e; e = e.parentElement) if (e.matches(sel)) return e; return null; }
-  querySelectorAll(sel) { return this.descendants().filter((e) => e.matches(sel)); }
+  querySelectorAll(sel) {
+    if (sel === ':scope > *') return this.children;
+    return this.descendants().filter((e) => e.matches(sel));
+  }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   getBoundingClientRect() { this.rectReads++; return { ...this.box, right: this.box.left + this.box.width, bottom: this.box.top + this.box.height }; }
 }
@@ -291,6 +294,34 @@ const ctx = vm.createContext({
 });
 
 new vm.Script(islandSource).runInContext(ctx);
+if (process.argv[2] === 'panel') {
+  const watched = new Set();
+  let resize;
+  ctx.ResizeObserver = window.ResizeObserver = class {
+    constructor(cb) { resize = cb; }
+    observe(el) { watched.add(el); }
+    disconnect() { watched.clear(); }
+  };
+  overlayHost.scrollTop = 0;
+  overlaySlot.setAttribute('data-slot', 'chat.part');
+  window.__dshGoIsland.init({slot: 'dsh-go.chat', slots: ['chat.part'], mode: 'panel', stretch: 'common'});
+  await advance(2000);
+  const heights = () => messages.filter((m) => m.t === 'size').map((m) => m.h);
+  assert.deepEqual(heights(), [40]);
+  const next = new El('article');
+  widget.parentElement = null;
+  overlaySlot.kids = [];
+  overlaySlot.append(next);
+  moCallback([{type: 'childList', target: overlaySlot, removedNodes: [widget], addedNodes: [next]}]);
+  await advance(100);
+  next.box.height = 174;
+  if (watched.has(next)) resize();
+  await advance(100);
+  assert.deepEqual(heights(), [40, 174], 'a replacement can grow later without another DOM mutation');
+  assert(!watched.has(widget), 'detached plugin content must leave the observer');
+  assert(watched.has(html));
+  process.exit(0);
+}
 window.__dshGoIsland.init({
   slot: 'shell.overlay',
   cell: 'ov',
@@ -335,12 +366,14 @@ assert.equal(messages.filter((m) => m.t === 'hit').length, hitsBefore + 1);
 await advance(4000);
 assert.equal(intervals.size, 0, 'bounded transition window must stop once expired');
 ''');
-      final result = await Process.run(
-        'node',
-        [runner.path],
-        environment: {'ISLAND_JS': File('assets/islands/island.js').absolute.path},
-      );
-      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+      for (final form in ['overlay', 'panel']) {
+        final result = await Process.run(
+          'node',
+          [runner.path, form],
+          environment: {'ISLAND_JS': File('assets/islands/island.js').absolute.path},
+        );
+        expect(result.exitCode, 0, reason: '$form\n${result.stdout}\n${result.stderr}');
+      }
     });
   });
 }

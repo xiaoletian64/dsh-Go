@@ -22,7 +22,8 @@ final _time = DateTime(2026, 11, 4);
 
 class _Prefs extends NotifyPrefsController {
   @override
-  NotifyPrefs build() => const NotifyPrefs();
+  NotifyPrefs build() => const NotifyPrefs(loaded: true);
+  void set(NotifyPrefs prefs) => state = prefs;
 }
 
 class _Signals extends Notifier<PetSignals> {
@@ -76,6 +77,27 @@ class _Host extends ActiveHostController {
 }
 
 void main() {
+  test('muting results preserves live work and requests, even on the same target (#3803)', () {
+    final c = _container();
+    (c.read(notifyPrefsProvider.notifier) as _Prefs).set(
+      NotifyPrefs(loaded: true, mutedResults: {resultMuteKey(_local, 'a')}),
+    );
+    final pet = c.read(_pet.notifier);
+    for (final state in [PetStateName.attention, PetStateName.error]) {
+      pet.set(PetState(state: state, target: _target, foreground: false));
+      expect(c.read(liveActivityProvider), isNull);
+    }
+    c.read(_signals.notifier).set(_snapshot(runs: const [PetRun(_local, 'b')]));
+    expect(c.read(liveActivityProvider)?.target, const PetTarget(_local, 'b'));
+    c.read(_signals.notifier).set(_snapshot(runs: const [PetRun(_local, 'a')]));
+    pet.set(const PetState(state: PetStateName.working, target: _target));
+    expect(c.read(liveActivityProvider)?.kind, LiveKind.running);
+    pet.set(const PetState(state: PetStateName.notification, target: _target));
+    expect(c.read(liveActivityProvider)?.kind, LiveKind.waiting);
+    pet.set(const PetState(state: PetStateName.attention, target: PetTarget(_local, 'b'), foreground: false));
+    expect(c.read(liveActivityProvider)?.kind, LiveKind.done);
+  });
+
   test('title-only chat state changes remain observable in focus equality', () {
     final before = _focus('Old');
     final after = _focus('New');
@@ -83,6 +105,23 @@ void main() {
     expect({_focus('New'), after}.length, 1);
     expect({before, after}.length, 2);
     expect(after.activity, before.activity);
+  });
+
+  test('a live title is only visible once loaded and permitted, even when the run does not change (#4194)', () {
+    final c = _container();
+    final prefs = c.read(notifyPrefsProvider.notifier) as _Prefs;
+    final sub = c.listen(livePushProvider, (_, _) {});
+    addTearDown(sub.close);
+    c.read(_signals.notifier).set(_snapshot(focus: _focus('Fresh'), runs: [PetRun(_local, 'a', title: 'Earlier')]));
+    prefs.set(const NotifyPrefs());
+    expect(c.read(livePushProvider).toMap().toString(), isNot(contains('Fresh')));
+    prefs.set(const NotifyPrefs(loaded: true, hideDetails: true));
+    final private = c.read(livePushProvider);
+    expect(private.toMap()['hideDetails'], true);
+    expect(private.activity?.title, 'DSH Go');
+    prefs.set(const NotifyPrefs(loaded: true));
+    expect(c.read(livePushProvider).activity?.title, 'Fresh');
+    expect(c.read(livePushProvider).toMap()['hideDetails'], false);
   });
 
   test('current chat title outranks an untitled or stale running summary', () {

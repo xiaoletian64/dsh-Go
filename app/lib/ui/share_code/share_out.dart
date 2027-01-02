@@ -73,14 +73,14 @@ class ShareOut {
   );
 
   /// Into `Download/DSH-Go`; returns where it landed.
-  Future<String> save(String name, String content) async {
+  Future<String> save(String name, String content, {String mime = shareFileMime}) async {
     final dir = await Directory('${(await _cacheRoot()).path}/share_code').create(recursive: true);
     // A dismissed sheet may reopen while the native worker still reads its source.
     final operation = await dir.createTemp('save-');
     try {
       final file = File('${operation.path}/$name');
       await file.writeAsString(content, flush: true);
-      return await files.saveToDownloads(file.path, name: name, mime: shareFileMime);
+      return await files.saveToDownloads(file.path, name: name, mime: mime);
     } finally {
       try {
         await operation.delete(recursive: true);

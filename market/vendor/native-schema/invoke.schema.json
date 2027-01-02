@@ -188,6 +188,7 @@
     "effect": {
       "oneOf": [
         { "$ref": "#/$defs/insert" },
+        { "$ref": "#/$defs/replace" },
         { "$ref": "#/$defs/command" },
         { "$ref": "#/$defs/open" },
         { "$ref": "#/$defs/link" },
@@ -225,6 +226,15 @@
         "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
       },
       "description": "Put text into the composer at the cursor. Never sends."
+    },
+    "replace": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "replace" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      },
+      "description": "Replace the unedited draft from a composer tap with draft.replace negotiated. Never sends."
     },
     "command": {
       "type": "object",
@@ -397,6 +407,7 @@
       "description": "Effects a deferred result may carry (§4.7).",
       "oneOf": [
         { "$ref": "#/$defs/insert" },
+        { "$ref": "#/$defs/replace" },
         { "$ref": "#/$defs/copy" },
         { "$ref": "#/$defs/toast" },
         { "$ref": "#/$defs/patch" },

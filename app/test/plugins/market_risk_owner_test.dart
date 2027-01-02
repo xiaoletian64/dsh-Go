@@ -47,7 +47,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, '安装到本机'));
       await tester.pumpAndSettle();
-      expect(find.text('「天气」有风险特征'), findsOneWidget);
+      expect(find.text('仍要安装「天气」？'), findsOneWidget);
       if (mode == 'other' || mode == 'roundtrip') {
         c.read(activeHostProvider.notifier).select(HostRef.ssh('fake-host'));
         if (mode == 'roundtrip') c.read(activeHostProvider.notifier).select(HostRef.local);

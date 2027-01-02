@@ -72,7 +72,15 @@ Future<SendMode?> showSendModeSheet(
 /// Compact floating glass capsule expanded directly above the composer when
 /// long-pressing send during a running turn (gated by `AppMotion.dynamicToolbar`).
 class SendModeToolbar extends StatelessWidget {
-  const SendModeToolbar({super.key, required this.onPick, this.modes = allSendModes, this.onDictate});
+  const SendModeToolbar({
+    super.key,
+    required this.onPick,
+    this.modes = allSendModes,
+    this.primaryMode = SendMode.steer,
+    this.onDictate,
+  });
+
+  final SendMode primaryMode;
 
   final ValueChanged<SendMode> onPick;
 
@@ -91,11 +99,11 @@ class SendModeToolbar extends StatelessWidget {
     final quiet = colors.onSurfaceVariant;
     final items = [
       for (final (mode, icon, label, hint, color) in [
-        (SendMode.steer, AppIcons.steer, l10n.chatSteer, l10n.chatSteerHint, colors.primary),
+        (SendMode.steer, AppIcons.steer, l10n.chatSteer, l10n.chatSteerHint, primaryMode == SendMode.steer ? colors.primary : quiet),
         (SendMode.interrupt, AppIcons.interrupt, l10n.chatInterruptAndSend, l10n.chatInterruptHint, dsh.warning),
-        (SendMode.queue, AppIcons.queued, l10n.chatQueue, l10n.chatQueueHint, quiet),
+        (SendMode.queue, AppIcons.queued, l10n.chatQueue, l10n.chatQueueHint, primaryMode == SendMode.queue ? colors.primary : quiet),
       ])
-        if (modes.contains(mode)) (mode.name, icon, label, hint, color, mode == SendMode.steer, () => onPick(mode)),
+        if (modes.contains(mode)) (mode.name, icon, label, hint, color, mode == primaryMode, () => onPick(mode)),
       if (onDictate case final onDictate?)
         ('dictate', AppIcons.voice, l10n.chatDictateMore, l10n.chatDictateMoreHint, quiet, false, onDictate),
     ];

@@ -1,4 +1,7 @@
 {
+  "notifyHideDetails": "Hide chat details",
+  "notifyHideDetailsHint": "Notifications and the pet show status only. Open the chat for details",
+  "searchKwNotifyHideDetails": "privacy lock screen notification preview hide summary approval",
   "liveThinking": "Thinking",
   "liveWorking": "Working",
   "liveJuggling": "Subagents at work",
@@ -28,8 +31,12 @@
   "livePublicFailed": "DSH ran into an error",
   "liveSettingsTitle": "Live activity",
   "liveSettingsSwitch": "Show live activity",
-  "liveSettingsSubtitle": "Show progress in the status bar, lock screen, or island while DSH works, waits on you, or controls the phone",
-  "liveSettingsFooter": "Uses Android 16 Live Updates and HyperOS Focus: supported on Pixel, OPPO/OnePlus/realme ColorOS 16 (Fluid Cloud), Honor MagicOS 10 (Magic Capsule), Xiaomi/Redmi HyperOS 3.1+ (Super Island) & Focus, Samsung One UI 8+ (Now Bar), and global vivo OriginOS 6.",
+  "liveSettingsSubtitle": "Task progress in the status bar, lock screen or island",
+  "liveChipStatus": "Show status in the chip",
+  "liveChipStatusHint": "Shows status in the chip instead of a timer",
+  "searchKwLiveChipStatus": "status bar,chip,timer,island,live activity",
+  "searchNeedsLiveUpdates": "Requires Live Updates permission on Android 16 or later",
+  "liveSettingsFooter": "Needs Android 16 Live Updates or HyperOS Focus notifications. The system decides where it appears.",
   "liveUnsupported": "Not supported on this system",
   "liveBlockedTitle": "Live Activities are off",
   "liveBlockedText": "Enable Live Activities for DSH Go in system settings (called “Live Alerts” on some phones).",
@@ -52,8 +59,8 @@
   "liveDiagFocusOff": "Focus off",
   "liveStop": "Stop",
   "liveStale": "Not updating · open the app",
-  "liveIosSubtitle": "Show your pet, progress, and timer on the Dynamic Island and lock screen",
-  "liveIosFooter": "Requires iOS 16.2+ (Dynamic Island or lock screen; titles stay hidden on lock screen). iOS 17+ lets you stop a turn from the card; suspended apps show “Not updating”.",
+  "liveIosSubtitle": "Task progress in the Dynamic Island and lock screen",
+  "liveIosFooter": "Needs iOS 16.2 or later; from iOS 17 you can stop a turn from the card. Titles are hidden on the lock screen, and progress pauses while the app is suspended.",
   "liveIosUnsupported": "Needs iOS 16.2 or later",
   "liveIosBlockedText": "Turn on Live Activities in Settings → DSH Go"
 }

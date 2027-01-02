@@ -24,6 +24,8 @@ import '../../state/hosts_state.dart';
 import '../../state/remote_pairing_state.dart';
 import '../../state/unified_hosts.dart';
 import '../account/account_widgets.dart' show AccountTile;
+import '../common/gallery_retry.dart';
+import '../features/feature_kit.dart' show QuietSpinner;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -202,7 +204,7 @@ class _RemotePairingPageState extends ConsumerState<RemotePairingPage> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          child: AnimatedSwitcher(duration: const Duration(milliseconds: 220), child: body),
+          child: AnimatedSwitcher(duration: AppMotion.of(context, AppMotion.standard), child: body),
         ),
       ],
     );
@@ -873,12 +875,17 @@ class _CameraScannerState extends State<_CameraScanner> {
     final messenger = ScaffoldMessenger.maybeOf(context);
     final XFile? picked;
     try {
-      picked = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+      picked = await pickGalleryOrFile(
+        context,
+        gallery: () => ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false),
+        files: () async => (await pickImageDocument())?.xFile,
+        current: () => !_reported,
+      );
     } catch (_) {
-      messenger?.showSnackBar(SnackBar(content: Text(l10n.remotePairImageNoCode)));
+      if (mounted) messenger?.showSnackBar(SnackBar(content: Text(l10n.chatReadImageFailed)));
       return;
     }
-    if (picked == null || !mounted) return;
+    if (picked == null || !mounted || _reported) return;
     BarcodeCapture? capture;
     try {
       await _initialization;
@@ -909,7 +916,7 @@ class _CameraScannerState extends State<_CameraScanner> {
               return _CameraUnavailable(message: l10n.remotePairScannerFailed);
             }
             if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
+              return const Center(child: QuietSpinner());
             }
             return MobileScanner(
               controller: _controller,

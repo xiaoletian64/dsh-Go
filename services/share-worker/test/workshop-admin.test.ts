@@ -197,6 +197,35 @@ it('keeps administrator rejection, withdrawal and report handling available whil
   expect((await f.call(`${ADMIN}/reports/${rid}/resolve`, 'POST', { decision: 'handled', reason: 'Handled during pause' })).status).toBe(200);
   expect((await f.call(`${ADMIN}/submissions/${published.sid}/withdraw`, 'POST', { reason: 'Withdraw during pause' })).status).toBe(200);
 });
+it('returns aggregate capacity for the same private audit snapshot without a write', async () => {
+  const f = setup(); await f.publish(); const rid = await f.report();
+  const before = f.state(), writes = f.bucket.writes.length;
+  const path = ADMIN + '/audit?limit=1';
+  const denied = await f.call(path, 'GET', undefined, false);
+  expect(denied.status).toBe(401);
+  expect(await denied.json()).toEqual({ error: 'workshop_admin_auth_required' });
+  const response = await f.call(path), body = await response.json() as any;
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  const stateBytes = f.bucket.objects.get(STATE_KEY)!.bytes.length;
+  expect(body.events).toHaveLength(1);
+  expect(body.capacity).toEqual({
+    stateBytes, byteLimit: 8388608, liveSubmissions: 1, activeReleases: 1, openReports: 1,
+    submissionBytes: 24576, releaseBytes: 12288, reportBytes: 20480,
+    remainingBytes: 8388608 - stateBytes - 24576 - 12288 - 20480,
+    remainingAuditSlots: 20000 - before.audit.length - 3, remainingWithdrawalSlots: 3999,
+    remainingSubmissionSlots: 9999, remainingReleaseSlots: 9999, remainingReportSlots: 9999,
+    remainingCurrentSlots: 999,
+  });
+  expect(f.bucket.writes).toHaveLength(writes);
+  expect(f.state()).toEqual(before);
+  const resolved = await f.call(ADMIN + '/reports/' + rid + '/resolve', 'POST', { decision: 'dismissed', reason: 'Reviewed' });
+  expect(resolved.status).toBe(200);
+  const refreshed = await (await f.call(path)).json() as any;
+  expect(refreshed.capacity.openReports).toBe(0);
+  expect(refreshed.capacity.reportBytes).toBe(0);
+  expect(refreshed.capacity.remainingAuditSlots).toBe(body.capacity.remainingAuditSlots);
+});
+
 it('paginates read-only audit records with explicit shared-admin and GitHub-owner identities', async () => {
   const f = setup(); await f.publish(); const rid = await f.report(); await f.call(`${ADMIN}/reports/${rid}/resolve`, 'POST', { decision: 'dismissed', reason: 'Read-only audit fixture' });
   const expected = f.state().audit.map((event: any) => event.eventId).sort(), actual: string[] = []; let cursor: string | null = null;

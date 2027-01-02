@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,8 @@ import '../../remote/ssh/ssh_link.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
+import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
 /// "信任这台主机？" — trust on first use. Shows the fingerprint to compare and
@@ -14,8 +18,7 @@ import '../theme/theme.dart';
 Future<bool> confirmHostKey(BuildContext context, HostKeyPrompt prompt) async {
   final ok = await showAppDialog<bool>(
     context: context,
-    barrierDismissible: false,
-    builder: (dialog) => HostKeyDialog(prompt: prompt),
+    builder: (_) => HostKeyDialog(prompt: prompt),
   );
   return ok ?? false;
 }
@@ -39,61 +42,72 @@ class HostKeyDialog extends StatelessWidget {
     };
     final command = 'ssh-keygen -lf /etc/ssh/$pubFile';
     final instruction = l10n.remoteHostKeyVerifyCommand(command).split(command);
-    return AlertDialog(
-      title: Text(l10n.remoteHostKeyTrustTitle, style: theme.textTheme.headlineSmall),
-      content: SingleChildScrollView(
+    return ConfirmDialog(
+      title: l10n.remoteHostKeyTrustTitle,
+      body: l10n.remoteHostKeyFirstConnection(prompt.hostName, prompt.address),
+      action: l10n.remoteHostKeyTrustConnect,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onLongPress: () => Clipboard.setData(ClipboardData(text: key.fingerprint)),
+            child: _FingerprintWell(key.fingerprint, type: key.shortType),
+          ),
+          const SizedBox(height: 12),
+          Text.rich(
+            TextSpan(
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.6),
+              children: [
+                TextSpan(text: instruction.first),
+                TextSpan(
+                  text: command,
+                  style: AppType.monoLabel(color: scheme.onSurfaceVariant),
+                ),
+                TextSpan(text: instruction.last),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The fingerprint to compare, set apart as code.
+class _FingerprintWell extends StatelessWidget {
+  const _FingerprintWell(this.fingerprint, {this.type});
+
+  final String fingerprint;
+
+  /// The key's type over a long SSH fingerprint; a Remote one is short and stands alone, larger.
+  final String? type;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = DshColors.of(context);
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: colors.codeWellBg,
+        shape: Squircle.border(AppShape.md, side: BorderSide(color: colors.codeWellBorder, width: 0.5)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: type == null ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
-            Text(
-              l10n.remoteHostKeyFirstConnection(prompt.hostName, prompt.address),
-              style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-            const SizedBox(height: 14),
-            GestureDetector(
-              onLongPress: () => Clipboard.setData(ClipboardData(text: key.fingerprint)),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                decoration: ShapeDecoration(
-                  color: colors.codeWellBg,
-                  shape: Squircle.border(AppShape.md, side: BorderSide(color: colors.codeWellBorder, width: 0.5)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(key.shortType, style: AppType.monoLabel(color: colors.textTertiary)),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      key.fingerprint,
-                      style: AppType.mono(size: 13, color: colors.codeWellFg, height: 1.5),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text.rich(
-              TextSpan(
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.6),
-                children: [
-                  TextSpan(text: instruction.first),
-                  TextSpan(
-                    text: command,
-                    style: AppType.monoLabel(color: scheme.onSurfaceVariant),
-                  ),
-                  TextSpan(text: instruction.last),
-                ],
-              ),
+            if (type case final type?) ...[
+              Text(type, style: AppType.monoLabel(color: colors.textTertiary)),
+              const SizedBox(height: 4),
+            ],
+            SelectableText(
+              fingerprint,
+              style: type == null
+                  ? AppType.mono(size: 18, color: colors.codeWellFg, height: 1.3, weight: FontWeight.w500)
+                  : AppType.mono(size: 13, color: colors.codeWellFg, height: 1.5),
             ),
           ],
         ),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(l10n.remoteHostKeyTrustConnect)),
-      ],
     );
   }
 }
@@ -103,34 +117,43 @@ class HostKeyDialog extends StatelessWidget {
 /// Returns false when the person backed out or fetching the key failed.
 Future<bool> ensureSshHostKeyPinned(BuildContext context, WidgetRef ref, SshHostConfig config) async {
   if (config.hostKeyFingerprint != null && config.hostKeyFingerprint!.isNotEmpty) return true;
-  final l10n = context.l10n;
   final hosts = ref.read(hostsProvider.notifier);
   final transportFactory = ref.read(sshTransportFactoryProvider);
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  final navigator = Navigator.of(context);
-  showAppDialog<void>(context: context, barrierDismissible: false, builder: (_) => const _Fetching());
+  // Desktop sections have their own Navigator. Keep progress and confirmation
+  // on one dialog so completing a read never pops a section or another route.
+  final cancelled = Completer<void>();
+  Future<PresentedHostKey>? reading;
   PresentedHostKey? key;
-  String? error;
-  try {
-    key = await fetchHostKey(config, transportFactory: transportFactory);
-  } on HostLinkError catch (e) {
-    error = e.message;
-  } catch (_) {
-    error = l10n.remoteErrReadFingerprint;
-  } finally {
-    if (navigator.mounted) navigator.pop();
-  }
-  if (key == null) {
-    if (context.mounted) {
-      messenger?.showSnackBar(SnackBar(content: Text(error ?? l10n.remoteErrReadFingerprint)));
-    }
-    return false;
-  }
-  if (!context.mounted) return false;
-  final ok = await confirmHostKey(context, HostKeyPrompt(hostName: config.name, address: config.address, key: key));
-  if (!ok) return false;
-  await hosts.pinHostKey(config.id, key);
-  return true;
+  final ok = await showAppDialog<bool>(
+    context: context,
+    builder: (dialog) => FutureBuilder<PresentedHostKey>(
+      future: reading ??= fetchHostKey(config, transportFactory: transportFactory, cancelled: cancelled.future),
+      builder: (dialog, snapshot) {
+        if (snapshot.data case final presented?) {
+          key = presented;
+          return HostKeyDialog(
+            prompt: HostKeyPrompt(hostName: config.name, address: config.address, key: presented),
+          );
+        }
+        if (snapshot.error case final error?) {
+          return _KeyReading(
+            leading: Icon(AppIcons.error, size: 28, color: DshColors.of(dialog).danger),
+            text: error is HostLinkError ? error.message : dialog.l10n.remoteErrReadFingerprint,
+            button: dialog.l10n.commonClose,
+          );
+        }
+        return _KeyReading(
+          leading: const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.2)),
+          text: dialog.l10n.remoteHostKeyReading,
+          button: dialog.l10n.commonCancel,
+        );
+      },
+    ),
+  );
+  cancelled.complete();
+  final confirmed = key;
+  if (ok != true || confirmed == null || !context.mounted) return false;
+  return hosts.pinHostKey(config, confirmed);
 }
 
 /// Makes [host] the active host. An SSH host whose key was never confirmed
@@ -155,7 +178,6 @@ Future<bool> activateHost(BuildContext context, WidgetRef ref, HostRef host) asy
       if (!context.mounted) return false;
       final ok = await showAppDialog<bool>(
         context: context,
-        barrierDismissible: false,
         builder: (_) => RelayTrustDialog(host: target, keyChanged: changed),
       );
       if (ok != true) return false;
@@ -183,75 +205,74 @@ class RelayTrustDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final colors = DshColors.of(context);
-    return AlertDialog(
-      title: Text(
-        keyChanged ? l10n.remoteHostKeyChangedTitle : l10n.remoteHostKeyTrustTitle,
-        style: theme.textTheme.headlineSmall,
+    final body = keyChanged ? l10n.remoteRelayKeyChangedBody(host.name) : l10n.remoteRelayKeyFirstBody(host.name);
+    return ConfirmDialog(
+      title: keyChanged ? l10n.remoteHostKeyChangedTitle : l10n.remoteHostKeyTrustTitle,
+      body: keyChanged ? null : body,
+      action: keyChanged ? l10n.remoteHostKeyTrustAgain : l10n.remoteHostKeyTrustConnect,
+      danger: keyChanged,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [if (keyChanged) _ChangedWarning(body), if (host.fingerprint case final fp?) _FingerprintWell(fp)],
       ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              keyChanged ? l10n.remoteRelayKeyChangedBody(host.name) : l10n.remoteRelayKeyFirstBody(host.name),
-              style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-            if (host.fingerprint case final fp?) ...[
-              const SizedBox(height: 14),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                decoration: ShapeDecoration(
-                  color: colors.codeWellBg,
-                  shape: Squircle.border(AppShape.md, side: BorderSide(color: colors.codeWellBorder, width: 0.5)),
-                ),
-                child: SelectableText(
-                  fp,
-                  style: AppType.mono(size: 18, color: colors.codeWellFg, height: 1.3, weight: FontWeight.w500),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Text(
-              l10n.remoteHostKeyChangeWarning,
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          style: keyChanged
-              ? FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger)
-              : null,
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(keyChanged ? l10n.remoteHostKeyTrustAgain : l10n.remoteHostKeyTrustConnect),
-        ),
-      ],
     );
   }
 }
 
-class _Fetching extends StatelessWidget {
-  const _Fetching();
+/// Someone may be posing as the host: in the danger colours, above the new fingerprint.
+class _ChangedWarning extends StatelessWidget {
+  const _ChangedWarning(this.text);
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    return PopScope(
-      canPop: false,
-      child: AlertDialog(
-        content: Row(
+    final colors = DshColors.of(context);
+    return DecoratedBox(
+      decoration: ShapeDecoration(color: colors.dangerContainer, shape: Squircle.border(AppShape.md)),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4)),
-            const SizedBox(width: 18),
-            Expanded(child: Text(l10n.remoteHostKeyReading, style: theme.textTheme.bodyMedium)),
+            Icon(AppIcons.securityWarning, size: 20, color: colors.onDangerContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                text,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onDangerContainer),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The dialog while the host's key is read, and when it couldn't be.
+class _KeyReading extends StatelessWidget {
+  const _KeyReading({required this.leading, required this.text, required this.button});
+
+  final Widget leading;
+  final String text;
+  final String button;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      constraints: const BoxConstraints(minWidth: 280, maxWidth: ConfirmDialog.maxWidth),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 28, 20, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            leading,
+            const SizedBox(height: 16),
+            Text(text, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 12),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text(button)),
           ],
         ),
       ),

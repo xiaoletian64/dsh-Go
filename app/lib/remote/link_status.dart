@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteDirectTiming;
 
 import '../l10n/l10n.dart';
 
@@ -45,7 +46,31 @@ enum HostLinkStep {
 
 /// Why a link failed, with a sentence a person can act on.
 class HostLinkError implements Exception {
-  const HostLinkError(this.kind, this.message, {this.detail, this.retryable = false, this.diagnosticCode});
+  const HostLinkError(
+    this.kind,
+    this.message, {
+    this.detail,
+    this.retryable = false,
+    this.diagnosticCode,
+    this.closeCode,
+  });
+
+  /// A forwarded DSH can accept the token but refuse the subsequent mux
+  /// upgrade. That refusal says nothing about the launch token.
+  factory HostLinkError.dshHandshake(DshHttpException error, {required bool retryable}) {
+    final rejected = error.isUnauthorized || error.isForbidden;
+    final message = rejected ? appL10n.stateEngineHttpRejected(error.statusCode) : appL10n.remoteErrDshSignIn;
+    return HostLinkError(
+      HostLinkErrorKind.loginFailed,
+      switch (error.stage) {
+        DshHttpStage.tokenExchange when rejected => '${appL10n.remoteDshToken} · $message',
+        DshHttpStage.webSocketUpgrade => 'WebSocket · ${appL10n.stateEngineHttpRejected(error.statusCode)}',
+        _ => message,
+      },
+      detail: rejected ? null : '$error',
+      retryable: retryable && !rejected,
+    );
+  }
 
   final HostLinkErrorKind kind;
 
@@ -60,6 +85,9 @@ class HostLinkError implements Exception {
 
   /// A closed diagnostic vocabulary; never a server message or exception text.
   final HostLinkDiagnosticCode? diagnosticCode;
+
+  /// Numeric WebSocket status only. The remote close reason can contain private data.
+  final int? closeCode;
 
   @override
   String toString() => detail == null ? message : appL10n.remoteErrorDetail(message, detail!);
@@ -130,6 +158,19 @@ enum HostLinkDiagnosticCode {
   remoteSecureChannelFailed,
   remoteRpcTimeout,
   remoteConnectionFailed,
+  remoteIceFailed,
+  remoteIceClosed,
+  remotePeerFailed,
+  remotePeerClosed,
+  remoteDataChannelClosed,
+  remoteControlSocketFailed,
+  remoteControlLeaseExpired,
+  remoteRelaySocketFailed,
+  remoteRelaySocketClosed,
+  remoteRelayHostDetached,
+  remoteHeartbeatTimeout,
+  remoteServerShutdown,
+  remoteTlsHandshake,
   remoteRateLimited,
   remoteHistoryModeChanged,
 }
@@ -149,6 +190,7 @@ class RemoteNetworkStatus {
     this.localIpVersion,
     this.remoteIpVersion,
     this.iceProtocol,
+    this.directTiming,
   });
   final RelayPath? path;
   final Duration? connectDuration;
@@ -156,6 +198,7 @@ class RemoteNetworkStatus {
   final NetworkIpVersion? localIpVersion;
   final NetworkIpVersion? remoteIpVersion;
   final NetworkIceProtocol? iceProtocol;
+  final RemoteDirectTiming? directTiming;
 
   /// A fixed code, never an arbitrary transport exception or candidate address.
   final String? fallbackReason;
@@ -232,6 +275,8 @@ class HostLinkStatus {
   );
 
   bool get isConnected => phase == HostLinkPhase.connected;
+  bool get canRetry =>
+      phase == HostLinkPhase.reconnecting || phase == HostLinkPhase.failed && (error?.retryable ?? true);
   bool get isBusy => phase == HostLinkPhase.connecting || phase == HostLinkPhase.reconnecting;
 
   /// Moves to [next]; every earlier stage counts as done.

@@ -181,6 +181,7 @@ class ThemeStudioController extends ChangeNotifier {
     if (folder == null) return;
     final keys = {...previous.keys, ...assets.keys};
     for (final name in keys) {
+      if (!themeImageExtensions.any(name.toLowerCase().endsWith)) continue;
       final before = previous[name];
       final after = assets[name];
       if (identical(before, after)) continue;
@@ -218,6 +219,7 @@ class ThemeStudioController extends ChangeNotifier {
     assets
       ..clear()
       ..addAll(entry.assets);
+    fontFamilies.removeWhere((name, _) => !assets.containsKey(name));
     _syncStagedAssets(prevAssets);
     error = null;
     notifyListeners();
@@ -473,7 +475,7 @@ class ThemeStudioController extends ChangeNotifier {
     ThemeFontRole.code => _pack.typography.codeFont,
   };
 
-  void chooseFont(ThemeFontRole role, String value) {
+  void chooseFont(ThemeFontRole role, String value, {bool record = true}) {
     final t = _pack.typography;
     var next = _pack.copyWith(
       typography: switch (role) {
@@ -492,7 +494,7 @@ class ThemeStudioController extends ChangeNotifier {
             : next.emptyState.copyWith(useReadingFontForGreeting: value == 'serif'),
       );
     }
-    update(next);
+    update(next, record: record);
   }
 
   /// Every font file a role could use: referenced, picked in this session, or already in the theme's folder.
@@ -564,22 +566,24 @@ class ThemeStudioController extends ChangeNotifier {
   /// The file name [bytes] go under, starting from [base]: the name they already have when this
   /// very file is in the draft or the folder, else the first one no other font answers to. A pack
   /// takes names that differ only in case or Unicode form for one name, so those count as taken.
-  String _fontNameFor(String base, String extension, Uint8List bytes) {
+  Future<String> _fontNameFor(String base, String extension, Uint8List bytes) async {
+    // Non-Latin file names can get different generated names in each role.
+    // Reuse the same bytes even when a picker supplies a different spelling.
+    for (final entry in assets.entries) {
+      if (entry.key.endsWith(extension) && listEquals(entry.value, bytes)) return entry.key;
+    }
+    for (final saved in _onDisk.where((name) => name.toLowerCase().endsWith(extension))) {
+      try {
+        final file = File('${_pack.folderPath}/$saved');
+        if (await file.length() == bytes.length && listEquals(await file.readAsBytes(), bytes)) return saved;
+      } on FileSystemException {
+        // An unreadable file still occupies its name.
+      }
+    }
+    final taken = {...assets.keys, ..._onDisk}.map(petNameAlias).toSet();
     for (var n = 1; ; n++) {
       final name = n == 1 ? '$base$extension' : '$base-$n$extension';
-      final alias = petNameAlias(name);
-      final picked = assets.keys.where((k) => petNameAlias(k) == alias).firstOrNull;
-      if (picked != null) {
-        if (listEquals(assets[picked], bytes)) return picked;
-        continue;
-      }
-      final saved = _onDisk.where((k) => petNameAlias(k) == alias).firstOrNull;
-      if (saved == null) return name;
-      try {
-        if (listEquals(File('${_pack.folderPath}/$saved').readAsBytesSync(), bytes)) return saved;
-      } on FileSystemException {
-        // Unreadable: taken, as far as this pick can tell.
-      }
+      if (!taken.contains(petNameAlias(name))) return name;
     }
   }
 
@@ -604,8 +608,8 @@ class ThemeStudioController extends ChangeNotifier {
         .replaceAll(RegExp(r'^[-_]+|-+$'), '');
     final base = stem.isEmpty ? 'font-${role.name}' : stem.substring(0, stem.length.clamp(0, 60));
     // Another file of this name may already serve a role: this one takes a name of its own.
-    final name = _fontNameFor(base, extension, bytes);
-    assets[name] = bytes;
+    final name = await _fontNameFor(base, extension, bytes);
+    if (assets.containsKey(name) || _onDisk.contains(name)) return chooseFont(role, name);
     try {
       // A family per pick: a replaced file must not show the font loaded before it.
       final family = 'dsh-studio-${identityHashCode(bytes)}-$name';
@@ -614,7 +618,9 @@ class ThemeStudioController extends ChangeNotifier {
     } on Object {
       // The preview keeps its fallback font; the file is still saved.
     }
-    chooseFont(role, name);
+    _pushUndo();
+    assets[name] = bytes;
+    chooseFont(role, name, record: false);
   }
 
   bool isMissing(String? name) => name != null && !assets.containsKey(name) && !_onDisk.contains(name);

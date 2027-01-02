@@ -96,10 +96,13 @@ abstract final class DockStackMetrics {
 /// cards showing there is nothing to fold and the deck is the plain column.
 /// Spread, a round fold button sits right of the top card: no row of its own.
 class DockStack extends ConsumerStatefulWidget {
-  const DockStack({super.key, required this.cards, this.accessory});
+  const DockStack({super.key, required this.cards, this.accessory, this.requestId});
 
   final List<Widget> cards;
   final Widget? accessory;
+
+  /// A new request takes precedence even if it fills the same slot as the activity.
+  final String? requestId;
 
   @override
   ConsumerState<DockStack> createState() => _DockStackState();
@@ -121,6 +124,12 @@ class _DockStackState extends ConsumerState<DockStack> with TickerProviderStateM
 
   /// The cards showing, by index, after the last layout.
   List<int> _shown = const [];
+
+  @override
+  void didUpdateWidget(DockStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.requestId != null && oldWidget.requestId != widget.requestId) _turn.value = 0;
+  }
 
   @override
   void dispose() {

@@ -44,6 +44,8 @@ Future<void> _askWithdraw(WidgetTester tester, String reason) async {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   testWidgets('没登录：说明投稿记在账号上，给出登录，不去读列表', (tester) async {
     usePhoneView(tester);
     final world = WorkshopPageWorld(account: authSignedOut);
@@ -150,6 +152,71 @@ void main() {
     expect(find.text(zh.workshopKindAll), findsOneWidget);
     expect(find.text(zh.workshopMineLoadMore), findsNothing);
     expectNoCodes(tester);
+  });
+
+  testWidgets('本机隐藏撤回记录：只影响全部列表，离开再打开仍生效，也能重新显示', (tester) async {
+    usePhoneView(tester);
+    final client = PersonalClient()
+      ..readPage = (cursor, status) async => WorkshopSubmissionPage([
+        if (status == null) personalRow(),
+        personalRow(id: personalSecondId, status: WorkshopSubmissionStatus.withdrawn),
+      ], null);
+    final container = await _open(tester, WorkshopPageWorld(client: client));
+    final toggle = find.text(zh.workshopMineHideWithdrawn);
+    expect(find.byType(WorkshopSubmissionRow), findsNWidgets(2));
+    await tester.tap(toggle);
+    await settle(tester);
+    expect(tester.widget<WorkshopSubmissionRow>(find.byType(WorkshopSubmissionRow)).submission.id, personalFirstId);
+    expect(container.read(workshopSubmissionsProvider).items, hasLength(2));
+    expect(client.pages, hasLength(1));
+    expect(client.withdrawals, isEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+    await _open(tester, WorkshopPageWorld(client: client));
+    expect(find.byType(WorkshopSubmissionRow), findsOneWidget);
+    final filter = find.text(zh.workshopMineStatusWithdrawn);
+    await tester.ensureVisible(filter);
+    await settle(tester);
+    await tester.tap(filter);
+    await settle(tester);
+    expect(client.pages.last.status, WorkshopSubmissionStatus.withdrawn);
+    expect(toggle, findsNothing);
+    expect(tester.widget<WorkshopSubmissionRow>(find.byType(WorkshopSubmissionRow)).submission.id, personalSecondId);
+
+    final all = find.text(zh.workshopKindAll);
+    await tester.ensureVisible(all);
+    await settle(tester);
+    await tester.tap(all);
+    await settle(tester);
+    expect(find.byType(WorkshopSubmissionRow), findsOneWidget);
+    await tester.tap(toggle);
+    await settle(tester);
+    expect(find.byType(WorkshopSubmissionRow), findsNWidgets(2));
+    expect(client.pages, hasLength(4));
+  });
+
+  testWidgets('整页已撤回时仍可加载更多，显示隐藏说明，不误报从未投稿', (tester) async {
+    useNarrowLargeText(tester);
+    final world = WorkshopPageWorld()
+      ..client.readPage = (cursor, status) async => cursor == null
+          ? WorkshopSubmissionPage([personalRow(status: WorkshopSubmissionStatus.withdrawn)], personalFirstId)
+          : WorkshopSubmissionPage([personalRow(id: personalSecondId)], null);
+    await _open(tester, world);
+    await tester.tap(find.text(zh.workshopMineHideWithdrawn));
+    await settle(tester);
+    expect(find.byType(WorkshopSubmissionRow), findsNothing);
+    expect(find.text(zh.workshopMineAllHidden), findsOneWidget);
+    expect(find.text(zh.workshopMineEmptyTitle), findsNothing);
+    final more = find.text(zh.workshopMineLoadMore);
+    await tester.ensureVisible(more);
+    await settle(tester);
+    await tester.tap(more);
+    await settle(tester);
+    expect(world.client.pages.last.cursor, personalFirstId);
+    expect(tester.widget<WorkshopSubmissionRow>(find.byType(WorkshopSubmissionRow)).submission.id, personalSecondId);
+    expect(more, findsNothing);
+    expect(find.text(zh.workshopMineAllHidden), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('一条都没有：空状态带投稿；投稿页回来后重新读列表', (tester) async {
@@ -618,7 +685,6 @@ void main() {
 
     testWidgets('已通过作品展示创作者作品数据汇总，去重同作品多版本并触发创作者彩蛋徽章与里程碑报喜', (tester) async {
       usePhoneView(tester);
-      SharedPreferences.setMockInitialValues({});
       WorkshopSubmission approvedRow({
         required String sid,
         required String kind,

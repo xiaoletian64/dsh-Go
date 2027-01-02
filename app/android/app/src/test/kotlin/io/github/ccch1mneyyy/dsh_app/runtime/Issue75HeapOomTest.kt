@@ -41,6 +41,8 @@ class Issue75HeapOomTest {
         val late = failure(ready = 10L, now = 120_011L)
         assertEquals(FailureKind.KILLED, late.kind)
         assertFalse(late.kind.counts)
+        assertEquals(oom, late.summary)
+        assertNull(failure(ready = 10L, now = 120_011L, code = 0).summary)
         assertEquals(5_000L, SafePolicy.autoRestartDelay(late.kind, late.exitCode, 120_001L, emptyList(), 180_000L))
     }
 

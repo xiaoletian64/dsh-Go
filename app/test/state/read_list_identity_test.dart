@@ -166,6 +166,7 @@ void main() {
     final epoch = c.read(readListCredentialEpochProvider);
     await hosts.saveSsh(ssh, secrets: const SshSecrets(password: 'SECOND-SECRET'));
     expect(c.read(readListCredentialEpochProvider), greaterThan(epoch));
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
     expect(c.read(readListIdentityProvider), isNot(first));
     expect(c.read(readListIdentityProvider)!.digest, matches(RegExp(r'^[0-9a-f]{64}$')));
   });
@@ -193,6 +194,39 @@ void main() {
     expect(c.read(readListIdentityProvider), isNull);
     runtime.set(running);
     expect(c.read(readListIdentityProvider), isNot(first), reason: 'same-version reinstall is a new root generation');
+  });
+
+  test('#4533 a local account keeps its draft through credential changes, not across logins', () {
+    final account = _Account();
+    final c = container([
+      activeHostProvider.overrideWith(() => _Host(HostRef.local)),
+      localRuntimeProvider.overrideWith(
+        () => _Runtime(const RuntimeStatus(phase: RuntimePhase.running, installedVersion: 'v')),
+      ),
+      localReadListRootProvider.overrideWithValue(const AsyncData('/rootfs')),
+      settingsProvider.overrideWith(_Settings.new),
+      accountProvider.overrideWith(() => account),
+    ]);
+    final signedOut = c.read(readListIdentityProvider)!;
+    account.set(
+      const AccountState(
+        phase: AccountPhase.signedIn,
+        profile: AccountProfile(id: 'first'),
+      ),
+    );
+    final first = c.read(readListIdentityProvider)!;
+    expect(first.ownerDigest, isNot(signedOut.ownerDigest));
+    c.read(readListCredentialEpochProvider.notifier).advance();
+    final refreshed = c.read(readListIdentityProvider)!;
+    expect(refreshed.digest, isNot(first.digest));
+    expect(refreshed.ownerDigest, first.ownerDigest);
+    account.set(
+      const AccountState(
+        phase: AccountPhase.signedIn,
+        profile: AccountProfile(id: 'other'),
+      ),
+    );
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
   });
 
   test('unresolved root/account is not assumed to be a local signed-out identity', () {
@@ -235,15 +269,22 @@ void main() {
     ]);
     expect(c.read(readListIdentityProvider), isNull);
     await c.read(relayAccountProvider.future);
+    final initial = c.read(readListIdentityProvider)!;
+    c.read(readListCredentialEpochProvider.notifier).advance();
     final first = c.read(readListIdentityProvider)!;
+    expect(first, isNot(initial));
+    expect(first.ownerDigest, initial.ownerDigest);
     server.set('https://relay-two.invalid');
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
     expect(c.read(readListIdentityProvider), isNot(first));
     server.set('https://relay-one.invalid');
     account.set(relay(user: 'another-account'));
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
     expect(c.read(readListIdentityProvider), isNot(first));
     account.set(relay(version: 'v2'));
     expect(c.read(readListIdentityProvider), isNot(first));
     account.set(relay(key: 'new-key'));
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
     expect(c.read(readListIdentityProvider), isNot(first));
     for (final trust in [RelayTrust.unknown, RelayTrust.unpinned, RelayTrust.keyChanged]) {
       account.set(relay(trust: trust));
@@ -251,7 +292,23 @@ void main() {
     }
   });
 
-  test('unknown SSH local fallback and AsyncLoading previous client are not live proof', () async {
+  test('#4533 the same direct URL alone cannot carry a draft across credentials', () {
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    const host = HostRef.direct('direct');
+    final connection = HostConnection(client: client, isLocal: false, kind: host.kind, hostId: host.id);
+    final c = ProviderContainer.test(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        activeConnectionProvider.overrideWithValue(AsyncData(connection)),
+      ],
+    );
+    final first = c.read(readListIdentityProvider)!;
+    c.read(readListCredentialEpochProvider.notifier).advance();
+    expect(c.read(readListIdentityProvider)!.ownerDigest, isNot(first.ownerDigest));
+  });
+
+  test('a mismatched local client or previous AsyncLoading value cannot prove SSH identity', () async {
     final client = DshClient.withCarrier(FakePluginCarrier());
     addTearDown(client.close);
     final local = HostConnection(client: client, isLocal: true);

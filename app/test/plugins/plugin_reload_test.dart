@@ -197,6 +197,7 @@ void main() {
         .reload(_bundle(), confirm: () => throw StateError('must not ask for an unavailable action'));
     expect(result, PluginReloadResult.unavailable);
     expect(f.runtime.calls, isEmpty);
+    expect(f.container.exists(localRuntimeProvider), isFalse);
   });
 
   test('a restart failure releases the busy guard and propagates to the UI', () async {

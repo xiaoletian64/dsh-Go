@@ -4,6 +4,8 @@ import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/ui/bots/working_folder_sheet.dart';
 import 'package:dsh_app/ui/bots/bot_details_page.dart';
 import 'package:dsh_app/ui/bots/room_details_page.dart';
+import 'package:dsh_app/ui/providers/provider_widgets.dart' show SelectionTick;
+import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,7 +29,7 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   final save = find.byKey(const ValueKey('folder-save'));
   final choice = find.byKey(const ValueKey('folder:$project'));
-  final confirm = find.byKey(const ValueKey('folder-confirm'));
+  final confirm = find.widgetWithText(FilledButton, '使用');
   Future<({FakeDsBotTransport fake, Map<String, Object?> team, Map entity, ProviderContainer container})> open(
     WidgetTester tester, {
     bool room = false,
@@ -85,7 +87,7 @@ void main() {
     if (details) {
       final entry = find.byKey(ValueKey('${room ? 'room' : 'bot'}-working-folder'));
       await tester.scrollUntilVisible(entry, 300, scrollable: find.byType(Scrollable).first);
-      expect(find.text(old), findsWidgets);
+      expect(find.textContaining(old), findsWidgets);
       await tester.tap(entry);
     } else {
       await tester.tap(find.text('Open'));
@@ -133,9 +135,9 @@ void main() {
     });
     testWidgets('$endpoint read-only has directory information but no editable choice', (tester) async {
       final h = await open(tester, room: room, readOnly: true, details: true);
-      expect(find.text(old), findsWidgets);
+      expect(find.textContaining(old), findsWidgets);
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
-      expect(tester.widget<RadioListTile<String>>(choice).enabled, isFalse);
+      expect(tester.widget<SettingsTile>(choice).onTap, isNull);
       expect(h.fake.endpoints, isNot(contains(endpoint)));
     });
     testWidgets('$endpoint save failure retains choice and prevents duplicate writes', (tester) async {
@@ -148,8 +150,8 @@ void main() {
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
       pending.completeError(DshRemoteException('bot/refused', 'Directory no longer exists'));
       await frames(tester);
-      expect(find.textContaining('主机拒绝了此目录'), findsOneWidget);
-      expect(tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>)).groupValue, project);
+      expect(find.textContaining('用不了这个目录'), findsOneWidget);
+      expect(find.descendant(of: choice, matching: find.byWidgetPredicate((w) => w is SelectionTick && w.checked)), findsOneWidget);
       expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
       expect(h.fake.endpoints.where((e) => e == endpoint), hasLength(1));
     });
@@ -239,7 +241,7 @@ void main() {
     await frames(tester);
     expect(find.byKey(const ValueKey('folder-default')), findsOneWidget);
     expect(tester.widget<FilledButton>(save).onPressed, isNull);
-    expect(find.text(old), findsWidgets);
+    expect(find.textContaining(old), findsWidgets);
   });
   testWidgets('late catalog after reconnect never enables old panel', (tester) async {
     final pending = Completer<Object?>();

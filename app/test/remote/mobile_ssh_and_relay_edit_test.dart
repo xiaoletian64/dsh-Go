@@ -69,7 +69,7 @@ void main() {
     expect(find.text('仅 Agent'), findsOneWidget);
     expect(find.text('托管 DSH'), findsOneWidget);
     expect(find.text('已有 DSH'), findsOneWidget);
-    expect(find.text('免装 DSH，只需远端有 Node 22+，自动托管 Agent 并可加入蜂巢'), findsOneWidget);
+    expect(find.text('不用装 DSH，主机有 Node 22+ 就行'), findsOneWidget);
 
     // DSH-only controls & npm install command are hidden in agentHost mode.
     expect(find.text('启动命令'), findsNothing);
@@ -178,9 +178,9 @@ void main() {
     final container = ProviderScope.containerOf(tester.element(find.byType(RemoteScreen)));
 
     // Updated DSH Remote and SSH copy clarity.
-    expect(find.text('用 DSH Remote 账号跨网同步多台电脑（可选）'), findsOneWidget);
+    expect(find.text('在电脑的 DSH 中安装 ds-harness-remote，跨网也能接着聊。'), findsOneWidget);
     expect(find.text('自建服务端 · 邮箱登录'), findsOneWidget);
-    final sshFooter = find.text('只需远端开启 SSH；支持仅 Agent（免装 DSH）或完整 DSH');
+    final sshFooter = find.text('主机开着 SSH 就能连，不装 DSH 也能用 Agent');
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -320));
     await _frames(tester, 4);
     expect(sshFooter, findsOneWidget);
@@ -197,13 +197,13 @@ void main() {
     expect(find.byKey(const ValueKey('computer-edit-name')), findsOneWidget);
     expect(find.byKey(const ValueKey('computer-edit-relay-url')), findsOneWidget);
     expect(find.byKey(const ValueKey('computer-edit-relay-token')), findsOneWidget);
-    expect(find.text('留空仅走局域网；免登录，不依赖 DSH Remote'), findsOneWidget);
+    expect(find.text('留空就只走局域网'), findsOneWidget);
 
     // Public http:// relay URL is rejected inline without closing dialog.
     await tester.enterText(find.byKey(const ValueKey('computer-edit-relay-url')), 'http://public.example.com');
     await tester.tap(find.byKey(const ValueKey('computer-edit-save')));
     await _frames(tester, 4);
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byKey(const ValueKey('computer-edit-save')), findsOneWidget);
     expect(find.textContaining('https://'), findsWidgets);
 
     // Valid https:// relay URL + obscured token + rename saves and normalizes URL.
@@ -216,7 +216,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('computer-edit-save')));
     await _frames(tester);
 
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byKey(const ValueKey('computer-edit-save')), findsNothing);
     final updated = container.read(computersProvider).byId(computerId)!;
     expect(updated.name, '客厅工作站');
     expect(updated.relay, 'https://relay.example.com/gw');

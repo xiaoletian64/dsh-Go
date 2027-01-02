@@ -40,9 +40,8 @@ export async function loadActualScheduler({ sourcePath, beforeResultAppend = '' 
   assert(source.includes('var NativeToolRegistry = class'), 'scheduler must contain its actual native registry');
   assert(implementationName, 'supply the current public pipeline entry so its ToolsService uses the same implementation');
   if (beforeResultAppend) {
-    const marker = source.includes('callSeqs[committed], durableSessionData);')
-      ? '\t\t\tsettlement.commit(call.block, result, callSeqs[committed], durableSessionData);'
-      : '\t\t\tsettlement.commit(call.block, result, callSeqs[committed]);';
+    // The baseline and durable scheduler pass different trailing arguments.
+    const marker = '\t\t\tsettlement.commit(call.block, result, callSeqs[committed]';
     assert.equal(source.split(marker).length, 2);
     source = source.replace(marker, beforeResultAppend + '\n' + marker);
   }

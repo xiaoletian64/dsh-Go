@@ -7,11 +7,15 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/performance/performance_state.dart';
 import 'package:dsh_app/phone/phone_channel.dart';
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/ui/phone/background_preview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../shell/golden_harness.dart';
 
@@ -247,6 +251,30 @@ void main() {
 
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('local preview explains missing frames without revealing native detail', (tester) async {
+    final native = _NativePreview()..install();
+    await _mount(tester, PhoneChannel(preview: _events));
+    final outcomes = {
+      'blackFrame': appL10n.phonePreviewBlackFrame,
+      'frameTooLarge': appL10n.phonePreviewFrameTooLarge,
+      'captureFailed': appL10n.phonePreviewCaptureFailed,
+      'private detail': appL10n.phonePreviewUnavailable,
+    };
+    var sequence = 0;
+    for (final outcome in outcomes.entries) {
+      native.emit({..._event('unavailable', ++sequence), 'reason': outcome.key});
+      await _flush(tester);
+      expect(find.text(outcome.value), findsOneWidget);
+      expect(find.text('private detail'), findsNothing);
+      expect(find.byType(RawImage), findsNothing);
+    }
+    native.emit({..._event('protected', ++sequence), 'reason': 'blackFrame'});
+    await _flush(tester);
+    expect(find.text(appL10n.phonePreviewProtected), findsOneWidget);
+    await _unmount(tester);
+    expect(native.calls, ['listen', 'cancel']);
+  });
+
   test('preview parser accepts every non-image state and rejects malformed identity', () {
     for (final state in ['off', 'waiting', 'unavailable', 'protected', 'inUse']) {
       final value = PhonePreviewFrame.parse(_event(state, 0));
@@ -263,13 +291,22 @@ void main() {
     expect(legacy.previewEnabled, isFalse);
   });
 
+  test('portrait and landscape detail previews cross the same bounded channel', () {
+    for (final (width, height) in [(540, 1200), (1200, 540), (360, 800)]) {
+      final frame = PhonePreviewFrame.parse({..._event('frame', 1), 'width': width, 'height': height});
+      expect(frame?.imageBytes, same(_png));
+      expect((frame!.width, frame.height), (width, height));
+    }
+  });
+
   test('frame parser bounds byte payload and geometry independently', () {
     expect(PhonePreviewFrame.parse(_event('frame', 1))?.imageBytes, same(_png));
     expect(PhonePreviewFrame.parse({..._event('frame', 1), 'imageBytes': Uint8List(128 * 1024)}), isNotNull);
     for (final fields in <Map<String, Object?>>[
       {'imageBytes': Uint8List(0)}, {'imageBytes': Uint8List(128 * 1024 + 1)},
       {'imageBytes': [1, 2, 3]}, {'imageBytes': null}, {'width': 0},
-      {'width': 801}, {'height': 801}, {'height': 1.5},
+      {'width': 1201}, {'height': 1201}, {'height': 1.5},
+      {'width': 541, 'height': 1200}, {'width': 1200, 'height': 541},
     ]) { expect(PhonePreviewFrame.parse({..._event('frame', 1), ...fields}), isNull); }
   });
 
@@ -433,6 +470,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final state in ['closed', 'protected']) {
+    testWidgets('a $state preview releases the last image and explains why', (tester) async {
+      await tester.runAsync<void>(() async {
+        final channel = _SynchronousPreviewChannel();
+        final images = _Images()..install();
+        try {
+          await _mount(tester, channel);
+          final created = Completer<ui.Image>();
+          images.next = created;
+          channel.emit(_event('frame', 1));
+          final image = await created.future.timeout(const Duration(seconds: 10));
+          await _flush(tester);
+          expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
+
+          if (state == 'closed') {
+            await channel.events.close();
+          } else {
+            channel.emit(_event(state, 2));
+          }
+          await _flush(tester);
+          expect(image.debugDisposed, isTrue);
+          expect(find.byType(RawImage), findsNothing);
+          expect(
+            find.text(state == 'closed' ? appL10n.phonePreviewOff : appL10n.phonePreviewProtected),
+            findsOneWidget,
+          );
+          expect(find.text(appL10n.phonePreviewUnavailable), findsNothing);
+        } finally {
+          try {
+            await _unmount(tester);
+            await channel.events.close();
+          } finally {
+            images.restore();
+          }
+        }
+      });
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('a new generation retires the in-flight decode before its replacement', (tester) async {
     await tester.runAsync<void>(() async {
       final channel = _SynchronousPreviewChannel();
@@ -489,6 +566,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('#1873 keep the screen on only for visible frames with the task preference enabled', (tester) async {
+    await tester.runAsync<void>(() async {
+      _resume(tester);
+      final native = _NativePreview()..install();
+      final images = _Images()..install();
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('dsh/app');
+      final requests = <bool>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setTaskScreenOn') requests.add(call.arguments['on'] as bool);
+        return null;
+      });
+      SharedPreferences.setMockInitialValues({});
+      try {
+        await tester.pumpWidget(
+          goldenApp(
+            brightness: Brightness.light,
+            overrides: [operatingSystemProvider.overrideWithValue('android')],
+            home: PhoneBackgroundPreviewDialog(channel: PhoneChannel(preview: _events), taskId: 7),
+          ),
+        );
+        await _flush(tester);
+        final context = tester.element(find.byType(PhoneBackgroundPreviewDialog));
+        final prefs = ProviderScope.containerOf(context).read(performancePrefsProvider.notifier);
+        await prefs.ready;
+        await _frame(tester, native, images, 1);
+        expect(requests, isEmpty);
+        await prefs.setKeepScreenOn(true);
+        await _flush(tester);
+        await _frame(tester, native, images, 2);
+        await _frame(tester, native, images, 3);
+        expect(requests, [true]);
+        native.emit(_event('protected', 4));
+        await _flush(tester);
+        expect(requests, [true, false]);
+        await _frame(tester, native, images, 5);
+        final navigator = Navigator.of(context);
+        unawaited(
+          navigator.push<void>(
+            PageRouteBuilder<void>(
+              opaque: false,
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+              pageBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+        );
+        await _flush(tester);
+        expect(requests, [true, false, true, false]);
+        navigator.pop();
+        await _flush(tester);
+        expect(requests.last, isFalse);
+        await _frame(tester, native, images, 6);
+        _pause(tester);
+        await _flush(tester);
+        expect(requests, [true, false, true, false, true, false]);
+        _resume(tester);
+        await _flush(tester);
+        expect(requests.last, isFalse);
+        await _frame(tester, native, images, 7);
+        expect(requests.last, isTrue);
+        await _unmount(tester);
+        expect(requests.last, isFalse);
+      } finally {
+        try {
+          await _unmount(tester);
+        } finally {
+          images.restore();
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      }
+    });
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cover and background release decoded images without ImageCache', (tester) async {
     await tester.runAsync<void>(() async {
       final native = _NativePreview()..install();
@@ -527,6 +679,44 @@ void main() {
           expect(images.created.every((image) => image.debugDisposed), isTrue,
               reason: 'Both owner handles and RawImage render clones must retire.');
         } finally { images.restore(); }
+      }
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('pinch zoom stays local across frames and resets when the preview goes off', (tester) async {
+    await tester.runAsync<void>(() async {
+      final native = _NativePreview()..install();
+      final images = _Images()..install();
+      try {
+        await _mount(tester, PhoneChannel(preview: _events));
+        await _frame(tester, native, images, 1);
+        final image = find.byType(RawImage);
+        final bounds = tester.getRect(image);
+        final a = await tester.startGesture(bounds.center - const Offset(20, 0), pointer: 1);
+        final b = await tester.startGesture(bounds.center + const Offset(20, 0), pointer: 2);
+        for (final distance in [40.0, 60.0, 80.0]) {
+          await a.moveTo(bounds.center - Offset(distance, 0));
+          await b.moveTo(bounds.center + Offset(distance, 0));
+          await tester.pump();
+        }
+        await a.up();
+        await b.up();
+        expect(tester.getRect(image).width, greaterThan(bounds.width));
+        await _frame(tester, native, images, 2);
+        expect(tester.getRect(image).width, greaterThan(bounds.width));
+        native.emit(_event('off', 3));
+        await _flush(tester);
+        expect(image, findsNothing);
+        await _frame(tester, native, images, 4);
+        expect(tester.getRect(image), bounds);
+        expect(native.calls, ['listen']);
+      } finally {
+        try {
+          await _unmount(tester);
+        } finally {
+          images.restore();
+        }
       }
     });
     expect(tester.takeException(), isNull);

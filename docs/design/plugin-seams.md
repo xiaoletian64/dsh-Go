@@ -18,7 +18,7 @@
 1. **零 App 代码原生**：命令、技能、Config schema、工具、`dsh-ui` 围栏（含 `@changfenhuang/dsh-genui` 方言识别）与 `presentationMeta` 自动渲染在斜杠菜单、设置表单与工具卡中。
 2. **原生插件协议（`dshGo`）**：插件在 `package.json` 声明贡献，App 用声明式原生组件渲染（输入框胶囊 `composer.actions`、加号面板工具 `composer.tools`、消息菜单 `message.actions`、对话操作 `session.actions`、状态条 `composer.strip`、回合尾注 `turn.note`、对话详情/全部功能/聊天页及插件详情页 `placement: "plugin"` 面板、声音/字幕/文件能力；NA v1.5 扩展至设置项 `settings.items`、聊天顶栏 `chat.header.actions`、空态卡片 `emptyState.starters`、快捷面板 `quickPanel.entries`、侧栏快捷与会话徽章 `drawer.shortcuts` / `drawer.sessionBadge`、概览卡 `overview.cards`、文件/Diff/产物/终端动作、斜杠命令 `composer.commands`、`@` 提及 `composer.mentions`、自定义代码块围栏 `message.fences`、可折叠停靠栏 `composer.docks`、声明式主题 `themes`、离线画布 `canvases`，并支持插槽级 `backends` 多后端过滤、生命周期钩子与私有 KV 存储）。本机随运行时提供桥；SSH 需远端安装兼容桥且桥的 HTTP 路由经隧道可达，实时流另需 WebSocket 路由可达。Relay 当前没有这些桥通道，桥的 JSON 请求、实时流和 asset 图片不可达；工具卡仍随对话记录显示。
 3. **网页 slot 接缝**：`seat_planner.dart` 按序回落——**原生适配器 → 网页岛（WebView 加载官方网页版，经 `<div data-slot="KEY">` 仅露出目标 slot）→ 「在网页版打开」→ 隐藏**。
-   - **岛预算不变量**：单岛即一套完整官方 Web 客户端（~百 MB 级），严禁“每条消息一个岛”；仅支持整页、面板、浮层三种形态，同屏最多 1–2 个。
+   - **岛预算不变量**：单岛即一套完整官方 Web 客户端（~百 MB 级），严禁“每条消息一个岛”；设备内存决定可同时保留的实例数（1–3 个）。创建 WebView 前会复查页面是否仍可见，加载配置期间被覆盖的页面在重新显示时再申请名额。
    - **网页占用归属**：优先读取宿主公开的 slot entry `module` 包名，晚加载的桥也能区分导出名称相同的插件。旧宿主没有该字段时保留注册时归属记录与唯一名称回退；无法区分的条目仍上报未知归属。
    - **多 slot 归位**：对话级视图（`conversation.view`、`sidebar.right.pane.tab` 等）收口到对话详情「插件」页签；聊天页 7 个输入/消息附加 slot 汇总至聊天页「插件」弹层；替换类高风险 slot（`replaceRisk: shadows-shipped-ui`）不覆写原生核心页面，未接线 slot 在插件详情如实提示「在网页版打开」。
    - **安全前置**：启用网页岛前，inventory 的 `routeGuard` 必须测得为 true；新版宿主使用 WebServer 原生路由认证，旧宿主使用补丁或桥的路由守卫，阻断本机其他 App 无鉴权调用插件路由；Relay 中转主机无 HTTP 通道，不启网页岛。

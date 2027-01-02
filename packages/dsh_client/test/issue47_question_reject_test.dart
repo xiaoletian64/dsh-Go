@@ -18,7 +18,20 @@ void main() {
       seen = args;
       return {'ok': true};
     };
-    const request = UserQuestionRequest(eventId: 'q', sessionId: 's', questions: []);
+    host.pendingWaterfalls.add({
+      'type': 'waterfall',
+      'event': 'user-questions/request',
+      'eventId': 'q',
+      'agentId': 's',
+      'request': {
+        'questions': [
+          {'id': 'choice', 'question': 'Choose', 'options': <Object?>[]},
+        ],
+      },
+    });
+    final delivered = client.hostEvents.firstWhere((e) => e is UserQuestionRequestedEvent);
+    await client.mux.ready();
+    final request = (await delivered as UserQuestionRequestedEvent).request;
     final cancelled = client.hostEvents.where((e) => e is HostRequestCancelledEvent).first;
     await client.rejectQuestion(request, code: 'ASK_CANCELLED', message: 'The user declined to answer this question.');
     expect((await cancelled as HostRequestCancelledEvent).eventId, 'q');

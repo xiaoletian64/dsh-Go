@@ -129,18 +129,29 @@ class CompanionReply {
   }
 }
 
+// A model may print a tool payload instead of making a call. Keep its
+// contents (including stage directions) out of both speech and the bubble.
+// A stray quote after the name is a common malformed opening tag.
+const _toolOpen = r'<(?<tool>companion_(?:remember|hive_[a-z_]+))"?>[\s\S]*?';
+const _toolClose = r'</\k<tool>>';
+const _toolPartial = r'<(?:c|co|com|comp|compa|compan|compani|companio|companion|companion_[a-z_]*"?)?$';
+final _toolBlock = RegExp('$_toolOpen$_toolClose', caseSensitive: false);
+final _liveToolBlock = RegExp('$_toolOpen(?:$_toolClose|\$)|$_toolPartial', caseSensitive: false);
+final _replyMarks = RegExp('${companionReplyMark.pattern}|${_toolBlock.pattern}', caseSensitive: false);
+final _liveReplyMarks = RegExp('${companionReplyMark.pattern}|${_liveToolBlock.pattern}', caseSensitive: false);
+
 /// Whether [text] carries any of her marks (or, while [streaming], the
 /// start of one at its end).
 bool companionHasMarks(String text, {bool streaming = false}) =>
-    companionReplyMark.hasMatch(text) || (streaming && _partialMark.hasMatch(text));
+    (streaming ? _liveReplyMarks : _replyMarks).hasMatch(text) || (streaming && _partialMark.hasMatch(text));
 
 /// Remove complete stage directions while preserving the layout of saved words.
-String companionWithoutCompleteMarks(String text) => companionStripReplyMarks(text);
+String companionWithoutCompleteMarks(String text) => companionStripReplyMarks(text.replaceAll(_toolBlock, ''));
 
 /// [text] without her marks (and the spaces right after them). While
 /// [streaming], a mark still arriving at the end is held back too.
 String companionWithoutMarks(String text, {bool streaming = false}) {
-  final done = companionWithoutCompleteMarks(text);
+  final done = companionStripReplyMarks(text.replaceAll(streaming ? _liveToolBlock : _toolBlock, ''));
   return (streaming ? done.replaceFirst(_partialMark, '') : done).trim();
 }
 
@@ -245,10 +256,16 @@ class CompanionReplyStream {
   final kept = StringBuffer();
   final rawOffsets = <int>[];
   var cursor = 0;
-  for (final m in companionReplyMark.allMatches(text)) {
+  var heldTool = false;
+  for (final m in (streaming ? _liveReplyMarks : _replyMarks).allMatches(text)) {
     kept.write(text.substring(cursor, m.start));
     rawOffsets.addAll([for (var i = cursor; i < m.start; i++) base + i]);
     cursor = m.end;
+    if (m[1] == null) {
+      // Re-read a trailing tool block on the next frame in case it is incomplete.
+      heldTool = streaming && cursor == text.length;
+      continue;
+    }
     final kind = m[1]!.toLowerCase();
     final name = m[2]!;
     if (kind == '表情' || kind == 'emotion') {
@@ -269,7 +286,7 @@ class CompanionReplyStream {
   // Any open raw mark still able to cross the cut starts after the last
   // complete mark, in the literal tail of kept. Kept can also have a partial
   // mark assembled across removed marks. Check it before hiding or trimming.
-  final canCommit = findCut && _safeReplyEnd(words);
+  final canCommit = findCut && !heldTool && _safeReplyEnd(words);
   if (streaming) {
     final partial = _partialMark.firstMatch(words);
     if (partial != null) {

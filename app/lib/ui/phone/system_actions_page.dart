@@ -11,6 +11,7 @@ import '../../state/system_actions_state.dart';
 import '../common/feature_tile.dart';
 import '../common/list_page_row.dart';
 import '../common/overview_card.dart';
+import '../common/status_chip.dart' show statusFade;
 import '../features/feature_kit.dart';
 import '../features/permission_page.dart';
 import '../shell/page_frame.dart';
@@ -79,6 +80,7 @@ class _SystemActionsPageState extends ConsumerState<SystemActionsPage> {
           title: Text(l10n.systemActionsTitle),
           subtitle: AnimatedSwitcher(
             duration: AppMotion.of(context, AppMotion.quick),
+            transitionBuilder: statusFade,
             layoutBuilder: (current, previous) =>
                 Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
             child: Text(status, key: ValueKey(status)),

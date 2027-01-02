@@ -20,10 +20,10 @@
   "wallpaperPreviewPaused": "プレビュー・アニメーション一時停止中",
   "wallpaperPreviewReducedMotion": "プレビュー・視差効果低減のため最初のフレームのみ表示",
   "wallpaperPreviewLightweight": "プレビュー・ライトモードのため最初のフレームのみ表示",
-  "wallpaperFooter": "ホーム・チャット・ドロワーに適用されます。ライトモードでは「明るくする」、ダークモードでは「暗くする」が有効になります。PNG、JPEG、WebP、GIF（15 MB以内）",
-  "wallpaperFooterMedia": "ホーム・チャット・ドロワーに適用されます。ライトモードでは「明るくする」、ダークモードでは「暗くする」が有効になります。画像（PNG、JPEG、WebP、GIF）は15 MB以内、MP4動画は30 MB以内でループ再生され、音声は既定でオフです",
+  "wallpaperFooter": "ホーム・チャット・ドロワーに表示。画像は 25 MB まで。",
+  "wallpaperFooterMedia": "ホーム・チャット・ドロワーに表示。画像は 25 MB、MP4 動画は 30 MB まで。",
   "wallpaperChanged": "壁紙を変更しました",
-  "wallpaperTooLarge": "画像サイズが15 MBを超えています",
+  "wallpaperTooLarge": "画像サイズが25 MBを超えています",
   "wallpaperOverLimit": "ファイルサイズが30 MBを超えています",
   "wallpaperUnsupported": "PNG、JPEG、WebP、GIFに対応しています",
   "wallpaperUnsupportedMedia": "PNG、JPEG、WebP、GIF、MP4に対応しています",
@@ -38,5 +38,5 @@
   "wallpaperSampleAnswer": "はい。土曜日の午後は晴れ、風も穏やかで波は50cm未満と、今週でいちばん良いコンディションです。",
   "wallpaperSampleNote": "夕方は急に冷え込むので、薄手の上着を持っていくと安心です。",
   "wallpaperSampleTool": "3つの天気ソースを確認しました",
-  "searchKwWallpaper": "背景,背景画像,チャット背景,カスタム背景,背景変更,ぼかし,壁紙画像,アニメーション,ライブ壁紙,GIF,動画壁紙,MP4,壁紙音声"
+  "searchKwWallpaper": "背景,背景画像,チャット背景,カスタム背景,背景変更,ぼかし,壁紙画像,アニメーション,ライブ壁紙,GIF,動画壁紙,MP4,壁紙音声,背景の明るさ,壁紙の明るさ,オーバーレイの不透明度,明るくする,暗くする,文字の視認性を自動で保つ"
 }

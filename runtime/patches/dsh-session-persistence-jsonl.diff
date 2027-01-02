@@ -1,3 +1,4 @@
+# Stream the first event batch as complete bounded JSONL frames: upstream builds the entire fork in memory (jsonl-materialize-frames.test.mjs).
 # Retain the writer rollback boundary through failed cleanup: rc.1 retries uncertain bytes and duplicates seqs; jsonl-rollback-retry.test.mjs checks later acknowledgements against cold reads.
 # Bound decoder allocation, reuse frozen events and identical cold reads; upstream still duplicates these costs (jsonl-* tests).
 # Isolate unreadable listing entries while strict open/stat still reject; retain retry after a failed root scan (session-artifact-isolation, jsonl-root-check-retry).
@@ -640,6 +641,33 @@
  		else {
  			await this.materialize(header, inheritedEventCount, events);
  			this.tracker.materialized(header.id);
+@@ -3507,6 +3507,20 @@
+-		if (events.length === 0) return this.compression === "none" ? header : compressZstdFrame(header);
+-		const body = eventLines(events) + "\n";
+-		if (this.compression === "none") return header + body;
+-		const headerFrame = await compressZstdFrame(header);
+-		const eventFrame = await compressZstdFrame(body);
+-		return Buffer.concat([headerFrame, eventFrame]);
++		const first = this.compression === "none" ? header : await compressZstdFrame(header);
++		return events.length === 0 ? first : this.materializationFrames(first, events);
++	}
++	/** FileHandle.writeFile consumes each frame before we build the next one. */
++	async *materializationFrames(header, events) {
++		yield header;
++		let body = "", bytes = 0;
++		for (const event of events) {
++			const line = eventLine(event) + "\n";
++			const size = Buffer.byteLength(line);
++			// Keep whole JSONL records, even when one message exceeds the frame target.
++			if (bytes > 0 && bytes + size > 1024 * 1024) {
++				yield this.compression === "none" ? body : compressZstdFrame(body);
++				body = "";
++				bytes = 0;
++			}
++			body += line;
++			bytes += size;
++		}
++		if (bytes > 0) yield this.compression === "none" ? body : compressZstdFrame(body);
 @@ -3521,7 +3521,7 @@
  	* previous size before rethrowing because the unchanged cursor will retry the
  	* batch; leaving partial bytes would create duplicate sequence numbers.

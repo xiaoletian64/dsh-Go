@@ -16,7 +16,9 @@ import 'package:sqlite3/sqlite3.dart' show SqlError, SqliteException;
 
 import '../l10n/l10n.dart';
 import '../notify/chat_alerts.dart' show companionHostKey;
+import '../state/attachments.dart' show DraftAttachment;
 import '../state/chat_state.dart';
+import '../state/draft_store.dart' show ChatDraftOwner, chatDraftOwnerProvider;
 import '../state/connection_state.dart';
 import '../state/agent_backend_state.dart' show agentNewChatCwdProvider;
 import '../state/agent_known_state.dart' show knownAgentsProvider;
@@ -83,6 +85,11 @@ part 'companion_agent_resident.dart';
 part 'companion_agent_notices.dart';
 part 'companion_agent_screen_classifier.dart';
 part 'companion_agent_telling.dart';
+
+// Repair only sealed replies. A valid surrogate pair can span stream chunks.
+// One replacement per invalid unit keeps presentation offsets unchanged.
+final _invalidReplyUnits = RegExp(r'[\u0000\uD800-\uDFFF]', unicode: true);
+String _sealedReply(String text) => text.replaceAll(_invalidReplyUnits, '\uFFFD');
 
 /// One phone loop in either room mode. The caller supplies the tool bindings
 /// once per original user source, including any genuine foreground capability.
@@ -401,6 +408,7 @@ class CompanionAgent extends ChangeNotifier {
     void Function()? onStop,
     bool useSession = false,
     bool phoneOnly = false,
+    CompanionRoomPhotos? photos,
   }) async {
     if (_disposed) throw const DshClosedException('Companion agent closed');
     stop();
@@ -431,7 +439,7 @@ class CompanionAgent extends ChangeNotifier {
         final id = run.source['id']! as String;
         final scope = visit.ref.read(modelSelectionScopeProvider);
         try {
-          await visit.sendInSession(run, scope);
+          await visit.sendInSession(run, scope, photos);
         } on Object catch (error) {
           final retry = visit.hostAttempt;
           final phone = _phoneRoute();
@@ -439,7 +447,15 @@ class CompanionAgent extends ChangeNotifier {
           final eligible = failure is CompanionHostError && {
             CompanionHostFailure.disconnected, CompanionHostFailure.unavailable, CompanionHostFailure.modelUnavailable,
           }.contains(failure.hostFailure);
-          if (run.phoneRoute || !_current(run) || retry?.sourceId == id || !eligible || !phone.agentConfigured) rethrow;
+          // Inline images are for this Host. A phone fallback would silently omit them.
+          if (photos != null ||
+              run.phoneRoute ||
+              !_current(run) ||
+              retry?.sourceId == id ||
+              !eligible ||
+              !phone.agentConfigured) {
+            rethrow;
+          }
           run.phoneRoute = true;
           visit.phoneAttempt = (sourceId: id, page: run.assistantPage, phoneOnly: false);
           if (visit.runOrigin case final CompanionFallbackUi ui) ui.continuedOnPhone(id);
@@ -477,6 +493,9 @@ class CompanionAgent extends ChangeNotifier {
   CompanionLightError _turnFailure(Object error) => switch (error) {
     CompanionLightError() => error,
     DshRemoteException(code: 'companion/agent-retry-closed') => const CompanionHostError(CompanionHostFailure.retryClosed),
+    DshRemoteException(code: 'companion/context-restarted') => const CompanionHostError(CompanionHostFailure.contextRestarted),
+    DshRemoteException(code: 'companion/phone-memory-unsupported') => const CompanionHostError(CompanionHostFailure.memoryUnsupported),
+    DshRemoteException(code: 'companion/memory-context-stale') => const CompanionHostError(CompanionHostFailure.memoryChanged),
     DshRemoteException(code: 'companion/selection-changed') => const CompanionHostError(CompanionHostFailure.selectionChanged),
     DshRemoteException(code: 'companion/model-unavailable' || 'session/model-unavailable' || 'companion/model-restore-unavailable') =>
         const CompanionHostError(CompanionHostFailure.modelUnavailable),
@@ -1113,7 +1132,7 @@ class CompanionAgent extends ChangeNotifier {
     final source = run.source;
     final revision = run.controlRevision;
     final id = request.id;
-    final words = request.text;
+    final words = _sealedReply(request.text);
     return request.replyJournaled = owner.journalChatReply(id, () => owner.store.deferCompletedChatReply(
       source: source, requestId: id, controlRevision: revision, text: words,
       saidAt: reply.saidAt, provider: reply.provider, model: reply.model, usage: reply.usage,
@@ -1128,7 +1147,11 @@ class CompanionAgent extends ChangeNotifier {
       return;
     }
     final id = 'reply:${run.source['id']}:${request.id}';
-    final words = request.text;
+    final words = _sealedReply(request.text);
+    if (words != request.text) {
+      request.text = words;
+      run.text = _sealedReply(run.text);
+    }
     final range = (start: run.text.length - words.length, end: run.text.length);
     final revision = run.controlRevision;
     final now = request.completedReply?.saidAt ?? DateTime.now();

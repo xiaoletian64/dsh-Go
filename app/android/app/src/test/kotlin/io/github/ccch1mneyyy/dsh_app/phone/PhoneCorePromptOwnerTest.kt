@@ -284,7 +284,7 @@ class PhoneCorePromptOwnerTest {
         intentAtParentDeadline(remainingAtStart = 0L, expectedDecision = "timeout", expireBeforeCommit = true)
 
     @Test fun intentCancellationBeforeTheParentDeadlineKeepsItsCause() =
-        intentAtParentDeadline(remainingAtStart = 0L, expectedDecision = "stopped", cancelled = true)
+        intentAtParentDeadline(remainingAtStart = 0L, expectedDecision = "interrupted", cancelled = true)
 
     private fun intentAtParentDeadline(remainingAtStart: Long, expectedDecision: String,
                                        expireBeforeCommit: Boolean = false, cancelled: Boolean = false) {
@@ -1067,7 +1067,7 @@ class PhoneCorePromptOwnerTest {
         val owner = (tasks.begin() as PhoneTasks.Begin.Go).owner
         boundMain = PhoneTaskObservations(tasks).bind(main, owner)
         main.awaiting = { throw InterruptedException("settle interrupted") }
-        assertStoppedSystemReceipt(openApp())
+        assertStoppedSystemReceipt(openApp(), userStop = false)
     }
 
     @Test fun boundSystemReceiptDoesNotCarryAnEarlierScreenAfterStop() {
@@ -1084,16 +1084,17 @@ class PhoneCorePromptOwnerTest {
         assertFalse(result.text.contains("[1]"))
     }
 
-    private fun assertStoppedSystemReceipt(result: ToolOutput) {
+    private fun assertStoppedSystemReceipt(result: ToolOutput, userStop: Boolean = true) {
         assertTrue(result.text, result.isError)
-        assertTrue(result.text, result.text.startsWith(PhoneTasks.STOPPED_MESSAGE))
+        val reason = if (userStop) PhoneTasks.STOPPED_MESSAGE else "本次手机调用被中断"
+        assertTrue(result.text, result.text.startsWith(reason))
         assertTrue(result.text, result.text.contains("launched"))
         assertNull(result.image)
         assertNull(result.openedPackage)
         assertEquals(1, launches)
         assertEquals(1, main.awaitCalls)
         assertEquals(0, main.reads)
-        assertEquals("stopped", core.log.last()!!.decision)
+        assertEquals(if (userStop) "stopped" else "interrupted", core.log.last()!!.decision)
         assertTrue(core.log.last()!!.summary.contains("已尝试"))
         assertFalse(core.log.last()!!.summary.contains("launched"))
         val plan = checkNotNull(result.nativePlanResult)

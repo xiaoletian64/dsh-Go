@@ -32,6 +32,17 @@ Future<void> _openCharacter(WidgetTester tester, PreviewTavern tavern) async {
 }
 
 void main() {
+  testWidgets('the greeting preview ends on a full line with large system text', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final tavern = PreviewTavern(tick: Duration.zero);
+    final greeting = '欢迎来到雨镇。' * 80;
+    await tester.runAsync(() => tavern.updateCharacterFields('sample-innkeeper', {'first_mes': greeting}));
+    await _openCharacter(tester, tavern);
+    final paragraph = tester.renderObject<RenderBox>(find.text(greeting));
+    expect(paragraph.getMaxIntrinsicHeight(paragraph.size.width), lessThanOrEqualTo(paragraph.size.height));
+  });
+
   testWidgets('对话, 设定 and 配置 each show their own part; the picture and 继续上次 stay on top', (tester) async {
     final tavern = PreviewTavern(tick: Duration.zero);
     await tester.runAsync(() => tavern.createChat('sample-innkeeper'));

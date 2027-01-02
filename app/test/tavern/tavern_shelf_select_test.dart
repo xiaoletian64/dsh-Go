@@ -71,7 +71,7 @@ void main() {
 
     await _tap(tester, find.byKey(const ValueKey('tavern-shelf-delete')));
     expect(find.text('删除这 2 个角色？'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(TextButton, '删除'));
+    await _tap(tester, find.widgetWithText(FilledButton, '删除'));
     // Their files go after: real IO, let it finish.
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();

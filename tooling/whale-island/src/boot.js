@@ -1,4 +1,4 @@
-import { mountWhaleIsland } from './main.js';
+import { mountWhaleIsland, postBridgeMessage } from './main.js';
 import { DEFAULT_DNA, normalizeDna } from './dna.js';
 
 function parseBootConfig() {
@@ -31,5 +31,11 @@ function parseBootConfig() {
 const stageEl = document.getElementById('stage');
 mountWhaleIsland(stageEl, parseBootConfig()).catch((err) => {
   console.error('Whale Island boot error:', err);
-  document.body.innerHTML = `<pre style="color:#ff9b9b;padding:24px;font-family:monospace;white-space:pre-wrap">${String(err && err.stack ? err.stack : err)}</pre>`;
+  // Send the same fixed causes as the app's page probe, even when the
+  // renderer fails before the page finishes loading.
+  const message = typeof FinalizationRegistry !== 'function' || typeof WeakRef !== 'function'
+    ? 'missing_js_features'
+    : typeof WebGL2RenderingContext === 'undefined' ? 'missing_webgl2' : 'stage_error';
+  postBridgeMessage({ type: 'error', message });
+  document.body.textContent = message;
 });

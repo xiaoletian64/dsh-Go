@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../l10n/l10n.dart';
 import 'engine_error_text.dart';
+import 'turn_failure_text.dart';
 
 /// A failed action as a chat banner shows it: [text] is 「[action]：原因」, or
 /// just the action when the reason means nothing to a person; [detail] is
@@ -22,11 +23,21 @@ ChatError chatError(Object error, {required String action}) {
   };
   debugPrint('$action: $detail');
   final reason = switch (error) {
-    DshRemoteException(:final code, :final details) => switch (code) {
+    SubagentReadOnlyException() => appL10n.stateChatSubagentOwned,
+    DshRemoteException(:final code, :final message, :final details) => switch (turnFailureCode(code, message)) {
+      'session/agent-busy'
+          when details['reason'] == 'use subagent delivery for this child session' ||
+              message.endsWith(' is owned by subagent routing') =>
+        appL10n.stateChatSubagentOwned,
       'session/agent-busy' => appL10n.stateChatAgentBusy,
       'session/writer-held' => appL10n.stateChatWriterHeld,
-      'session/model-unavailable' || 'session/provider-models-unavailable' => appL10n.stateChatModelUnavailable,
-      'session/attachment-invalid' => appL10n.stateChatAttachmentInvalid,
+      'session/model-unavailable' ||
+      'session/provider-models-unavailable' ||
+      'subagent/model-unavailable' => appL10n.stateChatModelUnavailable,
+      'subagent/model-selection-unavailable' => appL10n.stateChatSubagentModelUnavailable,
+      'subagent/model-selection-unconfirmed' => appL10n.stateChatSubagentModelUnconfirmed,
+      'session/attachment-invalid' =>
+        attachmentFailureText(details['reason'], message: message) ?? appL10n.stateChatAttachmentInvalid,
       'session/fork-unavailable' => appL10n.stateChatForkUnavailable,
       // The session's preset could not be composed: a plugin in it failed to
       // mount (the detail lists which), or the preset is gone — with the
@@ -62,6 +73,7 @@ String chatErrorText(Object error, {required String action}) => chatError(error,
 String chatFailureCategory(Object error) => switch (error) {
   DshRemoteException(code: 'session/writer-held') => 'session_writer_held',
   DshRemoteException() => 'remote_other',
+  DshTransportException(timeoutStage: final stage?) => 'http_${stage.name}_timeout',
   DshTransportException() => 'transport',
   DshCarrierLostException() => 'carrier_lost',
   DshHttpException() => 'http',

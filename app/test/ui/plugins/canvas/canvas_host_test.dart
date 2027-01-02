@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dsh_app/ui/plugins/canvas/canvas_host.dart';
 import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 
 class _TestIslandPlatform extends IslandPlatform {
@@ -67,6 +68,77 @@ void main() {
       expect(host.active, leaseB);
       expect(leaseA.isReleased, isTrue);
       expect(reasonsA, [CanvasReleaseReason.evicted]);
+    });
+
+    testWidgets('first canvas opened while the app is paused starts in the background', (tester) async {
+      final change = tester.binding.handleAppLifecycleStateChanged;
+      change(AppLifecycleState.inactive);
+      change(AppLifecycleState.hidden);
+      change(AppLifecycleState.paused);
+      final platform = _TestIslandPlatform();
+      final host = CanvasHost(platform: platform);
+      addTearDown(() async {
+        host.dispose();
+        await platform.close();
+      });
+      final startedInBackground = host.isBackground;
+      change(AppLifecycleState.hidden);
+      change(AppLifecycleState.inactive);
+      change(AppLifecycleState.resumed);
+      expect(startedInBackground, isTrue);
+      expect(host.isBackground, isFalse);
+    });
+
+    testWidgets('startup timeout runs only while the canvas is visible', (tester) async {
+      final platform = _TestIslandPlatform();
+      final host = CanvasHost(platform: platform, observeLifecycle: false, faultThreshold: 1);
+      addTearDown(() async {
+        host.dispose();
+        await platform.close();
+      });
+      final reasons = <CanvasReleaseReason>[];
+      host.setBackground(true);
+      final lease = host.acquire(
+        package: 'viz',
+        id: 'board',
+        onRelease: (reason) async => reasons.add(reason),
+        onPing: (_) {},
+      );
+      await tester.pump(const Duration(seconds: 6));
+      expect(host.active, lease);
+      host.setBackground(false);
+      await tester.pump(const Duration(seconds: 4));
+      host.setVisible(lease, false);
+      await tester.pump(const Duration(seconds: 6));
+      expect(host.active, lease);
+      expect(host.isCircuitOpen('viz', 'board'), isFalse);
+
+      host.setVisible(lease, true);
+      await tester.pump(const Duration(seconds: 4));
+      expect(host.active, lease);
+      await tester.pump(const Duration(seconds: 1));
+      expect(reasons, [CanvasReleaseReason.readyTimeout]);
+      expect(host.isCircuitOpen('viz', 'board'), isTrue);
+    });
+
+    testWidgets('hidden startup releases after background grace without a fault', (tester) async {
+      final platform = _TestIslandPlatform();
+      final host = CanvasHost(platform: platform, observeLifecycle: false, faultThreshold: 1);
+      addTearDown(() async {
+        host.dispose();
+        await platform.close();
+      });
+      final reasons = <CanvasReleaseReason>[];
+      host.acquire(
+        package: 'viz',
+        id: 'board',
+        onRelease: (reason) async => reasons.add(reason),
+        onPing: (_) {},
+      );
+      host.setBackground(true);
+      await tester.pump(host.backgroundGrace);
+      expect(reasons, [CanvasReleaseReason.backgroundTimeout]);
+      expect(host.isCircuitOpen('viz', 'board'), isFalse);
     });
 
     test('heartbeat watchdog trips 5-minute circuit breaker after 2 missed pongs', () async {

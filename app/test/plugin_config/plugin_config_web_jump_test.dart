@@ -7,7 +7,9 @@
 
 import 'dart:async';
 
-import 'plugin_config_memory.dart';
+import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/engine_settings_state.dart' show FieldRef;
+import 'package:dsh_app/state/hosts_state.dart' show HostRef, activeHostProvider;
 import 'package:dsh_app/state/plugin_config/plugin_config_state.dart';
 import 'package:dsh_app/state/plugins_state.dart' show installedPluginsProvider;
 import 'package:dsh_app/state/ui_mode_state.dart';
@@ -22,6 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../engine_settings/support.dart';
+import 'plugin_config_memory.dart';
 import 'support.dart';
 
 const _web = ValueKey('plugin-config-web');
@@ -53,7 +56,11 @@ MemoryPluginEntry _weatherWithWebField() => MemoryPluginEntry(
   base: {'units': 'metric'},
 );
 
-Future<List<DshWebTarget>> _open(WidgetTester tester, MemoryPluginConfigApi api) async {
+Future<List<DshWebTarget>> _open(
+  WidgetTester tester,
+  MemoryPluginConfigApi api, {
+  DshWebAccess Function()? access,
+}) async {
   final opened = <DshWebTarget>[];
   await pumpPage(
     tester,
@@ -61,6 +68,7 @@ Future<List<DshWebTarget>> _open(WidgetTester tester, MemoryPluginConfigApi api)
     height: 1400,
     overrides: [
       ...configOverrides(api),
+      if (access != null) dshWebAccessProvider.overrideWith((ref) => access()),
       seatWebOpenerProvider.overrideWithValue((context, ref, target) => opened.add(target)),
     ],
   );
@@ -80,6 +88,84 @@ PluginConfigState _state(WidgetTester tester) =>
     ProviderScope.containerOf(tester.element(find.byType(PluginConfigPage))).read(pluginConfigProvider).value!;
 
 void main() {
+  testWidgets('a host without web access cannot discard a plugin draft via an unsupported field', (tester) async {
+    final api = MemoryPluginConfigApi([voiceEntry(), translatorEntry(), _weatherWithWebField()]);
+    final opened = await _open(tester, api, access: () => const NoDshWeb('Host web unavailable'));
+    await _holdEdit(tester);
+    await tester.tap(find.text('在网页版编辑此项'));
+    await settle(tester);
+    expect(find.text('放弃修改？'), findsNothing);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Host web unavailable')), findsOneWidget);
+    expect(_state(tester).hasDraft('weather'), isTrue);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('a stale discard prompt keeps newer edits even without web access changes', (tester) async {
+    final opened = await _open(tester, sampleConfigApi());
+    await _holdEdit(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(PluginConfigPage)));
+    final controller = container.read(pluginConfigProvider.notifier);
+    await tester.tap(find.text('在网页版设置'));
+    await settle(tester);
+    const city = FieldRef('weather', ['city']);
+    expect(await controller.set(city, 'Harbor'), isTrue);
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
+    await settle(tester);
+    expect(opened, isEmpty);
+    expect(_state(tester).settingsFor('weather').valueOf(city), 'Harbor');
+    await tester.tap(find.text('在网页版设置'));
+    await settle(tester);
+    await controller.refresh();
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
+    await settle(tester);
+    expect(opened.single.pluginItem, _card);
+    expect(_state(tester).hasDraft('weather'), isFalse);
+  });
+
+  testWidgets('the web confirmation belongs to the host that opened it', (tester) async {
+    final opened = await _open(
+      tester,
+      sampleConfigApi(),
+      access: () => SshDshWeb(Uri.parse('http://127.0.0.1:12345'), 'Host'),
+    );
+    final container = ProviderScope.containerOf(tester.element(find.byType(PluginConfigPage)));
+    await _holdEdit(tester);
+    await tester.tap(find.text('在网页版设置'));
+    await settle(tester);
+    // Keep the previous form visible as another host becomes active.
+    container.read(activeHostProvider.notifier).select(const HostRef.ssh('other'));
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
+    await settle(tester);
+    expect(opened, isEmpty);
+    expect(_state(tester).hasDraft('weather'), isTrue);
+  });
+
+  testWidgets('a lost web route during confirmation keeps the draft and allows retry after reconnect', (tester) async {
+    DshWebAccess access = SshDshWeb(Uri.parse('http://127.0.0.1:12345'), 'Host');
+    final opened = await _open(tester, sampleConfigApi(), access: () => access);
+    final container = ProviderScope.containerOf(tester.element(find.byType(PluginConfigPage)));
+    await _holdEdit(tester);
+    await tester.tap(find.text('在网页版设置'));
+    await settle(tester);
+    access = const NoDshWeb('Host web unavailable');
+    container.invalidate(dshWebAccessProvider);
+    await settle(tester);
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
+    await settle(tester);
+    expect(opened, isEmpty);
+    expect(_state(tester).hasDraft('weather'), isTrue);
+    expect(tester.widget<EngineFieldRow>(find.byKey(_web)).enabled, isFalse);
+    access = SshDshWeb(Uri.parse('http://127.0.0.1:12346'), 'Host');
+    container.invalidate(dshWebAccessProvider);
+    await settle(tester);
+    await tester.tap(find.text('在网页版设置'));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
+    await settle(tester);
+    expect(opened.single.pluginItem, _card);
+    expect(_state(tester).hasDraft('weather'), isFalse);
+  });
+
   testWidgets('held edits: 在网页版设置 asks first; 继续编辑 stays and nothing opens', (tester) async {
     final api = sampleConfigApi();
     final opened = await _open(tester, api);
@@ -102,9 +188,10 @@ void main() {
 
     await tester.tap(find.text('在网页版设置'));
     await settle(tester);
-    await tester.tap(find.byKey(const ValueKey('plugin-config-web-discard')));
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.botsDiscard));
     await settle(tester);
     expect(opened.single.pluginItem, _card);
+    expect(opened.single.pluginPackage, '@acme/dsh-weather');
     expect(_state(tester).hasDraft('weather'), isFalse, reason: 'no later 保存 over what DSH Web sets');
     expect(find.text('未保存'), findsNothing);
     expect(api.calls.where((c) => c.$1 == 'apply'), isEmpty);

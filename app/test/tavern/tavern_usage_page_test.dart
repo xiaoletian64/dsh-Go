@@ -106,7 +106,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('1 条回复用的模型不在价目表里，没算进费用'), findsOneWidget);
+    expect(find.text('1 条回复没有价格，未计入'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('tavern-usage-long')),

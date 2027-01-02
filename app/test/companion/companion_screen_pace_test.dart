@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dsh_app/companion/companion_agent.dart';
 import 'package:dsh_app/companion/companion_mind.dart';
@@ -74,6 +75,21 @@ void main() {
     pace.shown(8000, reading(), quip: true);
     pace.userSpoke(7000);
     expect(pace.unanswered, 1, reason: 'the same old user timestamp is not a new reply');
+  });
+
+  test('silent uses quiet sampling and never offers a quip or an aside', () {
+    final pace = CompanionScreenPace()
+      ..frequency = 'silent'
+      ..cheapStarted(0);
+    expect(pace.cheapDue(59999), isFalse);
+    expect(pace.cheapDue(60000), isTrue);
+    for (final quip in ['', '这一幕挺有趣。']) {
+      final item = reading(quip: quip, salience: 1);
+      expect(pace.quipDue(60000, item, userBusy: false), isFalse);
+      expect(pace.seriousDue(60000, item, userBusy: false), isFalse);
+    }
+    pace.frequency = 'normal';
+    expect(pace.quipDue(60000, reading(salience: 1), userBusy: false), isTrue);
   });
 
   test('asides need an empty high-salience quip or a recent reply, with the existing timing and busy limits', () {
@@ -1292,6 +1308,82 @@ void main() {
     }
   });
 
+  testWidgets('a settings refresh recovers a missed screen resident registration only while active', (tester) async {
+    const phone = MethodChannel('dsh/phone');
+    const states = MethodChannel('dsh/companion_screen/state');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var registrations = 0;
+    var captures = 0;
+    var generation = 1;
+    var enabled = true;
+    var access = false;
+    var muted = false;
+    bool? resident;
+    messenger.setMockMethodCallHandler(states, (_) async => null);
+    messenger.setMockMethodCallHandler(phone, (call) async {
+      final args = call.arguments as Map?;
+      if (call.method == 'companionScreenState') {
+        if (args?['op'] == 'resident') {
+          if (args?['active'] == true && ++registrations == 1) throw PlatformException(code: 'detached');
+          resident = args?['active'] == true;
+          generation++;
+        }
+        return {
+          'enabled': enabled,
+          'accessibility': access,
+          'resident_active': ?resident,
+          'muted_until_ms': muted ? DateTime.now().millisecondsSinceEpoch + 30000 : 0,
+          'frequency': 'live',
+          'generation': generation,
+        };
+      }
+      if (call.method == 'companionScreenSample') {
+        captures++;
+        return {'status': 'unchanged'};
+      }
+      return null;
+    });
+    final agent = CompanionAgent(client: http.Client.new, mind: () => const CompanionMind.deepseek());
+    final observer = CompanionScreenObserver(agent: agent);
+    try {
+      observer.start();
+      await tester.pump();
+      await observer.refresh();
+      expect(registrations, 1, reason: 'no inference from an older native side');
+      resident = false;
+      await observer.refresh();
+      expect(registrations, 1, reason: 'a refresh must not ask for screen recording permission');
+      access = true;
+      enabled = false;
+      await observer.refresh();
+      expect(registrations, 1);
+      enabled = true;
+      muted = true;
+      await observer.refresh();
+      expect(registrations, 1);
+      muted = false;
+      observer.setInteractive(false);
+      await observer.refresh();
+      expect(registrations, 1);
+      observer.setInteractive(true);
+      await Future.wait([observer.refresh(), observer.refresh()]);
+      await observer.refresh();
+      expect(registrations, 2, reason: 're-register once after the native plugin becomes available');
+      await tester.pump(const Duration(seconds: 2));
+      expect(captures, 1);
+      observer.stop();
+      await tester.pump();
+      await observer.refresh();
+      expect(registrations, 2);
+    } finally {
+      observer.dispose();
+      await tester.pump();
+      agent.dispose();
+      messenger.setMockMethodCallHandler(phone, null);
+      messenger.setMockMethodCallHandler(states, null);
+    }
+  });
+
   testWidgets('inactive screen polling backs off, skips vision checks and resumes after wake or restart', (tester) async {
     const phone = MethodChannel('dsh/phone');
     const states = MethodChannel('dsh/companion_screen/state');
@@ -1475,6 +1567,7 @@ void main() {
         await tester.pump();
         await advance(2);
         expect(captures, 1);
+        expect(observer.captureIssue.value, blocked == 'unchanged' ? null : blocked);
         expect(visionAttempts, 1);
         await advance(2);
         expect(captures, 1, reason: 'a known blocked capture is not retried at the next two-second tick');
@@ -1499,17 +1592,20 @@ void main() {
         generation++;
         status = 'unknown_application';
         await observer.refresh();
+        expect(observer.captureIssue.value, isNull);
         await advance(2);
         expect(captures, before + 1);
         await advance(2);
         expect(captures, before + 2);
         status = 'observed';
         await advance(2);
+        expect(observer.captureIssue.value, isNull);
         expect(permits, ['cheap'], reason: 'a readable tree can request its first glance after recovery');
         status = blocked;
         await advance(2);
         final stopped = captures;
         observer.stop();
+        expect(observer.captureIssue.value, isNull);
         await tester.pump();
         await advance(60);
         expect(captures, stopped, reason: 'a pending retry cannot capture after stop');
@@ -1806,6 +1902,66 @@ void main() {
     }
   });
 
+  test('engine restart revokes a late picture capability before providers publish the new client', () async {
+    const selection = ModelSelection(provider: 'deepseek', model: 'deepseek-chat');
+    final settings = {
+      'vision_enabled': true,
+      'vision_host': companionHostKey(HostRef.local),
+      'vision_selection': selection.toJson(),
+    };
+    final catalog = ModelCatalog.fromJson({
+      'groups': [
+        {
+          'id': selection.provider,
+          'name': 'DeepSeek',
+          'models': [
+            {'id': selection.model, 'name': 'DeepSeek Chat'},
+          ],
+        },
+      ],
+    });
+    final started = Completer<void>();
+    final gate = Completer<void>();
+    final carrier = _ClosingScreenCarrier(_DelayedCapabilityConnection(started, gate, supported: true));
+    final old = DshClient.withCarrier(carrier);
+    await old.mux.ready();
+    final fresh = DshClient(_DelayedCapabilityConnection(Completer(), Completer<void>()..complete(), supported: true));
+    addTearDown(fresh.close);
+    final agentProvider = Provider<_StillClockAgent>((ref) => _StillClockAgent(ref: ref));
+    var connection = HostConnection(client: old, isLocal: true);
+    final container = ProviderContainer(
+      overrides: [
+        readListLiveConnectionProvider.overrideWith((_) => connection),
+        currentModelCatalogProvider.overrideWithValue(catalog),
+        modelSelectionScopeProvider.overrideWithValue(Object()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final agent = container.read(agentProvider);
+    addTearDown(agent.dispose);
+    final pending = agent.prepareScreenVision(settings);
+    await started.future;
+    final closing = old.close();
+    try {
+      // The underlying socket is still closing. The previous generation has
+      // been retired but the provider has not delivered the closed state yet.
+      expect(old.mux.state, DshConnectionState.connected);
+      expect(old.mux.generation, isNull);
+      expect(agent.mayCaptureScreenImage(settings), isFalse);
+      gate.complete();
+      expect((await pending)?.available, isFalse);
+    } finally {
+      carrier.link.finish.complete();
+      await closing;
+    }
+    expect(agent.mayCaptureScreenImage(settings), isFalse);
+    connection = HostConnection(client: fresh, isLocal: true);
+    container.invalidate(readListLiveConnectionProvider);
+    final route = await agent.prepareScreenVision(settings);
+    expect(route?.available, isTrue);
+    expect(route?.client, same(fresh));
+  });
+
   testWidgets('skips companionScreenSample when isPresenting turns true while async prepareScreenVision resolves null', (
     tester,
   ) async {
@@ -1830,7 +1986,7 @@ void main() {
     var presenting = false;
     final capabilityStarted = Completer<void>();
     final capabilityGate = Completer<void>();
-    final dshClient = DshClient(_DelayedNotFoundConnection(capabilityStarted, capabilityGate));
+    final dshClient = DshClient(_DelayedCapabilityConnection(capabilityStarted, capabilityGate));
     addTearDown(dshClient.close);
 
     messenger.setMockMethodCallHandler(states, (_) async => null);
@@ -1911,9 +2067,39 @@ class _StillClockAgent extends CompanionAgent {
   int get screenElapsedMs => 0;
 }
 
-class _DelayedNotFoundConnection extends DshConnection {
-  _DelayedNotFoundConnection(this._started, this._gate) : super(Uri.parse('http://127.0.0.1:1'));
+class _ClosingScreenCarrier extends DshHttpCarrier {
+  _ClosingScreenCarrier(super.connection);
 
+  final link = _ClosingScreenLink();
+
+  @override
+  Future<DshMuxLink> openLink(MuxOptions options) async => link;
+}
+
+class _ClosingScreenLink extends Fake implements DshMuxLink {
+  final finish = Completer<void>();
+  late DshMuxFrameHandler emit;
+
+  @override
+  void start({required DshMuxFrameHandler onFrame, required DshMuxLossHandler onLost}) => emit = onFrame;
+
+  @override
+  void open(String streamId, String endpoint, Map<String, Object?> payload) {
+    scheduleMicrotask(() => emit({
+      'type': 'item',
+      'streamId': streamId,
+      'value': {'type': 'ready', 'clientId': 'screen', 'host': {'home': '/fixture'}},
+    }));
+  }
+
+  @override
+  Future<void> close(int code, String reason) => finish.future;
+}
+
+class _DelayedCapabilityConnection extends DshConnection {
+  _DelayedCapabilityConnection(this._started, this._gate, {this.supported = false}) : super(Uri.parse('http://127.0.0.1:1'));
+
+  final bool supported;
   final Completer<void> _started;
   final Completer<void> _gate;
 
@@ -1928,6 +2114,24 @@ class _DelayedNotFoundConnection extends DshConnection {
   }) async {
     if (!_started.isCompleted) _started.complete();
     await _gate.future;
+    if (supported) {
+      final response = jsonEncode({
+        'v': 1,
+        'kind': 'screen',
+        'instanceId': 'mock',
+        'provider': query!['provider'],
+        'model': query['model'],
+        'supported': true,
+        'capability': {
+          'noTools': true,
+          'transientImage': 'jpeg-512-inline',
+          'physicalDispatch': 'fetch-invoked',
+          'rawUsage': 'unavailable',
+          'maxPhysicalRequests': 1,
+        },
+      });
+      return DshHttpResponse(200, 'application/json', utf8.encode(response));
+    }
     return DshHttpResponse(404, 'text/plain', Uint8List(0));
   }
 }

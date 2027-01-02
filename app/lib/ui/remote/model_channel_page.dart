@@ -18,6 +18,7 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/agent_channel_switch.dart';
+import '../../state/hosts_state.dart';
 import '../../state/model_channels_state.dart';
 import '../../state/providers_state.dart' show normalizeProviderKey;
 import '../common/discard_guard.dart';
@@ -53,6 +54,7 @@ class ModelChannelPage extends ConsumerStatefulWidget {
 }
 
 class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldPaste<ModelChannelPage> {
+  late final _host = ref.read(activeHostProvider);
   late ModelChannel? _channel = widget.existing;
   late final _draft = ChannelDraft(widget.existing);
   late String _clean;
@@ -64,7 +66,6 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
   String? _busy;
   var _saving = false;
   String? _badProtocol;
-  String? _endpointError;
   String? _keyError;
   String? _modelError;
   String? _error;
@@ -106,7 +107,7 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
   );
 
   void _edited() => setState(() {
-    if (_draft.badEndpoint != _badProtocol) _endpointError = null;
+    if (_draft.badEndpoint != _badProtocol) _badProtocol = null;
     if (_draft.models.isNotEmpty) _modelError = null;
     _error = null;
   });
@@ -132,14 +133,13 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
     final endpoints = _draft.endpointMap;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
-      _keyError = _needsKey && key.isEmpty ? l10n.agentApiKeyMissing : null;
+      _keyError = _needsKey && key.isEmpty ? l10n.agentApiKeyMissing : _draft.keyError;
       _badProtocol = _draft.badEndpoint;
-      _endpointError = _badProtocol == null ? null : l10n.agentApiKeyUrlInvalid;
       // A known service's agents know its models; an address of one's own has to name them.
       _modelError = presetOfEndpoints(endpoints) == null && _draft.models.isEmpty ? l10n.channelModelsMissing : null;
       _error = null;
     });
-    if (_keyError != null || _endpointError != null || _modelError != null) return;
+    if (_keyError != null || _badProtocol != null || _modelError != null) return;
     setState(() => _saving = true);
     final actions = ref.read(modelChannelActionsProvider);
     final staged = {..._staged};
@@ -149,6 +149,7 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
         name: _draft.resolvedName,
         endpoints: endpoints,
         models: _draft.models,
+        modelDetails: _draft.modelDetails,
         key: key.isEmpty ? null : key,
         piProvider: _draft.piProvider,
         note: _draft.note.text.trim(),
@@ -159,9 +160,22 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
         transport: _draft.transport,
         fallbackIds: [..._draft.fallbackIds],
       );
+      // Each hand-off uses the active host again. Keep the saved channel and
+      // the draft if the user switches hosts while a previous step is pending.
+      bool pauseOnHostChange() {
+        if (ref.read(activeHostProvider) == _host) return false;
+        setState(() {
+          _channel = saved;
+          _saving = false;
+        });
+        return true;
+      }
+
       final failed = <String>[];
       var restart = false;
+      var catalogRestart = false;
       for (final target in _targets.where((t) => staged.contains(t.backend))) {
+        if (!mounted || pauseOnHostChange()) return;
         // Offered here, refused by the Host: said, not skipped silently.
         if (!saved.fits.contains(target.backend)) {
           if (_couldServe(target)) failed.add(target.label);
@@ -172,12 +186,17 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
             saved = await actions.use(saved.id, target.backend, on: true);
           } else {
             final result = await switchAgentChannel(ref, backend: target.backend, channel: saved);
-            restart = restart || result.restartRequired;
+            if (result.catalogRestartRequired) {
+              catalogRestart = true;
+            } else if (result.restartRequired) {
+              restart = true;
+            }
           }
         } on DshException {
           failed.add(target.label);
         }
       }
+      if (!mounted || pauseOnHostChange()) return;
       // DSH's route follows the channel: made when asked for, renewed with a new key.
       if (key.isNotEmpty &&
           (staged.contains(channelDshId) || saved.dsh != null) &&
@@ -188,14 +207,15 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
           failed.add('DSH');
         }
       }
+      if (!mounted || pauseOnHostChange()) return;
       ref.read(agentBackendsRefreshProvider.notifier).refresh();
       Feel.finished();
-      if (!mounted) return;
-      if (failed.isNotEmpty) {
-        _say(l10n.modelChannelGiveFailed(failed.join('、')));
-      } else if (restart) {
-        _say(l10n.channelSavedRestartHint);
-      }
+      final notices = [
+        if (failed.isNotEmpty) l10n.modelChannelGiveFailed(failed.join('、')),
+        if (restart) l10n.channelSavedRestartHint,
+        if (catalogRestart) l10n.channelCatalogRestartHint,
+      ];
+      if (notices.isNotEmpty) _say(notices.join('\n'));
       Navigator.of(context).pop();
     } on DshException catch (error) {
       if (!mounted) return;
@@ -204,7 +224,6 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
         switch (error) {
           case DshRemoteException(code: 'agent-backends/api-key-url-invalid'):
             _badProtocol = endpoints.keys.first;
-            _endpointError = l10n.agentApiKeyUrlInvalid;
           case DshRemoteException(code: 'agent-backends/api-key-invalid'):
             _keyError = l10n.agentApiKeyInvalid;
           default:
@@ -225,9 +244,12 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
     final l10n = context.l10n;
     final actions = ref.read(modelChannelActionsProvider);
     final key = _draft.typedKey;
-    if (backend == channelDshId && on && key.isEmpty) {
-      setState(() => _keyError = l10n.modelChannelDshNeedsKey);
-      return;
+    if (backend == channelDshId && on) {
+      final error = key.isEmpty ? l10n.modelChannelDshNeedsKey : _draft.keyError;
+      if (error != null) {
+        setState(() => _keyError = error);
+        return;
+      }
     }
     final target = _targets.where((t) => t.backend == backend).firstOrNull;
     setState(() => _busy = backend);
@@ -246,9 +268,11 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
           channel: on ? channel : null,
           current: on ? current : channel.id,
         );
+        if (!mounted || ref.read(activeHostProvider) != _host) return;
         final all = await ref.read(modelChannelsProvider.future).catchError((_) => null);
         _channel = all?.channels.where((c) => c.id == channel.id).firstOrNull ?? _channel;
       }
+      if (!mounted || ref.read(activeHostProvider) != _host) return;
       Feel.tick();
       ref.read(agentBackendsRefreshProvider.notifier).refresh();
     } on Object catch (error) {
@@ -276,7 +300,9 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
     final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
     final channel = _channel;
-    final enabled = !_saving;
+    final sameHost = ref.watch(activeHostProvider) == _host;
+    final enabled = sameHost && !_saving;
+    final error = sameHost ? _error : l10n.engineSettingsHostChanged;
 
     final page = AppPage.list(
       title: _new ? l10n.modelChannelsAdd : channel!.name,
@@ -300,7 +326,11 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
               keyLost: !_new && !channel!.hasKey,
               keyTail: channel?.keyTail,
               badProtocol: _badProtocol,
-              endpointError: _endpointError,
+              endpointError: _badProtocol == null
+                  ? null
+                  : _draft.transport == 'gateway'
+                  ? l10n.channelGatewayUrlInvalid
+                  : l10n.agentApiKeyUrlInvalid,
               keyError: _keyError,
               onPaste: () => unawaited(_paste()),
               onKeyEdited: () {
@@ -317,6 +347,7 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
             ),
             ChannelAdvancedSection(
               draft: _draft,
+              codex: _targets.any((target) => target.backend == 'codex' && _couldServe(target)),
               enabled: enabled,
               others: [
                 for (final other in widget.all.channels)
@@ -337,13 +368,13 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
               duration: AppMotion.of(context, AppMotion.standard),
               curve: AppMotion.std,
               alignment: Alignment.topCenter,
-              child: _error == null
+              child: error == null
                   ? const SizedBox(width: double.infinity)
                   : Padding(
                       padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
                       child: Semantics(
                         liveRegion: true,
-                        child: Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
+                        child: Text(error, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
                       ),
                     ),
             ),
@@ -381,7 +412,7 @@ class _ModelChannelPageState extends ConsumerState<ModelChannelPage> with FieldP
             child: FormBottomBar(
               child: FilledButton(
                 key: const ValueKey('channel-save'),
-                onPressed: _saving ? null : _save,
+                onPressed: enabled ? _save : null,
                 child: _saving
                     ? Row(
                         mainAxisSize: MainAxisSize.min,

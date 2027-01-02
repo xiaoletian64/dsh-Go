@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../common/discard_guard.dart';
+import '../settings/settings_widgets.dart' show settingsTitleStyle;
 import 'field_sheets.dart';
 
 String bitsetSummary(Map<String, int> bits, int value) {
@@ -82,29 +84,44 @@ class _BitsetFieldSheetState extends State<BitsetFieldSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => FieldSheetFrame(
-    title: widget.title,
-    actions: EditorSheetActions(
-      busy: _busy,
-      onDone: () => unawaited(_save()),
-      onRestore: widget.modified ? () => unawaited(_save(reset: true)) : null,
-    ),
-    children: [
-      for (final entry in widget.bits.entries)
-        CheckboxListTile(
-          key: ValueKey('bit-${entry.key}'),
-          title: Text(entry.key),
-          value: (_value & entry.value) != 0,
-          controlAffinity: ListTileControlAffinity.leading,
-          contentPadding: EdgeInsets.zero,
-          onChanged: _busy || entry.value == 0
-              ? null
-              : feelCheck((checked) => setState(() {
-                  _value = (checked == true ? _value | entry.value : _value & ~entry.value).toSigned(32);
-                  _failed = false;
-                })),
+  Widget build(BuildContext context) => DiscardGuard(
+    listenable: const AlwaysStoppedAnimation(0),
+    isDirty: () => !_busy && _value != widget.current,
+    child: FieldSheetFrame(
+      title: widget.title,
+      actions: EditorSheetActions(
+        busy: _busy,
+        onDone: () => unawaited(_save()),
+        onRestore: widget.modified ? () => unawaited(_save(reset: true)) : null,
+      ),
+      children: [
+        SheetCard(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: [
+                for (final entry in widget.bits.entries)
+                  CheckboxListTile(
+                    key: ValueKey('bit-${entry.key}'),
+                    title: Text(entry.key, style: settingsTitleStyle(context)),
+                    value: (_value & entry.value) != 0,
+                    contentPadding: const EdgeInsets.only(left: 16, right: 8),
+                    onChanged: _busy || entry.value == 0
+                        ? null
+                        : feelCheck(
+                            (checked) => setState(() {
+                              _value = (checked == true ? _value | entry.value : _value & ~entry.value).toSigned(32);
+                              _failed = false;
+                            }),
+                          ),
+                  ),
+              ],
+            ),
+          ),
         ),
-      SheetHelper(error: _failed ? context.l10n.commonSaveFailed : null),
-    ],
+        SheetHelper(error: _failed ? context.l10n.commonSaveFailed : null),
+      ],
+    ),
   );
 }

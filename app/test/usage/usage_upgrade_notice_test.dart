@@ -66,6 +66,7 @@ Future<void> _pumpHome(WidgetTester tester, {Brightness brightness = Brightness.
 Future<void> _wait(WidgetTester tester, [Duration time = const Duration(seconds: 2)]) async {
   await tester.pump(time);
   await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump(const Duration(milliseconds: 100));
 }
 
 ProviderContainer _container(WidgetTester tester) =>
@@ -158,6 +159,7 @@ void main() {
 
     // It goes by itself after about 8 seconds.
     await tester.pump(usageNoticeDuration);
+    await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     expect(find.byKey(_notice), findsNothing);
 

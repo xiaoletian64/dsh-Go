@@ -10,8 +10,10 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/companion/companion_tasks_page.dart';
 import 'package:dsh_app/ui/companion/companion_draft_inputs.dart';
+import 'package:dsh_app/ui/companion/companion_form_sheet.dart';
 import 'package:dsh_app/ui/companion/companion_receipt_inputs.dart';
 import 'package:dsh_app/ui/files/table_view.dart';
+import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/app_theme.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -220,6 +222,33 @@ void main() {
     await tester.pump(const Duration(seconds: 16));
   }
 
+  /// In the day picker now opening, [day] typed in.
+  Future<void> pickDate(WidgetTester tester, DateTime day) async {
+    await tester.pumpAndSettle();
+    final dialog = find.byType(DatePickerDialog);
+    final words = MaterialLocalizations.of(tester.element(dialog));
+    await tester.tap(find.byTooltip(words.inputDateModeButtonLabel));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.descendant(of: dialog, matching: find.byType(TextField)), words.formatCompactDate(day));
+    await tester.tap(find.text(words.okButtonLabel));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> pickDeadline(WidgetTester tester, DateTime at) async {
+    await tester.tap(find.byKey(const ValueKey('companion-task-deadline')));
+    await pickDate(tester, at);
+    final dialog = find.byType(TimePickerDialog);
+    final words = MaterialLocalizations.of(tester.element(dialog));
+    await tester.tap(find.byTooltip(words.inputTimeModeButtonLabel));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(of: dialog, matching: find.byType(TextField));
+    await tester.enterText(fields.first, '${at.hour % 12}');
+    await tester.enterText(fields.last, '${at.minute}'.padLeft(2, '0'));
+    if (at.hour >= 12) await tester.tap(find.text(words.postMeridiemAbbreviation));
+    await tester.tap(find.text(words.okButtonLabel));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> visible(WidgetTester tester, String text, {Finder? target}) async {
     final finder = target ?? find.text(text);
     for (var i = 0; i < 200 && finder.evaluate().isEmpty; i++) {
@@ -301,6 +330,7 @@ void main() {
       expect(memory.store.hostTaskCommands(id).single['possible_sent_at_ms'], isNull);
       expect(peer.calls.where((call) => call.method == 'POST'), isEmpty);
       await tester.ensureVisible(find.text('现在交给电脑'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('现在交给电脑'));
       await settleMixed(tester, memory.settled);
       await tester.pumpAndSettle();
@@ -351,8 +381,9 @@ void main() {
         await open(tester, id);
         await visible(tester, '在这里继续');
         expect(posted, isEmpty);
-        expect(find.text('你在的时候让电脑继续干，离开就先停，回来再核对进度。'), findsOneWidget);
+        expect(find.text('你在的时候继续，离开就停。'), findsOneWidget);
         await tester.ensureVisible(find.text('在这里继续'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('在这里继续'));
         final foreground = memory.settled;
         var finished = false;
@@ -457,6 +488,7 @@ void main() {
           await open(tester, id);
           await visible(tester, '在这里继续');
           await tester.ensureVisible(find.text('在这里继续'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('在这里继续'));
           final foreground = memory.settled;
           await settleMixed(tester, readStarted.future);
@@ -507,6 +539,7 @@ void main() {
       await open(tester, id);
       await visible(tester, '在这里继续');
       await tester.ensureVisible(find.text('在这里继续'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('在这里继续'));
       final foreground = memory.settled;
       await settleMixed(tester, exchange.ready.future);
@@ -581,6 +614,7 @@ void main() {
         await open(tester, id, client: client);
         await visible(tester, '在这里继续');
         await tester.ensureVisible(find.text('在这里继续'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('在这里继续'));
         settled = memory.settled.then<void>(
           (_) {},
@@ -604,7 +638,7 @@ void main() {
         expect(failure, isNull);
         await tester.tap(find.byTooltip('刷新'));
         await settleMixed(tester, memory.settled);
-        await visible(tester, '你在的时候让电脑继续干，离开就先停，回来再核对进度。');
+        await visible(tester, '你在的时候继续，离开就停。');
         expect(memory.store.hostTask(id)!['state'], 'waiting');
         expect(memory.store.hostTask(id)!['applied_host_receipt_seq'], 1);
         expect(find.text('还没确认电脑现在的进度，先刷新看看。'), findsNothing);
@@ -615,7 +649,7 @@ void main() {
         expect(memory.store.hostTask(id)!['state'], 'waiting');
         expect(memory.store.hostTask(id)!['snapshot'], waiting);
         expect(find.text('还没确认电脑现在的进度，先刷新看看。'), findsNothing);
-        expect(find.text('你在的时候让电脑继续干，离开就先停，回来再核对进度。'), findsOneWidget);
+        expect(find.text('你在的时候继续，离开就停。'), findsOneWidget);
         expect(posts, 1);
       } finally {
         if (!exchange.release.isCompleted) exchange.release.complete();
@@ -728,17 +762,18 @@ void main() {
     await open(tester, id);
     try {
       await tester.ensureVisible(find.text('改一下'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('改一下'));
       await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      final fields = find.descendant(of: dialog, matching: find.byType(TextFormField));
-      expect(fields, findsNWidgets(2));
+      final dialog = find.byType(CompanionFormSheet);
+      final fields = find.descendant(of: dialog, matching: find.byType(TextField));
+      expect(fields, findsOneWidget);
       await tester.enterText(fields.first, '另存差旅表.xlsx');
       await tester.tap(find.descendant(of: dialog, matching: find.text('保存')));
       await settleMixed(tester, amendment.future);
       await settleMixed(tester, memory.settled);
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(CompanionFormSheet), findsNothing);
       final changed = memory.store.hostTask(id)!;
       expect(changed['task_rev'], 2);
       expect(changed['directory_labels'], {'inputs': inputs, 'outputDirectory': receiptOutput});
@@ -747,8 +782,9 @@ void main() {
         'outputName': '另存差旅表.xlsx',
       });
       expect(find.text('另存差旅表.xlsx'), findsOneWidget);
-      await tester.ensureVisible(find.text('取消'));
-      await tester.tap(find.text('取消'));
+      await tester.ensureVisible(find.text('不用整理了'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('不用整理了'));
       await settleMixed(tester, cancellation.future);
       await settleMixed(tester, memory.settled);
       await tester.pumpAndSettle();
@@ -931,7 +967,7 @@ void main() {
       try {
         if (recovered) {
           expect(memory.store.hostTask(id)!['snapshot'], wire['before']);
-          expect(find.text('新表已经写好，还有几项没核实，表里已说明。'), findsNothing);
+          expect(find.text('新表写好了，有几项没核实。'), findsNothing);
           expect(find.text('打开 ${artifact!['relativePath']}'), findsNothing);
           response = snapshot;
           await tester.tap(find.byIcon(AppIcons.refresh));
@@ -948,7 +984,7 @@ void main() {
         expect(stored['snapshot'], snapshot);
         expect(stored['task_rev'], result == 'cancelled-locally' ? 2 : 1);
         expect(stored['cancel_requested'], result == 'cancelled-locally' ? 1 : 0);
-        expect(find.text('新表已经写好，约定的字段都核实了。'), findsNothing);
+        expect(find.text('新表写好了，字段都核实过。'), findsNothing);
         expect(find.text('已查到的票据字段'), result == 'cancelled-locally' ? findsNothing : findsOneWidget);
         expect(find.text('此前查到的票据字段'), result == 'cancelled-locally' ? findsOneWidget : findsNothing);
         final lastStep = (snapshot['steps']! as List<Object?>).cast<MemoryRow>().last;
@@ -958,16 +994,16 @@ void main() {
             .cast<MemoryRow>()
             .where((row) => row['textLayerOnly'] == true)
             .length;
-        expect(find.text('只读了 PDF 文字层，图片里的日期和字段没法核实。'), findsNWidgets(pdfs));
+        expect(find.text('只读了文字，图片里的内容没核实'), findsNWidgets(pdfs));
         if (result == 'all-changed') {
           expect(stored['state'], 'failed');
           expect(artifacts, isEmpty);
-          expect(find.text('这四张票里没核出可填字段，就没建空表。'), findsOneWidget);
+          expect(find.text('四张票里没找到可填的内容，没有建表。'), findsOneWidget);
           expect(find.text('这四张我都没读到可核实的字段，没有创建空表。'), findsNothing);
-          expect(find.text('四份里，0 份有已核实的字段。'), findsOneWidget);
-          expect(find.text('新表已经写好，还有几项没核实，表里已说明。'), findsNothing);
-          expect(find.text('交卷前没确认还是原件，这行暂不标已核实。'), findsNWidgets(4));
-          expect(find.text('日期：未核：交卷前没确认还是原件，这行暂不标已核实。'), findsNWidgets(4));
+          expect(find.text('四份里，0 份有核实过的内容'), findsOneWidget);
+          expect(find.text('新表写好了，有几项没核实。'), findsNothing);
+          expect(find.text('原件可能改过'), findsNWidgets(4));
+          expect(find.text('日期：未核：原件可能改过'), findsNWidgets(4));
           final originalRead = (snapshot['steps']! as List<Object?>).cast<MemoryRow>().first;
           final originalReport =
               ((originalRead['result']! as MemoryRow)['completion']! as MemoryRow)['report']! as MemoryRow;
@@ -981,14 +1017,14 @@ void main() {
           );
           expect(find.byType(SheetTable), findsNothing);
         } else if (mixed) {
-          expect(find.text('日期：未核：没有可核实的完整日期，或日期有歧义。'), findsOneWidget);
+          expect(find.text('日期：未核：日期不完整或有歧义'), findsOneWidget);
           final lastRow = (report['rows']! as List<Object?>).cast<MemoryRow>().last;
           expect(lastRow['date'], containsPair('state', 'unverified'));
           expect(lastRow['amount'], containsPair('state', 'verified'));
           expect(find.text('金额：${(lastRow['amount']! as MemoryRow)['value']}'), findsOneWidget);
         } else {
-          expect(find.text('没有读到可用文字层，图片里的字段还没核实。'), findsOneWidget);
-          expect(find.text('日期：未核：没有读到可用文字层，图片里的字段还没核实。'), findsOneWidget);
+          expect(find.text('没有可读的文字'), findsOneWidget);
+          expect(find.text('日期：未核：没有可读的文字'), findsOneWidget);
         }
         expect(find.byType(ExpansionTile), findsNothing);
         expect(find.text('改一下'), result == 'all-changed' ? findsOneWidget : findsNothing);
@@ -1006,14 +1042,14 @@ void main() {
           pushed.next = Completer<void>();
           await tester.tap(button);
           if (result == 'changed-artifact') {
-            await visible(tester, '现在打不开那份表了；完成记录还留着，不会自动重做。');
+            await visible(tester, '打不开这份表，稍后再试。');
             expect(find.byType(SheetTable), findsNothing);
             expect(pushed.next!.isCompleted, isFalse);
           } else if (result == 'leave-during-download') {
             await settleMixed(tester, downloadSeen.future);
             await tester.pump();
-            final originalButton = find.ancestor(of: button, matching: find.byType(OutlinedButton));
-            expect(tester.widget<OutlinedButton>(originalButton).onPressed, isNull);
+            final originalButton = find.ancestor(of: button, matching: find.byType(SettingsTile));
+            expect(tester.widget<SettingsTile>(originalButton).onTap, isNull);
             pushed.next = null;
             unawaited(
               Navigator.of(tester.element(find.byType(CompanionTasksPage)))
@@ -1025,10 +1061,7 @@ void main() {
             // actual download continuation has reached its finally block.
             final idle = find.byWidgetPredicate(
               (widget) =>
-                  widget is OutlinedButton &&
-                  widget.onPressed != null &&
-                  widget.child is Text &&
-                  (widget.child as Text).data == '打开 ${artifact['relativePath']}',
+                  widget is SettingsTile && widget.onTap != null && widget.title == '打开 ${artifact['relativePath']}',
               skipOffstage: false,
             );
             await visible(tester, 'original download completed after leaving', target: idle);
@@ -1220,13 +1253,13 @@ void main() {
           expect(artifact['taskRev'], 1);
           expect(find.text('此前查到的票据字段'), findsOneWidget);
           expect(find.text('已查到的票据字段'), findsNothing);
-          expect(find.text('新表已经写好，约定的字段都核实了。'), findsNothing);
-          expect(find.text('新表已经写好，还有几项没核实，表里已说明。'), findsNothing);
+          expect(find.text('新表写好了，字段都核实过。'), findsNothing);
+          expect(find.text('新表写好了，有几项没核实。'), findsNothing);
           if (operation == 'amend') {
-            expect(find.text('此前约定写出的表已找到；新的约定尚未完成。'), findsOneWidget);
+            expect(find.text('之前的表已找到，新的还没做完。'), findsOneWidget);
             expect(find.text('新的约定.xlsx'), findsOneWidget);
           } else {
-            expect(find.text('后面不再做了。此前已写好的表仍留着。'), findsOneWidget);
+            expect(find.text('不再继续，已写好的表还在。'), findsOneWidget);
           }
           expect(find.text('改一下'), findsNothing);
           expect(find.byType(ExpansionTile), findsNothing);
@@ -1335,14 +1368,14 @@ void main() {
         expect(find.text('扫描件.pdf'), findsNothing);
         expect(find.text('住宿.md'), findsOneWidget);
       } else {
-        expect(find.text('这个名字对应不止一份已选稿件。请连上原来的电脑重新选。'), findsOneWidget);
-        final choice = find.ancestor(of: find.text('交通.txt'), matching: find.byType(SimpleDialogOption));
-        expect(tester.widget<SimpleDialogOption>(choice).onPressed, isNull);
+        expect(find.text('有重名文件，连上原来的电脑再选'), findsOneWidget);
+        final choice = find.ancestor(of: find.text('交通.txt'), matching: find.byType(SettingsTile));
+        expect(tester.widget<SettingsTile>(choice).onTap, isNull);
         await tester.tap(find.text('交通.txt'));
         await tester.pump();
         expect(find.text('选之前选过的第 1 份票据'), findsOneWidget);
       }
-      await tester.tap(find.text('取消'));
+      await tester.tapAt(const Offset(200, 20));
       expect(await settleMixed(tester, selection!), isNull);
       expect(memory.store.hostTaskInputs(hostKey: hostKey), before);
       expect(peer.calls, isEmpty);
@@ -1457,6 +1490,7 @@ void main() {
       Future<MemoryRow?>? selection;
       await tester.pumpWidget(
         MaterialApp(
+          theme: buildDarkTheme(),
           localizationsDelegates: L10n.localizationsDelegates,
           supportedLocales: L10n.supportedLocales,
           locale: const Locale('zh'),
@@ -1482,16 +1516,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('选择原稿'));
       await tester.pumpAndSettle();
-      expect(find.text('这个名字对应不止一份已选稿件。请连上原来的电脑重新选。'), findsOneWidget);
+      expect(find.text('有重名文件，连上原来的电脑再选'), findsOneWidget);
       expect(find.text('A.md'), findsOneWidget);
-      final ambiguous = find.ancestor(of: find.text('A.md'), matching: find.byType(SimpleDialogOption));
-      expect(tester.widget<SimpleDialogOption>(ambiguous).onPressed, isNull);
-      final unambiguous = find.ancestor(of: find.text('B.txt'), matching: find.byType(SimpleDialogOption));
-      expect(tester.widget<SimpleDialogOption>(unambiguous).onPressed, isNotNull);
+      final ambiguous = find.ancestor(of: find.text('A.md'), matching: find.byType(SettingsTile));
+      expect(tester.widget<SettingsTile>(ambiguous).onTap, isNull);
+      final unambiguous = find.ancestor(of: find.text('B.txt'), matching: find.byType(SettingsTile));
+      expect(tester.widget<SettingsTile>(unambiguous).onTap, isNotNull);
       await tester.tap(find.text('A.md'));
       await tester.pumpAndSettle();
       expect(find.text('选择之前选过的 A · 旧稿'), findsOneWidget);
-      await tester.tap(find.text('取消'));
+      await tester.tapAt(const Offset(200, 20));
       expect(await settleMixed(tester, selection!), isNull);
       expect(memory.store.hostTaskInputs(hostKey: hostKey), before);
       expect(memory.store.tasks(), hasLength(2));
@@ -1606,7 +1640,7 @@ void main() {
           expect(reports, hasLength(2));
           expect(reports.first, oldReports.single);
           expect(find.text('未完成的对照'), findsNothing);
-          expect(find.text('读到过这份稿件，但交还结果时没能确认还是原来那一份。'), findsNothing);
+          expect(find.text('对比期间稿件可能改过'), findsNothing);
         }
         expect(memory.store.hostTask(id)!['snapshot'], snapshot);
         expect(memory.store.hostTask(id)!['task_rev'], cancelled ? 2 : 1);
@@ -1616,7 +1650,7 @@ void main() {
         if (cancelled) {
           expect(find.text('已停止继续对稿，之前留下的对照还在。'), findsOneWidget);
           expect(find.text('两份稿件的对照已经准备好。'), findsNothing);
-          expect(find.text('读到过这份稿件，但交还结果时没能确认还是原来那一份。'), findsOneWidget);
+          expect(find.text('对比期间稿件可能改过'), findsOneWidget);
         }
         expect(find.text('A · 旧稿：${(selected['a']! as MemoryRow)['displayName']}'), findsNWidgets(2));
         expect(find.text('B · 新稿：${(selected['b']! as MemoryRow)['displayName']}'), findsNWidgets(2));
@@ -1751,7 +1785,7 @@ void main() {
           expect(find.text('两份稿件的对照已经准备好。'), findsNothing);
         }
         if (result == 'identical') {
-          expect(find.text('这次读到的两份稿件没有文字改动。'), findsOneWidget);
+          expect(find.text('两份稿件没有文字改动。'), findsOneWidget);
           expect(find.text('文字变化 1'), findsNothing);
           expect(find.text('排练建议'), findsNothing);
         } else {
@@ -1764,19 +1798,19 @@ void main() {
           expect(find.text('周六开放。\n'), findsOneWidget);
           expect(find.text('最后我们再想一想？\n'), findsOneWidget);
           expect(find.text('最后我们再想一想。\n'), findsOneWidget);
-          expect(find.text('这次核到 2 组文字变化，列出其中 2 组。'), findsOneWidget);
+          expect(find.text('2 处文字变化，列出 2 处'), findsOneWidget);
           if (result == 'no-model') {
-            expect(find.text('按原文顺序列出已核改动，重练重点还没排。'), findsOneWidget);
+            expect(find.text('按原文顺序排列'), findsOneWidget);
             expect(find.text('排练建议'), findsNothing);
-            expect(find.text('还没准备好排练建议，下面保留已核的文字变化。'), findsOneWidget);
+            expect(find.text('还没有排练建议'), findsOneWidget);
           } else {
             expect(find.text('排练建议'), findsOneWidget);
             expect(find.text('变化 1：可以重练这一处的停顿。'), findsOneWidget);
           }
         }
         if (result == 'original-changed') {
-          expect(find.text('读到过这份稿件，但交还结果时没能确认还是原来那一份。'), findsOneWidget);
-          expect(find.text('这次还有没完成的部分，已确认的文字变化会保留。'), findsOneWidget);
+          expect(find.text('对比期间稿件可能改过'), findsOneWidget);
+          expect(find.text('还有没完成的部分'), findsOneWidget);
           expect(find.text('两份稿件的对照已经准备好。'), findsNothing);
         }
         expect(find.textContaining('bound-version-'), findsNothing);
@@ -1864,8 +1898,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('改一下'));
       await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      await tester.enterText(find.descendant(of: dialog, matching: find.byType(TextFormField)), '2026-11-22 20:00');
+      final dialog = find.byType(CompanionFormSheet);
+      await pickDeadline(tester, DateTime(2026, 11, 22, 20));
       await tester.tap(find.descendant(of: dialog, matching: find.text('保存')));
       await settleMixed(tester, amendment.future);
       await settleMixed(tester, memory.settled);
@@ -1968,6 +2002,7 @@ void main() {
           expect(find.text('存到：/本人选的输出'), findsOneWidget);
           expect(find.text('让电脑接着做'), findsNothing);
           await tester.ensureVisible(find.text('看看这页待办'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('看看这页待办'));
           final expected = switch (status) {
             'available' => '# 原任务产物\n- 核对材料',
@@ -2014,6 +2049,7 @@ void main() {
       expect(peer.calls.map((call) => call.method), ['GET']);
       expect(memory.store.hostTask(id)!['state'], 'unknown');
       await tester.ensureVisible(find.text('再交给电脑一次'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('再交给电脑一次'));
       await settleMixed(tester, memory.settled);
       await tester.pumpAndSettle();
@@ -2053,6 +2089,7 @@ void main() {
           expect(find.text('让电脑接着做'), findsNothing);
         } else {
           await tester.ensureVisible(find.text('让电脑接着做'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('让电脑接着做'));
           await settleMixed(tester, memory.settled);
           await tester.pumpAndSettle();
@@ -2189,12 +2226,14 @@ void main() {
       try {
         if (operation == 'amend') {
           await tester.ensureVisible(find.text('改一下'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('改一下'));
           await tester.pumpAndSettle();
-          await tester.enterText(find.byType(TextFormField).at(1), '新清单.md');
+          await tester.enterText(find.byType(TextField), '新清单.md');
           await tester.tap(find.widgetWithText(FilledButton, '保存'));
         } else {
           await tester.ensureVisible(find.text('不用整理了'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('不用整理了'));
         }
         await settleMixed(tester, returned.future);
@@ -2235,8 +2274,8 @@ void main() {
       try {
         final expected = switch (reason) {
           'no_matching_inputs' => '那天这个文件夹里没有改过的笔记，所以没写待办。',
-          'output_exists' => '已经有同名文件了，我没覆盖它。改个新文件名就好。',
-          _ => '符合的笔记超过 20 份，有点多。换个小点的文件夹，或者分几次来？',
+          'output_exists' => '已经有同名文件，换个文件名。',
+          _ => '符合的笔记超过 20 份，换个小点的文件夹。',
         };
         expect(find.text(expected), findsOneWidget);
         expect(find.text('看看这页待办'), findsNothing);
@@ -2292,12 +2331,14 @@ void main() {
           await open(tester, id, connected: false);
           if (operation == 'amend') {
             await tester.ensureVisible(find.text('改一下'));
+            await tester.pumpAndSettle();
             await tester.tap(find.text('改一下'));
             await tester.pumpAndSettle();
-            await tester.enterText(find.byType(TextFormField).at(1), '离线修改.md');
+            await tester.enterText(find.byType(TextField), '离线修改.md');
             await tester.tap(find.widgetWithText(FilledButton, '保存'));
           } else {
             await tester.ensureVisible(find.text('不用整理了'));
+            await tester.pumpAndSettle();
             await tester.tap(find.text('不用整理了'));
           }
           await tester.pumpAndSettle();
@@ -2341,6 +2382,7 @@ void main() {
             final label = operation == 'cancel' ? '再跟电脑说一次不做了' : '再把改动发给电脑';
             expect(find.text('让电脑接着做'), findsNothing);
             await tester.ensureVisible(find.text(label));
+            await tester.pumpAndSettle();
             await tester.tap(find.text(label));
             await settleMixed(tester, memory.settled);
             await tester.pumpAndSettle();
@@ -2377,8 +2419,8 @@ void main() {
       expect(find.textContaining('已用执行时间'), findsNothing);
       expect(find.text('查找步骤记录'), findsNothing);
       expect(find.text('版本 1'), findsNothing);
-      expect(find.text('查过的范围里，没有这一天改过的所选格式稿件。'), findsOneWidget);
-      expect(find.text('打开这份原稿'), findsNothing);
+      expect(find.text('没有这一天改过的稿件。'), findsOneWidget);
+      expect(find.text('开场 A.md'), findsNothing);
       expect(find.text('打开原产物'), findsNothing);
       expect(find.text('停止找稿'), findsNothing);
       await close(tester);
@@ -2458,14 +2500,13 @@ void main() {
       expect(peer.calls.map((call) => call.method), ['GET']);
       expect(peer.calls.single.uri.path, '$notesPath/$id');
       expect(peer.calls.single.uri.queryParameters, {'hostStoreId': snapshot['hostStoreId']});
-      expect(find.text('这一层的文件名都查完了，能否打开见下方（搜索中途新增的文件可能没扫到）。'), findsOneWidget);
-      expect(find.text('这次没能全找完，已找到的稿件和没查完的地方在下面。'), findsOneWidget);
+      expect(find.text('没能全部找完，已找到的在下面。'), findsOneWidget);
       expect(find.text(r'unsafe\name.md'), findsOneWidget);
       expect(find.text('ordinary.md'), findsOneWidget);
-      expect(find.text('当时没能读到这份稿件。'), findsOneWidget);
+      expect(find.textContaining('当时没能读到'), findsOneWidget);
       expect(find.textContaining('这一层已查完'), findsNothing);
       expect(find.text('找完了，结果在下面。'), findsNothing);
-      expect(find.text('查过的范围里，没有这一天改过的所选格式稿件。'), findsNothing);
+      expect(find.text('没有这一天改过的稿件。'), findsNothing);
       expect(peer.calls.map((call) => call.method), ['GET']);
       expect(memory.store.hostTask(id)!['snapshot'], snapshot);
       expect(memory.store.hostTask(id)!['state'], 'partial');
@@ -2498,15 +2539,12 @@ void main() {
         peer.respond = (request, _) => NotesPeer.json(request, notesSnapshot(create, state: 'partial', steps: [step]));
         await open(tester, id);
         try {
-          expect(find.text('这次没能全找完，已找到的稿件和没查完的地方在下面。'), findsOneWidget);
-          expect(find.text('查过的范围里，没有这一天改过的所选格式稿件。'), findsNothing);
-          expect(
-            find.text(limit == 'entries' ? '这次最多检查 200 项，剩下的还没查。' : '符合日期的稿件超过 20 份，这次先列出其中 20 份。'),
-            findsOneWidget,
-          );
+          expect(find.text('没能全部找完，已找到的在下面。'), findsOneWidget);
+          expect(find.text('没有这一天改过的稿件。'), findsNothing);
+          expect(find.text(limit == 'entries' ? '最多检查 200 项，剩下的没查。' : '超过 20 份，先列出 20 份。'), findsOneWidget);
           if (limit == 'candidates') {
-            expect(find.textContaining('找到 ≥21 份符合日期的稿件'), findsOneWidget);
-            expect(find.text('打开这份原稿'), findsNWidgets(20));
+            expect(find.textContaining('≥21 份日期符合'), findsOneWidget);
+            expect(find.textContaining('修改时间：'), findsNWidgets(20));
           }
           expect(peer.calls.map((call) => call.method), ['GET']);
           expect(memory.store.requests(), isEmpty);
@@ -2574,16 +2612,17 @@ void main() {
       try {
         expect(find.text('已停止继续找，之前找到的清单还在。'), findsOneWidget);
         expect(find.text('之前找到的稿件'), findsOneWidget);
-        expect(find.textContaining('Asia/Shanghai (UTC+08:00)'), findsOneWidget);
-        expect(find.text('查过的范围里，没有这一天改过的所选格式稿件。'), findsNothing);
-        await tester.ensureVisible(find.text('打开这份原稿'));
-        await tester.tap(find.text('打开这份原稿'));
+        expect(find.textContaining('修改时间：2026-11-20 12:00'), findsOneWidget);
+        expect(find.text('没有这一天改过的稿件。'), findsNothing);
+        await tester.ensureVisible(find.text('开场 A.md'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('开场 A.md'));
         final expected = switch (status) {
           'available' => '# 原稿完整内容\n第二段保留。',
-          'missing' => '这份稿件现在找不到了，当时的清单还在。',
-          'changed' => '这份稿件已被替换或修改，不能确认还是当时那一份。',
-          'not_readable' => '这份稿件现在没能完整打开；没有换成别的文件。',
-          _ => '现在还打不开这份稿件，请连上原来的电脑再试。',
+          'missing' => '稿件已经找不到了。',
+          'changed' => '稿件已经改过，不是当时那一份了。',
+          'not_readable' => '稿件没能完整打开。',
+          _ => '现在打不开，连上原来的电脑再试。',
         };
         await visible(tester, expected);
         expect(peer.calls.map((call) => call.method), ['GET', 'GET']);
@@ -2598,7 +2637,7 @@ void main() {
         expect(memory.store.hostTask(id)!['applied_host_receipt_seq'], 7);
         expect((memory.store.hostTask(id)!['snapshot']! as MemoryRow)['steps'], [report]);
         expect(memory.store.hostTask(id).toString(), isNot(contains('# 原稿完整内容')));
-        await tester.tap(find.widgetWithText(TextButton, '关闭'));
+        await tester.tapAt(const Offset(200, 20));
         await tester.pumpAndSettle();
       } finally {
         await close(tester);
@@ -2622,8 +2661,8 @@ void main() {
     await open(tester, id, connected: false);
     try {
       expect(find.text('开场 A.md'), findsOneWidget);
-      expect(find.text('清单还在。连上原来的电脑后才能打开稿件。'), findsOneWidget);
-      expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '打开这份原稿')).onPressed, isNull);
+      expect(find.text('这件事在原来那台电脑上，连上它我才能接着看。'), findsOneWidget);
+      expect(tester.widget<SettingsTile>(find.widgetWithText(SettingsTile, '开场 A.md')).onTap, isNull);
       expect(peer.calls, isEmpty);
       expect(memory.store.requests(), isEmpty);
     } finally {
@@ -2672,11 +2711,11 @@ void main() {
       await open(tester, id);
       try {
         await tester.ensureVisible(find.text('改一下'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('改一下'));
         await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextFormField).first, '2026-11-21');
-        await tester.tap(find.byType(DropdownButton<String>).first);
-        await tester.pumpAndSettle();
+        await tester.tap(find.text('稿件修改日期'));
+        await pickDate(tester, DateTime(2026, 11, 21));
         await tester.tap(find.text('.txt').last);
         await tester.pumpAndSettle();
         await tester.tap(find.widgetWithText(FilledButton, '保存'));

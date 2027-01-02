@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 /// The live text and its display pass. Each piece of the reply sets [text];
 /// a pass runs on the first piece at once, then at most once every [gap] and
@@ -106,5 +107,65 @@ class TavernLiveDisplay extends ChangeNotifier {
     _disposed = true;
     _cooling?.cancel();
     super.dispose();
+  }
+}
+
+typedef TavernStreamText = ({String text, String reasoning});
+
+/// Join a burst once per screen update, not once per token. Both the first
+/// thought and the transition to body text appear immediately. The engine
+/// keeps the complete text independently, including when the page goes away.
+class TavernStreamBuffer extends ValueNotifier<TavernStreamText> {
+  TavernStreamBuffer(this._live) : super((text: '', reasoning: ''));
+
+  final TavernLiveDisplay _live;
+
+  final _body = StringBuffer();
+  final _thoughts = StringBuffer();
+  int? _frame;
+
+  void append({String text = '', String reasoning = ''}) {
+    _body.write(text);
+    _thoughts.write(reasoning);
+    if (text.isNotEmpty && value.text.isEmpty || reasoning.isNotEmpty && value.reasoning.isEmpty) {
+      _publish();
+    } else {
+      _frame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+        _frame = null;
+        _publish();
+      });
+    }
+  }
+
+  void _publish() {
+    final text = _body.isEmpty ? value.text : value.text + _body.toString();
+    final reasoning = _thoughts.isEmpty ? value.reasoning : value.reasoning + _thoughts.toString();
+    final bodyChanged = _body.isNotEmpty;
+    _clear();
+    value = (text: text, reasoning: reasoning);
+    if (bodyChanged) _live.text = text;
+  }
+
+  void _clear() {
+    if (_frame case final id?) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _frame = null;
+    _body.clear();
+    _thoughts.clear();
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  void reset([TavernMessage? message]) {
+    _clear();
+    value = (text: message?.text ?? '', reasoning: message?.reasoning ?? '');
+    if (message == null) {
+      _live.reset();
+    } else {
+      _live.text = message.text;
+    }
   }
 }

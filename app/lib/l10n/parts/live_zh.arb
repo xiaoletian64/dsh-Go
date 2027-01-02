@@ -1,4 +1,7 @@
 {
+  "notifyHideDetails": "隐藏对话详情",
+  "notifyHideDetailsHint": "通知和桌宠只显示状态，打开对话看详情",
+  "searchKwNotifyHideDetails": "隐私 锁屏 通知 预览 隐藏 摘要 审批",
   "liveThinking": "正在思考",
   "liveWorking": "正在干活",
   "liveJuggling": "子代理在帮忙",
@@ -35,8 +38,12 @@
   "livePublicFailed": "DSH 出错了",
   "liveSettingsTitle": "实时活动",
   "liveSettingsSwitch": "显示实时活动",
-  "liveSettingsSubtitle": "干活、等你确认或操控手机时，把进度挂在状态栏、锁屏或灵动岛上",
-  "liveSettingsFooter": "基于 Android 16 Live Updates 与 HyperOS 焦点通知：支持 Pixel、OPPO/一加/realme ColorOS 16（流体云）、荣耀 MagicOS 10（灵动胶囊）、小米/Redmi HyperOS 3.1+（超级岛）与焦点通知、三星 One UI 8+（Now Bar）及海外版 vivo OriginOS 6。",
+  "liveSettingsSubtitle": "把任务进度挂在状态栏、锁屏或灵动岛上",
+  "liveChipStatus": "收起时显示状态",
+  "liveChipStatusHint": "胶囊里显示状态，不显示计时",
+  "searchKwLiveChipStatus": "状态栏,胶囊,计时,灵动岛,流体云,实时活动",
+  "searchNeedsLiveUpdates": "需允许 Android 16 及以上的实时更新",
+  "liveSettingsFooter": "需要 Android 16 实时更新或 HyperOS 焦点通知，显示位置由系统决定。",
   "liveUnsupported": "当前系统不支持实时活动",
   "liveBlockedTitle": "实时活动权限未开",
   "liveBlockedText": "请到系统设置为 DSH Go 开启「实时活动」（部分机型叫「流体云」）。",
@@ -59,8 +66,8 @@
   "liveDiagFocusOff": "焦点通知未开",
   "liveStop": "停止",
   "liveStale": "暂停更新 · 打开 App 查看",
-  "liveIosSubtitle": "干活或等你确认时，在灵动岛和锁屏显示宠物、进度和用时",
-  "liveIosFooter": "需 iOS 16.2+（支持灵动岛或锁屏，锁屏隐藏标题）。iOS 17+ 可直接在卡片上停止本轮；App 被系统挂起时会显示「暂停更新」。",
+  "liveIosSubtitle": "在灵动岛和锁屏显示任务进度",
+  "liveIosFooter": "需要 iOS 16.2 以上，iOS 17 起可在卡片上停止本轮。锁屏不显示标题；App 被挂起时进度暂停更新。",
   "liveIosUnsupported": "需要 iOS 16.2 或更高版本",
   "liveIosBlockedText": "在「设置」→「DSH Go」里打开「实时活动」"
 }

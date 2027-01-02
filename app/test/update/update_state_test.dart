@@ -128,6 +128,19 @@ void main() {
       expect(state.autoCheck, isTrue);
     });
 
+    test('remote-only builds opt in to checks for full APKs and remember that choice', () async {
+      installer.app = InstalledApp.fromMap({'remoteOnly': true, 'abi': 'arm64'});
+      final c = container();
+      final controller = await ready(c);
+      expect(c.read(appUpdateProvider).autoCheck, isFalse);
+      expect(await controller.autoCheckIfDue(), isFalse);
+      expect(http.requests, isEmpty);
+      await controller.setAutoCheck(true);
+      final reopened = container();
+      await ready(reopened);
+      expect(reopened.read(appUpdateProvider).autoCheck, isTrue);
+    });
+
     test('daily auto check: offers once, then waits a day', () async {
       const m1 = 'https://mirror-one.example/$_manifest';
       http.routes[m1] = (_, _) => textResponse(jsonEncode(_release()));
@@ -272,6 +285,33 @@ void main() {
       expect((await SharedPreferences.getInstance()).getString('update_latest'), isNull);
     });
 
+    test('restores a manual source, then keeps the selected route for the whole in-flight download', () async {
+      const preferred = UpdateSourcePreference(id: 'custom', customPrefix: 'https://selected.example/path/');
+      final c = container();
+      final controller = await ready(c);
+      expect(await controller.setDownloadSource(preferred), isTrue);
+      final restored = container();
+      final second = await ready(restored);
+      expect(restored.read(appUpdateProvider).sourcePreference.stored, preferred.stored);
+      http.routes[_manifest] = (_, _) => textResponse(jsonEncode(_release()));
+      await second.check();
+      http.requests.clear();
+      final entered = Completer<void>();
+      final resume = Completer<UpdateHttpResponse>();
+      http.routes['https://selected.example/path/$_apkUrl'] = (_, _) {
+        entered.complete();
+        return resume.future;
+      };
+      http.routes[_apkUrl] = fileRoute(_apk);
+      final pending = second.startDownload();
+      await entered.future;
+      expect(await second.setDownloadSource(const UpdateSourcePreference(id: 'official')), isTrue);
+      resume.complete(textResponse('unavailable', status: 503));
+      await pending;
+      expect(http.urls, ['https://selected.example/path/$_apkUrl', _apkUrl]);
+      expect(restored.read(appUpdateProvider).task, UpdateTaskPhase.ready);
+    });
+
     test('download → no install permission → settings → back → install', () async {
       http.routes[_manifest] = (_, _) => textResponse(jsonEncode(_release()));
       http.routes[_apkUrl] = fileRoute(_apk);
@@ -336,6 +376,29 @@ void main() {
       expect(http.urls.where((u) => u.endsWith('.apk')), isEmpty);
     });
 
+    for (final (inspection, problem) in [
+      (const ApkInspection(valid: false), UpdateProblem.invalid),
+      (const ApkInspection(valid: true, samePackage: false, signatureMatches: false), UpdateProblem.notDsh),
+    ]) {
+      test('$problem stays distinct from a signing mismatch and discards the file before install', () async {
+        http.routes[_manifest] = (_, _) => textResponse(jsonEncode(_release()));
+        http.routes[_apkUrl] = fileRoute(_apk);
+        installer.inspection = inspection;
+        final c = container();
+        final controller = await ready(c);
+        await controller.check();
+        await controller.startDownload();
+        await controller.install();
+        final failed = c.read(appUpdateProvider);
+        expect(failed.problem, problem);
+        expect(failed.installErrorCode, inspection.valid ? null : 'APK_INSPECTION_FAILED');
+        expect(failed.apkHere, isFalse);
+        expect(await controller.installWithSystem(), isFalse);
+        expect(installer.calls, isNot(contains('install')));
+        expect(installer.calls, isNot(contains('openWithSystemInstaller')));
+      });
+    }
+
     test('a different signing key is caught before the system installer', () async {
       http.routes[_manifest] = (_, _) => textResponse(jsonEncode(_release()));
       http.routes[_apkUrl] = fileRoute(_apk);
@@ -368,6 +431,28 @@ void main() {
       installer.result = const InstallResult(InstallStatus.signature, 'INSTALL_FAILED_UPDATE_INCOMPATIBLE');
       await controller.install();
       expect(c.read(appUpdateProvider).problem, UpdateProblem.signature);
+      expect(c.read(appUpdateProvider).installErrorCode, 'INSTALL_FAILED_UPDATE_INCOMPATIBLE');
+    });
+
+    test('only the Android installer code reaches the public APK reference and a retry clears it', () async {
+      http.routes[_manifest] = (_, _) => textResponse(jsonEncode(_release()));
+      http.routes[_apkUrl] = fileRoute(_apk);
+      final c = container();
+      final controller = await ready(c);
+      await controller.check();
+      await controller.startDownload();
+      const code = 'INSTALL_PARSE_FAILED_NO_CERTIFICATES';
+      installer.result = const InstallResult(InstallStatus.failure, 'Failure [$code: /data/user/private.apk]');
+      await controller.install();
+      final failed = c.read(appUpdateProvider);
+      expect(failed.problem, UpdateProblem.installFailed);
+      expect(failed.installErrorCode, code);
+      expect(failed.apkReference, contains(code));
+      expect(failed.apkReference, isNot(contains('private')));
+      installer.result = const InstallResult(InstallStatus.failure, 'OEM log: /private/INSTALL_FAILED_INVALID_APK');
+      await controller.install();
+      expect(c.read(appUpdateProvider).installErrorCode, isNull);
+      expect(c.read(appUpdateProvider).apkReference, isNot(contains(code)));
     });
 
     test('not enough space → stops before downloading', () async {

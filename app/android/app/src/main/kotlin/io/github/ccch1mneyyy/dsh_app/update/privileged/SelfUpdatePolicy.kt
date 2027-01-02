@@ -61,6 +61,8 @@ internal object SelfUpdatePolicy {
     fun validate(candidate: SelfUpdateIdentity, installed: SelfUpdateIdentity, expectedVersion: Long) {
         if (candidate.packageName != PACKAGE || installed.packageName != PACKAGE)
             throw SelfUpdateException("packageMismatch")
+        if (candidate.signers.isEmpty() || installed.signers.isEmpty())
+            throw SelfUpdateException("signatureUnavailable")
         if (!sameSigner(candidate, installed)) throw SelfUpdateException("signatureMismatch")
         if (candidate.versionCode != expectedVersion) throw SelfUpdateException("versionMismatch")
         if (candidate.versionCode <= installed.versionCode) throw SelfUpdateException("notNewer")

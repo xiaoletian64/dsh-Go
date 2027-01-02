@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -23,7 +25,9 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import io.github.ccch1mneyyy.dsh_app.runtime.PhoneStorage
+import io.github.ccch1mneyyy.dsh_app.share.ShareActivity
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -31,6 +35,22 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import kotlin.concurrent.thread
+
+internal fun pickDownloadLocation(requested: Boolean, remoteChat: Boolean, sdk: Int): Boolean =
+    requested || (remoteChat && sdk < Build.VERSION_CODES.Q)
+
+/** The document importer also matches VIEW. Neither installed variant is a reader. */
+internal fun fileViewerIntent(
+    view: Intent, chooser: Boolean, resolved: ComponentName?, handlers: List<ComponentName>,
+): Intent? {
+    if (resolved == null) return null
+    val (imports, readers) = handlers.partition { it.className == ShareActivity::class.java.name }
+    if (imports.isEmpty()) return if (chooser) Intent.createChooser(view, null) else view
+    if (readers.isEmpty()) return null
+    if (!chooser && resolved in readers) return view
+    if (!chooser && readers.size == 1) return Intent(view).setComponent(readers.single())
+    return Intent.createChooser(view, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, imports.toTypedArray())
+}
 
 /**
  * Files the agent made for the user (chat deliverables / artifacts):
@@ -40,10 +60,12 @@ import kotlin.concurrent.thread
  * - `listOutputs {depth}` → up to 500 most recently modified `[{path, bytes, modified}]` from
  *   `/sdcard/Download/DSH-Go` and the old `/sdcard/Download/DSH`
  *   (guest paths; empty without phone storage).
+ * - `pasteImage {maxBytes}` → bytes of an explicitly requested clipboard image, or null.
  * - `open {path, mime, name, chooser}` → ACTION_VIEW through this app's FileProvider.
  * - `saveToDownloads {path, name, mime}` → shown location (`Download/DSH-Go/x.pdf`):
  *   MediaStore Downloads on API 29+, the public Downloads directory before
- *   (asks for the storage permission when needed).
+ *   (asks for the storage permission when needed). With `chooseLocation` or
+ *   when the chat build would need storage permission, the picker supplies a URI.
  *
  * - `pdfInfo {path}` → page sizes; `pdfPage {path, page, width}` → PNG bytes;
  *   `pdfClose` (in-app PDF preview, [PdfPages]).
@@ -52,11 +74,15 @@ import kotlin.concurrent.thread
  * type), `permission` (storage write refused), `failed`.
  */
 class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler,
-    PluginRegistry.RequestPermissionsResultListener {
+    PluginRegistry.RequestPermissionsResultListener, PluginRegistry.ActivityResultListener {
 
     private lateinit var methods: MethodChannel
     private lateinit var context: Context
     private var activity: ActivityPluginBinding? = null
+    private class Document(val code: Int, val source: File, val reply: MethodChannel.Result)
+    private var document: Document? = null
+    private var documentSequence = 0
+    private val documentWriter = DocumentWriter()
     private var pendingSave: (() -> Unit)? = null
     private var pendingDenied: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
@@ -70,16 +96,19 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         onDetachedFromActivity()
         methods.setMethodCallHandler(null)
+        documentWriter.close()
         pdfPages.run({ close() }) {}
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding
         binding.addRequestPermissionsResultListener(this)
+        binding.addActivityResultListener(this)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
         activity?.removeRequestPermissionsResultListener(this)
+        activity?.removeActivityResultListener(this)
         activity = null
     }
 
@@ -88,6 +117,9 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onDetachedFromActivity() {
         onDetachedFromActivityForConfigChanges()
         finishPermission(granted = false)
+        val abandoned = document
+        document = null
+        abandoned?.reply?.error("cancelled", null, null)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -96,6 +128,7 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 GuestFiles.resolve(context, call.argument<String>("path") ?: "")?.absolutePath
             }
             "listOutputs" -> background(result) { listOutputs(call.argument<Int>("depth") ?: 3) }
+            "pasteImage" -> pasteImage(call, result)
             "open" -> open(call, result)
             "saveToDownloads" -> save(call, result)
             "pdfInfo" -> pdf(result) { info(call.argument<String>("path") ?: "") }
@@ -108,6 +141,18 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Capture the clip while the user's paste action still has focus. Only the provider I/O
+    // runs later, so switching apps or copying again cannot replace the requested image.
+    private fun pasteImage(call: MethodCall, result: MethodChannel.Result) {
+        val limit = call.argument<Int>("maxBytes") ?: return result.error("invalid_argument", "missing maxBytes", null)
+        val clip = try {
+            activity?.activity?.getSystemService(ClipboardManager::class.java)?.primaryClip
+        } catch (e: SecurityException) {
+            return fail(result, e)
+        } ?: return result.success(null)
+        background(result) { readClipboardImage(context.contentResolver, clip, limit) }
+    }
+
     // Open
 
     private fun open(call: MethodCall, result: MethodChannel.Result) {
@@ -124,10 +169,11 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
             .setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         view.clipData = ClipData.newRawUri(name, uri)
-        if (view.resolveActivity(context.packageManager) == null) {
-            return result.error("no_app", "no app opens $mime", null)
-        }
-        val launch = if (call.argument<Boolean>("chooser") == true) Intent.createChooser(view, null) else view
+        val manager = context.packageManager
+        val handlers = manager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo }.filter { it.exported }.map { ComponentName(it.packageName, it.name) }
+        val launch = fileViewerIntent(view, call.argument<Boolean>("chooser") == true, view.resolveActivity(manager), handlers)
+            ?: return result.error("no_app", "no app opens $mime", null)
         val host: Activity? = activity?.activity
         try {
             if (host != null) {
@@ -166,7 +212,52 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         if (!file.isFile) return result.error("missing", "no such file", null)
         val name = safeName(call.argument<String>("name") ?: file.name)
         val mime = mimeOf(call.argument<String>("mime"), name)
+        if (pickDownloadLocation(call.argument<Boolean>("chooseLocation") == true, BuildConfig.DSH_REMOTE_CHAT, Build.VERSION.SDK_INT)) {
+            return chooseDocument(file, name, mime, result)
+        }
         saveOrAsk(file, name, mime, result, asked = false)
+    }
+
+    // An explicit save location uses only the URI granted by the picker.
+    // Keep the source and reply across a rotation, as for storage permission.
+    private fun chooseDocument(file: File, name: String, mime: String, result: MethodChannel.Result) {
+        val host = activity?.activity ?: return result.error("failed", "no activity", null)
+        if (document != null) return result.error("busy", "save already open", null)
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        // The engine survives its Activity. A late result from a dismissed
+        // picker must never choose a destination for a different archive.
+        val request = Document(DOCUMENT_REQUEST_BASE or (documentSequence++ and 0xff), file, result)
+        document = request
+        try {
+            host.startActivityForResult(intent, request.code)
+        } catch (e: Exception) {
+            document = null
+            fail(result, e)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        val request = document ?: return false
+        if (requestCode != request.code) return false
+        document = null
+        val target = data?.data
+        when {
+            resultCode != Activity.RESULT_OK -> request.reply.error("cancelled", null, null)
+            target == null || target.scheme != "content" -> request.reply.error("failed", "no document", null)
+            else -> documentWriter.copy(request.source, { context.contentResolver.openOutputStream(target, "wt") }) { outcome ->
+                main.post {
+                    outcome.fold(
+                        onSuccess = { request.reply.success(target.toString()) },
+                        onFailure = { fail(request.reply, it) },
+                    )
+                }
+            }
+        }
+        return true
     }
 
     /**
@@ -186,6 +277,7 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 val refused = error is SecurityException || (error is FilesError && error.code == "permission")
                 when {
                     error == null -> result.success(outcome.getOrNull())
+                    refused && BuildConfig.DSH_REMOTE_CHAT -> chooseDocument(file, name, mime, result)
                     refused && !asked && activity != null -> ask(result, retry)
                     else -> fail(result, error)
                 }
@@ -329,6 +421,7 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     }
 
     private fun fail(result: MethodChannel.Result, e: Throwable) = when (e) {
+        is ClipboardImageTooLarge -> result.error("too_large", e.message, null)
         is FilesError -> result.error(e.code, e.message, null)
         is SecurityException -> result.error("permission", e.message, null)
         else -> result.error("failed", e.message ?: e.javaClass.simpleName, null)
@@ -344,6 +437,7 @@ class FilesPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         /** The folder before the app was called DSH Go; nothing is written there any more. */
         private const val LEGACY_SUBDIR = "DSH"
         private const val STORAGE_REQUEST = 0x5d6
+        private const val DOCUMENT_REQUEST_BASE = 0x5e00
         private const val MAX_OUTPUTS = 500
 
         /** [given] unless it is missing or generic, else the platform's guess from [name]'s extension. */

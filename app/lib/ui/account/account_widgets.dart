@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/account_appearance_state.dart';
 import '../../state/account_state.dart';
 import '../common/display_image.dart';
 import '../common/overview_card.dart' show OverviewChevron;
@@ -29,12 +30,18 @@ Future<void> openAccountLink(BuildContext context, WidgetRef ref, String url) as
   }
 }
 
+AccountAppearance? watchAccountAppearance(WidgetRef ref, AccountProfile? profile) {
+  final id = profile?.id;
+  return id == null ? null : ref.watch(accountAppearanceProvider(id)).value;
+}
+
 /// Round profile picture; falls back to the name's first character, or a
 /// person glyph when only a masked phone/email is known.
 class AccountAvatar extends StatelessWidget {
-  const AccountAvatar({super.key, this.profile, this.size = 56});
+  const AccountAvatar({super.key, this.profile, this.appearance, this.size = 56});
 
   final AccountProfile? profile;
+  final AccountAppearance? appearance;
   final double size;
 
   @override
@@ -44,7 +51,7 @@ class AccountAvatar extends StatelessWidget {
     final slot = key.isEmpty ? 0 : DshColors.identityIndex(key);
     final bg = colors.identity[slot];
     final fg = colors.onIdentity[slot];
-    final name = profile?.name?.trim() ?? '';
+    final name = appearance?.nickname ?? profile?.name?.trim() ?? '';
     final fallback = DecoratedBox(
       decoration: ShapeDecoration(color: bg, shape: const CircleBorder()),
       child: Center(
@@ -56,15 +63,18 @@ class AccountAvatar extends StatelessWidget {
             : Icon(AppIcons.avatar, size: size * 0.52, color: fg),
       ),
     );
-    final url = profile?.avatarUrl;
+    final ImageProvider? picture = switch (appearance?.avatar) {
+      final bytes? => MemoryImage(bytes),
+      null => profile?.avatarUrl == null ? null : NetworkImage(profile!.avatarUrl!),
+    };
     return SizedBox.square(
       dimension: size,
-      child: url == null
+      child: picture == null
           ? fallback
           : ClipOval(
               child: Image(
                 image: imageForDisplay(
-                  NetworkImage(url),
+                  picture,
                   width: size,
                   height: size,
                   pixelRatio: MediaQuery.devicePixelRatioOf(context),
@@ -317,10 +327,11 @@ class AccountTile extends ConsumerWidget {
     Widget? value;
     switch (state.phase) {
       case AccountPhase.signedIn:
-        title = state.profile?.displayName ?? l10n.engineAccountDeepSeek;
+        final appearance = watchAccountAppearance(ref, state.profile);
+        title = appearance?.nickname ?? state.profile?.displayName ?? l10n.engineAccountDeepSeek;
         final contact = state.profile?.contact;
         subtitle = contact != null && contact != title ? contact : l10n.engineAccountSignedIn;
-        leading = AccountAvatar(profile: state.profile, size: 32);
+        leading = AccountAvatar(profile: state.profile, appearance: appearance, size: 32);
       case AccountPhase.signingIn:
         title = l10n.engineAccountDeepSeek;
         subtitle = null;

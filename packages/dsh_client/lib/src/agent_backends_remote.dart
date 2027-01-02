@@ -121,11 +121,18 @@ class _AgentRemoteChannel {
       }
     }, onError: lost, onDone: () => lost(const DshTransportException('agent link ended')), cancelOnError: true);
     _linkWatch = watch;
-    _abortLink = () => lost(const DshClosedException('agent channel closed'));
+    // A live mux does not mean this watch received its first frame. A
+    // silent watch would block every future attach sharing the same link.
+    final timer = Timer(const Duration(seconds: 30), () => lost(const DshTransportException('agent link timed out')));
+    _abortLink = () {
+      timer.cancel();
+      lost(const DshClosedException('agent channel closed'));
+    };
     final String? host;
     try {
       host = await answer.future;
     } finally {
+      timer.cancel();
       _abortLink = null;
     }
     if (host == null) {
@@ -234,7 +241,8 @@ class _AgentRemoteChannel {
     switch (frame['op']) {
       case 'events':
         _publish(watch, AgentEventsPush(watch.key,
-            asListOrEmpty(frame['events']).map(asMapOrEmpty).toList(growable: false), turn: _turnOf(frame), cost: AgentSessionCost.fromJson(frame['cost'])));
+            asListOrEmpty(frame['events']).map(asMapOrEmpty).toList(growable: false), turn: _turnOf(frame),
+            endedTurn: _endedTurnOf(frame), cost: AgentSessionCost.fromJson(frame['cost'])));
       case 'closed':
         watch.terminal = true;
         _publish(watch, AgentClosedPush(watch.key, asString(frame['reason']) ?? 'closed'));
@@ -248,7 +256,14 @@ class _AgentRemoteChannel {
 
   void _lost(_AgentRemoteWatch watch, Object error) {
     if (!_current(watch)) return;
-    if (!watch.attached) { unawaited(_remove(watch, error)); return; }
+    if (!watch.attached) {
+      // Older watch endpoints report a bare code where attach uses a namespace.
+      final failure = error is DshRemoteException && error.code == 'not-live'
+          ? DshRemoteException('agent-backends/not-live', error.message, error.details)
+          : error;
+      unawaited(_remove(watch, failure));
+      return;
+    }
     // AgentChannelDown means all this channel's attachments were lost.
     // It never closes another AgentChannel or the shared mux.
     final delivered = Completer<void>();

@@ -78,6 +78,50 @@ export function resolveText(text, locale) {
   return text.en ?? text.zh ?? Object.values(text)[0];
 }
 
+/** Segments in a manifest may be localized. Live values are plain strings. */
+export function parseStripSegments(raw, localized = true) {
+  if (!Array.isArray(raw) || raw.length < 2 || raw.length > 3) return undefined;
+  const parts = [];
+  for (const part of raw) {
+    if (!isPlainObject(part) || (!localized && typeof part.text !== "string")) return undefined;
+    const text = parseText(part.text);
+    if (text === undefined) return undefined;
+    const item = { text };
+    if (TONES.includes(part.tone)) item.tone = part.tone;
+    if (["left", "center", "right"].includes(part.align)) item.align = part.align;
+    parts.push(item);
+  }
+  return parts;
+}
+
+/** Preserve the trailing value first within the existing strip budget. */
+export function renderStripSegments(parts, locale) {
+  let remaining = LIMITS.textChars.stripText;
+  const out = [];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const text = truncateChars(resolveText(parts[i].text, locale), remaining - i);
+    out.unshift({ ...parts[i], text });
+    remaining -= chars(text);
+  }
+  return out;
+}
+
+/** One strip update. Keep plain text available to older clients. */
+export function sanitizeStrip(d) {
+  if (d === null || d === undefined) return null;
+  if (!isPlainObject(d)) return undefined;
+  if (d.text !== undefined && d.text !== null && typeof d.text !== "string") return undefined;
+  const out = {};
+  const parts = parseStripSegments(d.segments, false);
+  if (parts) out.segments = renderStripSegments(parts);
+  const text = cleanLine(d.text ?? out.segments?.map((s) => s.text).join(" · ") ?? "");
+  out.text = text === "" ? null : chars(text) > LIMITS.textChars.stripText ? truncateChars(text, LIMITS.textChars.stripText) : text;
+  if (typeof d.icon === "string" && ICON.test(d.icon)) out.icon = d.icon;
+  if (TONES.includes(d.tone)) out.tone = d.tone;
+  if (Number.isFinite(d.progress) && d.progress >= 0 && d.progress <= 1) out.progress = d.progress;
+  return out;
+}
+
 export function compareSemver(a, b) {
   const pa = SEMVER.exec(a) ?? [0, 0, 0, 0];
   const pb = SEMVER.exec(b) ?? [0, 0, 0, 0];

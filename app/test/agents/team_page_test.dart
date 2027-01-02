@@ -111,6 +111,59 @@ void main() {
     expect(fakeConnection.client.subagentRoute(testsId)?.parentSessionId, parentId);
   });
 
+  testWidgets('long-press selects a model for the teammate only and waits for Save', (tester) async {
+    final carrier = FakePluginCarrier()..handlers['subagents/selectModelByUser'] = (_) => {};
+    final client = DshClient.withCarrier(carrier);
+    addTearDown(client.close);
+    final scope = await _pump(tester, team: sampleTeam(), connection: fakeHost(client));
+    await tester.longPress(find.text('reviewer'));
+    await settle(tester);
+    await tester.tap(find.text('V4 Pro'));
+    await settle(tester);
+    expect(carrier.argsOf('subagents/selectModelByUser'), isEmpty);
+    await tester.tap(find.text('保存'));
+    await settle(tester);
+    final request = carrier.argsOf('subagents/selectModelByUser').single['request'] as Map;
+    expect(request['childSessionId'], reviewerId);
+    expect(request['model'], 'deepseek-v4-pro');
+    expect(request['provider'], 'deepseek-official');
+    expect(carrier.argsOf('session/selectModel'), isEmpty);
+    expect(scope.read(currentSessionProvider), parentId);
+  });
+
+  testWidgets('the lead and one-shot teammates do not offer the teammate shortcut', (tester) async {
+    final team = TeamSnapshot(
+      members: [
+        sampleTeam().members.first,
+        const TeamMember(id: brokenId, name: 'oneshot', lead: false, phase: 'active'),
+      ],
+      tasks: const [],
+    );
+    await _pump(tester, team: team);
+    for (final name in ['lead', 'oneshot']) {
+      await tester.longPress(find.text(name));
+      await settle(tester);
+      expect(find.text('管理模型'), findsNothing);
+    }
+  });
+
+  testWidgets('a picker left open across reconnect cannot change a teammate', (tester) async {
+    final carrier = FakePluginCarrier();
+    final client = DshClient.withCarrier(carrier);
+    addTearDown(client.close);
+    final scope = await _pump(tester, team: sampleTeam(), connection: fakeHost(client));
+    await tester.longPress(find.text('reviewer'));
+    await settle(tester);
+    await tester.tap(find.text('V4 Pro'));
+    await settle(tester);
+    scope.invalidate(modelSelectionScopeProvider);
+    await settle(tester);
+    await tester.tap(find.text('保存'));
+    await settle(tester);
+    expect(carrier.argsOf('subagents/selectModelByUser'), isEmpty);
+    expect(carrier.argsOf('session/selectModel'), isEmpty);
+  });
+
   testWidgets('team tabs have three equal segments without duplicate counts', (tester) async {
     await _pump(tester, team: sampleTeam());
     final pill = find.byWidgetPredicate((widget) => widget is SegmentedPill);

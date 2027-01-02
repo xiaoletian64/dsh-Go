@@ -1,37 +1,28 @@
 {
-  "selfUpdateTransport": "Installation route",
-  "selfUpdateSystem": "Normal installation (default)",
+  "selfUpdateTransport": "Install method",
+  "selfUpdateSystem": "Default",
   "selfUpdateShizuku": "Shizuku",
   "selfUpdateAdb": "Local ADB",
-  "selfUpdateSecurityNote": "All routes follow APK signature and system security rules; scans may still run. Root isn’t supported, and failed routes won’t switch automatically.",
-  "selfUpdateNativeConfirm": "Installs only verified updates for this app, with system confirmation still required. Authorizing Shizuku doesn’t approve installation, and Phone control can stay off.",
-  "selfUpdateAuthorize": "Request Shizuku authorization for updates",
-  "selfUpdateRefresh": "Refresh transport status",
-  "selfUpdateShizukuStatus": "Shizuku: {status}",
+  "selfUpdateNativeConfirm": "You’ll be asked to confirm before it installs.",
+  "selfUpdateAuthorize": "Authorize Shizuku",
+  "selfUpdateRefresh": "Refresh status",
   "selfUpdateReady": "Authorized",
-  "selfUpdatePermissionRequired": "Install, start, and authorize Shizuku first",
-  "selfUpdateUnsupportedIdentity": "Supports shell UID 2000 only; root and other identities aren’t supported",
-  "selfUpdateAdbHint": "Uses this phone’s wireless-debugging pairing and connects only on Install—no need to enable Phone control or AI Shell. Pairing codes and ports are never saved or logged.",
-  "selfUpdatePairing": "Open Android Shell pairing guidance",
-  "selfUpdateAdbPaired": "Local ADB paired",
-  "selfUpdateAdbNotPaired": "Local ADB not paired",
-  "selfUpdatePendingTitle": "Verifying installation outcome",
-  "selfUpdatePendingMessage": "Installation may still be running (no auto-retry or route switch). Check system prompts, then refresh the installed status.",
-  "selfUpdateUnknownTitle": "Installation outcome unknown",
-  "selfUpdateUnknownMessage": "A timeout or disconnect doesn’t mean it failed (no auto-retry or route switch). Check the actual installed status first.",
-  "selfUpdateReadResult": "Read actual installed state",
-  "selfUpdateVerifiedTitle": "Installed version verified",
-  "selfUpdateVerifiedVersion": "Verified at {version} (build {code}).",
-  "selfUpdateFailedTitle": "Installation did not complete",
-  "selfUpdateFailedMessage": "Installation failed. Check the system prompt and error code, then pick an installation route to retry.",
+  "selfUpdatePermissionRequired": "Not ready. Start and authorize it",
+  "selfUpdateUnsupportedIdentity": "Needs shell identity (UID 2000)",
+  "selfUpdateAdbHint": "Connects only when you install. Codes and ports aren’t saved.",
+  "selfUpdatePairing": "Wireless debugging pairing",
+  "selfUpdateAdbPaired": "Paired",
+  "selfUpdateAdbNotPaired": "Not paired",
+  "selfUpdatePendingTitle": "Installing",
+  "selfUpdatePendingMessage": "Respond to any system prompt, then check the result.",
+  "selfUpdateUnknownTitle": "Install result unknown",
+  "selfUpdateUnknownMessage": "The connection to the system was lost. Check the result.",
+  "selfUpdateReadResult": "Check result",
+  "selfUpdateVerifiedTitle": "Updated",
+  "selfUpdateVerifiedVersion": "Now on {version} ({code})",
+  "selfUpdateFailedTitle": "Couldn’t install",
+  "selfUpdateFailedMessage": "Try again or choose another install method.",
   "selfUpdateErrorCode": "Error code: {code}",
-  "@selfUpdateShizukuStatus": {
-    "placeholders": {
-      "status": {
-        "type": "String"
-      }
-    }
-  },
   "@selfUpdateVerifiedVersion": {
     "placeholders": {
       "version": {
@@ -49,6 +40,5 @@
       }
     }
   },
-  "selfUpdateEndWaiting": "End this wait",
-  "selfUpdateEndWaitingNote": "Only end waiting once the system is done. This clears our wait state without cancelling the system install or auto-retrying; reinstalling still needs confirmation."
+  "selfUpdateEndWaiting": "Stop waiting"
 }

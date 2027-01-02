@@ -39,6 +39,8 @@ object Proto {
     const val BACKGROUND_OPEN_EVIDENCE = "backgroundOpenEvidenceVersion"
     const val TARGET_UID = "targetUid"
     const val VIEWPORT_VERSION = "viewportVersion"
+    const val DEVICE_VIEWPORT_VERSION = "deviceViewportVersion"
+    const val DEVICE_LANDSCAPE_VIEWPORT_VERSION = "deviceLandscapeViewportVersion"
     const val VIEWPORT_PRESET = "viewportPreset"
     const val SHORT_SIDE = "shortSide"
     const val ASPECT_W = "aspectW"
@@ -100,10 +102,12 @@ object Proto {
     const val OP_PREVIEW = "preview"
     const val PREVIEW_VERSION = "previewVersion"
     const val PREVIEW_ENABLED = "previewEnabled"
+    const val PREVIEW_HD = "previewHd"
     const val PREVIEW_AFTER_SEQUENCE = "previewAfterSequence"
     const val PREVIEW_STATE = "previewState"
     const val PREVIEW_GENERATION = "previewGeneration"
     const val PREVIEW_SEQUENCE = "previewSequence"
+    const val PREVIEW_POLL_MS = "previewPollMs"
     const val PREVIEW_REASON = "previewReason"
     const val PREVIEW_BYTES = "previewBytes"
     const val PREVIEW_WIDTH = "previewWidth"
@@ -298,6 +302,20 @@ object Proto {
 
 /** Stable reason codes → one short Chinese sentence for the model (after Phase's set). */
 object Reasons {
+    /** Task rows describe displays, not process liveness or the state of a page. */
+    internal fun placementNote(pkg: String?, placement: String?): String {
+        if (pkg == null) return ""
+        return when (placement) {
+            // l10n:keep agent target identity
+            "leftDisplay" -> "；任务列表显示 $pkg 在其他屏幕上，可能是主屏"
+            // l10n:keep agent target identity
+            "behind" -> "；$pkg 仍在这个后台屏的任务列表中，当前不在最前面"
+            // l10n:keep agent target identity
+            "closed" -> "；当前任务列表无法确认 $pkg 在哪个屏幕上或原页面是否保留"
+            else -> ""
+        }
+    }
+
     fun of(code: String?, detail: String?, textAccepted: Boolean = false, actionAttempted: Boolean? = null): String {
         // Only this native matching failure supplies a complete, already masked sentence.
         if (code == "targetMatchRefused" && !textAccepted && actionAttempted == false && detail != null) return detail
@@ -344,8 +362,14 @@ object Reasons {
         "scopeModeMismatch" -> "后台服务仍采用原兼容模式，请先清理并关闭通道，再显式重新连接"
         // l10n:keep agent resource protocol
         "scopeIdentityUnavailable" -> "后台回复归属未确认，请保留原任务并尝试清理，不要重发动作"
+        // l10n:keep agent resource protocol
+        "releasePending" -> "后台屏清理还在进行，请等待原任务收尾，不要重复刚才的动作"
+        // l10n:keep agent resource protocol
+        "releaseUnconfirmed", "releaseFailed", "releaseQueryFailed" -> "无法确认后台屏清理完成，请检查原任务的清理状态，不要重复刚才的动作"
+        // l10n:keep agent resource protocol
+        "releaseReceiptRequired" -> "后台屏清理需要回执，请更新并重新连接后台服务"
         // l10n:keep agent background protocol
-        "viewportUnsupported" -> "当前特权端不支持横屏视口，请更新或重新连接后重试；未打开应用"
+        "viewportUnsupported" -> "当前特权端不支持所选视口，请更新并重新连接或改用竖屏；未打开应用"
         // l10n:keep agent background protocol
         "viewportConflict" -> "当前后台屏的视口与新设置不同，请先结束或交还后台屏，再新建；未改变当前视口"
         null -> ""
@@ -353,6 +377,8 @@ object Reasons {
         "identityChanged" -> "特权通道身份已改变，请重新开始任务"
         // l10n:keep privileged protocol
         "permissionRequired", "channelDisabled" -> "不打扰模式未启用或授权已撤销"
+        // l10n:keep privileged protocol
+        "deviceUnavailable" -> "后台屏暂不可用。请在「手机操控 → 更多设置 → 检查手机操控」分别核对设备、通道和临时后台屏创建结果"
         // l10n:keep privileged protocol
         "systemOperationDenied" -> "系统拒绝了后台屏操作"
         // l10n:keep privileged protocol
@@ -362,7 +388,7 @@ object Reasons {
         // l10n:keep privileged protocol
         "notLaunchable" -> "此应用没有可启动的界面"
         // l10n:keep privileged protocol
-        "launchUnconfirmed" -> "已请求在后台屏打开，但 4 秒内后台屏上没有出现应用界面；可以重新读后台屏确认，或再打开一次"
+        "launchUnconfirmed" -> "无法确认目标应用是否已在后台屏打开。先重读后台屏，若系统询问是否允许跳转，请交给用户处理。不要自动重试。"
         // l10n:keep privileged protocol
         "displayUnsupported" -> "此系统不支持所需的独立焦点虚拟屏，未改用主屏"
         // l10n:keep privileged protocol
@@ -382,7 +408,7 @@ object Reasons {
         // l10n:keep agent target identity
         "foregroundChanged" -> "后台屏上的应用已经换了，这次没有执行。请先重新读后台屏，按新界面再操作"
         // l10n:keep agent target identity
-        "targetLeftDisplay" -> "应用离开了后台屏，现在在主屏上（它可能已在主屏运行，或不支持在后台屏运行）。可以改在主屏操作，或请用户先在主屏关掉这个应用后再打开"
+        "targetLeftDisplay" -> "任务列表显示应用在其他屏幕上，可能是主屏。请先核对原页面，再决定在哪个屏幕继续"
         // l10n:keep privileged protocol
         "secureWindow" -> "此页面受保护（支付或密码），请交还用户在主屏完成"
         // l10n:keep privileged protocol

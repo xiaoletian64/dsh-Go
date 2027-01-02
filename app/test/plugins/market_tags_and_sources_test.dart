@@ -112,6 +112,45 @@ void main() {
       expect(second.read(communityMarketSourceProvider).id, CommunityMarketSourceId.dshfind);
     });
 
+    test('community mirrors never revalidate an old cache entry with unknown origin', () async {
+      final root = Directory.systemTemp.createTempSync('market_old_copy_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final cache = FileCommunityMarketCache(rootDir: () async => root);
+      final source = CommunityMarketSource.dshMarketPro;
+      final index = jsonEncode(_proSampleIndex());
+      await cache.write(source.id, (text: index, etag: '"old"', mirrorUrl: null, at: DateTime.utc(2026)));
+      final tags = <String?>[];
+      await fetchCommunityMarket(
+        source,
+        cache: cache,
+        refresh: true,
+        get: (url, {etag}) async {
+          tags.add(etag);
+          if (url == source.canonicalUrl) throw const MarketFetchException('offline');
+          return (text: index, etag: '"new"');
+        },
+      );
+      expect(tags, [null, null]);
+      final copy = (await cache.read(source.id))!;
+      expect(copy.mirrorUrl, source.urls[1].toString());
+      expect(copy.etag, '"new"');
+    });
+
+    test('community mirrors keep the first network error when a later mirror returns 404', () async {
+      const tls = MarketFetchException('TLS');
+      const missing = MarketFetchException('not found', statusCode: 404);
+      final source = CommunityMarketSource.dshMarketPro;
+      for (final first in [0, 1, -1]) {
+        await expectLater(
+          fetchCommunityMarket(
+            source,
+            get: (url, {etag}) async => throw (source.urls.indexOf(url) == first ? tls : missing),
+          ),
+          throwsA(same(first < 0 ? missing : tls)),
+        );
+      }
+    });
+
     test('mirror chain falls back in order and uses FileCommunityMarketCache with ETag 304 and offline fallback', () async {
       final tempDir = await Directory.systemTemp.createTemp('dsh-market-cache-test-');
       addTearDown(() => tempDir.delete(recursive: true));
@@ -331,6 +370,16 @@ void main() {
       expect(withSelected.map((t) => t.id), contains('extra-20'));
     });
 
+    test('search accepts listed npm versions and pinned git sources without adding URL noise', () {
+      final catalog = MarketCatalog(parseMarketIndex(_proSampleIndex(), Uri.parse(dshMarketProIndexUrl)));
+      Iterable<String> names(String query) => filterMarket(catalog, MarketFilter(query: query)).map((e) => e.name);
+      expect(names('pro-voice-notes@2.1.0'), ['pro-voice-notes']);
+      expect(names('pro-voice-notes@2.0.0'), isEmpty);
+      expect(names('https://github.com/acme/pro-mcp-bridge'), ['pro-mcp-bridge']);
+      expect(names('git+https://github.com/acme/pro-mcp-bridge.git#$_gitCommit'), ['pro-mcp-bridge']);
+      expect(names('0123456789'), isEmpty);
+    });
+
     test('haystack searches category titles, label titles/ids and dshGo.features', () {
       final official = officialFixtureMarket();
       // Category title in zh/en
@@ -380,6 +429,43 @@ void main() {
       carrier.handlers['pluginManager/listBundles'] = (_) => sampleBundles;
     });
     tearDown(() => client.close());
+
+    testWidgets('an empty search can switch catalogs without losing the package or starting an install', (
+      tester,
+    ) async {
+      usePhoneView(tester);
+      await tester.pumpWidget(
+        testApp(
+          const PluginsScreen(initialTab: PluginsTab.market),
+          overrides: pluginOverrides(fakeHost(client), official: () async => officialFixtureMarket()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(EditableText);
+      Future<void> search(String query) async {
+        await tester.enterText(field, query);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
+
+      await search('novel-writer@1.0.2');
+      final toCommunity = find.text('在社区目录搜索');
+      await tester.ensureVisible(toCommunity);
+      await tester.tap(toCommunity);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text, 'novel-writer@1.0.2');
+      expect(find.widgetWithText(MarketCard, 'novel-writer'), findsOneWidget);
+      expect(find.text('在 DSH Go 市场搜索'), findsNothing);
+
+      await search('unlisted-package');
+      final toOfficial = find.text('在 DSH Go 市场搜索');
+      await tester.ensureVisible(toOfficial);
+      await tester.tap(toOfficial);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text, 'unlisted-package');
+      expect(toCommunity, findsOneWidget);
+      expect(carrier.argsOf('pluginManager/installBundle'), isEmpty);
+    });
 
     testWidgets('community source failure never blocks DSH Go Market; views keep independent filters', (tester) async {
       usePhoneView(tester);
@@ -481,8 +567,8 @@ void main() {
       expect(find.descendant(of: proSheet, matching: find.text('MCP')), findsOneWidget);
       expect(find.descendant(of: proSheet, matching: find.text('1000+ stars')), findsNothing);
       final sheetScroll = find.descendant(of: proSheet, matching: find.byType(Scrollable)).first;
-      await tester.scrollUntilVisible(find.text('此插件来自 Git 仓库，安装时需要连接 GitHub。'), 200, scrollable: sheetScroll);
-      expect(find.descendant(of: proSheet, matching: find.text('此插件来自 Git 仓库，安装时需要连接 GitHub。')), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('从 Git 仓库安装，需要能连上 GitHub'), 200, scrollable: sheetScroll);
+      expect(find.descendant(of: proSheet, matching: find.text('从 Git 仓库安装，需要能连上 GitHub')), findsOneWidget);
     });
 
     testWidgets('CommunityPage resolves picks from both official and community catalogs with dynamic attribution', (

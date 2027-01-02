@@ -84,6 +84,32 @@ void main() {
     expect(hasToolCard(_tool(1, 'x', meta: {'diffs': []})), isFalse);
   });
 
+  test('live folding keeps native cards and all explicitly retained reply text', () {
+    final rows = deriveRows(
+      items: [
+        user(1, 'test'),
+        _tool(2, 'a'),
+        _carded(3, 'w'),
+        assistant(4, 'update'),
+        assistant(5, 'draft', streaming: true),
+      ],
+      turns: [_running(0)],
+      running: true,
+      foldTurns: true,
+      keepFoldedReplies: true,
+      liveProcessCount: 0,
+    );
+    expect(_shape(rows), [
+      'UserRow u1',
+      'TurnProcessRow tp0',
+      '  ta inline',
+      '  tw rowOnly',
+      'ToolCallRow tw cardOnly',
+      'AssistantRow a4',
+      'AssistantRow d5',
+    ]);
+  });
+
   group('a finished turn folds', () {
     List<ChatItem> turn({required ToolChatItem middle}) => [
       user(1, '东京今天天气怎么样'),

@@ -98,7 +98,7 @@
   "pullRequestOpenFailed": "没能打开浏览器",
   "pullRequestRefresh": "刷新",
   "pullRequestStale": "暂时连不上 GitHub，下面是上次查到的。",
-  "pullRequestRateLimited": "没登录时 GitHub 对同一网络每小时只给 60 次请求，{time} 后恢复。登录后每小时 5000 次。",
+  "pullRequestRateLimited": "GitHub 限制了查询次数，{time} 后恢复。登录后额度更高",
   "@pullRequestRateLimited": {
     "placeholders": {
       "time": {
@@ -106,7 +106,7 @@
       }
     }
   },
-  "pullRequestSignInNeeded": "{repo} 可能是私有仓库，登录 GitHub 后才能看到它的 PR 和检查。",
+  "pullRequestSignInNeeded": "看不到 {repo} 的 PR，登录 GitHub 后再试",
   "@pullRequestSignInNeeded": {
     "placeholders": {
       "repo": {
@@ -114,7 +114,7 @@
       }
     }
   },
-  "pullRequestNoAccess": "GitHub 账号 @{login} 看不到 {repo}。组织的仓库可能要先在 GitHub 上批准这个应用，或者换一个有权限的账号。",
+  "pullRequestNoAccess": "@{login} 没有 {repo} 的权限，可换个账号，或让组织批准这个应用",
   "@pullRequestNoAccess": {
     "placeholders": {
       "login": {
@@ -135,8 +135,8 @@
       }
     }
   },
-  "pullRequestAnonymous": "没登录 GitHub：只能看公开仓库，GitHub 对同一网络每小时只给 60 次请求",
+  "pullRequestAnonymous": "未登录，只能看公开仓库",
   "pullRequestSignOut": "退出",
   "pullRequestSignInTitle": "登录 GitHub 查看 PR",
-  "pullRequestSignInLead": "登录后能看私有仓库的 PR 和 CI。GitHub 的 repo 权限也包括写入，App 只用它读 PR、检查和评审；令牌只存在这台设备上，只发给 api.github.com。不用了可以在 GitHub 的「Settings › Applications」里撤销。"
+  "pullRequestSignInLead": "登录后能看私有仓库的 PR 和 CI。授权包含写入权限，App 只用来读取；令牌只存在本机，只发给 GitHub。可随时在 GitHub「Settings › Applications」撤销。"
 }

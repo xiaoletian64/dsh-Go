@@ -18,6 +18,7 @@ import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart' show ModelChip;
+import 'package:dsh_app/ui/common/app_sheet.dart' show SheetDragHandle;
 import 'package:dsh_app/ui/chat/widgets/attachments.dart' show AttachButton;
 import 'package:dsh_app/ui/chat/widgets/whale_tail.dart' show WhaleSprites;
 import 'package:dsh_app/ui/cordis/cordis_page.dart';
@@ -107,6 +108,7 @@ const _key = 'sk-4c1f0e7b9a2d4e6f8a1b3c5d7e9fa3f9';
 
 List<Override> _shellOverrides() => [
   localRuntimeProvider.overrideWith(() => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus))),
+  localRuntimeLogsProvider.overrideWithBuild((ref, notifier) => sampleLogs),
   settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true, apiKey: _key))),
 ];
 
@@ -180,8 +182,17 @@ void main() {
     'model_sheet',
     (_) => homeApp(),
     before: (tester, _) async {
-      await tester.tap(find.byType(ModelChip));
+      final chip = find.byType(ModelChip);
+      if (chip.evaluate().isNotEmpty) {
+        await tester.tap(chip);
+      } else {
+        // The side panel can leave a narrow chat with the picker in the composer.
+        await tester.tap(find.descendant(of: find.byType(ChatScreen), matching: find.byType(EditableText)));
+        await pumpFrames(tester, 6);
+        await tester.tap(find.byKey(const ValueKey('composer-model')));
+      }
       await pumpFrames(tester, 8);
+      expect(find.byType(SheetDragHandle), findsOneWidget);
     },
   );
   capture(

@@ -137,12 +137,7 @@ class MarketRiskCard extends StatelessWidget {
               )
             else
               for (final flag in listing.flags)
-                ListPageRow(
-                  leading: _Dot(color: marketFlagColor(context, flag)),
-                  title: marketFlagText(l10n, flag).$1,
-                  subtitle: marketFlagText(l10n, flag).$2,
-                  subtitleMaxLines: 3,
-                ),
+                MarketFlagRow(flag),
           ],
         ),
         Padding(
@@ -156,6 +151,24 @@ class MarketRiskCard extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A flag in a few words over what the check saw, its level as the dot.
+class MarketFlagRow extends StatelessWidget {
+  const MarketFlagRow(this.flag, {super.key});
+
+  final String flag;
+
+  @override
+  Widget build(BuildContext context) {
+    final (title, body) = marketFlagText(context.l10n, flag);
+    return ListPageRow(
+      leading: _Dot(color: marketFlagColor(context, flag)),
+      title: title,
+      subtitle: body,
+      subtitleMaxLines: 3,
     );
   }
 }

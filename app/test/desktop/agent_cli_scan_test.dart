@@ -16,10 +16,13 @@ import 'package:dsh_app/desktop/ui/first_run.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/agent_backend_state.dart';
 import 'package:dsh_app/state/agent_host_state.dart';
+import 'package:dsh_app/state/agent_install_state.dart';
+import 'package:dsh_app/state/agent_known_state.dart';
 import 'package:dsh_app/state/agent_live_state.dart';
 import 'package:dsh_app/state/attachments.dart' show DraftAttachment;
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/engine_settings_state.dart' show EngineSettings, EngineSettingsController, engineSettingsProvider;
+import 'package:dsh_app/state/hive_state.dart' show hiveSourcesProvider;
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/model_channels_state.dart';
 import 'package:dsh_app/state/sessions_state.dart' show sessionsProvider;
@@ -28,7 +31,7 @@ import 'package:dsh_app/ui/chat/agent_chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/remote/agent_scan_widgets.dart';
 import 'package:dsh_app/ui/remote/agent_settings_page.dart';
-import 'package:dsh_app/ui/remote/agent_sign_in_page.dart' show AgentRowSpinner;
+import 'package:dsh_app/ui/remote/agent_sign_in_page.dart' show AgentRowSpinner, AgentSignInPage;
 import 'package:dsh_app/ui/remote/agents_page.dart';
 import 'package:dsh_app/ui/shell/drawer/agent_session_list.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -39,7 +42,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../chat/support/harness.dart' show FakeSessions, NoLocalEngine, TestSettings, testTheme;
+import '../chat/support/harness.dart' show FakeSessions, NoLocalEngine, TestSettings, testTheme, usePhoneView;
 import 'support.dart';
 
 class _FakeScanCarrier extends DshCarrier {
@@ -91,6 +94,11 @@ HostConnection _fakeConnection(_FakeScanCarrier carrier) => HostConnection(
 );
 
 const _testHost = HostRef.local;
+
+class _Installing extends AgentInstalls {
+  @override
+  Map<String, String> build() => const {'acp:installing': 'In progress'};
+}
 
 class _FixedActiveHost extends ActiveHostController {
   @override
@@ -208,6 +216,89 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString(AgentBackendsScanController.swrPrefsKey(_testHost));
       expect(saved, contains('2.1.50'));
+    });
+
+    test('resume keeps known agents during checks and reflects confirmed installs and removals', () async {
+      final pending = {
+        for (final id in ['claude', 'codex', 'gemini']) id: Completer<RpcResult>(),
+      };
+      final probing = Completer<void>();
+      RpcOk result(List<String> ids, String status) => RpcOk({
+        'backends': [
+          for (final id in ids) {'id': id, 'label': id, 'installed': status == 'ready', 'status': status},
+        ],
+        'live': <Object?>[],
+      });
+      final carrier = _FakeScanCarrier((_, args) async {
+        if (args['only'] case [final String id]) {
+          if (!probing.isCompleted) probing.complete();
+          return pending[id]!.future;
+        }
+        return args['refresh'] == true
+            ? result(pending.keys.toList(), 'checking')
+            : result(['claude', 'codex'], 'ready');
+      });
+      final app = ProviderContainer.test(overrides: _baseOverrides(carrier));
+      app.listen(agentBackendsProvider, (_, _) {});
+      await app.read(agentBackendsProvider.future);
+      List<String> visible() => app.read(knownAgentsProvider).map((a) => a.id).toList();
+      expect(visible(), ['claude', 'codex']);
+      final scan = app.read(agentBackendsScanProvider.notifier).maybeRefresh(cooldown: Duration.zero);
+      await probing.future;
+      expect(visible(), ['claude', 'codex']);
+      expect(app.read(agentBackendsScanProvider).snapshot!.backends.every((b) => b.isChecking), isTrue);
+      pending['gemini']!.complete(result(['gemini'], 'ready'));
+      await app.pump();
+      expect(visible(), ['claude', 'codex', 'gemini']);
+      pending['claude']!.complete(result(['claude'], 'not-installed'));
+      await app.pump();
+      expect(visible(), ['codex', 'gemini']);
+      pending['codex']!.complete(result(['codex'], 'ready'));
+      await scan;
+      expect(visible(), ['codex', 'gemini']);
+    });
+
+    test('checking on another host cannot reuse the old host’s switcher entry or late probe', () async {
+      final pending = [Completer<RpcResult>(), Completer<RpcResult>()];
+      final probing = [Completer<void>(), Completer<void>()];
+      RpcOk result(String status) => RpcOk({
+        'backends': [
+          {'id': 'codex', 'installed': status == 'ready', 'status': status},
+        ],
+      });
+      final connections = [
+        for (final index in [0, 1])
+          _fakeConnection(
+            _FakeScanCarrier((_, args) async {
+              if (args['only'] != null) {
+                probing[index].complete();
+                return pending[index].future;
+              }
+              return result(index == 0 && args['refresh'] != true ? 'ready' : 'checking');
+            }),
+          ),
+      ];
+      final app = ProviderContainer.test(
+        overrides: [
+          activeHostProvider.overrideWith(_FixedActiveHost.new),
+          agentBackendsConnectionProvider.overrideWith(
+            (ref) => connections[ref.watch(activeHostProvider).isLocal ? 0 : 1],
+          ),
+        ],
+      );
+      app.listen(agentBackendsProvider, (_, _) {});
+      await app.read(agentBackendsProvider.future);
+      final old = app.read(agentBackendsScanProvider.notifier).rescan();
+      await probing[0].future;
+      expect(app.read(knownAgentsProvider).single.id, 'codex');
+      app.read(activeHostProvider.notifier).select(const HostRef.ssh('second'));
+      await probing[1].future;
+      pending[0].complete(result('ready'));
+      await old;
+      expect(app.read(knownAgentsProvider), isEmpty);
+      pending[1].complete(result('not-installed'));
+      await app.pump();
+      expect(app.read(knownAgentsProvider), isEmpty);
     });
 
     test('two-phase scan settles fast backends immediately and isolates slow/failed probes', () async {
@@ -539,6 +630,375 @@ void main() {
   });
 
   group('Desktop Scan UI', () {
+    const missingPlatform = 'Error: Missing optional dependency @openai/codex-linux-arm64. Reinstall Codex';
+    const brokenCodex = {
+      'id': 'codex',
+      'label': 'Codex',
+      'kind': 'native',
+      'installed': false,
+      'status': 'broken',
+      'cliFound': true,
+      'source': 'npm',
+      'install': {'kind': 'npm-global', 'version': '0.177.4'},
+      'executablePath': '/usr/local/bin/codex',
+      'diagnostic': missingPlatform,
+    };
+    final repair = find.byKey(const ValueKey('agent-codex-reinstall'));
+    final confirm = find.widgetWithText(FilledButton, '安装');
+    final guidance = find.textContaining('Codex 缺少这个平台的程序包');
+
+    testWidgets('#3872 remove a managed Claude SDK only after confirmation and a fresh scan', (tester) async {
+      usePhoneView(tester);
+      var managed = true;
+      final carrier = _FakeScanCarrier((_, args) async {
+        if (args['op'] == 'remove-component') {
+          managed = false;
+          return const RpcOk({});
+        }
+        return RpcOk({
+          'backends': [
+            {
+              'id': 'claude',
+              'label': 'Claude Code',
+              'installed': false,
+              'status': 'needs-component',
+              'cliFound': true,
+              'install': {'kind': 'claude-sdk', 'version': '0.3.346'},
+              if (managed) 'canRemoveComponent': true,
+            },
+          ],
+        });
+      });
+      final removals = carrier.calls.where((c) => c.$2['op'] == 'remove-component');
+      await tester.pumpWidget(_wrapApp(const AgentSettingsPage(backendId: 'claude'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      final remove = find.byKey(const ValueKey('agent-remove-component'));
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('历史对话'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(removals, isEmpty);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '卸载'));
+      await tester.pumpAndSettle();
+      expect(removals.single.$2, {'op': 'remove-component', 'backend': 'claude'});
+      expect(remove, findsNothing);
+      expect(find.byKey(const ValueKey('agent-install-component')), findsOneWidget);
+    });
+
+    testWidgets('#4421 managed agy removal names the executable and waits for confirmation', (tester) async {
+      usePhoneView(tester);
+      var installed = true;
+      final carrier = _FakeScanCarrier((_, args) async {
+        if (args['op'] == 'remove-component') {
+          installed = false;
+          return const RpcOk({});
+        }
+        return RpcOk({
+          'backends': [
+            {
+              'id': 'acp:agy',
+              'label': 'Antigravity',
+              'installed': installed,
+              'status': installed ? 'ready' : 'not-installed',
+              'install': {'kind': 'agy-release', 'version': 'latest'},
+              if (installed) 'canRemoveComponent': true,
+            },
+          ],
+        });
+      });
+      await tester.pumpWidget(_wrapApp(const AgentSettingsPage(backendId: 'acp:agy'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      final remove = find.text('卸载 Antigravity CLI');
+      await tester.scrollUntilVisible(remove, 220, scrollable: find.byType(Scrollable).first);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('agy 会删除'), findsOneWidget);
+      expect(installed, isTrue);
+      await tester.tap(find.widgetWithText(FilledButton, '卸载'));
+      await tester.pumpAndSettle();
+      final removals = carrier.calls.where((c) => c.$2['op'] == 'remove-component');
+      expect(removals.single.$2, {'op': 'remove-component', 'backend': 'acp:agy'});
+      expect(remove, findsNothing);
+    });
+
+    testWidgets('#4421 managed npm components warn about global commands before removal', (tester) async {
+      usePhoneView(tester);
+      var managed = true;
+      final carrier = _FakeScanCarrier((_, args) async {
+        if (args['op'] == 'remove-component') {
+          managed = false;
+          return const RpcOk({});
+        }
+        return RpcOk({
+          'backends': [
+            {...brokenCodex, if (managed) 'canRemoveComponent': true},
+          ],
+        });
+      });
+      await tester.pumpWidget(_wrapApp(const AgentSettingsPage(backendId: 'codex'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      final remove = find.text('卸载 Codex 的 npm 组件');
+      await tester.scrollUntilVisible(remove, 220, scrollable: find.byType(Scrollable).first);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('全局 npm 包'), findsOneWidget);
+      expect(managed, isTrue);
+      await tester.tap(find.widgetWithText(FilledButton, '卸载'));
+      await tester.pumpAndSettle();
+      final removals = carrier.calls.where((c) => c.$2['op'] == 'remove-component');
+      expect(removals.single.$2, {'op': 'remove-component', 'backend': 'codex'});
+      expect(remove, findsNothing);
+    });
+
+    testWidgets('the cached Codex diagnostic cannot authorize a reinstall', (tester) async {
+      usePhoneView(tester);
+      const snapshot = {
+        'backends': [brokenCodex],
+      };
+      SharedPreferences.setMockInitialValues({
+        AgentBackendsScanController.swrPrefsKey(_testHost): jsonEncode(snapshot),
+      });
+      final gate = Completer<RpcResult>();
+      final carrier = _FakeScanCarrier((_, _) => gate.future);
+      // Open details from an already visible cached Agent list.
+      await tester.pumpWidget(
+        _wrapApp(
+          Consumer(
+            builder: (_, ref, _) => ref.watch(agentBackendsProvider).value == null
+                ? const SizedBox()
+                : const AgentSettingsPage(backendId: 'codex'),
+          ),
+          _baseOverrides(carrier),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final container = ProviderScope.containerOf(tester.element(find.byType(AgentSettingsPage)));
+      expect(container.read(agentBackendsScanProvider).fromCache, isTrue);
+      expect(guidance, findsOneWidget);
+      expect(repair, findsNothing);
+      gate.complete(const RpcOk(snapshot));
+      await tester.pumpAndSettle();
+      expect(repair, findsOneWidget);
+    });
+
+    testWidgets('Codex login tail explains a missing platform package even after a ready probe', (tester) async {
+      usePhoneView(tester);
+      final carrier = _FakeScanCarrier((_, request) async {
+        if (request['op'] == 'auth') {
+          return RpcOk({
+            'backend': 'codex',
+            'login': true,
+            'auth': 'missing',
+            if (request['action'] == 'login') ...{
+              'state': 'failed',
+              'tail': ['file:///codex.js', missingPlatform],
+            },
+          });
+        }
+        return const RpcOk({
+          'backends': [
+            {'id': 'codex', 'label': 'Codex', 'installed': true, 'status': 'ready', 'auth': 'missing'},
+          ],
+        });
+      });
+      await tester.pumpWidget(_wrapApp(const AgentSignInPage(backendId: 'codex'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('用账号登录'));
+      await tester.pumpAndSettle();
+      expect(guidance, findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(carrier.calls.where((c) => c.$2['op'] == 'install'), isEmpty);
+    });
+
+    testWidgets('missing Codex package offers only a confirmed local npm reinstall at the advertised version', (
+      tester,
+    ) async {
+      usePhoneView(tester);
+      final carrier = _FakeScanCarrier((_, args) async {
+        if (args['op'] == 'install') return const RpcOk({'ok': true});
+        return const RpcOk({
+          'backends': [brokenCodex],
+        });
+      });
+      final installs = carrier.calls.where((c) => c.$2['op'] == 'install');
+      await tester.pumpWidget(_wrapApp(const AgentSettingsPage(backendId: 'codex'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      expect(guidance, findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      await tester.tap(repair);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('npm 会全局安装 @openai/codex@0.177.4'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(installs, isEmpty);
+      await tester.tap(repair);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(installs.single.$2, {'op': 'install', 'backend': 'codex'});
+    });
+
+    testWidgets('a manual CLI change while confirming invalidates the Codex reinstall action', (tester) async {
+      usePhoneView(tester);
+      var manual = false;
+      final carrier = _FakeScanCarrier(
+        (_, _) async => RpcOk({
+          'backends': [
+            {...brokenCodex, if (manual) 'overridePath': '/other/codex'},
+          ],
+        }),
+      );
+      await tester.pumpWidget(_wrapApp(const AgentSettingsPage(backendId: 'codex'), _baseOverrides(carrier)));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(tester.element(find.byType(AgentSettingsPage)));
+      await tester.tap(repair);
+      await tester.pumpAndSettle();
+      manual = true;
+      await container.read(agentBackendsScanProvider.notifier).rescan();
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(repair, findsNothing);
+      expect(find.byKey(const ValueKey('agent-custom-cli-path-row')), findsOneWidget);
+      expect(carrier.calls.where((c) => c.$2['op'] == 'install'), isEmpty);
+    });
+
+    testWidgets('missing install details, other sources and unrelated probe errors never offer reinstall', (
+      tester,
+    ) async {
+      useDesktop(tester, const Size(880, 920));
+      for (final changes in const <Map<String, Object?>>[
+        {'source': 'path'},
+        {'source': 'env'},
+        {'overridePath': '/tools/codex'},
+        {
+          'install': {'version': '0.177.4'},
+        },
+        {
+          'install': {'kind': 'npm-global'},
+        },
+        {'diagnostic': 'Detection timed out'},
+        {'diagnostic': 'Missing optional dependency @other/tool-linux-arm64'},
+      ]) {
+        final carrier = _FakeScanCarrier(
+          (_, _) async => RpcOk({
+            'backends': [
+              {...brokenCodex, ...changes},
+            ],
+          }),
+        );
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: UniqueKey(),
+            child: _wrapApp(const AgentSettingsPage(backendId: 'codex'), _baseOverrides(carrier)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(repair, findsNothing, reason: '$changes');
+        expect(guidance, changes.containsKey('diagnostic') ? findsNothing : findsOneWidget);
+        expect(find.byKey(const ValueKey('agent-custom-cli-path-row')), findsOneWidget);
+      }
+    });
+
+    for (final desktop in [false, true]) {
+      testWidgets('AgentsPage remembers the uninstalled group without changing the Host list (desktop=$desktop)', (
+        tester,
+      ) async {
+        if (desktop) {
+          useDesktop(tester, const Size(880, 1100));
+        } else {
+          usePhoneView(tester);
+        }
+        final carrier = _FakeScanCarrier((_, _) async => const RpcOk({'backends': [], 'live': []}));
+        const missing = AgentBackendInfo(
+          id: 'codex',
+          label: 'Codex',
+          acp: false,
+          installed: false,
+          installVersion: '1',
+        );
+        const acp = AgentBackendInfo(id: 'acp:opencode', label: 'OpenCode', acp: true, installed: false);
+        const installed = AgentBackendInfo(id: 'codex', label: 'Codex', acp: false, installed: true);
+        var rows = [missing, acp];
+        Future<void> open() async {
+          await tester.pumpWidget(
+            _wrapApp(const AgentsPage(), [
+              ..._baseOverrides(carrier),
+              hiveSourcesProvider.overrideWithValue(const []),
+              agentBackendsProvider.overrideWith((ref) async => AgentBackendsSnapshot(backends: rows, live: const [])),
+            ]),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final toggle = find.byKey(const ValueKey('agents-uninstalled'));
+        await open();
+        expect(toggle, findsOneWidget);
+        expect(find.descendant(of: toggle, matching: find.text('2')), findsOneWidget);
+        expect(find.text('Codex'), findsNothing);
+        expect(find.text('OpenCode'), findsNothing);
+        expect(find.text('自定义 Agent'), findsOneWidget);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(find.text('Codex'), findsOneWidget);
+        expect(find.text('OpenCode'), findsOneWidget);
+        expect(find.text('安装'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await open();
+        expect(find.text('Codex'), findsOneWidget);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(find.text('Codex'), findsNothing);
+
+        // A new scan reports Codex installed. It is visible immediately,
+        // while the remaining unavailable agent stays collapsed.
+        rows = [installed, acp];
+        final container = ProviderScope.containerOf(tester.element(find.byType(AgentsPage)));
+        container.invalidate(agentBackendsProvider);
+        await tester.pumpAndSettle();
+        expect(find.text('Codex'), findsOneWidget);
+        expect(find.text('OpenCode'), findsNothing);
+        expect(find.descendant(of: toggle, matching: find.text('1')), findsOneWidget);
+        expect(container.read(agentBackendsProvider).value!.backends, hasLength(2));
+        expect(carrier.calls.where((c) => c.$2['op'] == 'install'), isEmpty);
+      });
+    }
+
+    testWidgets('AgentsPage keeps actionable, selected and custom entries visible', (tester) async {
+      useDesktop(tester, const Size(1000, 1550));
+      final carrier = _FakeScanCarrier((_, _) async => const RpcOk({'backends': [], 'live': []}));
+      const rows = [
+        AgentBackendInfo(id: 'codex', label: 'Codex', acp: false, installed: false, status: 'broken'),
+        AgentBackendInfo(id: 'claude', label: 'Claude', acp: false, installed: false, cliFound: true),
+        AgentBackendInfo(id: 'acp:custom-mine', label: 'Mine', acp: true, installed: false),
+        AgentBackendInfo(id: 'acp:selected', label: 'Selected', acp: true, installed: false),
+        AgentBackendInfo(id: 'acp:installing', label: 'Installing', acp: true, installed: false),
+        AgentBackendInfo(id: 'acp:checking', label: 'Checking', acp: true, installed: false, status: 'checking'),
+        AgentBackendInfo(id: 'acp:configured', label: 'Configured', acp: true, installed: false, overridePath: '/cli'),
+      ];
+      await tester.pumpWidget(
+        _wrapApp(const AgentsPage(), [
+          ..._baseOverrides(carrier),
+          agentBackendsProvider.overrideWith((ref) async => const AgentBackendsSnapshot(backends: rows, live: [])),
+          agentBackendChoiceProvider.overrideWith(() => _FixedBackendChoice('acp:selected')),
+          agentInstallsProvider.overrideWith(_Installing.new),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      for (final agent in rows) {
+        expect(find.text(agent.label), findsOneWidget);
+      }
+      expect(find.text('In progress'), findsOneWidget);
+      expect(find.byKey(const ValueKey('agents-uninstalled')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('AgentsPage shows Claude needs-component, broken diagnostic, path/Off-PATH, WSL card & rescan', (
       tester,
     ) async {
@@ -640,7 +1100,7 @@ void main() {
       final wslCard = find.byKey(const ValueKey('agents-wsl-card'));
       await tester.scrollUntilVisible(wslCard, 200);
       expect(find.text('WSL 环境'), findsOneWidget);
-      expect(find.textContaining('不会自动唤醒'), findsOneWidget);
+      expect(find.textContaining('休眠的显示上次结果'), findsOneWidget);
       expect(find.text('Ubuntu-24.04'), findsOneWidget);
       expect(find.text('运行中'), findsOneWidget);
       expect(find.text('Debian'), findsOneWidget);

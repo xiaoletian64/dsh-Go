@@ -30,6 +30,36 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a settings list stops rebuilding the bar after its title finishes fading in', (tester) async {
+    usePhoneSurface(tester);
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        animations: true,
+        home: AppPage.list(
+          title: '设置',
+          children: [for (var i = 0; i < 30; i++) SizedBox(height: 60, child: Text('设置项 $i'))],
+        ),
+      ),
+    );
+    final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
+    final text = find.descendant(of: find.byType(NavigationToolbar), matching: find.text('设置'));
+    Opacity title() => tester.widget<Opacity>(find.ancestor(of: text, matching: find.byType(Opacity)).first);
+    expect(title().opacity, 0);
+    scroll.jumpTo(90);
+    await tester.pump();
+    final settled = title();
+    expect(settled.opacity, 1);
+    for (var y = 100.0; y <= 390; y += 10) {
+      scroll.jumpTo(y);
+      await tester.pump();
+      expect(title(), same(settled));
+    }
+    scroll.jumpTo(0);
+    await tester.pump();
+    expect(title().opacity, 0);
+  });
+
   testWidgets('a hero scrolled out of sight stops asking for frames', (tester) async {
     usePhoneSurface(tester);
     await tester.pumpWidget(

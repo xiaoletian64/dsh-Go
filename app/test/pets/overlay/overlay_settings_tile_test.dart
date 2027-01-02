@@ -8,6 +8,7 @@ import 'package:dsh_app/ui/pets/overlay_settings_tile.dart';
 import 'package:dsh_app/ui/phone/restricted_settings_guide.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -39,6 +40,7 @@ Future<void> _pump(
   double height = 520,
   String? companionProblem = 'companion_runtime_missing',
   _QuietFloatController? float,
+  Stream<String?> Function()? availability,
 }) async {
   tester.view.devicePixelRatio = 2;
   tester.view.physicalSize = Size(390, height) * 2;
@@ -48,7 +50,9 @@ Future<void> _pump(
       home: _page(),
       brightness: brightness,
       overrides: [
-        companionFloatAvailabilityProvider.overrideWith((ref) => Stream.value(companionProblem)),
+        companionFloatAvailabilityProvider.overrideWith(
+          (ref) => availability?.call() ?? Stream.value(companionProblem),
+        ),
         companionFloatProvider.overrideWith(() => float ?? _QuietFloatController()),
       ],
     ),
@@ -111,6 +115,32 @@ void main() {
     expect(native.alwaysShow, isTrue);
   });
 
+  testWidgets('floating opacity previews each step and persists the final value', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true).install();
+    await _pump(tester);
+    double preview() => tester.widget<Opacity>(find.byKey(const ValueKey('pet-opacity-preview'))).opacity;
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    expect(preview(), 1);
+    slider.onChanged!(6 / 19);
+    await tester.pump();
+    expect(preview(), .35);
+    expect(find.text('35%'), findsOneWidget);
+    expect(_prefs(tester).overlayOpacity, 100);
+    slider.onChangeEnd!(6 / 19);
+    await settlePhone(tester);
+    expect(_prefs(tester).overlayOpacity, 35);
+    expect(preview(), .35);
+    expect((await SharedPreferences.getInstance()).getInt(PetPrefsController.keys.overlayOpacity), 35);
+  });
+
+  testWidgets('picture in picture has no Android opacity control', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true, platform: 'ios').install();
+    await _pump(tester);
+    expect(find.text('悬浮不透明度'), findsNothing);
+    expect(find.text('单击悬浮宠物提问'), findsNothing);
+    expect(find.text('应用快捷方式'), findsNothing);
+  });
+
   testWidgets('悬浮窗里显示: the pixel pet by default; she can be picked and taken back', (tester) async {
     FakeOverlayNative(permission: 'granted', enabled: true).install();
     await _pump(tester, companionProblem: null);
@@ -124,21 +154,119 @@ void main() {
     await settlePhone(tester);
     await tester.pumpAndSettle();
     expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.companion);
-    expect(find.text('点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来'), findsOneWidget);
+    expect(find.text('点一下互动，连点两下打开对话。比像素宠物耗电。'), findsOneWidget);
     expect(_framing, findsOneWidget);
 
     await tester.tap(find.text('像素宠物'));
     await settlePhone(tester);
     await tester.pumpAndSettle();
     expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.pixel);
-    expect(find.text('点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来'), findsNothing);
+    expect(find.text('点一下互动，连点两下打开对话。比像素宠物耗电。'), findsNothing);
     expect(_framing, findsNothing);
   });
+
+  testWidgets('appending a pet screenshot to this conversation is opt-in and remembered', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true).install();
+    await _pump(tester, height: 800);
+    expect(_prefs(tester).screenshotHere, isFalse);
+    await tester.tap(find.text('截图追加到当前对话'));
+    await tester.pumpAndSettle();
+    expect(_prefs(tester).screenshotHere, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(PetPrefsController.keys.screenshotHere), isTrue);
+  });
+
+  testWidgets('#909 single tap ask is opt-in and independent of display timing', (tester) async {
+    final native = FakeOverlayNative(permission: 'granted', enabled: true)..install();
+    await _pump(tester, height: 1000);
+    final tile = find.widgetWithText(SettingsSwitchTile, '单击悬浮宠物提问');
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isFalse);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(native.tapAsk, isTrue);
+    await native.emitStatus();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isTrue);
+    expect(native.alwaysShow, isFalse);
+  });
+
+  testWidgets('#984 load launcher apps on demand, save two in order and remove a stale app', (tester) async {
+    final native = FakeOverlayNative(permission: 'granted', enabled: true)..install();
+    const channel = MethodChannel('dsh/phone/skydive');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final apps = {'app.a': 'Alpha', 'app.b': 'Beta', 'app.c': 'Gamma'};
+    int reads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'launchableApps');
+      reads++;
+      return apps;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _pump(tester, height: 1000);
+    expect(reads, 0);
+    final row = find.widgetWithText(SettingsTile, '应用快捷方式');
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(reads, 1);
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Gamma')).onChanged, isNull);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(native.appShortcuts, ['app.b', 'app.a']);
+    apps.remove('app.b');
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('app.b'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'gam');
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha'), findsNothing);
+    await tester.tap(find.text('Gamma'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(native.appShortcuts, ['app.a', 'app.c']);
+  });
+
+  testWidgets('a pixel pet can keep moving without changing its fade preference', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true).install();
+    await _pump(tester, height: 900);
+    expect(_prefs(tester).animateIdle, isFalse);
+    await tester.tap(find.text('待机时持续播放动画'));
+    await tester.pumpAndSettle();
+    expect(_prefs(tester).animateIdle, isTrue);
+    expect(_prefs(tester).fade, isTrue);
+  });
+
+  for (final companion in [false, true]) {
+    testWidgets('idle tucking can be disabled without changing idle fade (companion: $companion)', (tester) async {
+      if (companion) _companionChosen();
+      FakeOverlayNative(permission: 'granted', enabled: true).install();
+      await _pump(tester, height: 1000, companionProblem: null);
+      final tile = find.widgetWithText(SettingsSwitchTile, '闲着时自动收边');
+      expect(tile, findsOneWidget);
+      final toggle = find.descendant(of: tile, matching: find.byType(Switch));
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect(_prefs(tester).fade, isTrue);
+      final saved = await SharedPreferences.getInstance();
+      expect(saved.getBool('pet.overlay_auto_tuck'), isFalse);
+    });
+  }
 
   testWidgets('iOS PiP does not offer the unimplemented WebView companion renderer', (tester) async {
     FakeOverlayNative(platform: 'ios', permission: 'granted', enabled: true).install();
     await _pump(tester, companionProblem: null);
     expect(find.text('App 外显示'), findsOneWidget);
+    expect(find.text('待机时持续播放动画'), findsNothing);
+    expect(find.text('闲着时自动收边'), findsNothing);
     expect(_renderer, findsNothing);
   });
 
@@ -154,7 +282,7 @@ void main() {
     ('companion_runtime_missing', '先去伙伴小屋里请一位角色'),
     ('companion_runtime_mismatch', '角色包不完整，去伙伴小屋里重新导入'),
     ('companion_missing_texture', '角色包不完整，去伙伴小屋里重新导入'),
-    ('companion_storage', '这台手机暂时请不出她'),
+    ('companion_storage', '暂时无法读取伙伴资料。'),
     ('companion_some_new_code', '这台手机暂时请不出她'),
   ]) {
     testWidgets('$reason: the row stays, she cannot be picked, and it says why', (tester) async {
@@ -185,13 +313,88 @@ void main() {
     expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.pixel);
   });
 
+  testWidgets('retry reaches the native owner after the pixel selection failed to take effect', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true).install();
+    final float = _QuietFloatController(const CompanionFloatState(problem: 'companion_channel_failed'));
+    await _pump(tester, float: float, companionProblem: 'companion_missing_model');
+    expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.pixel);
+    await tester.tap(find.descendant(of: _renderer, matching: find.widgetWithText(TextButton, '重试')));
+    await settlePhone(tester);
+    expect(float.retries, 1);
+    expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.pixel);
+  });
+
+  testWidgets('retry a storage check without switching from pixels or reloading the overlay', (tester) async {
+    FakeOverlayNative(permission: 'granted', enabled: true).install();
+    final float = _QuietFloatController();
+    var checks = 0;
+    await _pump(tester, float: float, availability: () => Stream.value(++checks == 1 ? 'companion_storage' : null));
+    final retry = find.descendant(of: _renderer, matching: find.widgetWithText(TextButton, '重试'));
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
+    await settlePhone(tester);
+    expect(checks, 2);
+    expect(retry, findsNothing);
+    expect(float.retries, 0);
+    expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.pixel);
+    expect(tester.widget<SettingsSegmentTile<PetOverlayRenderer>>(_renderer).onChanged, isNotNull);
+  });
+
+  for (final (code, hint) in const [
+    ('companion_storage', '暂时无法读取伙伴资料。'),
+    ('companion_server_failed', '伙伴页面启动失败。'),
+    ('companion_channel_failed', '暂时无法连接悬浮窗服务。'),
+  ]) {
+    testWidgets('retry a transient companion startup failure without changing the selection: $code', (tester) async {
+      _companionChosen();
+      FakeOverlayNative(permission: 'granted', enabled: true).install();
+      final float = _QuietFloatController(CompanionFloatState(problem: code));
+      await _pump(tester, companionProblem: null, float: float);
+      final retry = find.descendant(of: _renderer, matching: find.widgetWithText(TextButton, '重试'));
+      expect(retry, findsOneWidget);
+      expect(find.text(hint), findsOneWidget);
+      expect(float.retries, 0);
+      await tester.tap(retry);
+      await settlePhone(tester);
+      expect(float.retries, 1);
+      expect(_prefs(tester).overlayRenderer, PetOverlayRenderer.companion);
+    });
+  }
+
   testWidgets('while her page is being brought up the row says so', (tester) async {
     _companionChosen();
     FakeOverlayNative(permission: 'granted', enabled: true).install();
     await _pump(tester, companionProblem: null, float: _QuietFloatController(const CompanionFloatState(loading: true)));
     expect(find.text('正在请她出来…'), findsOneWidget);
-    expect(find.text('点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来'), findsNothing);
+    expect(find.text('点一下互动，连点两下打开对话。比像素宠物耗电。'), findsNothing);
   });
+
+  for (final (code, reason, retry) in [
+    ('companion_power_save', '省电模式下先用像素宠物', false),
+    ('companion_start_timeout', '伙伴加载超时', true),
+    ('companion_context_lost', '画面渲染失败', true),
+    ('companion_renderer_gone', '画面渲染失败', true),
+  ]) {
+    testWidgets('#1163 the companion choice explains $code', (tester) async {
+      _companionChosen();
+      FakeOverlayNative(
+        permission: 'granted',
+        enabled: true,
+        companionFallback: retry,
+        companionProblem: code,
+      ).install();
+      await _pump(
+        tester,
+        companionProblem: null,
+        float: _QuietFloatController(const CompanionFloatState(configured: true)),
+      );
+      expect(find.textContaining(reason), findsOneWidget);
+      expect(
+        find.descendant(of: _renderer, matching: find.widgetWithText(TextButton, '重试')),
+        retry ? findsOneWidget : findsNothing,
+      );
+    });
+  }
 
   testWidgets('fallen back to the pixel pet: the row says so, and 重试 after it asks for her again', (tester) async {
     _companionChosen();
@@ -223,7 +426,7 @@ void main() {
       companionProblem: null,
       float: _QuietFloatController(const CompanionFloatState(configured: true)),
     );
-    expect(find.text('点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来'), findsOneWidget);
+    expect(find.text('点一下互动，连点两下打开对话。比像素宠物耗电。'), findsOneWidget);
     expect(find.descendant(of: _renderer, matching: find.byType(TextButton)), findsNothing);
   });
 
@@ -397,7 +600,7 @@ void main() {
     testWidgets('golden: on, 有事时显示, snoozed ($mode)', (tester) async {
       await tester.runAsync(loadGoldenFonts);
       FakeOverlayNative(permission: 'granted', enabled: true, snoozed: true).install();
-      await _pump(tester, brightness: brightness);
+      await _pump(tester, brightness: brightness, height: 700);
       await tester.pumpAndSettle();
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/overlay_settings_$mode.png'));
     });

@@ -10,6 +10,7 @@ import 'package:dsh_app/state/engine_control.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/safe_mode_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/engine/engine_status.dart';
 import 'package:dsh_app/ui/engine/reset_outcome.dart';
@@ -19,6 +20,7 @@ import 'package:dsh_app/ui/settings/index/spots.dart';
 import 'package:dsh_app/ui/settings/search/settings_search.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -162,6 +164,45 @@ void main() {
       failure: RuntimeFailure(kind: FailureKind.killed, at: failedAt, causeUnknown: true),
     );
 
+    test('with automatic start off only an isolated unclean boot stays on the engine page', () async {
+      ProviderContainer home(RuntimeStatus status) {
+        final scope = ProviderContainer(
+          overrides: [
+            localRuntimeProvider.overrideWith(() => FakeRuntime(LocalRuntimeState(loaded: true, status: status))),
+            settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true, autoStartLocal: false))),
+          ],
+        );
+        addTearDown(scope.dispose);
+        return scope;
+      }
+
+      final first = unclean(1);
+      final scope = home(first);
+      expect(scope.read(homeEngineFailureProvider), isFalse);
+      expect(EngineFailureCard.visibleFor(first), isTrue);
+      await scope.read(settingsProvider.notifier).setAutoStartLocal(true);
+      expect(scope.read(homeEngineFailureProvider), isTrue);
+
+      for (final status in [
+        unclean(2),
+        RuntimeStatus(phase: RuntimePhase.error, failure: first.failure, strikes: 2),
+        unclean(1, error: '引擎已退出'),
+        RuntimeStatus(phase: RuntimePhase.error, failure: first.failure, launchFailureReason: 'ohos_node_exited'),
+        RuntimeStatus(
+          phase: RuntimePhase.error,
+          failure: RuntimeFailure(kind: FailureKind.killed, at: failedAt),
+        ),
+        for (final failure in [
+          RuntimeFailure(kind: FailureKind.killed, at: failedAt, causeUnknown: true, exitCode: 12),
+          RuntimeFailure(kind: FailureKind.killed, at: failedAt, causeUnknown: true, safeMode: true),
+          RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, causeUnknown: true),
+        ])
+          RuntimeStatus(phase: RuntimePhase.error, failure: failure),
+      ]) {
+        expect(home(status).read(homeEngineFailureProvider), isTrue);
+      }
+    });
+
     test('an app the system ended starts again by itself', () {
       expect(EngineControl.startsAtLaunch(unclean(1)), isTrue);
     });
@@ -201,7 +242,7 @@ void main() {
       await _pump(tester, const EngineScreen(), bridge);
       await tester.tap(find.text(_zh.phoneEngineReset));
       await tester.pumpAndSettle();
-      expect(find.text(_zh.harmonyResetKept), findsOneWidget);
+      expect(find.textContaining(_zh.harmonyResetKept), findsOneWidget);
       expect(find.text(_zh.phoneEngineKeepUiSkills), findsOneWidget);
       await tester.tap(find.text(_zh.phoneEngineDeleteReset));
       await tester.pumpAndSettle();
@@ -217,7 +258,7 @@ void main() {
       await _askReset(tester);
       expect(bridge.made, ['reinstall', 'reopen']);
       expect(find.text(_zh.harmonyResetReopening), findsOneWidget);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(await _savedReceipt(), 'committed');
     });
 
@@ -267,7 +308,7 @@ void main() {
       final bridge = _Bridge()..resetCode = 'reset_busy';
       await _pump(tester, const EngineScreen(), bridge);
       await _askReset(tester);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(find.text(_zh.harmonyResetInstalling), findsOneWidget);
       expect(bridge.made, ['reinstall']);
     });
@@ -277,7 +318,7 @@ void main() {
       await _pump(tester, const EngineScreen(), bridge, android: true);
       await tester.tap(find.text(_zh.phoneEngineReset));
       await tester.pumpAndSettle();
-      expect(find.text(_zh.harmonyResetKept), findsNothing);
+      expect(find.textContaining(_zh.harmonyResetKept), findsNothing);
       await tester.tap(find.text(_zh.phoneEngineDeleteReset));
       await tester.pumpAndSettle();
       expect(bridge.made, ['reset']);
@@ -383,6 +424,7 @@ void main() {
           zh: _zh,
           en: _en,
           androidFeatures: android,
+          harmony: !android,
         ))
           h.spot?.id ?? '',
       ];

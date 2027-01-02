@@ -6,6 +6,7 @@ import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../slash_palette.dart' show slashIconFor;
 import 'command_result_text.dart';
+import 'message_menu.dart' show showSelectTextSheet;
 import 'stream_row.dart';
 
 /// 斜杠指令的执行记录:指令图标 + 等宽的 `/compact`,下面是 DSH 返回的结果文字。
@@ -73,6 +74,11 @@ class CommandRow extends StatelessWidget {
                       result,
                       style: StreamRow.detail(context)?.copyWith(height: 1.45, color: failed ? dsh.danger : null),
                     ),
+                  ),
+                if (notice.compactSummary case final summary? when notice.done)
+                  TextButton(
+                    onPressed: () => showSelectTextSheet(context, summary),
+                    child: Text(l10n.chatCommandViewSummary),
                   ),
               ],
             ),

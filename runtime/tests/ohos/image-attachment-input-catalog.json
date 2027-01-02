@@ -46,8 +46,8 @@
     },
     {
       "path": "runtime/tests/ohos/image-attachment-oracle.json",
-      "bytes": 6408,
-      "sha256": "954ab35f9c4d9e6e54f249916a09349b0d2de043a56532f0032d39f884eebb49",
+      "bytes": 6610,
+      "sha256": "ea2f1e85d1b61590fc11410805899eb2e7303e8f3cb1f27780a2b9b64f175e9f",
       "mode": "0644"
     },
     {
@@ -132,8 +132,8 @@
     },
     {
       "path": "runtime/ohos/image/container_facts.c",
-      "bytes": 29731,
-      "sha256": "f8c49b28fdf7b1b0fdcd8646d5bea589c5a198b2ac20fd24227fbb9afdf069f2",
+      "bytes": 30692,
+      "sha256": "6c0c85e21acd3d9203d9cccc4c4fb1da8179a2a6e84d43c0ac47c3cfd8f12d00",
       "mode": "0644"
     },
     {
@@ -156,8 +156,8 @@
     },
     {
       "path": "runtime/ohos/image/preload.mjs",
-      "bytes": 10512,
-      "sha256": "7417380e7e01d212f66b200121d5f51fbbf08f6fb3a533c4bd6deabbd4ee7e81",
+      "bytes": 11019,
+      "sha256": "9b2323bb51344b886583016f26ea44930365c7c2129153d5a6aa338efa1eef4f",
       "mode": "0644"
     },
     {
@@ -253,8 +253,8 @@
       "path": "node_modules/@deepseek-ai/cordis/lib/index.js"
     },
     {
-      "bytes": 1274,
-      "sha256": "dab218ff36b96ae80476c20db341f9d97e44e514806a2f2d6fa039e89140d970",
+      "bytes": 1242,
+      "sha256": "5095d0c895aea88171ba646dff7c1d26d0fb8c8f15794ba9f7c9c932ba5d8c6a",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/cordis/package.json"
     },
@@ -265,14 +265,14 @@
       "path": "node_modules/@deepseek-ai/cosmokit/lib/index.js"
     },
     {
-      "bytes": 748,
-      "sha256": "1ac08ad59a6e62c41e65466c54bbc9dcb2a12d70d357af8ea0853ebc4d47d0b7",
+      "bytes": 740,
+      "sha256": "38919f2005f231c91886c00906a9889be70c4a14d5d6f56de13275f1454f056c",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/cosmokit/package.json"
     },
     {
-      "bytes": 1393,
-      "sha256": "823646e41459f2ae0dbb3bbe62c2590bc861e828f64abc025e9d66aab491f3a8",
+      "bytes": 1348,
+      "sha256": "f7c1983f0b2116993fc699c24eebdd7e3ba2241b786889483115dbf9d0eb8646",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-attachment-local/package.json"
     },
@@ -283,8 +283,8 @@
       "path": "node_modules/@deepseek-ai/dsh-attachment/lib/index.js"
     },
     {
-      "bytes": 1195,
-      "sha256": "4b944daf0e1394e72ed5221eb694054a76f21b76cd2776b69041e09e8e62739e",
+      "bytes": 1167,
+      "sha256": "8eac4ab256660c58958b71d0e61f4651db3f792d33f738712f81ccf904f78fa6",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-attachment/package.json"
     },
@@ -295,8 +295,8 @@
       "path": "node_modules/@deepseek-ai/dsh-brand/lib/index.js"
     },
     {
-      "bytes": 900,
-      "sha256": "7ef3b51574353f4766fded76390e9ee065b7b860452cc2ed6f3fc75d50e7a8cc",
+      "bytes": 881,
+      "sha256": "09723548beba55c5f8a1df21d13346049f922d1a238eba69fcf65694f0ccef2e",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-brand/package.json"
     },
@@ -307,20 +307,20 @@
       "path": "node_modules/@deepseek-ai/dsh-error/lib/index.js"
     },
     {
-      "bytes": 942,
-      "sha256": "fde6a9de61bcb23704f025c6f7ea39e84ce628ddc69594730aa38bc138f70f40",
+      "bytes": 923,
+      "sha256": "3cfc903cd15af1ac24add8c51bc8e51e6fc57a2620d4e89316717498ca02cb74",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-error/package.json"
     },
     {
-      "bytes": 9055,
-      "sha256": "eb8d2b6b458f5bf578b8252dc75e0ac695504cdb40b6a1ccfe4353fb14e3833f",
+      "bytes": 9132,
+      "sha256": "3c33c14b05703cbe0cf41f9d2b7ca5e333b25a2c24699f21b609aca16511237e",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-home-paths/lib/index.js"
     },
     {
-      "bytes": 907,
-      "sha256": "2d6805d9b2808f6863a866972815024644ce3c9e554d5eb0627da559349f6ea7",
+      "bytes": 888,
+      "sha256": "058c51884c189d5d1d5d8329b1d20e945152e80fcc0c1bdb25c4f8ff4a0db4cf",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-home-paths/package.json"
     },
@@ -331,20 +331,20 @@
       "path": "node_modules/@deepseek-ai/dsh-lazy-require/lib/index.js"
     },
     {
-      "bytes": 942,
-      "sha256": "0cc94bd45b54b171a93044f74e58e4ed6767d0a8c6c5a2e4ad310ed1693d3013",
+      "bytes": 923,
+      "sha256": "0545b1dea7525445ac5a9c63e20656bb0b9cba26557b8297cfddeccbe17134f9",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/dsh-lazy-require/package.json"
     },
     {
-      "bytes": 22988,
-      "sha256": "cfcbe46c7416bdb35ce891c252152bbf519e08199bede5930dd7cb880c65f1ef",
+      "bytes": 22993,
+      "sha256": "f9caeae34766dc34b091d52ec9a8308f2cedd8a4cd0d5528dd59f6284bef9cee",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/schemastery/lib/index.mjs"
     },
     {
-      "bytes": 949,
-      "sha256": "1d2c6816f1e74fcd73cdf0e8cfb8c50992c681c55ee202058f10723b53cdb03f",
+      "bytes": 933,
+      "sha256": "df8856e84329d6d69347d206a15082f31f5a575515e6ab42563c4a270700ff9b",
       "mode": "0644",
       "path": "node_modules/@deepseek-ai/schemastery/package.json"
     }

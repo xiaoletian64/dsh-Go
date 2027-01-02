@@ -85,8 +85,12 @@ const fs = require('node:fs'), path = require('node:path');
 const root = process.env.FAKE_AGY_ROOT, signedIn = path.join(root, 'agy-signed-in');
 const [, , command, flag] = process.argv;
 fs.appendFileSync(path.join(root, 'agy-calls'), JSON.stringify([command, flag]) + '\\n');
+if (command === 'login' && fs.existsSync(path.join(root, 'no-login-command'))) {
+  console.error('Error: unexpected argument "login".');
+  process.exit(2);
+}
 if (command === 'login' && flag === '--status') process.exit(fs.existsSync(signedIn) ? 0 : 1);
-if (command === 'login' && flag === '--no-browser') {
+if (command === 'login' && flag === '--no-browser' || command === 'acp' && flag === '--login') {
   // The pid is whole (renamed into place) before the link that ends the host's wait.
   const ready = path.join(root, 'agy-ready'), partial = ready + '.' + process.pid;
   fs.writeFileSync(partial, String(process.pid));
@@ -156,18 +160,21 @@ function fixture(t, { url, holdStatus = false, holdFirstStatus = false, impl, bu
     writeFileSync(join(root, 'agy.cjs'), FAKE_AGY);
     try { symlinkSync(join(root, 'agy.cjs'), join(bin, 'agy.exe')); } catch { agy = false; }
   } else writeFileSync(join(bin, 'agy'), `#!${process.execPath}\n${FAKE_AGY}`, { mode: 0o755 });
-  const saved = { PATH: process.env.PATH, FAKE_CODEX_ROOT: process.env.FAKE_CODEX_ROOT, FAKE_CODEX_URL: process.env.FAKE_CODEX_URL,
+  const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, FAKE_CODEX_ROOT: process.env.FAKE_CODEX_ROOT, FAKE_CODEX_URL: process.env.FAKE_CODEX_URL,
     FAKE_AGY_ROOT: process.env.FAKE_AGY_ROOT, FAKE_AGY_URL: process.env.FAKE_AGY_URL,
     FAKE_CLAUDE_ROOT: process.env.FAKE_CLAUDE_ROOT, FAKE_CLAUDE_URL: process.env.FAKE_CLAUDE_URL, OPENAI_API_KEY: process.env.OPENAI_API_KEY, CODEX_API_KEY: process.env.CODEX_API_KEY };
-  Object.assign(process.env, { PATH: bin, FAKE_CODEX_ROOT: root, FAKE_AGY_ROOT: root, FAKE_CLAUDE_ROOT: root });
+  Object.assign(process.env, { PATH: bin, CODEX_HOME: root, FAKE_CODEX_ROOT: root, FAKE_AGY_ROOT: root, FAKE_CLAUDE_ROOT: root });
   delete process.env.FAKE_AGY_URL;
   delete process.env.FAKE_CLAUDE_URL;
   if (url) process.env.FAKE_CODEX_URL = url;
   delete process.env.OPENAI_API_KEY;
   delete process.env.CODEX_API_KEY;
   const completed = [];
+  // Discover only the fixture binaries. The normal environment manager adds
+  // the login shell and Node directories, which may contain a real CLI.
+  const cliEnv = { cachedDelta: () => ({}), resolve: async () => ({ env: process.env }) };
   const login = impl
-    ? new impl.Hub({ dataRoot: join(root, 'host'), load: async () => { throw new Error('host login must not load an agent'); } })
+    ? new impl.Hub({ dataRoot: join(root, 'host'), cliEnv, load: async () => { throw new Error('host login must not load an agent'); } })
     : new AgentLogin({ onComplete: id => completed.push(id), bundledClaude });
   t.after(async () => {
     await login.dispose();
@@ -259,6 +266,21 @@ test('a key in the environment counts as signed in; no CLI is not installed', as
   assert.equal((await login.auth('codex', 'status')).auth, 'ok');
   process.env.PATH = '';
   await assert.rejects(login.auth('codex', 'status'), { code: 'not-installed' });
+});
+
+test('#3847 an agy without a login command has unknown auth and uses acp --login only on request', async t => {
+  const { root, login, completed, needsAgy } = fixture(t);
+  if (!needsAgy()) return;
+  writeFileSync(join(root, 'no-login-command'), '');
+  const calls = () => readFileSync(join(root, 'agy-calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal((await login.auth('acp:agy', 'status')).auth, 'unknown');
+  assert.deepEqual(calls(), [['login', '--status']]);
+  const waiting = await login.auth('acp:agy', 'login');
+  assert.deepEqual([waiting.state, waiting.url, waiting.input], ['waiting', AGY_URL, 'code']);
+  assert.deepEqual(calls().slice(1), [['login', '--no-browser'], ['acp', '--login']]);
+  const done = await login.auth('acp:agy', 'submit', waiting.loginId, false, AGY_CODE);
+  assert.equal(done.state, 'completed');
+  assert.deepEqual(completed, ['acp:agy']);
 });
 
 test('agy signs in with a pasted Google code and reports its sign-in from login --status', async t => {

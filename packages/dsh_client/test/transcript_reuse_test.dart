@@ -55,6 +55,55 @@ void main() {
     });
   });
 
+  test('PTC dispatches stay inside the matching run_code and retain start order and nesting', () {
+    void startRun() =>
+        log('tool/call', {'turn': 1, 'step': 1, 'callId': 'r', 'name': 'run_code', 'arguments': '{"code":"read()"}'});
+    Map<String, Object?> dispatch(String id, {String parent = 'r'}) => {
+      'rootCallId': 'r',
+      'parentCallId': parent,
+      'subCallId': id,
+      'name': 'read',
+      'arguments': {'path': 'example.md'},
+    };
+    startRun();
+    call('ordinary');
+    final original = tool('r');
+    final ordinary = tool('ordinary');
+    log('tool/ptc-dispatch-start', {...dispatch('foreign'), 'rootCallId': 'ordinary'});
+    log('tool/ptc-dispatch-start', dispatch('one'));
+    final running = tool('r');
+    expect(original.subcalls, isEmpty);
+    expect(running.subcalls.single.status, ToolStatus.running);
+    log('tool/ptc-dispatch-start', dispatch('two'));
+    log('tool/ptc-dispatch', {
+      ...dispatch('inner', parent: 'one'),
+      'content': [
+        {'type': 'text', 'text': 'read failed'},
+        {'type': 'image', 'data': 'skipped'},
+      ],
+      'isError': true,
+    });
+    log('tool/ptc-dispatch', {...dispatch('one'), 'content': [], 'isError': false});
+    log('tool/ptc-dispatch', {'rootCallId': 'r', 'name': 'missing identity'});
+    log('turn/end', {
+      'turn': 1,
+      'reason': {'kind': 'completed'},
+    });
+    final completed = tool('r');
+    expect(completed.subcalls.map((t) => t.callId), ['one', 'two']);
+    expect(completed.subcalls.map((t) => t.status), [ToolStatus.succeeded, ToolStatus.cancelled]);
+    expect(completed.subcalls.first.arguments, '{"path":"example.md"}');
+    final nested = completed.subcalls.first.subcalls.single;
+    expect(nested.status, ToolStatus.failed);
+    expect(nested.resultText, 'read failed');
+    expect(nested.resultParts, hasLength(1));
+    expect(ordinary.subcalls, isEmpty);
+    expect(t.items.whereType<ToolChatItem>(), hasLength(2));
+    startRun();
+    expect(t.items.whereType<ToolChatItem>().last.subcalls, isEmpty);
+    expect(running.subcalls.single.status, ToolStatus.running);
+  });
+
   test('calls nothing happened to keep their item; the one that changed gets a new one', () {
     call('a');
     call('b');
@@ -102,6 +151,72 @@ void main() {
     call('b');
     expect(t.items, isNot(same(items)));
     expect(t.items.whereType<ToolChatItem>().first, same(items.whereType<ToolChatItem>().first));
+  });
+
+  test('time context and reasoning stay separate from quoted text across resume and commit', () {
+    const sample = 'Time sampled while preparing turn 1, step 1: 09:00\nBrowser time zone for this request: UTC.';
+    const answer = 'You quoted: $sample';
+    const reasoning = 'Draft: check the time zone.';
+    for (final kind in ['user', 'time-context']) {
+      log('user/message', {
+        'role': 'user',
+        'source': {'kind': kind},
+        'content': [
+          {'type': 'text', 'text': sample},
+        ],
+      });
+    }
+    start('live', after: seq);
+    chunk('live', 0, const ReasoningDeltaChunk(0, reasoning));
+    chunk('live', 1, const TextDeltaChunk(1, answer));
+    void check() {
+      expect(t.items.whereType<UserChatItem>().map((row) => row.text), ['go', sample]);
+      final reply = t.items.whereType<AssistantChatItem>().single;
+      expect(reply.reasoning, reasoning);
+      expect(reply.text, answer);
+    }
+
+    check();
+    t.apply(
+      SessionSnapshotEvent.fromJson('s', {
+        'cursor': seq,
+        'assistantStream': {
+          'revision': 3,
+          'activeAttempt': {
+            'attemptId': 'live',
+            'turn': 1,
+            'step': 1,
+            'startedAfterSeq': seq,
+            'nextIndex': 2,
+            'stream': [
+              {
+                'type': 'reasoning-chunks',
+                'index': 0,
+                'texts': [reasoning],
+              },
+              {
+                'type': 'text-chunks',
+                'index': 1,
+                'texts': [answer],
+              },
+            ],
+          },
+        },
+      }, isResync: true),
+    );
+    check();
+    log('assistant/message', {
+      'turn': 1,
+      'step': 1,
+      'message': {
+        'role': 'assistant',
+        'content': [
+          {'type': 'reasoning', 'text': reasoning},
+          {'type': 'text', 'text': answer},
+        ],
+      },
+    });
+    check();
   });
 
   test('unchanged live text and tools keep their list across reads and metadata', () {

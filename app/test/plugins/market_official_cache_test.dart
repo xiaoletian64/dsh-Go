@@ -79,7 +79,9 @@ void main() {
     test('is revalidated with its ETags once stale: 304 keeps it, 200 replaces it', () async {
       final server = _Server();
       await fetchOfficialMarket(get: server.get);
-      final tags = {for (final f in ['index.json', 'dsh-go.json']) f: '"${server.files['$_dl$f'].hashCode}"'};
+      final tags = {
+        for (final f in ['index.json', 'dsh-go.json']) f: '"${server.files['$_dl$f'].hashCode}"',
+      };
 
       await _age(const Duration(hours: 6));
       server.requests.clear();
@@ -109,6 +111,42 @@ void main() {
       await fetchOfficialMarket(get: server.get, refresh: true);
       expect(server.requests, hasLength(2));
       expect(server.requests.every((r) => r.startsWith(_dl) && r.contains(' "')), isTrue);
+    });
+
+    test('#1877 a reset followed by a missing mirror is a network error, in either order', () async {
+      for (final (offline, missing) in [(_dl, _go), (_go, _dl)]) {
+        final server = _Server()
+          ..down.add(offline)
+          ..files.remove('${missing}index.json');
+        await expectLater(
+          fetchOfficialMarket(get: server.get),
+          throwsA(isA<MarketFetchException>().having((e) => e.message, 'cause', 'offline')),
+        );
+      }
+    });
+
+    test('#1877 mirror validators belong to the origin that returned them', () async {
+      final server = _Server()..down.add(_dl);
+      await fetchOfficialMarket(get: server.get);
+      server.down.clear();
+      server.requests.clear();
+      await fetchOfficialMarket(get: server.get, refresh: true);
+      expect(server.requests, ['${_dl}dsh-go.json', '${_dl}index.json']);
+    });
+
+    test('#1877 corrupt cached data is refetched even when marked current', () async {
+      final server = _Server();
+      await fetchOfficialMarket(get: server.get);
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in ['index', 'sidecar']) {
+        final saved = jsonDecode(prefs.getString('market.official')!) as Map<String, Object?>;
+        saved[key] = '{';
+        await prefs.setString('market.official', jsonEncode(saved));
+        server.requests.clear();
+        final catalog = await fetchOfficialMarket(get: server.get, refresh: key == 'sidecar');
+        expect(catalog.byName['@dsh-go/media']!.section, MarketSection.official);
+        expect(server.requests, ['${_dl}dsh-go.json', '${_dl}index.json']);
+      }
     });
 
     test('the Worker when the bucket fails; offline, the copy at any age', () async {

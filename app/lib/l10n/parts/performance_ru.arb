@@ -13,7 +13,7 @@
   "performanceAnimations": "Анимации интерфейса",
   "performanceSystemMotion": "Также учитывать системное отключение анимаций",
   "performanceFluid": "Плавное движение",
-  "performanceFluidHint": "Упругий отклик, мягкое свечение при нажатии, плавное раскрытие карточек в экраны. Почти не расходует заряд",
+  "performanceFluidHint": "Отскок, подсветка нажатия, раскрытие карточек",
   "performanceMotionDetails": "Детали анимаций",
   "performanceMotionDetailsHint": "Настройка плавного размытия, перелива и появления текста",
   "performanceProgressiveBlur": "Плавное размытие краёв",
@@ -29,9 +29,15 @@
   "performanceRefresh": "Частота обновления",
   "performanceRefreshMax": "Макс.",
   "performanceRefreshSystem": "Системная",
-  "performanceRefreshHint": "Авто: максимум при движении, в покое управляет система; Системная: полностью решает система.",
-  "performanceRefreshHintOhos": "Авто: максимум при анимациях и прокрутке, в покое управляет система; Макс.: всегда максимум (выше расход заряда и нагрев); Системная: без доп. запросов.",
+  "performanceRefreshHint": "Авто: максимум в движении, затем решает система",
+  "performanceRefreshHintOhos": "Авто: максимум в движении, затем решает система. Постоянный максимум сильнее греет и расходует заряд.",
   "performanceFrameCache": "Кэш кадров",
   "performanceFrameCacheHint": "Плавнее картинка, но чуть выше задержка касания",
-  "searchKwRefreshRate": "частота обновления высокая частота 120Hz 90Hz плавность герцовка"
+  "searchKwRefreshRate": "частота обновления высокая частота 120Hz 90Hz плавность герцовка",
+  "performanceKeepScreenOn": "Не выключать экран во время задачи",
+  "performanceKeepScreenOnHint": "Экран не гаснет, пока вы смотрите на работающий чат или фоновый экран",
+  "performanceSlowConnect": "Увеличить ожидание соединения локального движка",
+  "performanceSlowConnectHint": "Для медленной сети с повторами. Нужен перезапуск движка",
+  "performanceEngineHeapCap": "Лимит кучи локального движка (МиБ)",
+  "performanceEngineHeapHint": "Со следующего запуска. Слишком малое значение может прервать длинный чат."
 }

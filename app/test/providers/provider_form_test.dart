@@ -6,9 +6,11 @@
 import 'dart:async';
 
 import 'package:dsh_app/phone/operator/phone_operator_credentials.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/providers_state.dart';
 import 'package:dsh_app/ui/common/segmented_pill.dart';
 import 'package:dsh_app/ui/common/sheet_title_bar.dart';
+import 'package:dsh_app/ui/engine_settings/field_sheets.dart' show FieldSheetFrame;
 import 'package:dsh_app/ui/providers/provider_form_page.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsMetrics;
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -143,13 +145,291 @@ Future<void> _addHeader(WidgetTester tester, String name, String value) async {
 
 Future<void> _manualModel(WidgetTester tester) async {
   await _tapVisible(tester, find.text('手动添加'));
-  await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'm1');
+  await tester.enterText(find.descendant(of: find.byType(FieldSheetFrame), matching: find.byType(TextField)), 'm1');
   await tester.tap(find.widgetWithText(FilledButton, '添加'));
   await settle(tester);
 }
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets('Vertex uses the project collection and manual models without a discovery probe', (tester) async {
+    final backend = FakeProviderBackend(isLocal: false);
+    await _open(tester, backend);
+    await tester.tap(find.text('Vertex'));
+    await settle(tester);
+    expect(find.textContaining('填项目 ID 用 global 区域'), findsOneWidget);
+    expect(find.text('获取模型'), findsNothing);
+    await _type(tester, 'Base URL', 'example-project');
+    await _type(tester, 'API Key', 'synthetic');
+    await _manualModel(tester);
+    await tester.tap(find.text('保存'));
+    await settle(tester);
+    final route = backend.profiles.single;
+    expect(route.api, 'google-vertex');
+    expect(route.baseUrl, 'https://aiplatform.googleapis.com/v1beta1/projects/example-project/locations/global');
+    expect(route.models.single.id, 'm1');
+    expect(backend.stored.values.single, 'synthetic');
+    expect(backend.callNames, isNot(contains('discover')));
+  });
+
+  testWidgets('a service account document cannot be sent as a Vertex API key', (tester) async {
+    final backend = FakeProviderBackend(isLocal: false);
+    await _open(tester, backend);
+    await tester.tap(find.text('Vertex'));
+    await settle(tester);
+    await _type(tester, 'Base URL', 'example-project');
+    await _type(tester, 'API Key', '{"private_key": "synthetic", "type": "service_account"}');
+    await _manualModel(tester);
+    await tester.tap(find.text('保存'));
+    await settle(tester);
+    expect(find.textContaining('服务账号 JSON'), findsOneWidget);
+    expect(backend.stored, isEmpty);
+    expect(backend.profiles, isEmpty);
+  });
+
+  group('refreshing existing models', () {
+    const profile = ProviderProfile(
+      route: 'custom-stored',
+      displayName: 'My Gateway',
+      api: 'openai-completions',
+      baseUrl: 'https://gw.example.com/v1',
+      models: [
+        ProviderModelSpec(id: 'other', name: 'My other model'),
+        ProviderModelSpec(
+          id: 'flash',
+          name: 'Flash 1017',
+          contextWindow: 32000,
+          maxTokens: 4096,
+          input: ['text'],
+          extra: {
+            'reasoningEfforts': {'off': null, 'high': 'strong'},
+            'custom': true,
+          },
+        ),
+      ],
+    );
+    const updated = DiscoveredModel(
+      id: 'flash',
+      name: 'Flash 1214',
+      contextWindow: 128000,
+      maxTokens: 8192,
+      inputModalities: ['text', 'image'],
+    );
+
+    testWidgets('omitted models are removed only when checked, confirmed and saved', (tester) async {
+      final backend = FakeProviderBackend(profiles: const [profile], discoverResult: const [updated]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      Future<void> markAbsent() async {
+        await tester.tap(find.text('获取模型'));
+        await settle(tester);
+        await tester.tap(find.text('本次未返回 (1)'));
+        await settle(tester);
+        await tester.tap(find.byKey(const ValueKey('remove-omitted:other')));
+        await settle(tester);
+      }
+
+      await markAbsent();
+      await tester.binding.handlePopRoute();
+      await settle(tester);
+      expect(find.byTooltip('移除 other'), findsOneWidget);
+      await markAbsent();
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await settle(tester);
+      expect(find.byTooltip('移除 other'), findsNothing);
+      expect(backend.profiles.single.models, hasLength(2));
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      final keep = backend.profiles.single.models.single;
+      expect(keep.id, 'flash');
+      expect(keep.name, 'Flash 1017');
+      expect(keep.extra['custom'], isTrue);
+    });
+
+    testWidgets('filtering never marks a listed model as absent or selects removals with select all', (tester) async {
+      final backend = FakeProviderBackend(
+        profiles: const [profile],
+        discoverResult: [
+          updated,
+          for (var i = 0; i < 8; i++) DiscoveredModel(id: 'new-$i'),
+        ],
+      );
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      final search = find.widgetWithText(TextField, '搜索模型');
+      await tester.enterText(search, 'My other');
+      await settle(tester);
+      expect(find.text('本次未返回 (1)'), findsOneWidget);
+      await tester.enterText(search, 'new-3');
+      await settle(tester);
+      expect(find.textContaining('本次未返回'), findsNothing);
+      await tester.tap(find.text('全选'));
+      await settle(tester);
+      await tester.tap(find.text('添加 1 个模型'));
+      await settle(tester);
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.profiles.single.models.map((m) => m.id), ['other', 'flash', 'new-3']);
+    });
+
+    testWidgets('only checked metadata changes, keeping position and custom fields alongside additions', (
+      tester,
+    ) async {
+      final backend = FakeProviderBackend(
+        profiles: const [profile],
+        discoverResult: const [
+          updated,
+          DiscoveredModel(id: 'new'),
+          DiscoveredModel(id: 'new'),
+        ],
+      );
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      expect(find.text('new'), findsOneWidget);
+      expect(find.text('添加 1 个模型'), findsOneWidget);
+      await tester.tap(find.text('更新'));
+      await settle(tester);
+      expect(find.text('Flash 1017 → Flash 1214'), findsOneWidget);
+      expect(find.text('32000 → 128000'), findsOneWidget);
+      await tester.tap(find.text('Flash 1017 → Flash 1214'));
+      await settle(tester);
+      await tester.tap(find.text('最大输出'));
+      await settle(tester);
+      await tester.tap(find.text('文本 → 文本和图片'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await settle(tester);
+      expect(backend.callNames, isNot(contains('update')));
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      final models = backend.profiles.single.models;
+      expect(models.map((m) => m.id), ['other', 'flash', 'new']);
+      expect(models.first.toJson(), profile.models.first.toJson());
+      expect(models[1].toJson(), {
+        ...profile.models[1].toJson(),
+        'name': 'Flash 1214',
+        'maxTokens': 8192,
+        'input': ['text', 'image'],
+      });
+      expect(models.last.input, ['text', 'image']);
+    });
+
+    Future<FakeProviderBackend> refreshWithPush(WidgetTester tester, ProviderModelSpec customized) async {
+      final backend = FakeProviderBackend(profiles: const [profile], discoverResult: const [updated]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      await tester.tap(find.text('更新'));
+      await settle(tester);
+      await tester.tap(find.text('Flash 1017 → Flash 1214'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await settle(tester);
+      await backend.update(profile.route, models: [profile.models.first, customized]);
+      backend.notifyChanged();
+      await settle(tester);
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      return backend;
+    }
+
+    testWidgets('a pushed context edit survives a stale name-only refresh', (tester) async {
+      final customized = ProviderModelSpec.fromJson({...profile.models.last.toJson(), 'contextWindow': 1000000})!;
+      final backend = await refreshWithPush(tester, customized);
+      expect(backend.profiles.single.models.last.toJson(), {...customized.toJson(), 'name': 'Flash 1214'});
+      expect(backend.calls.lastWhere((c) => c.$1 == 'update').$2['expectedRevision'], backend.revision - 1);
+    });
+
+    testWidgets('a pushed name edit conflicts with an older name refresh', (tester) async {
+      final customized = ProviderModelSpec.fromJson({...profile.models.last.toJson(), 'name': 'Custom name'})!;
+      final backend = await refreshWithPush(tester, customized);
+      expect(backend.profiles.single.models.last.name, 'Custom name');
+      expect(backend.callNames.where((op) => op == 'update'), hasLength(1));
+      expect(find.textContaining('渠道刚被改过'), findsOneWidget);
+    });
+
+    testWidgets('metadata refresh compares inherited route limits and input before offering changes', (tester) async {
+      const inherited = ProviderProfile(
+        route: 'custom-inherited',
+        api: 'openai-completions',
+        baseUrl: 'https://gw.example.com/v1',
+        defaultContextWindow: 32000,
+        defaultMaxTokens: 4096,
+        defaultInput: ['text', 'image'],
+        models: [ProviderModelSpec(id: 'flash')],
+      );
+      final backend = FakeProviderBackend(
+        profiles: const [inherited],
+        discoverResult: const [
+          DiscoveredModel(id: 'flash', contextWindow: 64000, maxTokens: 4096, inputModalities: ['text']),
+        ],
+      );
+      await _open(tester, backend, existing: CustomProvider.fromProfile(inherited));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      await tester.tap(find.text('更新'));
+      await settle(tester);
+      expect(find.text('32000 → 64000'), findsOneWidget);
+      expect(find.text('最大输出'), findsNothing);
+      await tester.tap(find.text('文本和图片 → 文本'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await settle(tester);
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.profiles.single.models.single.toJson(), {
+        'id': 'flash',
+        'input': ['text'],
+      });
+    });
+
+    testWidgets('an update without additions works and never clears omitted fields', (tester) async {
+      final backend = FakeProviderBackend(
+        profiles: const [profile],
+        discoverResult: const [
+          DiscoveredModel(id: 'flash', name: 'flash', contextWindow: 64000),
+          DiscoveredModel(id: 'other', name: 'My other model'),
+        ],
+      );
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      expect(find.text('已添加'), findsOneWidget);
+      await tester.tap(find.text('更新'));
+      await settle(tester);
+      await tester.tap(find.text('上下文长度'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await settle(tester);
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.profiles.single.models.last.toJson(), {...profile.models.last.toJson(), 'contextWindow': 64000});
+    });
+
+    testWidgets('select all new entries leaves unrequested changes alone', (tester) async {
+      final backend = FakeProviderBackend(
+        profiles: const [profile],
+        discoverResult: const [
+          updated,
+          DiscoveredModel(id: 'new'),
+        ],
+      );
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      await tester.tap(find.text('全不选'));
+      await settle(tester);
+      await tester.tap(find.text('全选'));
+      await settle(tester);
+      await tester.tap(find.text('添加 1 个模型'));
+      await settle(tester);
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.profiles.single.models[1].toJson(), profile.models[1].toJson());
+    });
+  });
+
   testWidgets('late discovery preserves an endpoint edited while loading', (tester) async {
     final backend = _DelayedDiscovery();
     await _open(tester, backend);
@@ -216,6 +496,164 @@ void main() {
     await settle(tester);
     expect(find.text('DeepSeek V4 Pro'), findsNothing);
     expect(find.text('模型 · 3'), findsNothing);
+  });
+
+  for (final enabled in [false, true]) {
+    testWidgets('system role compatibility reads and toggles the route setting from $enabled', (tester) async {
+      final profile = ProviderProfile(
+        route: 'custom-role',
+        api: 'openai-completions',
+        baseUrl: 'https://gw.example.com/v1',
+        useSystemRole: enabled,
+        models: const [ProviderModelSpec(id: 'm1')],
+      );
+      final backend = FakeProviderBackend(profiles: [profile]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await _tapVisible(tester, find.text('使用 system 角色'));
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.profiles.single.useSystemRole, !enabled);
+    });
+  }
+
+  group('route token limits', () {
+    const profile = ProviderProfile(
+      route: 'custom-gateway',
+      displayName: 'Gateway',
+      api: 'openai-completions',
+      baseUrl: 'https://gw.example.com/v1',
+      defaultContextWindow: 131072,
+      models: [
+        ProviderModelSpec(id: 'a'),
+        ProviderModelSpec(id: 'b', maxTokens: 8192),
+      ],
+    );
+
+    testWidgets('normal retry count accepts zero and restores the host without replacing backoff', (tester) async {
+      const backoff = {'initialDelayMs': 700, 'maxDelayMs': 4100};
+      final saved = ProviderProfile.fromJson(profile.route, {
+        ...profile.toJson(),
+        'retryPolicy': {
+          'mode': 'normal',
+          'maxRetries': 3,
+          'retryableCodes': ['TIMEOUT'],
+          'backoff': backoff,
+        },
+      });
+      final backend = FakeProviderBackend(profiles: [saved]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(saved));
+      await _tapVisible(tester, find.text('容量与重试'));
+      expect(tester.widget<TextField>(_field('请求重试次数')).controller!.text, '3');
+      await _type(tester, '请求重试次数', '0');
+      await _tapVisible(tester, find.text('保存'));
+      expect(backend.profiles.single.retryPolicy, {...saved.retryPolicy!, 'maxRetries': 0});
+    });
+
+    testWidgets('clear the retry count without touching the other policy options', (tester) async {
+      final original = ProviderProfile.fromJson(profile.route, {
+        ...profile.toJson(),
+        'retryPolicy': {
+          'mode': 'normal',
+          'maxRetries': 0,
+          'backoff': {'jitterRatio': 0.2},
+        },
+      });
+      final backend = FakeProviderBackend(profiles: [original]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(original));
+      await _tapVisible(tester, find.text('容量与重试'));
+      expect(tester.widget<TextField>(_field('请求重试次数')).controller!.text, '0');
+      await _type(tester, '请求重试次数', '');
+      await _tapVisible(tester, find.text('保存'));
+      expect(backend.profiles.single.retryPolicy, {
+        'mode': 'normal',
+        'backoff': {'jitterRatio': 0.2},
+      });
+      expect(backend.calls.lastWhere((c) => c.$1 == 'update').$2, containsPair('maxRetries', null));
+    });
+
+    for (final mode in ['always', 'host-specific']) {
+      testWidgets('saving another field preserves the host retry mode $mode', (tester) async {
+        final original = ProviderProfile.fromJson(profile.route, {
+          ...profile.toJson(),
+          'retryPolicy': {
+            'mode': mode,
+            'backoff': {'jitterRatio': 0.1},
+          },
+        });
+        final backend = FakeProviderBackend(profiles: [original]);
+        await _open(tester, backend, existing: CustomProvider.fromProfile(original));
+        await _tapVisible(tester, find.text('容量与重试'));
+        expect(_field('请求重试次数'), findsNothing);
+        await _tapVisible(tester, find.text('使用 system 角色'));
+        await _tapVisible(tester, find.text('保存'));
+        expect(backend.calls.lastWhere((c) => c.$1 == 'update').$2, isNot(contains('maxRetries')));
+        expect(backend.profiles.single.retryPolicy, original.retryPolicy);
+      });
+    }
+
+    testWidgets('new gateway validates retry count and writes the requested policy', (tester) async {
+      final backend = FakeProviderBackend();
+      await _open(tester, backend);
+      await _type(tester, 'Base URL', 'https://gw.example.com/v1');
+      await _type(tester, 'API Key', 'sk-fixture');
+      await _manualModel(tester);
+      await _tapVisible(tester, find.text('容量与重试'));
+      expect(tester.widget<TextField>(_field('请求重试次数')).controller!.text, isEmpty);
+      for (final value in ['-1', '1.5', '9007199254740992']) {
+        await _type(tester, '请求重试次数', value);
+        await _tapVisible(tester, find.text('保存'));
+        expect(find.text('请输入 0 或正整数'), findsOneWidget);
+        expect(backend.profiles, isEmpty);
+      }
+      await _type(tester, '请求重试次数', '7');
+      await _tapVisible(tester, find.text('保存'));
+      expect(backend.profiles.single.retryPolicy, {'mode': 'normal', 'maxRetries': 7});
+    });
+
+    testWidgets('a new gateway validates limits and accepts exact token counts', (tester) async {
+      final backend = FakeProviderBackend();
+      await _open(tester, backend);
+      await _type(tester, 'Base URL', 'https://gw.example.com/v1');
+      await _type(tester, 'API Key', 'sk-fixture');
+      await _manualModel(tester);
+      await _tapVisible(tester, find.text('容量与重试'));
+      await _type(tester, '上下文长度', '200K');
+      await _type(tester, '最大输出', '0');
+      await _tapVisible(tester, find.text('保存'));
+      expect(find.text('填写数字，如 128K'), findsOneWidget);
+      expect(backend.profiles, isEmpty);
+      await _type(tester, '最大输出', '64000');
+      await _tapVisible(tester, find.text('保存'));
+      final saved = backend.profiles.single;
+      expect(saved.defaultContextWindow, 200000);
+      expect(saved.defaultMaxTokens, 64000);
+      expect(saved.models.single.maxTokens, isNull);
+    });
+
+    testWidgets('clear context and set a route output limit without replacing per-model limits', (tester) async {
+      final backend = FakeProviderBackend(profiles: [profile]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await _tapVisible(tester, find.text('容量与重试'));
+      expect(tester.widget<TextField>(_field('上下文长度')).controller!.text, '131072');
+      await _type(tester, '上下文长度', '');
+      await _tapVisible(tester, find.text('64000'));
+      await _tapVisible(tester, find.text('保存'));
+      final saved = backend.profiles.single;
+      expect(saved.defaultContextWindow, isNull);
+      expect(saved.defaultMaxTokens, 64000);
+      expect(saved.models.first.maxTokens, isNull);
+      expect(saved.models.last.maxTokens, 8192);
+    });
+
+    testWidgets('unrelated edits do not overwrite newer route defaults', (tester) async {
+      final backend = FakeProviderBackend(profiles: [profile]);
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await _tapVisible(tester, find.text('使用 system 角色'));
+      await _tapVisible(tester, find.text('保存'));
+      final write = backend.calls.lastWhere((call) => call.$1 == 'update').$2;
+      expect(write, isNot(contains('defaultContextWindow')));
+      expect(write, isNot(contains('defaultMaxTokens')));
+    });
   });
 
   group('request headers', () {
@@ -296,7 +734,7 @@ void main() {
       await _type(tester, 'Base URL', 'https://gw.example.com/v1');
       await _type(tester, 'API Key', 'sk-test');
       await _openHeaders(tester);
-      expect(find.textContaining('不做日志脱敏'), findsOneWidget);
+      expect(find.textContaining('也会写进日志'), findsOneWidget);
       await _addHeader(tester, ' x-opencode-session ', 'session-1');
       await _tapVisible(tester, find.text('获取模型'));
       expect(backend.calls.firstWhere((call) => call.$1 == 'discover').$2['headers'], {
@@ -499,6 +937,29 @@ void main() {
       expect(backend.callNames, isNot(contains('discover')));
     });
 
+    testWidgets('switching protocols suggests a base URL, keeps tenant prefixes and leaves hand edits alone', (
+      tester,
+    ) async {
+      await _open(tester, FakeProviderBackend());
+      String url() => tester.widget<TextField>(_field('Base URL')).controller!.text;
+      const original = 'https://gw.example.com/Tenant%2F1/v1/chat/completions';
+      await _type(tester, 'Base URL', original);
+      await tester.tap(find.text('Anthropic'));
+      await settle(tester);
+      expect(url(), original);
+      await tester.tap(find.text('去掉后缀'));
+      await settle(tester);
+      expect(url(), 'https://gw.example.com/Tenant%2F1');
+      expect(find.text('去掉后缀'), findsNothing);
+      await _type(tester, 'Base URL', 'https://gw.example.com/v1/messages');
+      await tester.tap(find.text('Responses'));
+      await settle(tester);
+      expect(find.text('去掉后缀'), findsOneWidget);
+      await _type(tester, 'Base URL', 'https://gw.example.com/custom');
+      expect(find.text('去掉后缀'), findsNothing);
+      expect(url(), 'https://gw.example.com/custom');
+    });
+
     testWidgets('the protocol switches the Base URL placeholder; no helper lines', (tester) async {
       await _open(tester, FakeProviderBackend());
       String? hint() => tester.widget<TextField>(_field('Base URL')).decoration!.hintText;
@@ -635,6 +1096,19 @@ void main() {
       expect(find.textContaining('已补全为'), findsNothing);
     });
 
+    testWidgets('a discovered /v1 address reports its key rejection instead of the original 404', (tester) async {
+      final backend = FakeProviderBackend()
+        ..discoverFor = (url) => listingRefused(url!, url.endsWith('/v1') ? 401 : 404);
+      await _open(tester, backend);
+      await _type(tester, 'Base URL', 'https://gw.example.com');
+      await _type(tester, 'API Key', 'sk-wrong');
+      await tester.tap(find.text('获取模型'));
+      await settle(tester);
+      expect(find.text('API Key 无效或没有权限'), findsOneWidget);
+      await _type(tester, 'API Key', 'sk-replaced');
+      expect(find.text('API Key 无效或没有权限'), findsNothing);
+    });
+
     testWidgets('a refused fetch shows one Chinese line under the models', (tester) async {
       final backend = FakeProviderBackend()..discoverError = listingRefused('https://gw.example.com/v1', 401);
       await _open(tester, backend);
@@ -652,12 +1126,14 @@ void main() {
       for (final id in ['qwen3-coder', 'qwen3-coder']) {
         await tester.tap(find.text('手动添加'));
         await settle(tester);
-        await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), id);
+        await tester.enterText(find.descendant(of: find.byType(FieldSheetFrame), matching: find.byType(TextField)), id);
         await tester.tap(find.widgetWithText(FilledButton, '添加'));
         await settle(tester);
       }
       expect(find.text('已经添加过'), findsOneWidget);
-      await tester.tap(find.text('取消'));
+      await tester.enterText(find.descendant(of: find.byType(FieldSheetFrame), matching: find.byType(TextField)), '');
+      await tester.pump();
+      await tester.tap(find.byTooltip('关闭'));
       await settle(tester);
       expect(find.text('模型 · 1'), findsOneWidget);
 
@@ -689,7 +1165,7 @@ void main() {
       await _type(tester, 'API Key', 'sk-1');
       await tester.tap(find.text('手动添加'));
       await settle(tester);
-      await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'm1');
+      await tester.enterText(find.descendant(of: find.byType(FieldSheetFrame), matching: find.byType(TextField)), 'm1');
       await tester.tap(find.widgetWithText(FilledButton, '添加'));
       await settle(tester);
       await tester.tap(find.text('保存'));
@@ -706,6 +1182,34 @@ void main() {
   });
 
   group('edit', () {
+    testWidgets('credential reference chosen for a keyless route survives a partial save and retry', (tester) async {
+      const profile = ProviderProfile(
+        route: 'custom-gateway',
+        displayName: 'Gateway',
+        api: 'openai-completions',
+        baseUrl: 'https://gw.example.com/v1',
+        models: [ProviderModelSpec(id: 'm1')],
+      );
+      final backend = FakeProviderBackend(
+        profiles: const [
+          profile,
+          ProviderProfile(route: 'separate', apiKeyEnv: 'CUSTOM_GATEWAY_API_KEY'),
+        ],
+        credentials: const {'CUSTOM_GATEWAY_API_KEY': 'first'},
+      )..storeKeyError = StateError('unavailable');
+      await _open(tester, backend, existing: CustomProvider.fromProfile(profile));
+      await _type(tester, 'API Key', 'replacement');
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(find.textContaining('渠道已保存'), findsOneWidget);
+      expect(backend.profiles.firstWhere((p) => p.route == profile.route).apiKeyEnv, 'CUSTOM_GATEWAY_2_API_KEY');
+      backend.storeKeyError = null;
+      await tester.tap(find.text('保存'));
+      await settle(tester);
+      expect(backend.stored, {'CUSTOM_GATEWAY_API_KEY': 'first', 'CUSTOM_GATEWAY_2_API_KEY': 'replacement'});
+      expect(backend.callNames, isNot(contains('create')));
+    });
+
     testWidgets('retry after a partially saved edit keeps the existing credential reference', (tester) async {
       const profile = ProviderProfile(
         route: 'custom-already-here',
@@ -846,6 +1350,24 @@ void main() {
       expect(backend.stored['CUSTOM_CLAUDE_RELAY_API_KEY'], 'sk-relay');
       expect(vault.data, isEmpty);
     });
+  });
+
+  testWidgets('changing hosts disables the old credential draft until switching back', (tester) async {
+    final backend = sampleBackend(isLocal: false);
+    await _open(tester, backend, existing: CustomProvider.fromProfile(claudeRelay));
+    await _type(tester, 'API Key', 'fixture-key');
+    final app = ProviderScope.containerOf(tester.element(find.byType(ProviderFormPage)));
+    final first = app.read(activeHostProvider);
+    app.read(activeHostProvider.notifier).select(const HostRef.ssh('other'));
+    await settle(tester);
+    final save = find.widgetWithText(FilledButton, '保存');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(backend.stored.values, isNot(contains('fixture-key')));
+    app.read(activeHostProvider.notifier).select(first);
+    await settle(tester);
+    await tester.tap(save);
+    await settle(tester);
+    expect(backend.stored['CUSTOM_CLAUDE_RELAY_API_KEY'], 'fixture-key');
   });
 
   testWidgets('without an engine the form waits instead of failing', (tester) async {

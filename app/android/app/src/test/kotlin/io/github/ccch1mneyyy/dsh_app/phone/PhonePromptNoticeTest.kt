@@ -22,6 +22,38 @@ class PhonePromptNoticeTest {
         ({ posted.remove(id); Unit })
     }
 
+    @Test fun openingTheOriginalApprovalFromItsOverlayRemovesTheNoticeWithoutGrantingAnything() {
+        val content = PromptContent(PromptKind.APPROVAL, "request", host = "local", sessionId = "s1")
+        val ticket = arbiter.begin("one", owner, content, 30_000) { true }!!
+        val p = shown(ticket)
+        notice(p)
+        assertEquals(listOf(PromptChoice.ALLOW_ONCE, PromptChoice.REJECT, PromptChoice.OPEN), p.choices)
+        assertEquals(1, posted.size)
+        assertTrue(p.choose(PromptChoice.OPEN))
+        assertTrue(posted.isEmpty())
+        assertFalse(p.choose(PromptChoice.ALLOW_ONCE))
+        assertEquals(PromptOutcome.OPEN, ticket.finalResult().outcome)
+        arbiter.cancel("one")
+        assertEquals(PromptOutcome.STOPPED, ticket.finalResult().outcome)
+    }
+
+    @Test fun onlyAnApprovalOverlayWithAChatTargetOffersToOpenIt() {
+        val content = PromptContent(PromptKind.APPROVAL, "request", host = "local", sessionId = "s1")
+        for ((surface, request) in listOf(
+            PromptSurface.APP to content,
+            PromptSurface.NOTIFICATION to content,
+            PromptSurface.OVERLAY to content.copy(sessionId = null),
+            PromptSurface.OVERLAY to content.copy(sessionId = "ext:task"),
+            PromptSurface.OVERLAY to content.copy(sessionId = "companion:room"),
+        )) {
+            val ticket = arbiter.begin(null, owner, request, 30_000) { true }!!
+            val p = shown(ticket, surface)
+            assertEquals(content.choices, p.choices)
+            assertFalse(p.choose(PromptChoice.OPEN))
+            ticket.stop()
+        }
+    }
+
     @Test fun overlayAndAppNoticesRetainTheOriginalAnsweringPresentation() {
         for (surface in listOf(PromptSurface.OVERLAY, PromptSurface.APP)) {
             val ticket = begin(PromptKind.APPROVAL)

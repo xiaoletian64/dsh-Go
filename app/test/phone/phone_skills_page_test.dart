@@ -144,7 +144,7 @@ void main() {
       });
       await tester.tap(find.byKey(const ValueKey('phone-skill-delete')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, '删除'));
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
       await tester.pumpAndSettle();
       expect(deletes, 1);
       if (leave) {
@@ -237,7 +237,7 @@ void main() {
       if (!staysInEditor) {
         expect(find.byType(saved ? PhoneSkillDetailPage : PhoneSkillsPage), findsOneWidget);
       }
-      final notice = fails ? '这项技能在你改的时候变了，这次修改没有覆盖它。回去重新看看。' :
+      final notice = fails ? '这个技能刚被改过，你的修改没保存。返回看看最新内容。' :
           saved ? '已保存' : '已收下「微信发语音」，先试用';
       expect(find.text(notice), timing == 'current' ? findsOneWidget : findsNothing);
       expect(changes, hasLength(1));
@@ -726,7 +726,7 @@ void main() {
       }
       expect(native.callsOf('skills.setEnabled').single.arguments, {'name': 'phone-wechat-voice', 'on': true});
       expect(native.skills['phone-wechat-voice']!['state'], refused ? 'suspended' : 'active');
-      expect(find.text('这项技能在你改的时候变了，这次修改没有覆盖它。回去重新看看。'), refused ? findsOneWidget : findsNothing);
+      expect(find.text('这个技能刚被改过，你的修改没保存。返回看看最新内容。'), refused ? findsOneWidget : findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

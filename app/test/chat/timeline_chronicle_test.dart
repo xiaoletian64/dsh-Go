@@ -1,6 +1,8 @@
 // The chronicle (时间脉络): reports, task updates and discussions on one axis,
 // and the fields of the Timeline projection it is built from.
 
+import 'dart:collection';
+
 import 'package:dsh_app/state/timeline_chronicle.dart';
 import 'package:dsh_app/state/timeline_state.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,36 @@ import 'support/timeline_fixture.dart';
 const _minute = 60000;
 
 void main() {
+  test('progress summaries do not decode revisions, task details decode each list once', () {
+    var reads = 0;
+    final history = UnmodifiableListView(
+      [1, 2, 3].map((at) {
+        reads++;
+        return {'at': at, 'title': 'Edit $at'};
+      }),
+    );
+    final tree = TimelineTree.fromJson({
+      'id': 'tree',
+      'title': 'Plan',
+      'tasks': [
+        for (final id in ['a', 'b'])
+          {
+            'id': id,
+            'title': id,
+            'status': 'active',
+            'done': [1, 2],
+            'history': history,
+          },
+      ],
+    })!;
+    expect(measureTimeline(tree)[null]!.progress, 0.5);
+    expect(reads, 0);
+    final task = tree.task('a')!;
+    expect(task.history.last.title, 'Edit 3');
+    expect(task.history.first.title, 'Edit 1');
+    expect(reads, 3);
+  });
+
   test('the projection keeps each task\'s saved history and each report\'s work figures', () {
     final view = timelineView(withError: true);
     final tree = view.shown!;

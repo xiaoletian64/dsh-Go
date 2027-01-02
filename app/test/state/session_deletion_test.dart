@@ -6,6 +6,8 @@ import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/image_snapshots.dart';
+import 'package:dsh_app/state/new_chat_modes.dart';
+import 'package:dsh_app/state/notify_state.dart' show notifyPrefsProvider, resultMuteKey;
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/session_deletion_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -15,7 +17,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../workspace/support.dart';
-import 'read_list_refresh_test.dart' show SwitchConnection, switchConnectionProvider;
+import 'read_list_refresh_test.dart'
+    show SwitchConnection, SwitchIdentity, switchConnectionProvider, switchIdentityProvider;
 
 class _SwitchHost extends ActiveHostController {
   @override
@@ -37,6 +40,7 @@ class _Backend implements SessionDeletionBackend {
     supportCalls++;
     return support;
   }
+
   @override
   Future<void> delete(DshClient client, String sessionId) async {
     calls.add(sessionId);
@@ -76,7 +80,8 @@ void main() {
         switchConnectionProvider.overrideWith(() => SwitchConnection(connection)),
         activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
         activeHostProvider.overrideWith(_SwitchHost.new),
-        readListIdentityProvider.overrideWithValue(null),
+        switchIdentityProvider.overrideWith(() => SwitchIdentity(const ReadListIdentity('a'))),
+        readListIdentityProvider.overrideWith((ref) => ref.watch(switchIdentityProvider)),
         sessionDeletionBackendProvider.overrideWithValue(backend),
         imageSnapshotsProvider.overrideWithValue(snapshots ?? _Snapshots()),
       ],
@@ -96,6 +101,29 @@ void main() {
     addTearDown(value.close);
     return value;
   }
+
+  test('a confirmed deletion cannot follow an SSH account change, even with the same client and host ID', () async {
+    final (container, _, backend) = await start();
+    const a = SshHostConfig(id: 'pc', name: 'One', host: 'fixture.invalid', user: 'alice');
+    final hosts = container.read(hostsProvider.notifier);
+    await hosts.saveSsh(a);
+    (container.read(activeHostProvider.notifier) as _SwitchHost).set(const HostRef.ssh('pc'));
+    final client = container.read(activeConnectionProvider).requireValue!.client;
+    container
+        .read(switchConnectionProvider.notifier)
+        .set(HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc'));
+    final original = owner(container);
+    await hosts.saveSsh(a.copyWith(name: 'Two'));
+    await container.pump();
+    expect(original.current, isTrue);
+    await hosts.saveSsh(a.copyWith(user: 'bob'));
+    await container.pump();
+    await hosts.saveSsh(a);
+    await container.pump();
+    expect(original.current, isFalse);
+    await container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: original);
+    expect(backend.calls, isEmpty);
+  });
 
   test('snapshot cleanup cannot delay the deletion receipt or the next batch item', () async {
     final cleanup = Completer<void>();
@@ -126,6 +154,17 @@ void main() {
   test('only acknowledged rows, selection and drafts are cleared; failed row stays', () async {
     final (container, _, backend) = await start();
     final drafts = container.read(draftStoreProvider.notifier);
+    final mutes = container.read(notifyPrefsProvider.notifier);
+    final setups = container.read(owedSetupsProvider.notifier);
+    final target = container.read(chatDraftOwnerProvider);
+    for (final id in ['s1', 's2']) {
+      setups.put(target, id, const OwedSetup(permission: 'read-only'));
+    }
+    final failed = resultMuteKey(HostRef.local, 's2');
+    final otherHost = resultMuteKey(const HostRef.relay('other'), 's1');
+    await mutes.setResultMuted(resultMuteKey(HostRef.local, 's1'), true);
+    await mutes.setResultMuted(failed, true);
+    await mutes.setResultMuted(otherHost, true);
     drafts.save('s1', 'private draft', const []);
     drafts.save('s2', 'keep draft', const []);
     container.read(composerQuoteProvider.notifier).set('s1', 'quote');
@@ -142,6 +181,9 @@ void main() {
     expect(container.read(currentSessionProvider), isNull);
     expect(container.read(draftStoreProvider).drafts.containsKey('s1'), isFalse);
     expect(container.read(draftStoreProvider).drafts['s2']?.text, 'keep draft');
+    expect(container.read(notifyPrefsProvider).mutedResults, {failed, otherHost});
+    expect(setups.of(target, 's1'), isNull);
+    expect(setups.of(target, 's2')?.permission, 'read-only');
     expect(container.read(composerQuoteProvider).containsKey('s1'), isFalse);
     expect(container.read(drawerViewProvider).folders.single.sessionIds, ['s2']);
     expect(container.read(sessionDeletionBusyProvider), isFalse);
@@ -197,6 +239,68 @@ void main() {
     expect(result.retired, isTrue);
     expect(backend.calls, ['s1']);
     expect(container.read(currentSessionProvider), 's2');
+  });
+
+  test('a request that lost its owner releases the row when the same host reconnects', () async {
+    final (container, _, backend) = await start();
+    backend.gates['s1'] = Completer<void>();
+    backend.failures['s1'] = const DshTransportException('lost');
+    final captured = owner(container);
+    final operation = container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: captured);
+    await Future<void>.delayed(Duration.zero);
+    final connection = container.read(switchConnectionProvider.notifier);
+    connection.set(null);
+    await container.pump();
+    backend.gates['s1']!.complete();
+    expect((await operation).retired, isTrue);
+    connection.set(captured.connection);
+    await container.read(sessionsProvider.future);
+    backend.failures.clear();
+    final retry = await container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    expect(retry.deleted, ['s1']);
+    expect(backend.calls, ['s1', 's1']);
+  });
+
+  test('losing identity proof on reconnect does not retire consent, a different known account does', () async {
+    final (container, _, _) = await start();
+    final captured = owner(container);
+    final account = container.read(switchIdentityProvider.notifier);
+    account.set(null);
+    await container.pump();
+    account.set(const ReadListIdentity('a'));
+    await container.pump();
+    expect(captured.current, isTrue);
+    account.set(const ReadListIdentity('b'));
+    await container.pump();
+    account.set(const ReadListIdentity('a'));
+    expect(captured.current, isFalse);
+  });
+
+  test('a confirmation and a completed deletion stay with the original inventory on the same client', () async {
+    final (container, host, backend) = await start();
+    final captured = owner(container);
+    final deletion = container.read(sessionDeletionProvider.notifier);
+    expect((await deletion.delete(['s1'], owner: owner(container))).deleted, ['s1']);
+
+    host.seedSession('s1', 'Other account', DateTime.now());
+    container.read(switchIdentityProvider.notifier).set(const ReadListIdentity('b'));
+    final rows = await container.read(sessionsProvider.future);
+    expect(rows.map((row) => row.sessionId), contains('s1'));
+    expect((await deletion.delete(['s2'], owner: captured)).retired, isTrue);
+    expect(backend.calls, ['s1']);
+  });
+
+  test('changing the inventory during deletion does not send the rest of the batch', () async {
+    final (container, _, backend) = await start();
+    backend.gates['s1'] = Completer<void>();
+    final operation = container.read(sessionDeletionProvider.notifier).delete(['s1', 's2'], owner: owner(container));
+    await Future<void>.delayed(Duration.zero);
+    container.read(switchIdentityProvider.notifier).set(const ReadListIdentity('b'));
+    await container.read(sessionsProvider.future);
+    backend.gates['s1']!.complete();
+    expect((await operation).retired, isTrue);
+    expect(backend.calls, ['s1']);
+    expect(container.read(sessionsProvider).value!.map((row) => row.sessionId), contains('s1'));
   });
 
   test('duplicate intent is busy and does not send twice', () async {

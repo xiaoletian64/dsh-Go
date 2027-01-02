@@ -73,7 +73,7 @@ internal class PhoneSelfCheck(
             Starting(client, live).also { starting = it }
         }
         // Registration is on the existing main-thread entry, before the physical reservation.
-        if (!prepareReceiver()) return abandonStart(ticket, Reason.UNAVAILABLE)
+        if (!prepareReceiver()) return abandonStart(ticket, Reason.RECEIVER_UNAVAILABLE)
         val lease = sessions.tryReserveSelfCheck() ?: return abandonStart(ticket, Reason.BUSY)
         val borrow = background.tryBorrowSelfCheck()
         if (borrow == null) {
@@ -201,7 +201,8 @@ internal class PhoneSelfCheck(
                     run.report.acceptProbe(run.io.owner, reply.get(Proto.OWNER),
                         reply.get(Proto.SELF_CHECK_PROBE_VERSION), reply.get(Proto.OK),
                         reply.get(Proto.SELF_CHECK_DISPLAY_READY), reply.get(Proto.INJECT_OK),
-                        reply.get(Proto.ERROR), reply.get(Proto.INJECT_ERROR), clock() - beginStarted)
+                        reply.get(Proto.ERROR), reply.get(Proto.INJECT_ERROR), clock() - beginStarted,
+                        reply.get(Proto.ERROR_DETAIL))
                 }
                 changed()
             }

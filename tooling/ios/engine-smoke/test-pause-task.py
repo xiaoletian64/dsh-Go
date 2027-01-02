@@ -13,6 +13,8 @@ if sys.platform != "darwin":
 
 root = Path(__file__).resolve().parents[3]
 source = (root / "app/ios/Runner/EngineChannel.swift").read_text()
+continued = (root / "app/ios/Runner/ContinuedRun.swift").read_text()
+departure = continued[continued.index("  func update(running:"):continued.index("  private func submit()")]
 production = source.split("  // MARK: App lifecycle", 1)[1].split("  // MARK: Phone actions", 1)[0]
 production += "  private func lifecycleChanged()" + source.split(
     "  private func lifecycleChanged()", 1)[1].split("  // MARK: Install", 1)[0]
@@ -71,9 +73,37 @@ final class Lifecycle {
   }
   func status() -> [String: Any?] { ["revision": revision, "acknowledgedRevision": acknowledged] }
 }
+final class ContinuedRun: NSObject {
+  var wanted = false, departing = false, spent = false
+  var submissions = 0
+  func trace(_ message: String) {}
+  func submit() { submissions += 1 }
+  func finish(success: Bool) {}
+  // DEPARTURE
+  func check() {
+    update(running: true)
+    precondition(submissions == 0, "foreground alone does not submit")
+    willResignActive()
+    precondition(submissions == 1)
+    becameActive()
+    update(running: false)
+    willResignActive()
+    update(running: true)
+    update(running: true)
+    precondition(submissions == 2, "turn arrived just after resigning")
+    enteredBackground()
+    update(running: false)
+    update(running: true)
+    precondition(submissions == 2, "no new submission after entering background")
+    becameActive()
+    willResignActive()
+    precondition(submissions == 3, "next departure can submit again")
+  }
+}
 final class EngineChannel: NSObject {
   static let notice = "fixture"
   var backgroundTask = UIBackgroundTaskIdentifier.invalid
+  var backgroundTaskOwner: UUID?
   var pauseObservation: (owner: UUID, revision: Int?)?
   let queue = DispatchQueue()
   let lifecycle = Lifecycle()
@@ -89,6 +119,7 @@ final class EngineChannel: NSObject {
   // PRODUCTION
 
   static func check() {
+    ContinuedRun().check()
     let app = UIApplication.shared
     let owner = EngineChannel()
     owner.lifecycle.acknowledged = owner.lifecycle.revision // An old foreground ACK.
@@ -136,6 +167,13 @@ final class EngineChannel: NSObject {
     owner.lifecycleChanged(); DispatchQueue.main.drain()
     precondition(owner.backgroundTask == .invalid)
 
+    owner.enteredBackground()
+    let shared = owner.backgroundTask
+    owner.enteredBackground()
+    app.expiration?()
+    precondition(owner.backgroundTask == .invalid && app.endings.last == shared, "expire reused task")
+    owner.queue.drain(); DispatchQueue.main.drain()
+
     // A no-op continued observation may already have its ACK; bind must finish it.
     owner.enteredBackground()
     let noOpOwner = owner.pauseObservation!.owner
@@ -148,6 +186,7 @@ final class EngineChannel: NSObject {
     owner.native = nil
     owner.enteredBackground()
     let old = owner.backgroundTask
+    let oldExpiration = app.expiration!
     owner.queue.drain()
     app.applicationState = .active
     owner.enteringForeground()
@@ -157,6 +196,8 @@ final class EngineChannel: NSObject {
     owner.native = Native()
     owner.enteredBackground()
     let newer = owner.backgroundTask
+    oldExpiration()
+    precondition(owner.backgroundTask == newer, "expired prior task cannot end a new departure")
     DispatchQueue.main.drain()
     precondition(owner.backgroundTask == newer, "old binding/idle cleanup cannot end new budget")
     owner.queue.drain(); DispatchQueue.main.drain()
@@ -211,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix="dsh-pause-task-") as temporary:
     temporary = Path(temporary)
     swift = temporary / "check.swift"
     executable = temporary / "check"
-    swift.write_text(fixture.replace("  // PRODUCTION", production))
+    swift.write_text(fixture.replace("  // PRODUCTION", production).replace("  // DEPARTURE", departure))
     subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
                     str(swift), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True, timeout=30)

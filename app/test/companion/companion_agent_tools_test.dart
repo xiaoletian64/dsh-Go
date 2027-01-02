@@ -131,6 +131,8 @@ void main() {
       'ask_later',
       'recall',
     ]);
+    final remember = tools.bindings.singleWhere((entry) => entry.definition.name == 'remember');
+    expect(remember.definition.description, contains('memory page'));
     final forget = tools.bindings.singleWhere((entry) => entry.definition.name == 'forget').execute;
     final refused = await forget(CompanionAgentToolCall(id: 'unseen', name: 'forget', input: {'card': card['id']}));
     expect(refused.isError, isTrue);

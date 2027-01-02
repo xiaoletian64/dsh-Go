@@ -11,6 +11,7 @@ import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../../state/app_info.dart';
 import '../../state/notify_state.dart';
+import '../../state/recents_preview.dart';
 import '../common/brief_notice.dart';
 import '../shell/page_frame.dart';
 import '../theme/theme.dart';
@@ -154,6 +155,7 @@ class _KeepRunningGuideState extends _ProtectionPageState<_KeepRunningGuide> {
     // Null without the native side (or on error): no row.
     final exempt = ref.watch(batteryExemptProvider).value;
     final settings = ref.watch(backgroundSettingsProvider).value;
+    final hidden = ref.watch(recentsTaskHiddenProvider).value;
     final app = settings?.label ?? AppInfo.name;
     final vendor = settings?.vendor;
     final mine = _switches[vendor];
@@ -199,7 +201,17 @@ class _KeepRunningGuideState extends _ProtectionPageState<_KeepRunningGuide> {
           title: l10n.pluginsStayOnline,
           children: [
             _Step(index: 1, text: l10n.pluginsKeepEngineNotification),
-            _Step(index: 2, text: l10n.pluginsLockInRecents(app)),
+            if (hidden != true) _Step(index: 2, text: l10n.pluginsLockInRecents(app)),
+            if (hidden != null)
+              SettingsSwitchTile(
+                spot: Spots.recentsTask,
+                subtitle: l10n.hubRecentsTaskHint,
+                value: hidden,
+                onChanged: (next) async {
+                  final saved = await ref.read(recentsTaskHiddenProvider.notifier).setHidden(next);
+                  if (!saved && context.mounted) showBriefNotice(context, l10n.commonSaveFailedRetry);
+                },
+              ),
           ],
         ),
         SettingsSection(
@@ -401,18 +413,44 @@ class _SuspendedPageState extends _ProtectionPageState<_SuspendedPage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _notifications(String hint) {
     final l10n = context.l10n;
-    final protection = ref.watch(backgroundProtectionProvider);
-    final actual = protection.value;
-    final os = ref.watch(operatingSystemProvider);
-    if (actual != null && actual.supported && (os == 'ios' || os == 'ohos')) {
-      return _protectionPage(actual, readFailed: protection.hasError, ios: os == 'ios');
-    }
     final system = ref.watch(notifySystemStatusProvider).value;
     // Unknown (not answered, or it couldn't tell): no value rather than a wrong one.
     final notifications = system == null || !system.native ? null : system.allOpen;
+    return SettingsSection(
+      footer: Text(hint),
+      children: [
+        SettingsTile(
+          key: const ValueKey('background-notifications'),
+          title: l10n.pluginsNotifications,
+          value: notifications == null
+              ? null
+              : Text(
+                  notifications ? l10n.accessStateOn : l10n.accessStateOff,
+                  style: notifications ? null : TextStyle(color: DshColors.of(context).warning),
+                ),
+          onTap: () => unawaited(_openNotifications()),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final os = ref.watch(operatingSystemProvider);
+    if (remoteChatBuild && os == 'android') {
+      return AppPage.list(
+        title: l10n.pluginsBackgroundTitle,
+        children: [const _RemoteBackgroundSection(), _notifications(l10n.accessNotifyWhy)],
+      );
+    }
+    final protection = ref.watch(backgroundProtectionProvider);
+    final actual = protection.value;
+    if (actual != null && actual.supported && (os == 'ios' || os == 'ohos')) {
+      return _protectionPage(actual, readFailed: protection.hasError, ios: os == 'ios');
+    }
     final longTask = ref.watch(localRuntimeProvider.select((s) => s.status.longTaskEligible));
     return AppPage.list(
       title: l10n.pluginsBackgroundTitle,
@@ -436,22 +474,7 @@ class _SuspendedPageState extends _ProtectionPageState<_SuspendedPage> {
             SettingsTile(title: l10n.harmonyBackgroundUseRemote),
           ],
         ),
-        SettingsSection(
-          footer: Text(l10n.harmonyNotifyWhy),
-          children: [
-            SettingsTile(
-              key: const ValueKey('background-notifications'),
-              title: l10n.pluginsNotifications,
-              value: notifications == null
-                  ? null
-                  : Text(
-                      notifications ? l10n.accessStateOn : l10n.accessStateOff,
-                      style: notifications ? null : TextStyle(color: DshColors.of(context).warning),
-                    ),
-              onTap: () => unawaited(_openNotifications()),
-            ),
-          ],
-        ),
+        _notifications(l10n.harmonyNotifyWhy),
       ],
     );
   }

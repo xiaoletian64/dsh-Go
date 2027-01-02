@@ -13,8 +13,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../state/workshop_preferences.dart';
 import '../../state/workshop_publish_state.dart';
-import '../common/app_dialog.dart';
-import '../theme/theme.dart';
+import '../common/confirm_dialog.dart';
 import 'workshop_publish_text.dart';
 import 'workshop_text.dart';
 import 'workshop_widgets.dart';
@@ -97,9 +96,8 @@ Future<bool> showWorkshopLetGoDialog(
   BuildContext context,
   WorkshopPendingAbandonOffer offer, {
   required bool resultKnown,
-}) async {
+}) {
   final l10n = context.l10n;
-  final colors = DshColors.of(context);
   final worker = workshopHostText(offer.worker);
   final scope = switch (offer.range) {
     WorkshopPendingAbandonRange.currentAccount => l10n.workshopPublishLetGoAccount(worker),
@@ -107,26 +105,11 @@ Future<bool> showWorkshopLetGoDialog(
     WorkshopPendingAbandonRange.allLocalAccounts => l10n.workshopPublishLetGoAll(worker),
   };
   final facts = resultKnown ? l10n.workshopPublishLetGoFactsKnown : l10n.workshopPublishLetGoFacts;
-  final go = await showAppDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(l10n.workshopPublishLetGoTitle),
-      content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [Text(scope), const SizedBox(height: 12), Text(facts)],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger),
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(l10n.workshopPublishLetGoConfirm),
-        ),
-      ],
-    ),
+  return showConfirm(
+    context,
+    title: l10n.workshopPublishLetGoTitle,
+    body: '$scope\n\n$facts',
+    action: l10n.workshopPublishLetGoConfirm,
+    danger: true,
   );
-  return go ?? false;
 }

@@ -13,10 +13,12 @@ Future<void> sendBotDraft(
   TextEditingController input, {
   String? botId,
   String? roomId,
+  bool Function()? hasNewAttachments,
+  VoidCallback? restoreAttachments,
   required Future<bool> Function(String text) send,
 }) async {
   final text = input.text.trim();
-  if (text.isEmpty) return;
+  if (text.isEmpty && restoreAttachments == null) return;
   final hub = ref.read(dsBotProvider.notifier);
   final api = hub.api;
   final origin = ref.read(dsBotProvider);
@@ -44,7 +46,11 @@ Future<void> sendBotDraft(
     input.clear();
     final ok = await send(block.isEmpty ? text : '$block\n\n$text');
     if (ok || !context.mounted || retired || !sameTarget(ref.read(dsBotProvider)) || input.text.isNotEmpty) return;
-    if (draft.restore(sent)) input.text = text;
+    if (hasNewAttachments?.call() == true) return;
+    if (draft.restore(sent)) {
+      input.text = text;
+      restoreAttachments?.call();
+    }
   } finally {
     subscription.close();
   }

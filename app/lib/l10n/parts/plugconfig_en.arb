@@ -62,5 +62,7 @@
   "pluginConfigNameWorktree": "Worktree manager",
   "pluginConfigNameWorktreeTools": "Worktree tools",
   "pluginConfigNameRalphWorkflow": "Workflow engine",
-  "pluginConfigNameRalphTools": "Ralph tools"
+  "pluginConfigNameRalphTools": "Ralph tools",
+  "pluginConfigShortcut": "Plugin settings",
+  "pluginConfigRelayHint": "Pick it from the plugin list in the web view"
 }

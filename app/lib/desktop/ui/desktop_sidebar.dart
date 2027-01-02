@@ -39,9 +39,11 @@ import '../../ui/remote/channels/agent_route_chip.dart';
 import '../../ui/remote/channels/channel_bits.dart' show agentHasChannels;
 import '../../ui/shell/drawer/drawer_actions.dart' show openDrawerViewOptions;
 import '../../ui/shell/drawer/drawer_filter_bar.dart';
+import '../../ui/shell/drawer/selection_bars.dart';
 import '../../ui/shell/sessions_drawer.dart';
 import '../../ui/theme/app_icons.dart';
 import '../../ui/theme/theme.dart';
+import '../../ui/workspace/workspace_actions.dart';
 import '../../ui/workspace/workspace_switcher.dart';
 import '../this_computer.dart';
 import 'desktop_bits.dart';
@@ -354,55 +356,71 @@ class _Chats extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
     final external = ref.watch(activeAgentBackendProvider) != null;
-    final switcher =
-        ref.watch(workspacesProvider.select((s) => s.ready)) || ref.watch(drawerScopeProvider)?.readOnly == true;
+    final selecting =
+        !external &&
+        ref.watch(drawerSelectionProvider.select((s) => s != null)) &&
+        ref.watch(drawerScopeProvider)?.readOnly != true;
+    final ready = ref.watch(workspacesProvider.select((s) => s.ready));
+    final switcher = ready || (external && hasAgentFolders(ref)) || ref.watch(drawerScopeProvider)?.readOnly == true;
     return Material(
       type: MaterialType.transparency,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          RepaintBoundary(
-            child: DesktopAgentSwitcher(onChatShown: onChatShown, onSignIn: onAgentSignIn),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: DesktopSidebar.edge),
-            child: Row(
-              children: [
-                Expanded(
-                  child: switcher
-                      ? WorkspaceSwitcher(onManage: onManageWorkspaces)
-                      : Padding(
-                          padding: const EdgeInsets.only(left: 20),
-                          child: Text(
-                            l10n.desktopRecent,
-                            style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
-                          ),
-                        ),
-                ),
-                if (!external) ...[
-                  DesktopKey(
-                    icon: AppIcons.more,
-                    tooltip: l10n.shellChatList,
-                    onPressed: () => openDrawerViewOptions(context, ref),
-                  ),
-                  const SizedBox(width: 2),
-                ],
-                DesktopKey(
-                  icon: AppIcons.newChat,
-                  tooltip: '${l10n.commonNewChat}  ${commandKeys('N')}',
-                  onPressed: onNewChat,
-                ),
-              ],
+          if (selecting)
+            const DrawerSelectionHeader(compact: true)
+          else ...[
+            RepaintBoundary(
+              child: DesktopAgentSwitcher(onChatShown: onChatShown, onSignIn: onAgentSignIn),
             ),
-          ),
-          if (!external) ...[
-            const SizedBox(height: 6),
-            const DrawerFilterBar(),
+            Padding(
+              padding: const EdgeInsets.only(right: DesktopSidebar.edge),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: switcher
+                        ? WorkspaceSwitcher(onManage: onManageWorkspaces, onChatShown: onChatShown)
+                        : Padding(
+                            padding: const EdgeInsets.only(left: 20),
+                            child: Text(
+                              l10n.desktopRecent,
+                              style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
+                            ),
+                          ),
+                  ),
+                  if (ready)
+                    DesktopKey(
+                      icon: AppIcons.newFolder,
+                      tooltip: l10n.remoteWorkspaceAdd,
+                      onPressed: () => addWorkspace(context, entry: WorkspaceEntry.sidebar),
+                    ),
+                  if (!external) ...[
+                    DesktopKey(
+                      icon: AppIcons.more,
+                      tooltip: l10n.shellChatList,
+                      onPressed: () => openDrawerViewOptions(context, ref),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  DesktopKey(
+                    icon: AppIcons.newChat,
+                    tooltip: '${l10n.commonNewChat}  ${commandKeys('N')}',
+                    onPressed: onNewChat,
+                  ),
+                ],
+              ),
+            ),
+            if (!external) ...[const SizedBox(height: 6), const DrawerFilterBar()],
           ],
           const SizedBox(height: 4),
           Expanded(
-            child: ScrollEdgeFade(child: DrawerSessionList(onClose: onChatShown)),
+            key: const ValueKey('desktop-session-list'),
+            child: ScrollEdgeFade(
+              child: DrawerSessionList(onClose: onChatShown, onProjectChat: onNewChat),
+            ),
           ),
+          if (selecting)
+            SizedBox(height: SelectionActionBar.keyHeight + 16, child: SelectionActionBar.forDrawer(context, ref)),
         ],
       ),
     );
@@ -434,7 +452,7 @@ class DesktopAgentSwitcher extends ConsumerWidget {
     );
     if (options.isEmpty) return const SizedBox.shrink();
 
-    final choice = ref.watch(agentBackendChoiceProvider);
+    final choice = ref.watch(agentEngineChoiceProvider);
     final chosen = backends?.where((b) => b.id == choice).firstOrNull;
     final live = TickerMode.valuesOf(context).enabled
         ? ref.watch(agentLiveProvider).value ?? const <AgentLiveSession>[]

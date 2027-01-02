@@ -21,7 +21,7 @@ const _channel = MethodChannel('dsh/runtime');
 const _workspaceSwitch = ValueKey('saf-workspace-share');
 const _rootSwitch = ValueKey('saf-root-maintenance');
 const _openFilesTile = ValueKey('saf-open-documents-ui');
-const _confirmRoot = ValueKey('root-maintenance-confirm');
+final _confirmRoot = find.widgetWithText(FilledButton, appL10n.fileSharingEnableRootConfirm);
 const _banner = ValueKey('root-maintenance-banner');
 const _bannerExit = ValueKey('root-maintenance-banner-exit');
 const _mountGuide = ValueKey('file-sharing-mount-guide');
@@ -81,6 +81,7 @@ class _ChannelFixture {
   final _TestRuntime runtime;
   final calls = <(String, Map<Object?, Object?>?)>[];
   bool openDocumentsResult = true;
+  Object? backupResult;
   Object? rootMaintenanceError;
 
   Future<Object?> handle(MethodCall call) async {
@@ -98,6 +99,10 @@ class _ChannelFixture {
         if (rootMaintenanceError case final error?) throw error;
         runtime.emit({'rootMaintenanceEnabled': enabled});
         return null;
+      case 'backupHome':
+        runtime.calls.add('backupHome');
+        if (backupResult case final PlatformException error) throw error;
+        return backupResult;
       case 'openDocumentsUi':
         runtime.calls.add('openDocumentsUi:${args?['scope']}');
         return openDocumentsResult;
@@ -202,9 +207,9 @@ void main() {
 
     await tester.tap(find.byKey(_rootSwitch));
     await tester.pumpAndSettle();
-    expect(find.byKey(_confirmRoot), findsOneWidget);
+    expect(_confirmRoot, findsOneWidget);
 
-    await tester.tap(find.byKey(_confirmRoot));
+    await tester.tap(_confirmRoot);
     await tester.pumpAndSettle();
 
     expect(fixture.runtime.calls, ['stop', 'setRootMaintenance:true']);
@@ -228,6 +233,76 @@ void main() {
     expect(fixture.runtime.wire['rootMaintenanceEnabled'], isFalse);
     expect(fixture.runtime.wire['phase'], 'running');
     expect(find.byKey(_banner), findsNothing);
+  });
+
+  const backup = ValueKey('saf-backup-home');
+  final confirmBackup = find.widgetWithText(FilledButton, appL10n.fileSharingBackupConfirm);
+
+  testWidgets('workspace sharing alone does not expose home backup', (tester) async {
+    await pumpWidget(tester, const FileSharingSettings(), runtime: _TestRuntime(workspaceShareEnabled: true));
+    expect(find.byKey(backup), findsNothing);
+  });
+
+  testWidgets('home backup explains privacy before choosing a file and never restarts the engine', (tester) async {
+    final fixture = await pumpWidget(
+      tester,
+      const FileSharingSettings(),
+      runtime: _TestRuntime(phase: RuntimePhase.installed, rootMaintenanceEnabled: true),
+    );
+    await tester.tap(find.byKey(backup));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.fileSharingBackupBody), findsOneWidget);
+    await tester.tap(find.text(appL10n.commonCancel));
+    await tester.pumpAndSettle();
+    expect(fixture.runtime.calls, isEmpty);
+
+    Future<void> confirm() async {
+      await tester.tap(find.byKey(backup));
+      await tester.pumpAndSettle();
+      await tester.tap(confirmBackup);
+      await tester.pumpAndSettle();
+    }
+
+    await confirm();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byKey(const ValueKey('file-sharing-error')), findsNothing);
+
+    fixture.backupResult = PlatformException(code: 'home_backup_destination');
+    await confirm();
+    expect(find.text(appL10n.fileSharingBackupDestination), findsOneWidget);
+    fixture.backupResult = {'files': 3, 'skipped': 1};
+    await confirm();
+    expect(find.text(appL10n.fileSharingBackupSaved(3, 1)), findsOneWidget);
+    expect(find.byKey(const ValueKey('file-sharing-error')), findsNothing);
+    expect(fixture.runtime.calls, ['backupHome', 'backupHome', 'backupHome']);
+    expect(fixture.runtime.wire['rootMaintenanceEnabled'], isTrue);
+  });
+
+  testWidgets('a recovery backup can select only .dsh without a restart or changing the next default', (tester) async {
+    final fixture = await pumpWidget(
+      tester,
+      const FileSharingSettings(),
+      runtime: _TestRuntime(phase: RuntimePhase.error, rootMaintenanceEnabled: true),
+    );
+    const scope = ValueKey('saf-backup-dsh-only');
+    await tester.tap(find.byKey(backup));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.fileSharingBackupBody), findsOneWidget);
+    expect(find.textContaining('/root/.dsh'), findsOneWidget);
+    await tester.tap(find.byKey(scope));
+    await tester.pumpAndSettle();
+    expect(fixture.runtime.calls, isEmpty);
+    await tester.tap(confirmBackup);
+    await tester.pumpAndSettle();
+    expect(fixture.calls.last.$1, 'backupHome');
+    expect(fixture.calls.last.$2, {'dshOnly': true});
+    expect(fixture.runtime.wire['phase'], 'error');
+    await tester.tap(find.byKey(backup));
+    await tester.pumpAndSettle();
+    await tester.tap(confirmBackup);
+    await tester.pumpAndSettle();
+    expect(fixture.calls.last, ('backupHome', null));
+    expect(fixture.runtime.calls, ['backupHome', 'backupHome']);
   });
 
   testWidgets('openDocumentsUi falls back to manual mount guide dialog on ROMs without DocumentsUI', (tester) async {
@@ -264,9 +339,9 @@ void main() {
 
     await tester.tap(action);
     await tester.pumpAndSettle();
-    expect(find.byKey(_confirmRoot), findsOneWidget);
+    expect(_confirmRoot, findsOneWidget);
 
-    await tester.tap(find.byKey(_confirmRoot));
+    await tester.tap(_confirmRoot);
     await tester.pumpAndSettle();
     expect(fixture.runtime.calls, ['setRootMaintenance:true']);
     expect(fixture.runtime.wire['rootMaintenanceEnabled'], isTrue);

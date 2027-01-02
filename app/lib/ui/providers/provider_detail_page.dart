@@ -7,8 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/draft_store.dart' show chatDraftOwnerProvider;
 import '../../state/providers_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
 import '../common/page_hero.dart';
@@ -19,6 +20,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'provider_form_page.dart';
 import 'provider_model_page.dart';
+import 'provider_order_list.dart';
 import 'provider_widgets.dart';
 
 /// Short protocol name for the hero's figures.
@@ -26,6 +28,7 @@ String _protocolShort(ProviderApi? api) => switch (api) {
   ProviderApi.openaiCompletions => 'OpenAI',
   ProviderApi.anthropicMessages => 'Anthropic',
   ProviderApi.openaiResponses => 'Responses',
+  ProviderApi.googleVertex => 'Vertex',
   null => '—',
 };
 
@@ -65,13 +68,21 @@ class _ProviderDetailPageState extends ConsumerState<ProviderDetailPage> {
   void _push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
   /// 模型设置, saved on the spot (only the `models` list is written).
-  void _editModel(CustomProvider provider, ProviderModelSpec model) => _push(
-    ProviderModelPage(
-      model: model,
-      defaults: provider.defaults,
-      onSave: (edited) => ref.read(providerActionsProvider).saveModel(provider, edited),
-    ),
-  );
+  void _editModel(CustomProvider provider, ProviderModelSpec model) {
+    final owner = ref.read(chatDraftOwnerProvider);
+    _push(
+      ProviderModelPage(
+        model: model,
+        defaults: provider.defaults,
+        onSave: (edited) {
+          if (!mounted || ref.read(chatDraftOwnerProvider) != owner) {
+            throw ProviderFailure(appL10n.engineSettingsHostChanged);
+          }
+          return ref.read(providerActionsProvider).saveModel(provider, edited);
+        },
+      ),
+    );
+  }
 
   Future<void> _test(CustomProvider provider) async {
     setState(() => _probe = const _Testing());
@@ -79,35 +90,29 @@ class _ProviderDetailPageState extends ConsumerState<ProviderDetailPage> {
       final count = await ref.read(providerActionsProvider).test(provider);
       if (mounted) setState(() => _probe = _Passed(count));
     } catch (error) {
-      if (mounted) setState(() => _probe = _Failed(describeProviderError(error)));
+      if (mounted) setState(() => _probe = _Failed(describeProviderError(error, baseUrl: provider.baseUrl)));
     }
   }
 
   Future<void> _delete(CustomProvider provider) async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.engineProviderDeleteTitle(provider.displayName)),
-        content: Text(context.l10n.engineProviderDeleteBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
+    final owner = ref.read(chatDraftOwnerProvider);
+    final ok = await showConfirm(
+      context,
+      title: context.l10n.engineProviderDeleteTitle(provider.displayName),
+      body: context.l10n.engineProviderDeleteBody,
+      action: context.l10n.commonDelete,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
+    if (ref.read(chatDraftOwnerProvider) != owner) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.l10n.engineSettingsHostChanged)));
+      return;
+    }
     Feel.thud();
     setState(() => _deleting = true);
     try {
       await ref.read(providerActionsProvider).delete(provider);
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) closeProviderPage(context);
     } catch (error) {
       if (!mounted) return;
       setState(() => _deleting = false);
@@ -121,7 +126,9 @@ class _ProviderDetailPageState extends ConsumerState<ProviderDetailPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final async = ref.watch(customProvidersProvider);
-    final snapshot = async.value;
+    // A host switch can leave the previous snapshot in AsyncLoading.
+    final authoritative = ref.watch(providerListViewProvider.select((view) => view.authoritative));
+    final snapshot = authoritative ? async.value : null;
     final provider = snapshot?.byId(widget.providerId);
     if (snapshot == null || provider == null) {
       return AppPage.list(
@@ -243,15 +250,20 @@ class _ProviderDetailPageState extends ConsumerState<ProviderDetailPage> {
             ListPageCard(
               title: l10n.engineProviderModelCount(provider.models.length),
               children: [
-                for (final model in provider.models)
-                  ListPageRow(
-                    icon: AppIcons.modelItem,
-                    title: model.label,
-                    subtitle: switch (modelSummary(context, model, defaults: provider.defaults)) {
-                      '' => null,
-                      final summary => summary,
-                    },
-                    onTap: canEdit ? () => _editModel(provider, model) : null,
+                if (provider.models.isNotEmpty)
+                  ProviderOrderList<ProviderModelSpec>(
+                    route: provider.id,
+                    items: provider.models,
+                    id: (model) => model.id,
+                    row: (_, model) => ListPageRow(
+                      icon: AppIcons.modelItem,
+                      title: model.label,
+                      subtitle: switch (modelSummary(context, model, defaults: provider.defaults)) {
+                        '' => null,
+                        final summary => summary,
+                      },
+                      onTap: canEdit ? () => _editModel(provider, model) : null,
+                    ),
                   ),
                 if (provider.models.isEmpty)
                   ListPageRow(

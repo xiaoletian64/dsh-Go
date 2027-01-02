@@ -6,12 +6,12 @@
   "botsWorkingFolder": "工作目录",
   "botsFolderTeamDefault": "团队工作区",
   "botsFolderRoomDefault": "每位 Bot 各自的目录",
-  "botsFolderHint": "目录位于已连接的主机。",
   "botsFolderCurrent": "当前目录",
   "botsFolderUnavailable": "连接或目录已变化，请重新打开。",
   "botsFolderNoChoices": "主机上暂无其他目录。",
   "botsFolderConfirm": "使用此工作目录？",
-  "botsFolderRefused": "主机拒绝了此目录：它可能已不存在、无法访问或受保护。请另选目录或重试。",
+  "botsFolderUse": "使用",
+  "botsFolderRefused": "用不了这个目录，换一个试试。",
   "botsChildCount": "{count} 个下级",
   "@botsChildCount": {
     "placeholders": {
@@ -69,6 +69,7 @@
       }
     }
   },
+  "botsCreateChatForTeam": "创建对话并设置团队",
   "botsAgentTeam": "智能体团队",
   "botsSubagentRunningCount": "{count} 个子代理，{running} 个运行中",
   "@botsSubagentRunningCount": {
@@ -419,7 +420,7 @@
   "botsDuplicate": "复制 Bot",
   "botsDuplicateHint": "沿用设置，对话与记忆从头开始",
   "botsDuplicateNamed": "复制 {name}？",
-  "botsDuplicateBody": "新 Bot 沿用职责、指令和模型设置，对话与个人记忆从头开始，名称由主机分配。模型可用时，它会先发送一句问候。",
+  "botsDuplicateBody": "沿用职责、指令和模型，对话和记忆从头开始。它会先发一句问候。",
   "@botsDuplicateNamed": {
     "placeholders": {
       "name": {
@@ -463,26 +464,8 @@
       }
     }
   },
-  "botsUpdateRequired": "DS Bot 需要更新",
   "botsInstall": "安装 DS Bot",
-  "botsUpdateForPhone": "新版才能在手机上用",
   "botsInstallDescription": "一组长期在线的 Bot，各有记忆和分工",
-  "botsInstallOnHost": "在{host}上装好后就能用",
-  "@botsInstallOnHost": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "botsRunsOnHost": "在{host}上运行",
-  "@botsRunsOnHost": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
   "botsInstalling": "正在安装",
   "botsMemory": "记忆",
   "botsEditMemory": "编辑记忆",
@@ -716,6 +699,9 @@
   "botsPetDisplayWhen": "显示时机",
   "botsPetWhenActive": "有事时显示",
   "botsPetAlways": "一直显示",
+  "botsPetScreenshotHere": "截图追加到当前对话",
+  "botsPetScreenshotHereHint": "截图先放进当前对话的草稿，不自动发送",
+  "botsPetOverlayOpacity": "悬浮不透明度",
   "botsPetFadeIdle": "闲着时变淡",
   "botsPetFadeIdleHint": "没事时宠物和伙伴会淡一些，少挡屏幕",
   "botsPetOverlayShows": "悬浮窗里显示",
@@ -732,7 +718,7 @@
   "botsPetOverlayNoPack": "先去伙伴小屋里请一位角色",
   "botsPetOverlayPackBroken": "角色包不完整，去伙伴小屋里重新导入",
   "botsPetOverlayUnavailable": "这台手机暂时请不出她",
-  "botsPetOverlayCompanionHint": "点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来",
+  "botsPetOverlayCompanionHint": "点一下互动，连点两下打开对话。比像素宠物耗电。",
   "botsPetOverlayLoading": "正在请她出来…",
   "botsPetOverlayFallback": "她没能出来，先由像素宠物顶班",
   "botsPetOverlayFraming": "取景",
@@ -753,14 +739,14 @@
   "botsPets": "宠物",
   "botsPetSource": "来自 DSH-TUI",
   "botsPetImport": "导入",
-  "botsPetImportHint": "导入你自己的像素宠物：一个 zip，里面是 pack.json 和序列帧 PNG，格式见仓库里的 docs/design/pets.md。长按导入的宠物可以删除。",
+  "botsPetImportHint": "选一个 zip，含 pack.json 和序列帧 PNG。长按已导入的可删除。",
   "botsPetMake": "让 AI 做一只宠物",
   "botsPetMakeSubtitle": "把 GIF、表情包或主题转成宠物包",
   "botsPetImportDone": "「{name}」来了",
   "botsPetCodexTitle": "「{name}」是从 Codex 宠物转过来的",
   "botsPetCodexBody": "大部分照原样，有几处不完全一样：",
   "botsPetCodexOk": "知道了",
-  "botsPetCodexLoops": "动作会一直循环到状态变化，不像 Codex 里跑几遍就回到待机",
+  "botsPetCodexLoops": "动作会循环到状态变化为止",
   "botsPetCodexRoamLeft": "往左走用的是往右走那一行的镜像",
   "botsPetCodexDrag": "拖着它时一律用朝右的那一行",
   "botsPetCodexSleep": "睡觉时用待机的第一帧",
@@ -812,7 +798,7 @@
       }
     }
   },
-  "botsPetImportBadSheet": "序列帧图不对：{name}（要完整的 PNG，每边不超过 4096 像素，每一帧都在图内）",
+  "botsPetImportBadSheet": "序列帧图不对：{name}（PNG，每边不超过 4096 像素）",
   "@botsPetImportBadSheet": {
     "placeholders": {
       "name": {
@@ -1012,7 +998,6 @@
     }
   },
   "botsEveryone": "所有人",
-  "botsActivelyRunning": "正在运行",
   "botsListSeparator": "，",
   "botsNameSeparator": "、",
   "botsGlyphSubagent": "子代理",
@@ -1052,7 +1037,7 @@
   },
   "botsEffortXhigh": "超高",
   "botsRelayLimit": "Bot 互叫上限",
-  "botsRelayLimitHint": "从你最近一次发言起，Bot 之间互叫达到此次数后暂停。填写 1–200 的整数，留空使用默认值。",
+  "botsRelayLimitHint": "互叫到这个次数就暂停，你发言后重新计数。",
   "botsRelayLimitDefault": "默认：{count}",
   "botsRelayLimitInvalid": "请填写 1–200 的整数",
   "botsRelayLimitRestore": "恢复默认",
@@ -1067,13 +1052,58 @@
   "botsMobileUnsupportedTitle": "DS Bot 暂不支持手机端",
   "botsMobileApiRequired": "可先在网页版中使用",
   "botsMobileApiMissing": "手机端暂不支持，可先在网页版中使用",
-  "botsCreationConnectionChanged": "连接已变化，请重新打开创建页面后再操作。",
+  "botsCreationConnectionChanged": "连接变了，重新打开这个页面。",
   "botsTeamModeOff": "这个对话没开团队模式",
-  "botsTeamModeHint": "开启后，主智能体可以招募队友分工，大家共用一块任务板。",
+  "botsTeamModeHint": "主智能体可以招募队友，共用一块任务板",
   "botsTeamModeKept": "之前的队友和任务都还在。",
   "botsTeamModeOn": "开启团队模式",
   "botsTeamModeTurnOff": "关闭团队模式",
   "botsTeamModeOffDone": "已关闭团队模式，队友和任务都还在",
   "botsTeamModeFailed": "没切换成，请重试",
-  "botsTeamModeUnsupported": "这条连接还切换不了团队模式"
+  "botsTeamModeUnsupported": "这条连接还切换不了团队模式",
+  "botsPetAnimateIdle": "待机时持续播放动画",
+  "botsPetAnimateIdleHint": "一直播放待机动作，更耗电",
+  "botsPetOverlayPowerSave": "省电模式下先用像素宠物",
+  "botsPetOverlayTimeout": "伙伴加载超时，暂时显示像素宠物。可以重试。",
+  "botsPetOverlayGraphics": "画面渲染失败，先用像素宠物。更新系统 WebView 后再试。",
+  "botsPetTapAsk": "单击悬浮宠物提问",
+  "botsPetTapAskHint": "点一下打开「问一句」，双击仍打开对话。",
+  "botsPetAppShortcuts": "应用快捷方式",
+  "botsPetAppShortcutsHint": "长按宠物时显示的应用",
+  "botsPetOverlayStorageFailed": "暂时无法读取伙伴资料。",
+  "botsPetOverlayPageFailed": "伙伴页面启动失败。",
+  "botsPetOverlayChannelFailed": "暂时无法连接悬浮窗服务。",
+  "botsPetMotionPreview": "动作预览",
+  "botsPetMotionJuggling": "多任务",
+  "botsPetMotionSweeping": "清扫",
+  "botsPetMotionNotification": "消息提醒",
+  "botsPetMotionAttention": "引起注意",
+  "botsPetMotionError": "出错",
+  "botsPetMotionCarrying": "搬运",
+  "botsPetMotionSleeping": "睡觉",
+  "botsPetMotionWaking": "醒来",
+  "botsPetMotionRoam": "漫游",
+  "botsPetMotionDocked": "贴边",
+  "botsPetMotionReaction": "触摸回应",
+  "botsPetMotionDrag": "拖动",
+  "botsPetMotionFailed": "动作加载失败",
+  "botsPetAutoTuck": "闲着时自动收边",
+  "botsPetAutoTuckHint": "空闲 30 秒后缩到屏幕边缘",
+  "botsBatchTooLarge": "附件超过上限 {size}，多出的没有加上。",
+  "@botsBatchTooLarge": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "botsPetFollowHost": "跟随主机选择宠物",
+  "botsPetFollowHostHint": "跟随主机指定的宠物（{id}），手动选择后关闭",
+  "@botsPetFollowHostHint": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  }
 }

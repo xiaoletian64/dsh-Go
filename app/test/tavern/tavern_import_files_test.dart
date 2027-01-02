@@ -61,6 +61,13 @@ class _Importing extends PreviewTavern {
   _Importing() : super(tick: Duration.zero);
 
   final chats = <(String, String)>[];
+  final cards = <TavernCard>[];
+
+  @override
+  Future<TavernCharacter> importCard(Uint8List bytes, {String? fileName}) async {
+    cards.add(const CardCodec().decode(bytes));
+    return TavernCharacter(id: 'import-${cards.length}', name: cards.last.data['name']! as String);
+  }
 
   @override
   Future<TavernChatImportResult> importChats(
@@ -116,6 +123,16 @@ Future<void> _importFromFile(WidgetTester tester) async {
 }
 
 void main() {
+  test('large JSON is classified without taking ownership of the bytes needed by the importer', () async {
+    final body = '长卡🌊' * 60000;
+    final bytes = utf8.encode(jsonEncode({'first_mes': body}));
+    expect(await detectTavernFileKind('large.JSON', bytes), TavernFileKind.card);
+    expect(jsonDecode(utf8.decode(bytes)), {'first_mes': body});
+    expect(await detectTavernFileKind('broken.json', Uint8List.sublistView(bytes, 0, bytes.length - 1)),
+        TavernFileKind.unknown);
+    expect(await detectTavernFileKind('timeline.jsonl', bytes), TavernFileKind.chat);
+  });
+
   test('a picked file is told by its name and contents', () {
     TavernFileKind kind(String name, Object json, {bool bom = false}) => tavernFileKindOf(name, _bytes(json, bom: bom));
     expect(
@@ -216,6 +233,23 @@ void main() {
     }
     final invalidBody = Uint8List.fromList([...utf8.encode('{"character_name":"header"}\n'), 0xff]);
     expect(tavernChatCharacterName(invalidBody), isNull);
+  });
+
+  testWidgets('Markdown character sheets keep their source and never become scripts or greetings', (tester) async {
+    final tavern = _Importing();
+    const text = '# 沈星\n\n- 住在海边\n- 喜欢 **夜航**\n';
+    await _home(tester, tavern, [
+      TavernChatFile(fileName: 'notes.MD', bytes: utf8.encode('\uFEFF$text')),
+      TavernChatFile(fileName: '海鸥.markdown', bytes: utf8.encode('白色的海鸟。')),
+      TavernChatFile(fileName: 'blank.md', bytes: utf8.encode('  \n')),
+      TavernChatFile(fileName: 'binary.md', bytes: Uint8List.fromList([0xff, 0])),
+    ]);
+    await _importFromFile(tester);
+
+    expect(tavern.cards.map((card) => card.data['name']), ['沈星', '海鸥']);
+    expect(tavern.cards.first.data['description'], text);
+    expect(tavern.cards.first.data['first_mes'], isEmpty);
+    expect(tavern.cards.first.data['extensions'], isEmpty);
   });
 
   testWidgets('one preset from a file goes to the library, and its 体检 opens', (tester) async {

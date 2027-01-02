@@ -32,7 +32,8 @@ class WorkshopPublishState {
   WorkshopPublishState({required this.session, this.source, WorkshopPublicationInput? input,
     this.phase = WorkshopPublishPhase.idle, this.busy = false,
     this.waitingForPreviousOperation = false, this.pendingChecked = false,
-    this.hasPending = false, this.pendingKnownUnsent = false, this.preparedMetadata, List<String> files = const [],
+    this.hasPending = false, this.pendingKnownUnsent = false, this.pendingStartedAt,
+    this.preparedMetadata, List<String> files = const [],
     Map<String, String> fieldErrors = const {}, this.sent = 0, this.total = 0,
     this.result, this.error, this.preferenceError, this.cleanupError,
     this.abandonOffer, this.recoveryError})
@@ -44,6 +45,7 @@ class WorkshopPublishState {
   final WorkshopPublicationInput input;
   final WorkshopPublishPhase phase;
   final bool busy, waitingForPreviousOperation, pendingChecked, hasPending, pendingKnownUnsent;
+  final DateTime? pendingStartedAt;
   final WorkshopMetadata? preparedMetadata;
   final List<String> files;
   final Map<String, String> fieldErrors;
@@ -64,7 +66,7 @@ class WorkshopPublishState {
   WorkshopPublishState copyWith({WorkshopPublishSource? source, bool clearSource = false,
     WorkshopPublicationInput? input, WorkshopPublishPhase? phase, bool? busy,
     bool? waitingForPreviousOperation, bool? pendingChecked, bool? hasPending, bool? pendingKnownUnsent,
-    WorkshopMetadata? preparedMetadata, bool clearPrepared = false,
+    DateTime? pendingStartedAt, WorkshopMetadata? preparedMetadata, bool clearPrepared = false,
     List<String>? files, Map<String, String>? fieldErrors, int? sent, int? total,
     WorkshopSubmission? result, bool clearResult = false, WorkshopException? error,
     bool clearError = false, WorkshopException? preferenceError, bool clearPreferenceError = false,
@@ -76,6 +78,7 @@ class WorkshopPublishState {
       waitingForPreviousOperation: waitingForPreviousOperation ?? this.waitingForPreviousOperation,
       pendingChecked: pendingChecked ?? this.pendingChecked, hasPending: hasPending ?? this.hasPending,
       pendingKnownUnsent: pendingKnownUnsent ?? this.pendingKnownUnsent,
+      pendingStartedAt: hasPending == false ? null : pendingStartedAt ?? this.pendingStartedAt,
       preparedMetadata: clearPrepared ? null : preparedMetadata ?? this.preparedMetadata,
       files: clearPrepared ? const [] : files ?? this.files, fieldErrors: fieldErrors ?? this.fieldErrors,
       sent: sent ?? this.sent, total: total ?? this.total,
@@ -292,6 +295,7 @@ class WorkshopPublishController extends Notifier<WorkshopPublishState> {
           saved: true, mayHaveDispatched: true);
         state = state.copyWith(input: WorkshopPublicationInput.fromMetadata(pending.metadata),
           preparedMetadata: pending.metadata, files: pending.files, hasPending: true, pendingKnownUnsent: false,
+          pendingStartedAt: pending.startedAt,
           phase: WorkshopPublishPhase.ready, fieldErrors: const {});
       } else {
         state = state.copyWith(phase: WorkshopPublishPhase.idle);
@@ -521,7 +525,7 @@ class WorkshopPublishController extends Notifier<WorkshopPublishState> {
         _requireCurrent(context);
         final pending = WorkshopPendingSubmission.fromJson(WorkshopPendingSubmission(
           requestId: id, fingerprint: fingerprint, directoryName: lease.draft.directoryName,
-          metadata: metadata, files: lease.draft.upload.files).toJson());
+          metadata: metadata, files: lease.draft.upload.files, startedAt: DateTime.now().toUtc()).toJson());
         intent = _PublishIntent(scope: context.scope!, pending: pending, lease: lease);
         context.intent = intent;
       }
@@ -529,7 +533,8 @@ class WorkshopPublishController extends Notifier<WorkshopPublishState> {
         // A platform setter can report failure after a write reached disk.
         // Retention is deliberately conservative before the first attempt.
         lease.draft.retained = true;
-        state = state.copyWith(hasPending: true, pendingKnownUnsent: !intent.mayHaveDispatched);
+        state = state.copyWith(hasPending: true, pendingKnownUnsent: !intent.mayHaveDispatched,
+          pendingStartedAt: intent.pending.startedAt);
         try {
           await preferences.savePendingSubmission(intent.scope, intent.pending);
           intent.saved = true;

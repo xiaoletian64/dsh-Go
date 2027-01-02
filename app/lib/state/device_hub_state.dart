@@ -5,11 +5,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'read_list_identity.dart';
 
+typedef DeviceHubOwner = ({DshClient client, MuxGeneration? generation});
+
+/// A reconnect can recognize a different caller even on the same client.
+final deviceHubOwnerProvider = Provider.autoDispose<DeviceHubOwner?>((ref) {
+  final client = ref.watch(readListLiveConnectionProvider)?.client;
+  if (client == null) return null;
+  return (client: client, generation: watchReadListGeneration(ref, client));
+});
+
 /// The active host's signed-in devices; null when nothing live is connected,
 /// the host predates the device hub, or a remote tunnel does not carry it.
 /// The entry and its page hide on null.
 final deviceHubProvider = FutureProvider.autoDispose<DeviceHubList?>((ref) async {
-  final client = ref.watch(readListLiveConnectionProvider)?.client;
+  final client = ref.watch(deviceHubOwnerProvider)?.client;
   if (client == null) return null;
   return client.listDevices();
 });

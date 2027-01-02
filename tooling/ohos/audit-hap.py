@@ -167,14 +167,14 @@ def main():
                                '--libnode', str(out / 'libnode.so'),
                                '--readelf', str(args.sdk / 'native/llvm/bin/llvm-readelf'),
                                '--role', 'ark', '--consumer', str(out / 'libdsh_host.so'),
-                               '--report', str(isolation)], capture_output=True, text=True)
+                               '--report', str(isolation)], capture_output=True, encoding='utf-8')
         if gate.returncode != 0:
             problems.append(f'libdsh_host.so from the HAP fails the N-API gate: {gate.stderr.strip() or gate.stdout.strip()}')
-        report['hostGate'] = json.loads(isolation.read_text()) if isolation.exists() else gate.stderr
+        report['hostGate'] = json.loads(isolation.read_text(encoding='utf-8')) if isolation.exists() else gate.stderr
 
         # What restool made of the resources, by id.
         dump = subprocess.run([str(args.sdk / 'toolchains/restool'), 'dump', str(args.hap)],
-                              capture_output=True, text=True, check=True).stdout
+                              capture_output=True, encoding='utf-8', check=True).stdout
     resources = {item['id']: item for item in json.loads(dump)['resource']}
 
     module = json.loads(read('module.json'))
@@ -237,14 +237,15 @@ def main():
     spec = importlib.util.spec_from_file_location('linux_assets', ROOT / 'runtime/ohos/package/linux-assets.py')
     linux_assets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(linux_assets)
-    with zipfile.ZipFile(io.BytesIO(read('resources/rawfile/dsh-runtime/runtime.zip'))) as payload:
-        has_python = 'files/runtime/ohos/python/assets/manifest.json' in payload.namelist()
-        if has_python != bool(supplied):
-            problems.append('Python stdlib payload and native library pair must be enabled together')
-        try:
-            report['linuxAssets'] = linux_assets.verify_runtime_archive(payload, libs)
-        except (ValueError, OSError, zipfile.BadZipFile) as error:
-            problems.append(f'Packaged Linux assets: {error}')
+    if not runtime_problems:
+        with zipfile.ZipFile(io.BytesIO(read('resources/rawfile/dsh-runtime/runtime.zip'))) as payload:
+            has_python = 'files/runtime/ohos/python/assets/manifest.json' in payload.namelist()
+            if has_python != bool(supplied):
+                problems.append('Python stdlib payload and native library pair must be enabled together')
+            try:
+                report['linuxAssets'] = linux_assets.verify_runtime_archive(payload, libs)
+            except (ValueError, OSError, zipfile.BadZipFile) as error:
+                problems.append(f'Packaged Linux assets: {error}')
     if supplied:
         python_info = report['nativeSetAudit']['libraries'].get('libpython3.14.so', {})
         if any(name != 'libz.so' and name.startswith(('libssl.', 'libcrypto.', 'libffi.', 'libsqlite3.', 'libz.'))
@@ -258,7 +259,7 @@ def main():
         problems.append(f'{len(deflated)} rawfile entries are compressed; getRawFd serves them by offset')
 
     report['problems'] = problems
-    args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
+    args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(f"HAP {report['bytes']} bytes, sha256 {report['sha256']}, {report['entries']} entries")
     for name, row in table.items():
         same = '' if 'identicalToInput' not in row else ('  identical to input' if row['identicalToInput']

@@ -31,19 +31,15 @@ final modelChannelsProvider = FutureProvider.autoDispose<ModelChannels?>((ref) a
   }
 }, retry: (_, _) => null);
 
-/// The DSH engine speaks these; the first one a channel has is the route's.
-ProviderApi? dshApiOf(Map<String, String> endpoints) => switch (endpoints) {
-  {'openai': final url} when url.isNotEmpty => ProviderApi.openaiCompletions,
-  {'anthropic': final url} when url.isNotEmpty => ProviderApi.anthropicMessages,
-  {'responses': final url} when url.isNotEmpty => ProviderApi.openaiResponses,
+/// The first endpoint that the Host and a shared agent channel both speak.
+({ProviderApi api, String url})? _dshEndpoint(Map<String, String> endpoints) => switch (endpoints) {
+  {'openai': final url} when url.isNotEmpty => (api: ProviderApi.openaiCompletions, url: url),
+  {'anthropic': final url} when url.isNotEmpty => (api: ProviderApi.anthropicMessages, url: url),
+  {'responses': final url} when url.isNotEmpty => (api: ProviderApi.openaiResponses, url: url),
   _ => null,
 };
 
-String _dshProtocol(ProviderApi api) => switch (api) {
-  ProviderApi.openaiCompletions => 'openai',
-  ProviderApi.anthropicMessages => 'anthropic',
-  ProviderApi.openaiResponses => 'responses',
-};
+ProviderApi? dshApiOf(Map<String, String> endpoints) => _dshEndpoint(endpoints)?.api;
 
 /// Whether DSH can be given the channel as a route of its own: an address of
 /// the person's own, whose models they named. A known service goes into DSH
@@ -76,6 +72,7 @@ class ModelChannelActions {
     required String name,
     required Map<String, String> endpoints,
     required List<String> models,
+    Map<String, DiscoveredModel>? modelDetails,
     String? key,
     String? piProvider,
     String note = '',
@@ -91,6 +88,7 @@ class ModelChannelActions {
       name: name,
       endpoints: endpoints,
       models: models,
+      modelDetails: modelDetails,
       key: key,
       piProvider: piProvider,
       note: note,
@@ -104,15 +102,20 @@ class ModelChannelActions {
   );
 
   /// The models the service lists; the Host asks with [key], or with the saved [channelId]'s.
-  Future<List<String>> models(
+  Future<ChannelModelCatalog> models(
     Map<String, String> endpoints, {
     String? key,
     String? channelId,
     String? authHeader,
     Map<String, String>? headers,
   }) => _ask(
-    (channel) =>
-        channel.listChannelModels(endpoints, key: key, channelId: channelId, authHeader: authHeader, headers: headers),
+    (channel) => channel.channelModelCatalog(
+      endpoints,
+      key: key,
+      channelId: channelId,
+      authHeader: authHeader,
+      headers: headers,
+    ),
     changes: false,
   );
 
@@ -159,46 +162,62 @@ class ModelChannelActions {
 
   Future<AgentGatewayStatus> gatewayStatus() => _ask((channel) => channel.gatewayStatus(), changes: false);
 
-  Future<void> remove(ModelChannel channel) async {
-    if (channel.dsh != null) await _dropDshRoute(channel.dsh!);
-    await _ask((host) => host.removeModelChannel(channel.id));
-  }
+  Future<void> remove(ModelChannel channel) => _withDshRoute(channel, (host, existing) async {
+    if (existing != null) await _ref.read(providerActionsProvider).delete(existing);
+    await host.removeModelChannel(channel.id);
+  });
 
-  /// Gives [channel] to DSH as a route of its own, with [key] (the engine
-  /// keeps its keys itself, so it has to be typed for this), or updates the
-  /// route it already has.
-  Future<ModelChannel> giveToDsh(ModelChannel channel, String key) async {
-    final api = dshApiOf(channel.endpoints)!;
-    final actions = _ref.read(providerActionsProvider);
-    final existing = _dshRoute(channel.dsh);
-    final route = await actions.save(
-      ProviderDraft(
-        name: channel.name,
-        api: api,
-        baseUrl: normalizeBaseUrl(channel.endpoints[_dshProtocol(api)]!, api),
-        apiKey: key,
-        // Claude Code's context tag (「[1m]」) is not part of the model's name.
-        models: [
-          for (final model in channel.models) ProviderModelSpec(id: model.replaceFirst(RegExp(r'\[[^\]]*\]$'), '')),
-        ],
-      ),
-      existing: existing,
-    );
-    return _ask((host) => host.noteModelChannelDsh(channel.id, route));
-  }
+  /// Renewing a linked route keeps per-model edits while following the
+  /// channel's current model list. Claude's context variants share one id.
+  Future<ModelChannel> giveToDsh(ModelChannel channel, String key) => _withDshRoute(channel, (host, existing) async {
+    final (:api, :url) = _dshEndpoint(channel.endpoints)!;
+    final previous = {for (final model in existing?.models ?? const <ProviderModelSpec>[]) model.id: model};
+    final ids = {for (final model in channel.models) model.replaceFirst(RegExp(r'\[[^\]]*\]$'), '')};
+    final route = await _ref
+        .read(providerActionsProvider)
+        .save(
+          ProviderDraft(
+            name: channel.name,
+            api: api,
+            baseUrl: normalizeBaseUrl(url, api),
+            apiKey: key,
+            models: [for (final id in ids) previous[id] ?? ProviderModelSpec(id: id)],
+          ),
+          existing: existing,
+        );
+    return host.noteModelChannelDsh(channel.id, route);
+  });
 
-  Future<ModelChannel> takeFromDsh(ModelChannel channel) async {
-    if (channel.dsh != null) await _dropDshRoute(channel.dsh!);
-    return _ask((host) => host.noteModelChannelDsh(channel.id, null));
-  }
+  Future<ModelChannel> takeFromDsh(ModelChannel channel) => _withDshRoute(channel, (host, existing) async {
+    if (existing != null) await _ref.read(providerActionsProvider).delete(existing);
+    return host.noteModelChannelDsh(channel.id, null);
+  });
 
-  CustomProvider? _dshRoute(String? id) =>
-      id == null ? null : _ref.read(customProvidersProvider).value?.providers.where((p) => p.id == id).firstOrNull;
-
-  Future<void> _dropDshRoute(String id) async {
-    final route = _dshRoute(id);
-    if (route != null) await _ref.read(providerActionsProvider).delete(route);
-  }
+  /// The provider page may never have opened. A loading snapshot is not
+  /// evidence that a linked route has disappeared. Keep the host that began
+  /// the operation for its final acknowledgement as well.
+  Future<T> _withDshRoute<T>(
+    ModelChannel channel,
+    Future<T> Function(AgentChannel host, CustomProvider? existing) run,
+  ) => _ask((host) async {
+    final id = channel.dsh;
+    if (id == null) return run(host, null);
+    final backend = _ref.read(providerBackendProvider);
+    // Hold the auto-disposed snapshot until save/delete reads its revision
+    // and checks whether other routes share the credential.
+    final routes = _ref.listen(customProvidersProvider.future, (_, _) {});
+    final Future<T> write;
+    try {
+      final snapshot = await routes.read();
+      if (snapshot == null || backend != _ref.read(providerBackendProvider)) {
+        throw const DshTransportException('not connected');
+      }
+      write = run(host, snapshot.providers.where((p) => p.id == id).firstOrNull);
+    } finally {
+      routes.close();
+    }
+    return write;
+  });
 }
 
 final modelChannelActionsProvider = Provider<ModelChannelActions>(ModelChannelActions.new);

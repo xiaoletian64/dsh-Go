@@ -108,6 +108,19 @@ void main() {
     store = await SessionBackupStore.open(directory, secrets);
   });
 
+  test('#4473 only intact local copies can satisfy a later sync', () async {
+    await store.add(backup, data);
+    expect(await store.hasVerifiedData(backup), isTrue);
+    final bytes = await blob(backup).readAsBytes();
+    bytes.last ^= 1;
+    await blob(backup).writeAsBytes(bytes);
+    expect(await store.hasVerifiedData(backup), isFalse);
+    await blob(backup).writeAsBytes([1, 2]);
+    expect(await store.hasVerifiedData(backup), isFalse);
+    await blob(backup).delete();
+    expect(await store.hasVerifiedData(backup), isFalse);
+  });
+
   test('creates an isolated directory and reuses its secret-store key', () async {
     expect(await directory.exists(), isTrue);
     expect(store.backups, isEmpty);

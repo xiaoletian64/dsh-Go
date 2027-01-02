@@ -213,7 +213,11 @@ final class IOSPhoneBridge: NSObject, URLSessionTaskDelegate {
       // With the app away, only what needs nobody on screen: a turn the system is letting go on
       // can keep browsing a site already approved. The rest waits for the app to come back.
       let inFront = UIApplication.shared.applicationState == .active
-      let (status, bytes) = try await post("claim", ["background": !inFront])
+      var (status, bytes) = try await post("claim", ["background": !inFront, "wait": true])
+      if status == 202 {
+        guard runId == generation, runtimeCurrent(), !finishingPhoneTask else { return }
+        (status, bytes) = try await post("claim", ["background": UIApplication.shared.applicationState != .active])
+      }
       guard runId == generation, runtimeCurrent(), status == 200,
         let request = try JSONDecoder().decode(Claimed.self, from: bytes).request else { return }
       guard request.v == 1, request.runId == generation, UUID(uuidString: request.id) != nil,

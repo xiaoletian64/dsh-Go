@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.math.BigDecimal
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.time.Instant
 import java.util.Locale
@@ -14,10 +15,30 @@ import java.util.UUID
 
 const val DEFAULT_SD_URL = "https://chatgpt.com/realtime/sd"
 
+class SkydiveGateway(val url: String, val key: String) {
+    val valid: Boolean get() = key.isNotEmpty() && key.all { it.code in 33..126 } && runCatching {
+        val endpoint = URI(url)
+        endpoint.scheme == "https" && !endpoint.host.isNullOrBlank() && endpoint.userInfo == null &&
+            endpoint.query == null && endpoint.fragment == null && (endpoint.port == -1 || endpoint.port in 1..65535)
+    }.getOrDefault(false)
+
+    override fun toString() = "SkydiveGateway(<redacted>)"
+}
+
 data class SkydiveCredentials(
     val accessToken: String,
     val accountId: String,
+    val gateway: SkydiveGateway? = null,
 ) {
+    val valid: Boolean get() = if (gateway == null) accessToken.isNotBlank() && accountId.isNotBlank()
+        else accessToken.isEmpty() && accountId.isEmpty() && gateway.valid
+
+    internal fun authHeaders(): Map<String, String> {
+        require(valid) { "Invalid Skydive credentials" }
+        return if (gateway == null) mapOf("Authorization" to "Bearer $accessToken", "ChatGPT-Account-ID" to accountId)
+            else mapOf("Authorization" to "Bearer ${gateway.key}")
+    }
+
     override fun toString(): String =
         "SkydiveCredentials(accessToken=<redacted>, accountId=${if (accountId.isBlank()) "" else "<set>"})"
 }
@@ -49,6 +70,9 @@ sealed class SkydiveHandshakeException(val code: String, message: String) : Exce
         val status: Int,
         val body: String,
     ) : SkydiveHandshakeException("http_error", "Skydive handshake failed (HTTP $status): $body")
+
+    class GatewayUnauthorized : SkydiveHandshakeException("gateway_unauthorized", "Gateway rejected the API key")
+    class GatewayIncompatible : SkydiveHandshakeException("gateway_incompatible", "Expected Skydive WebRTC H264 session")
 
     class TransportError(
         cause: Throwable,
@@ -146,7 +170,8 @@ object SkydiveHandshakeClient {
         val bodyBytes = buildHandshakeBody(offerSdp, config).toByteArray(Charsets.UTF_8)
         var conn: HttpURLConnection? = null
         try {
-            val url = URL(sdUrl)
+            val headers = creds.authHeaders()
+            val url = URL(creds.gateway?.url ?: sdUrl)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = timeoutMs
@@ -154,8 +179,7 @@ object SkydiveHandshakeClient {
                 doOutput = true
                 // Never follow redirects automatically so Authorization is never forwarded elsewhere.
                 instanceFollowRedirects = false
-                setRequestProperty("Authorization", "Bearer ${creds.accessToken}")
-                setRequestProperty("ChatGPT-Account-ID", creds.accountId)
+                for ((name, value) in headers) setRequestProperty(name, value)
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("X-Skydive-Preview", X_SKYDIVE_PREVIEW)
                 setRequestProperty("Content-Type", "application/json")
@@ -166,6 +190,7 @@ object SkydiveHandshakeClient {
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val responseText = stream?.use { readBoundedUtf8(it) }.orEmpty()
 
+            if (creds.gateway != null) return gatewayResponse(status, responseText)
             return when (status) {
                 HttpURLConnection.HTTP_CREATED -> parseHandshakeResponse(responseText)
                 HttpURLConnection.HTTP_UNAUTHORIZED -> throw SkydiveHandshakeException.Unauthorized()
@@ -183,6 +208,18 @@ object SkydiveHandshakeClient {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    // Gateways can echo the request or its headers. Keep raw error bodies out of diagnostics.
+    internal fun gatewayResponse(status: Int, body: String): SkydiveHandshakeResponse = when (status) {
+        200, 201 -> try {
+            parseHandshakeResponse(body)
+        } catch (_: SkydiveHandshakeException.HttpError) {
+            throw SkydiveHandshakeException.GatewayIncompatible()
+        }
+        401, 403 -> throw SkydiveHandshakeException.GatewayUnauthorized()
+        404, 415 -> throw SkydiveHandshakeException.GatewayIncompatible()
+        else -> throw SkydiveHandshakeException.HttpError(status, "Skydive gateway")
     }
 
     internal fun hasValidH264VideoAnswer(answerSdp: String): Boolean {

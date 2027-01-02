@@ -131,6 +131,16 @@ void main() {
     expect(result.localId, 'user-cat');
   });
 
+  test('catalog rollback, invalid catalog and invalid response have distinct explanations', () {
+    for (final locale in AppLocale.supported) {
+      final l10n = lookupL10n(locale);
+      expect({
+        for (final code in ['workshop_bad_response', 'workshop_bad_catalog', 'workshop_catalog_rollback'])
+          workshopErrorLine(l10n, code),
+      }, hasLength(3));
+    }
+  });
+
   test('the missing runtime message names the full-pack import action in both languages', () {
     for (final locale in AppLocale.supported) {
       final l10n = lookupL10n(locale);

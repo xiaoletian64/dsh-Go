@@ -7,6 +7,7 @@ import '../../phone/trace/phone_trace_channel.dart';
 import '../../phone/trace/phone_trace_self_check.dart';
 import '../../phone/trace/phone_trace_self_check_commands.dart';
 import '../common/list_page_row.dart';
+import '../theme/theme.dart';
 import 'phone_widgets.dart';
 
 /// The local three-read diagnostic is separate from the background self-check report.
@@ -161,25 +162,31 @@ class _PhoneTraceSelfCheckPanelState extends State<PhoneTraceSelfCheckPanel> {
         : snapshot == null && _reason == null
         ? 'not_run'
         : 'unknown';
+    final text = Theme.of(context).textTheme;
+    final quiet = text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    final figures = AppType.tabular(text.bodySmall!.copyWith(color: DshColors.of(context).textTertiary, height: 1.6));
     return PhoneOptionsFold(
       key: const ValueKey('trace-self-check'),
       title: '${l10n.phoneControlReadScreen} ×3',
       children: [
+        const SizedBox(height: 12),
         ListPageCard(
           children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(l10n.phoneTraceSelfCheckScope),
-                  Text(l10n.phoneSelfCheckPartial),
-                  Text(l10n.phoneTraceSelfCheckTiming),
-                  const SizedBox(height: 8),
-                  Text(l10n.phoneSelfCheckStepState(state), key: const ValueKey('trace-self-check-state')),
-                  if (_reason != null) Text(l10n.phoneSelfCheckReason(_reason!)),
+                  Text(
+                    l10n.phoneSelfCheckStepState(state),
+                    key: const ValueKey('trace-self-check-state'),
+                    style: text.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(_reason == null ? l10n.phoneTraceSelfCheckScope : l10n.phoneSelfCheckReason(_reason!), style: quiet),
                   if (snapshot != null) ...[
-                    Text('${snapshot.completedReads}/3'),
+                    const SizedBox(height: 10),
+                    Text('${snapshot.completedReads}/3', style: figures),
                     for (final read in snapshot.reads)
                       Text(
                         't${const ['₁', '₂', '₃'][read.index]} = ${ms(read.durationMs)} · ${l10n.phoneSelfCheckStepState(read.outcome == 'success'
@@ -187,14 +194,19 @@ class _PhoneTraceSelfCheckPanelState extends State<PhoneTraceSelfCheckPanel> {
                             : read.outcome == null
                             ? 'unknown'
                             : 'fail')}',
+                        style: figures,
                       ),
-                    Text('T = ${ms(snapshot.elapsedMs)}; Σ = ${ms(snapshot.sumMs)}; R = ${ms(snapshot.remainderMs)}'),
+                    Text(
+                      'T = ${ms(snapshot.elapsedMs)}; Σ = ${ms(snapshot.sumMs)}; R = ${ms(snapshot.remainderMs)}',
+                      style: figures,
+                    ),
                     Text(
                       'Σ + R = T: ${l10n.phoneSelfCheckStepState(snapshot.timingConsistent == true
                           ? 'pass'
                           : snapshot.timingConsistent == false
                           ? 'fail'
                           : 'unknown')}',
+                      style: figures,
                     ),
                     Text(
                       't₁, t₂, t₃ > 0: ${l10n.phoneSelfCheckStepState(snapshot.allPositive == true
@@ -202,9 +214,11 @@ class _PhoneTraceSelfCheckPanelState extends State<PhoneTraceSelfCheckPanel> {
                           : snapshot.allPositive == false
                           ? 'fail'
                           : 'unknown')}',
+                      style: figures,
                     ),
+                    Text(l10n.phoneTraceSelfCheckTiming, style: figures),
                   ],
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     children: [

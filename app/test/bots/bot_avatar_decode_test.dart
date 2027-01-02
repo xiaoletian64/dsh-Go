@@ -1,9 +1,10 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:dsh_app/state/bots_state.dart';
-import 'package:dsh_app/ui/fx/bot_avatar/bot_avatar.dart' as fx;
 import 'package:dsh_app/ui/bots/bot_avatar.dart';
+import 'package:dsh_app/ui/bots/bot_character.dart';
 import 'package:dsh_app/ui/common/status_dot.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -55,8 +56,107 @@ Future<Size> _decodedSize(WidgetTester tester) async {
   return Size(decoded.width.toDouble(), decoded.height.toDouble());
 }
 
+Finder _character(String shape) => find.byWidgetPredicate(
+  (widget) => switch (widget) {
+    CustomPaint(painter: BotCharacter(shape: final id)) => id == shape,
+    _ => false,
+  },
+);
+
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('#4381 current and legacy DS Bot characters render at drawer sizes', (tester) async {
+    const names =
+        'whale star moon cloud spark bear puppy kitty bunny octopus sprout bloom '
+        'acorn squircle gumdrop peanut saucer beacon pebbles plus magnet ring gem';
+    const grid = ValueKey('DS Bot character grid');
+    await tester.pumpWidget(
+      testApp(
+        Center(
+          child: RepaintBoundary(
+            key: grid,
+            child: SizedBox(
+              width: 160,
+              child: Wrap(
+                children: [
+                  for (final name in names.split(' '))
+                    Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: BotAvatar(
+                        bot: DsBot(id: 's1', name: name, shape: name, color: 'deepseek'),
+                        size: 24,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await expectLater(find.byKey(grid), matchesGoldenFile('goldens/bot_characters.png'));
+    for (final name in names.split(' ')) {
+      expect(tester.getSize(_character(name)), const Size.square(24), reason: name);
+    }
+    expect(tester.takeException(), isNull);
+    for (final (shape, expected) in [('dolphin', 'whale'), ('wave', 'octopus'), ('unknown', 'acorn')]) {
+      final painter = BotCharacter(DsBot(id: 's1', name: 'Bot', shape: shape), Colors.blue);
+      expect(painter.shape, expected);
+    }
+  });
+
+  testWidgets('#4381 a working Bot keeps its DS Bot character and status without a photo', (tester) async {
+    const whale = DsBot(id: 'chief', name: 'Chief', color: 'deepseek', shape: 'whale');
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(
+          body: Center(child: BotAvatar(bot: whale, working: true)),
+        ),
+      ),
+    );
+    expect(_character('whale'), findsOneWidget);
+    expect(find.byType(StatusDot), findsOneWidget);
+    expect(tester.getSize(find.byType(BotAvatar)), const Size.square(40));
+  });
+
+  testWidgets('an older host can supply the portrait inline and replace it without an avatar endpoint', (tester) async {
+    _view(tester, 1);
+    final photoCalls = <String>[];
+    Future<void> show(Map<String, Object?> avatar) async {
+      final bot = DsBot.fromJson({'id': 'chief', 'name': 'Chief', 'avatar': avatar});
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Center(child: BotAvatar(bot: bot)),
+          ),
+          overrides: [
+            dsBotPhotoProvider.overrideWith((ref, key) async {
+              photoCalls.add(key.ref);
+              return null;
+            }),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 2);
+    }
+
+    for (final (width, height) in [(80, 40), (40, 80)]) {
+      final data = (await tester.runAsync(() => _png(width, height)))!;
+      await show({'shape': 'whale', 'image': 'data:image/png;base64,${base64Encode(data)}'});
+      expect(photoCalls, isEmpty);
+      expect(find.byType(Image), findsOneWidget);
+      expect(_character('whale'), findsNothing);
+      expect(await _decodedSize(tester), Size(width.toDouble(), height.toDouble()));
+    }
+    await show({'shape': 'whale', 'image': 'data:image/png;base64,!'});
+    expect(find.byType(Image), findsNothing);
+    expect(_character('whale'), findsOneWidget);
+    expect(photoCalls, isEmpty);
+
+    await show({'imageRef': 'new-photo'});
+    expect(photoCalls, ['new-photo']);
+  });
 
   for (final (width, height, size, dpr, expected) in <(int, int, double, double, Size)>[
     (2400, 1600, 24, 1, const Size(36, 24)),
@@ -107,23 +207,23 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('an absent photo shows its own little bot', (tester) async {
+  testWidgets('a Bot without a photo uses its default DS Bot character', (tester) async {
     _view(tester, 2);
     await _mount(tester, null);
     expect(find.byType(Image), findsNothing);
-    expect(find.byType(fx.BotAvatar), findsOneWidget);
+    expect(_character('star'), findsOneWidget);
     expect(find.byType(BotMonogram), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('an invalid photo falls back to the little bot and the working indicator', (tester) async {
+  testWidgets('an invalid photo keeps the default character and the working indicator', (tester) async {
     _view(tester, 2);
     await _mount(tester, Uint8List.fromList([1, 2, 3]), working: true);
     final image = tester.widget<Image>(find.byType(Image));
     final context = tester.element(find.byType(Image));
     await tester.runAsync(() => precacheImage(image.image, context, onError: (_, _) {}));
     await pumpFrames(tester, 2);
-    expect(find.byType(fx.BotAvatar), findsOneWidget);
+    expect(_character('star'), findsOneWidget);
     expect(find.byType(StatusDot), findsOneWidget);
     expect(tester.getSize(find.byType(BotAvatar)), const Size.square(40));
     expect(tester.takeException(), isNull);

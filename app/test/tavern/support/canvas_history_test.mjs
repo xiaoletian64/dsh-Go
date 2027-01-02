@@ -116,6 +116,51 @@ test('history requests are explicit, single-flight, and stop at the oldest page'
   assert.deepEqual(chat.children.map(e => e.dataset.node), path.map(e => e.node));
 });
 
+test('a new user line returns to the end once, while reading and streaming keep their positions', () => {
+  const { w, chat } = canvas({ clampPage: true });
+  const path = floors(70);
+  w.dsh.render(path);
+  w.scrollY = 120;
+  const sent = [...path, { node: 'user-new', mesid: 70, html: '50', user: true }];
+  w.dsh.render(sent);
+  assert.equal(chat.children.at(-1).getBoundingClientRect().bottom, w.innerHeight);
+  // Replaying the already submitted line must not keep pulling a reader down.
+  w.scrollY = 120;
+  w.dsh.render(sent);
+  assert.equal(w.scrollY, 120);
+  w.dsh.stream('speaker', '500');
+  assert.equal(w.scrollY, 120);
+  // A fast answer can reach the page in the same patch as the submitted line.
+  const reply = { node: 'reply', mesid: 71, html: '80', user: false };
+  w.dsh.render([...sent, reply]);
+  assert.equal(w.scrollY, 120);
+  w.dsh.stream('speaker', '90');
+  w.dsh.render([...sent, reply,
+    { node: 'second', mesid: 72, html: '50', user: true },
+    { node: 'second-reply', mesid: 73, html: '120', user: false },
+  ]);
+  assert.equal(chat.children.at(-1).getBoundingClientRect().bottom, w.innerHeight);
+});
+
+test('a stored reply offers a jump back, and a search hit is clear of the header', () => {
+  const { w, chat, sent } = canvas({ clampPage: true });
+  const path = floors(70);
+  w.dsh.setOlder(true, 36, true);
+  w.dsh.render(path);
+  w.dsh.stream('speaker', '600');
+  w.dsh.render([...path, { node: 'reply', mesid: 70, html: '900' }]);
+  assert.ok(sent.at(-1).type === 'reading' && sent.at(-1).node);
+  w.dsh.jumpTo('floor-5');
+  assert.equal(chat.children[5].getBoundingClientRect().top, 36);
+  assert.equal(sent.at(-1).node, 'floor-5');
+  const pos = w.scrollY;
+  w.dsh.jumpTo('missing');
+  assert.equal(w.scrollY, pos);
+  w.dsh.jumpTo(null);
+  assert.equal(sent.at(-1).node, null);
+  assert.equal(chat.children.at(-1).getBoundingClientRect().bottom, w.innerHeight);
+});
+
 test('a stored reply does not pull a reader near the end of the draft to the bottom', () => {
   const { w } = canvas({ clampPage: true });
   const path = floors(12);

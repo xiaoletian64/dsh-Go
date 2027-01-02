@@ -15,7 +15,9 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
@@ -37,6 +39,8 @@ data class AskTarget(
     val voice: String,
     val offer: Long? = null,
     val recent: List<AskLine> = emptyList(),
+    val screenshot: Boolean = false,
+    val preferFresh: Boolean = false,
 ) {
     /** One conversation (null [sessionId]: a new one) and its one line, 「修复登录 · 本机」. */
     data class AskChat(val sessionId: String?, val host: String?, val line: String)
@@ -60,16 +64,19 @@ data class AskTarget(
 
         fun fromMap(raw: Any?): AskTarget? {
             val m = raw as? Map<*, *> ?: return null
+            val screenshot = m["screenshot"] == true
             fun chat(c: Any?): AskChat? {
                 val map = c as? Map<*, *> ?: return null
                 return AskChat(
                     PetPush.clean(map["sessionId"] as? String, 300),
                     (map["host"] as? String)?.takeIf { it.length <= 2_000 },
-                    PetPush.clean(map["line"] as? String, MAX_LINE) ?: return null,
+                    PetPush.clean(map["line"] as? String, if (screenshot) 80 else MAX_LINE) ?: return null,
                 )
             }
             return AskTarget(
                 offer = (m["offer"] as? Number)?.toLong(),
+                screenshot = screenshot,
+                preferFresh = m["preferFresh"] == true,
                 current = chat(m["current"])?.takeIf { it.sessionId != null },
                 fresh = chat(m["fresh"])?.copy(sessionId = null),
                 problem = PetPush.clean(m["problem"] as? String, MAX_LINE),
@@ -106,10 +113,34 @@ object AskPlace {
         )
     }
 
-    /** IME insets describe overlap with this small window, not the keyboard's full screen height. */
-    fun lift(y: Int, screenY: Int, overlap: Int, gap: Int, area: SafeArea, margin: Int): Int =
-        if (overlap <= 0) screenY else minOf(y, screenY - overlap - gap).coerceAtLeast(EdgeSnap.minY(area, margin))
+    fun lift(y: Int, height: Int, top: Int?, gap: Int, area: SafeArea, margin: Int): Int =
+        if (top == null) y else minOf(y, top - height - gap).coerceAtLeast(EdgeSnap.minY(area, margin))
+}
 
+/** A moving overlay may lose all overlap with a keyboard that is still up. */
+internal fun overlayKeyboardTop(visible: Boolean, overlap: Int, bottom: Int, last: Int?, displayTop: Int? = null): Int? = when {
+    displayTop != null -> displayTop
+    !visible -> null
+    overlap > 0 -> bottom - overlap
+    else -> last
+}
+
+/** On settled frames prefer the keyboard's edge on the display, independent of either pet window.
+ * During a system animation the metrics already describe the end, so follow the local frames. */
+@androidx.annotation.RequiresApi(30)
+internal fun View.keyboardTopOf(insets: WindowInsets, last: Int?, moving: Boolean = false): Int? {
+    val root = rootView
+    if (!root.isLaidOut) {
+        root.post { if (root.isLaidOut) root.requestApplyInsets() }
+        return last
+    }
+    val ime = WindowInsets.Type.ime()
+    val metrics = if (moving) null else context.getSystemService(WindowManager::class.java).currentWindowMetrics
+    val displayTop = metrics?.let { m ->
+        m.windowInsets.getInsets(ime).bottom.takeIf { it > 0 }?.let { m.bounds.bottom - it }
+    }
+    val bottom = IntArray(2).also(root::getLocationOnScreen)[1] + root.height
+    return overlayKeyboardTop(insets.isVisible(ime), insets.getInsets(ime).bottom, bottom, last, displayTop)
 }
 
 /** What typing in a window over other apps asks of its owner. */
@@ -124,10 +155,7 @@ internal interface AskListener {
     fun onDraft(text: String)
     fun onClose()
 
-    /** The keyboard covers this much of the bar's bottom, px, and whether it is up at all. */
-    fun onIme(overlap: Int, visible: Boolean)
-
-    /** The keyboard's upper edge on the screen, px; null while it is down. Her talk's. */
+    /** The keyboard's upper edge on the screen, px; null while it is down. */
     fun onKeyboard(top: Int?)
 
     /** 去小屋, on her talk. */
@@ -173,6 +201,7 @@ internal fun insertWords(input: EditText, words: String) {
 internal class AskBarView(
     context: Context,
     private val listener: AskListener,
+    val screenshot: PetScreenshot.Ask? = null,
 ) : LinearLayout(context), AskSurface {
     private val palette = OverlayPalette.of(context)
     private val card = BubbleBackground(
@@ -190,7 +219,7 @@ internal class AskBarView(
     private val target = TextView(context).apply {
         textSize = 12f
         setTextColor(palette.muted)
-        maxLines = 1
+        maxLines = if (screenshot == null) 1 else 3
         ellipsize = TextUtils.TruncateAt.END
     }
     private val switch = pill(AppStrings.get(context, R.string.pet_new_chat)) { listener.onSwitch() }.apply {
@@ -247,9 +276,15 @@ internal class AskBarView(
         setPadding(s + pad, s + context.dp(10f), s + pad, s + pad)
         background = card
         val head = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        screenshot?.let { frame ->
+            head.addView(ImageView(context).apply {
+                setImageBitmap(frame.thumbnail)
+                contentDescription = AppStrings.get(context, R.string.pet_wheel_screenshot)
+            }, LayoutParams(context.dp(46f), context.dp(56f)).apply { marginEnd = context.dp(8f) })
+        }
         head.addView(target, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         head.addView(switch, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(8f) })
-        addView(head, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(28f)))
+        addView(head, LayoutParams(LayoutParams.MATCH_PARENT, if (screenshot == null) context.dp(28f) else LayoutParams.WRAP_CONTENT))
         val row = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM }
         row.addView(input, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         val size = context.dp(40f)
@@ -284,8 +319,10 @@ internal class AskBarView(
             true
         }
         if (Build.VERSION.SDK_INT >= 30) {
+            var keyboardTop: Int? = null
             setOnApplyWindowInsetsListener { _, insets ->
-                listener.onIme(insets.getInsets(WindowInsets.Type.ime()).bottom, insets.isVisible(WindowInsets.Type.ime()))
+                keyboardTop = keyboardTopOf(insets, keyboardTop)
+                listener.onKeyboard(keyboardTop)
                 insets
             }
         }
@@ -328,7 +365,16 @@ internal class AskBarView(
         }
     }
 
+    fun offerDraft(open: (String) -> Unit) {
+        setStatus(AppStrings.get(context, R.string.pet_ask_open_draft), error = true)
+        status.setOnClickListener {
+            input.text?.toString()?.takeIf { it.isNotBlank() }?.let(open)
+        }
+    }
+
     override fun setStatus(text: String?, error: Boolean) {
+        status.setOnClickListener(null)
+        status.isClickable = false
         status.text = text
         status.setTextColor(if (error) palette.danger else palette.muted)
         status.visibility = if (text == null) GONE else VISIBLE

@@ -67,6 +67,29 @@ class RuntimeInstallerRecoveryTest {
         })
     }
 
+    @Test fun incompleteLegacySwapBlocksBeforeDiscardingStagingOrReadingAnotherArchive() {
+        installed("old")
+        write("staging/opt/dsh/version", "extracted")
+        write("home.carry/workspace/notes.txt", "carried notes")
+        repeat(2) {
+            val failure = assertThrows(RuntimeUpgradeBlocked::class.java) {
+                installer("new").install { _, _ -> fail("must not start extraction") }
+            }
+            assertEquals("runtime_upgrade_blocked:legacy_interrupted", failure.message)
+            assertEquals("extracted", File(base, "staging/opt/dsh/version").readText())
+            assertEquals("carried notes", File(base, "home.carry/workspace/notes.txt").readText())
+            assertEquals("user notes", File(base, "rootfs/root/workspace/notes.txt").readText())
+        }
+    }
+
+    @Test fun committedLegacySwapReservesSpaceWithoutDeletingTheRetiredTreeDuringPreflight() {
+        installed("old")
+        write("rootfs/etc/dsh-app/runtime.json", JSONObject().put("runtimeVersion", "old").toString())
+        write("rootfs.old/usr/bin/retired-tool", "retired user tool")
+        expectArchiveReservation("new")
+        assertEquals("retired user tool", File(base, "rootfs.old/usr/bin/retired-tool").readText())
+    }
+
     @Test fun aPublishedJournalForThisApkFinishesWithoutReservingAnotherArchive() {
         for (step in listOf("journal", "marker")) {
             installed("old")

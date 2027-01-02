@@ -104,6 +104,8 @@ class UiNode(
     /** Taken from the native node, never the previous text-change event. */
     val packageName: String? = null,
     val notificationMarker: Boolean = false,
+    /** Only the validation status, never the app's error text (it can echo the input). */
+    val contentInvalid: Boolean = false,
 )
 
 enum class WindowKind { APP, SYSTEM }

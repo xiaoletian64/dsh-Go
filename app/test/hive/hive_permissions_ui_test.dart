@@ -18,6 +18,7 @@ import 'package:dsh_app/ui/hive/hive_mode_badge.dart';
 import 'package:dsh_app/ui/hive/hive_page.dart';
 import 'package:dsh_app/ui/hive/hive_panel.dart';
 import 'package:dsh_app/ui/hive/hive_recipient.dart' show HiveDial;
+import 'package:dsh_app/ui/hive/room_header.dart';
 import 'package:dsh_app/ui/hive/room_page.dart';
 import 'package:dsh_app/ui/hive/room_side.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -165,6 +166,7 @@ void main() {
     await tester.ensureVisible(codexBadge);
     await tester.tap(codexBadge);
     await pumpFrames(tester);
+    expect(find.textContaining('手机上没有沙箱'), findsNothing);
     await tester.tap(find.text('完全访问'));
     await pumpFrames(tester);
     expect(find.byKey(const ValueKey('risk-confirm')), findsOneWidget);
@@ -233,7 +235,7 @@ void main() {
     await pumpFrames(tester);
 
     // Open RoomSide by tapping the room title pill.
-    await tester.tap(find.text('登录重构'));
+    await tester.tap(find.descendant(of: find.byType(RoomHeader), matching: find.text('登录重构')));
     await pumpFrames(tester);
     expect(find.byType(RoomSide), findsOneWidget);
 
@@ -265,6 +267,29 @@ void main() {
     expect(watch.seatModes, [('r1', 'claude', 'plan')]);
     expect(find.text('Claude 的权限'), findsNothing);
     expect(find.byType(RoomPage), findsOneWidget);
+  });
+
+  testWidgets('a phone Codex seat only offers modes supported without a system sandbox', (tester) async {
+    usePhoneView(tester);
+    await tester.pumpWidget(
+      testApp(
+        Builder(
+          builder: (context) => Scaffold(
+            body: FilledButton(
+              onPressed: () => unawaited(
+                showHiveSeatModeSheet(context, agentId: 'codex', name: 'Local', currentMode: 'auto', phone: true),
+              ),
+              child: const Text('open-phone'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open-phone'));
+    await pumpFrames(tester);
+    expect(find.text('只读'), findsNothing);
+    expect(find.textContaining('手机上没有沙箱'), findsOneWidget);
+    expect(find.text('完全访问'), findsOneWidget);
   });
 
   testWidgets('showHiveSeatModeSheet supports generic ACP fallback and HivePanel shows live badge', (tester) async {
@@ -587,7 +612,7 @@ void main() {
     await pumpFrames(tester);
 
     // 2) RoomSide shows seat.mode (全部放行 / 只读), not global default or r-other's full-access.
-    await tester.tap(find.text('待唤醒房间'));
+    await tester.tap(find.descendant(of: find.byType(RoomHeader), matching: find.text('待唤醒房间')));
     await pumpFrames(tester);
     expect(find.byType(RoomSide), findsOneWidget);
     await unfoldSeats(tester);

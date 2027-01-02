@@ -619,21 +619,42 @@ class PluginConfigController extends AsyncNotifier<PluginConfigState?> {
       return Future.value(false);
     }
     if (form.isLive(field.path)) return _writeLive(field.ns, [op], fields: [field]);
-    _hold(field.ns, op, field);
+    _hold(field.ns, [op]);
     return Future.value(true);
   }
 
-  void _hold(String ns, SettingsOp op, FieldRef field) {
+  /// A model binding is a single edit. Never send just one half to a live plugin.
+  Future<bool> selectModel(FieldRef provider, FieldRef model, ModelSelection? choice) {
+    final ns = model.ns;
+    final current = _current;
+    final form = current?[ns];
+    if (form == null || current == null) return Future.value(false);
+    final view = current.settingsFor(ns);
+    if (!view.canWrite(ns) || form.isLive(provider.path) != form.isLive(model.path)) return Future.value(false);
+    SettingsOp edit(FieldRef field, String? value) => value == null || view.inheritedOf(field) == value
+        ? SettingsOp.unset(field.path)
+        : SettingsOp.set(field.path, value);
+    final ops = [edit(provider, choice?.provider), edit(model, choice?.model)];
+    if (form.isLive(model.path)) return _writeLive(ns, ops, fields: [provider, model]);
+    _hold(ns, ops);
+    return Future.value(true);
+  }
+
+  void _hold(String ns, List<SettingsOp> edits) {
     final current = _current!;
     final form = current[ns]!;
-    final ops = _effective(form.view, _withOp(current.draftOf(ns), op));
+    final ops = _effective(form.view, edits.fold(current.draftOf(ns), _withOp));
+    final errors = {...current.errors};
+    for (final op in edits) {
+      errors.remove(FieldRef(ns, op.path).key);
+    }
     final jobs = {...current.jobs};
     // A new edit after a failed save starts over.
     if (jobs[ns]?.running == false) jobs.remove(ns);
     _set(
       current.copyWith(
         drafts: {...current.drafts, ns: ops}..removeWhere((_, v) => v.isEmpty),
-        errors: {...current.errors}..remove(field.key),
+        errors: errors,
         jobs: jobs,
       ),
     );
@@ -806,7 +827,7 @@ class PluginConfigController extends AsyncNotifier<PluginConfigState?> {
         if (form.isLive(p)) p,
     ];
     for (final path in paths) {
-      if (!form.isLive(path)) _hold(ns, SettingsOp.unset(path), FieldRef(ns, path));
+      if (!form.isLive(path)) _hold(ns, [SettingsOp.unset(path)]);
     }
     if (live.isNotEmpty) {
       await _writeLive(

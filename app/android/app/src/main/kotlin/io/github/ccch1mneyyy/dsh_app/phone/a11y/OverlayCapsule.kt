@@ -38,6 +38,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.ccch1mneyyy.dsh_app.R
 import io.github.ccch1mneyyy.dsh_app.pet.Side
+import io.github.ccch1mneyyy.dsh_app.phone.PhoneThoughts
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -667,17 +668,24 @@ internal class OverlayCapsule(
         if (words == null) {
             thought.alpha = 1f
             thought.text = ""
+            thought.contentDescription = null
             thought.visibility = View.GONE
             return
         }
-        val fitted = fitTail(words, cardW - column - ctx.dp(16))
+        val width = cardW - column - ctx.dp(16)
+        val split = words.indexOf('\n')
+        // Reserve one of the existing three lines for the previous step.
+        val fitted = if (split < 0) fitTail(words, width, THOUGHT_LINES) else
+            fitTail(words.substring(0, split), width, 1) + "\n" +
+                fitTail(words.substring(split + 1), width, THOUGHT_LINES - 1)
         thought.contentDescription = strings.thought + strings.separator + words
         val old = thought.text?.toString().orEmpty()
         if (fitted == old && thought.visibility == View.VISIBLE) {
             thought.alpha = 1f
             return
         }
-        if (!animated || thought.visibility != View.VISIBLE || old.isEmpty() || sameWords(old, fitted)) {
+        // Repeated updates during a cross-fade must not keep restarting it near zero alpha.
+        if (!animated || thought.alpha < 1f || thought.visibility != View.VISIBLE || old.isEmpty() || sameWords(old, fitted)) {
             thought.alpha = 1f
             thought.text = fitted
             thought.visibility = View.VISIBLE
@@ -696,20 +704,19 @@ internal class OverlayCapsule(
         return k > 0 && a.take(k) == b.take(k)
     }
 
-    /** [text] if it fits [THOUGHT_LINES] lines [width] px wide, else 「…」 and as much of its end as fits. */
-    private fun fitTail(text: String, width: Int): String {
+    /** [text] if it fits [limit] lines [width] px wide, else 「…」 and as much of its end as fits. */
+    private fun fitTail(text: String, width: Int, limit: Int): String {
         if (width <= 0) return text
         fun lines(t: CharSequence) = StaticLayout.Builder.obtain(t, 0, t.length, thought.paint, width)
             .setLineSpacing(0f, THOUGHT_SPACING).setIncludePad(false).build().lineCount
-        if (lines(text) <= THOUGHT_LINES) return text
+        if (lines(text) <= limit) return text
         var lo = 0
         var hi = text.length
         while (lo < hi) {
             val mid = (lo + hi) / 2
-            if (lines(ELLIPSIS + text.substring(mid)) <= THOUGHT_LINES) hi = mid else lo = mid + 1
+            if (lines(ELLIPSIS + text.substring(mid)) <= limit) hi = mid else lo = mid + 1
         }
-        if (lo < text.length && Character.isLowSurrogate(text[lo])) lo++
-        return ELLIPSIS + text.substring(lo).trimStart()
+        return ELLIPSIS + PhoneThoughts.tailFrom(text, lo).trimStart()
     }
 
     /**
@@ -899,7 +906,7 @@ internal class OverlayCapsule(
         val old = state
         state = s
         val anim = animated && OverlayMotion.on()
-        setLine(s.line, anim && old != null)
+        setLine(s.line, lineChange(old?.line, text.text, s.line, anim))
         subBase = s.sub
         startedAt = s.startedAt
         sub.visibility = if (s.sub == null) View.GONE else View.VISIBLE
@@ -949,10 +956,10 @@ internal class OverlayCapsule(
      * A new line rolls in: the old one slides up and fades (70 ms), the new one comes up from below
      * into its place (220 ms, glide) — the island's text change.
      */
-    private fun setLine(line: String, animated: Boolean) {
-        if (text.text?.toString() == line) return
+    private fun setLine(line: String, change: LineChange) {
+        if (change == LineChange.KEEP) return
         text.animate().cancel()
-        if (!animated) {
+        if (change == LineChange.SET) {
             text.text = line
             text.alpha = 1f
             text.translationY = 0f

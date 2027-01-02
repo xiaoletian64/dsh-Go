@@ -27,6 +27,25 @@ async function fixture(t, timeoutMs = 2000) {
   const execution = { signal: controller.signal, callId: 'call-1', agent: { session: { id: 'session-1' } } };
   return { bridge, post, controller, execution };
 }
+test('one idle claim sleeps until a call, then requires a fresh foreground check', async t => {
+  const { bridge, post, controller, execution } = await fixture(t);
+  const polls = [post('/claim', { wait: true }), post('/claim', { wait: true })];
+  assert.deepEqual(await Promise.race(polls), { status: 200, body: { request: null } });
+  const waiting = bridge.call('clipboard', { set: '中文' }, execution);
+  const replies = await Promise.all(polls);
+  assert.deepEqual(replies.map(x => x.status).sort(), [200, 202]);
+  for (const { body } of replies) assert.equal(body.request, null);
+  assert.equal((await post('/claim', { background: true })).body.request, null);
+  assert.equal((await post('/claim', { wait: true })).body.request.action.text, '中文');
+  controller.abort();
+  assert.ok((await waiting).isError);
+});
+
+test('an idle claim times out with the usual empty reply', async t => {
+  const { post } = await fixture(t);
+  assert.deepEqual(await post('/claim', { wait: true }), { status: 200, body: { request: null } });
+});
+
 test('no successful completion before live begin; begin only once; final result settles tool', async t => {
   const { bridge, post, execution } = await fixture(t);
   const waiting = bridge.call('clipboard', { set: '中文' }, execution);

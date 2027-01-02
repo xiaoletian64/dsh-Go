@@ -7,6 +7,7 @@
 //
 //   flutter test test/landscape/landscape_geometry_test.dart
 
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/session_search.dart';
@@ -51,8 +52,8 @@ Future<void> _home(WidgetTester tester, Win win, {ChatState Function(String id)?
   await pumpFrames(tester, 8);
 }
 
-/// The dialog's card (the AlertDialog widget itself spans the window).
-Finder _dialog() => find.descendant(of: find.byType(AlertDialog), matching: find.byType(Material)).first;
+/// The dialog's card (the ConfirmDialog widget itself spans the window).
+Finder _dialog() => find.descendant(of: find.byType(ConfirmDialog), matching: find.byType(GlassSurface)).first;
 
 ChatState _approval(String id) => id == 's1' ? conversationState() : const ChatState(loading: false);
 
@@ -118,6 +119,35 @@ void main() {
         expect(composer.right - card.right, _near(4));
       });
 
+      testWidgets('previous prompt fits beside the reading column and clears the display cutout', (tester) async {
+        await _home(tester, win);
+        final button = tester.getRect(find.bySemanticsLabel('跳到上一条提问'));
+        final composer = tester.getRect(find.byType(Composer));
+        expect(button.left, greaterThanOrEqualTo(composer.right));
+        expect(button.right, lessThanOrEqualTo(win.size.width - win.right - AppSpace.floatInset));
+      });
+
+      testWidgets('a tall draft leaves no clipped previous prompt above the keyboard', (tester) async {
+        await _home(tester, win, keyboard: 200);
+        final editor = find.byType(EditableText).first;
+        await tester.showKeyboard(editor);
+        await tester.enterText(editor, '第一行\n第二行\n第三行\n第四行\n第五行\n第六行');
+        await pumpFrames(tester, 8);
+        // A plain draft scrolls inside the editor. Its own card fits
+        // above the keyboard without scrolling behind the chat.
+        final composer = find.byType(Composer);
+        final viewport = find.ancestor(of: composer, matching: find.byType(SingleChildScrollView)).first;
+        expect(tester.getTopLeft(composer).dy, greaterThanOrEqualTo(tester.getTopLeft(viewport).dy));
+
+        final previous = find.bySemanticsLabel('跳到上一条提问');
+        expect(previous, findsNothing);
+
+        await tester.enterText(editor, '一行');
+        await pumpFrames(tester, 8);
+        expect(previous, findsOneWidget);
+        expect(tester.getTopLeft(previous).dy, greaterThanOrEqualTo(0));
+      });
+
       testWidgets('keyboard up: header and dock step aside, the latest message stays in sight', (tester) async {
         await _home(tester, win);
         expect(find.byType(DockStack), findsOneWidget);
@@ -129,7 +159,9 @@ void main() {
         // 8 above the keyboard plus the composer's own 8.
         expect(composer.bottom, _near(win.size.height - 200 - 16));
         // Folded to nothing toward the composer (still mounted, unseen).
-        final fold = tester.widget<Align>(find.ancestor(of: find.byType(DockStack), matching: find.byType(Align)).first);
+        final fold = tester.widget<Align>(
+          find.ancestor(of: find.byType(DockStack), matching: find.byType(Align)).first,
+        );
         expect(fold.heightFactor, 0);
         final fade = tester.widget<Opacity>(
           find.ancestor(of: find.byType(DockStack), matching: find.byType(Opacity)).first,
@@ -139,7 +171,7 @@ void main() {
         expect(find.byKey(const ValueKey('chat-title-pill')).hitTestable(), findsNothing);
         // The last row of the run, whole, between the status bar and the
         // composer.
-        final last = tester.getRect(find.text('运行').last);
+        final last = tester.getRect(find.text('运行全部测试'));
         expect(last.bottom, lessThanOrEqualTo(composer.top));
         expect(last.top, greaterThanOrEqualTo(win.top));
         // Not just the last row: the header's 64 is the chat's now, about

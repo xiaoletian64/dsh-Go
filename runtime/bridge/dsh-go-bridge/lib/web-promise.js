@@ -29,7 +29,7 @@ function installPromiseWithResolvers() {
 function installAbortSignalThrowIfAborted() {
   if (typeof AbortSignal.prototype.throwIfAborted === "function") return;
   const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get;
-  const reason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")?.get;
+  const reason = (Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason") || {}).get;
   Object.defineProperty(AbortSignal.prototype, "throwIfAborted", {
     configurable: true,
     enumerable: true,

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dsh_app/desktop/desktop_next.dart';
 import 'package:dsh_app/desktop/dsh_presence.dart';
 import 'package:dsh_app/desktop/this_computer.dart';
 import 'package:dsh_app/desktop/ui/desktop_layout_state.dart';
@@ -23,11 +25,42 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../chat/support/harness.dart' show testTheme;
 import 'support.dart';
 
+class _MissingNpm extends FakeDsh {
+  _MissingNpm() : super(const DshPresence());
+
+  @override
+  Future<void> install() async {
+    if (calls.isNotEmpty) return super.install();
+    calls.add('install');
+    state = AsyncError(
+      const DshHttpException(500, 'installing DSH failed: npm was not found on this host.'),
+      StackTrace.current,
+    );
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  test('desktop DSH failures distinguish host decisions without guessing from HTTP status', () {
+    final l10n = AppLocale.lookup(AppLocale.zhCN);
+    String describe(int status, String? code, String message) =>
+        computerDshFailure(l10n, DshHttpException(status, message, code: code));
+
+    expect(describe(409, 'not-installed', 'not found'), l10n.desktopDshNotFound);
+    expect(describe(409, 'stopped', 'cancelled'), l10n.desktopDshStartCancelled);
+    expect(
+      describe(502, 'start-failed', 'Managed DSH is still running but did not respond'),
+      l10n.desktopDshNotResponding,
+    );
+    expect(describe(502, 'start-failed', 'WebDSH is connected but did not respond'), l10n.desktopDshNotResponding);
+    expect(describe(502, 'start-failed', 'DSH did not start: port busy'), contains('port busy'));
+    expect(describe(409, null, 'other conflict'), contains('other conflict'));
+    expect(describe(502, 'unknown detail', 'startup failed'), isNot(contains('unknown detail')));
   });
 
   testWidgets('4-step setup wizard previews theme live, allows stepping back, and summarizes choices', (tester) async {
@@ -268,9 +301,7 @@ void main() {
     expect(find.text('Claude Code'), findsOneWidget);
   });
 
-  testWidgets('Step 1 scans straight from direct local agent host even while activeConnection stays loading', (
-    tester,
-  ) async {
+  Future<void> showDirectScan(WidgetTester tester, FakeDsh Function() presence, {bool next = false}) async {
     useDesktop(tester, const Size(1180, 760));
     AppLocale.use(AppLocale.zhCN);
 
@@ -284,7 +315,8 @@ void main() {
           thisComputerProvider.overrideWith(
             () => FakeComputer(ThisComputer(phase: ThisComputerPhase.ready, gateway: sampleGateway(devices: const []))),
           ),
-          dshPresenceProvider.overrideWith(() => FakeDsh(const DshPresence(installed: true, running: true))),
+          dshPresenceProvider.overrideWith(presence),
+          desktopNextFoundProvider.overrideWith((_) => next),
           // Simulate slow `dsh web` that has not finished booting yet.
           activeConnectionProvider.overrideWith((ref) => const AsyncLoading()),
         ],
@@ -300,7 +332,53 @@ void main() {
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
+  }
 
+  test('NEXT detection accepts user, system and custom installs, independently of the classic CLI', () async {
+    final dir = await Directory.systemTemp.createTemp('desktop-next-');
+    addTearDown(() => dir.delete(recursive: true));
+    final next = Directory('${dir.path}/Programs/DSH NEXT');
+    await next.create(recursive: true);
+    final local = {'LOCALAPPDATA': dir.path};
+    await File('${next.path}/DeepSeek Harness.exe').create();
+    expect(await findDesktopNext(local), isFalse);
+    await File('${next.path}/DSH NEXT.exe').create();
+    expect(await findDesktopNext(local), isTrue);
+    expect(await findDesktopNext({'PROGRAMFILES': '${dir.path}/Programs'}), isTrue);
+    expect(await findDesktopNext({'DSH_GO_HARNESS_HOME': next.path}), isTrue);
+  });
+
+  testWidgets('Step 1 offers DSH NEXT as a separate Web login and leaves the CLI install available', (tester) async {
+    await showDirectScan(tester, _MissingNpm.new, next: true);
+    expect(find.text('DSH NEXT'), findsOneWidget);
+    expect(find.byKey(const ValueKey('first-run-install-dsh')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('first-run-connect-next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('本机登录链接'), findsOneWidget);
+    final fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields.map((field) => field.controller!.text), ['DSH NEXT', '', '']);
+    expect(fields.last.obscureText, isTrue);
+  });
+
+  testWidgets('Step 1 explains missing npm and keeps the DSH install button available', (tester) async {
+    await showDirectScan(tester, _MissingNpm.new);
+    final install = find.byKey(const ValueKey('first-run-install-dsh'));
+    await tester.tap(install);
+    await tester.pump();
+    expect(find.textContaining('npm'), findsOneWidget);
+    expect(install, findsOneWidget);
+    await tester.tap(install);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.textContaining('npm'), findsNothing);
+    expect(install, findsNothing);
+  });
+
+  testWidgets('Step 1 scans straight from direct local agent host even while activeConnection stays loading', (
+    tester,
+  ) async {
+    await showDirectScan(tester, () => FakeDsh(const DshPresence(installed: true, running: true)));
     expect(find.text('找到的都能直接用，也能和手机上的一起干活'), findsOneWidget);
     expect(find.text('DSH'), findsOneWidget);
     expect(find.text('Codex'), findsOneWidget);

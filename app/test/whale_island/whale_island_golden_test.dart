@@ -95,8 +95,11 @@ Future<void> _pumpPoster(
       ),
     ),
   );
-  // The snapshot decodes off the frame clock.
-  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+  // The decoder runs outside the test frame clock. Wait for this exact
+  // picture instead of racing it under concurrent test load.
+  final snapshot = find.byKey(const ValueKey('whale-island-poster-snapshot'));
+  final image = tester.widget<Image>(snapshot);
+  await tester.runAsync(() => precacheImage(image.image, tester.element(snapshot)));
   await tester.pumpAndSettle();
 }
 

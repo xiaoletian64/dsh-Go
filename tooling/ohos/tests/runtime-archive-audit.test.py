@@ -7,6 +7,8 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -103,6 +105,23 @@ class AuditTests(unittest.TestCase):
         report, problems = self.run_audit(archived, **options)
         self.assertTrue(problems)
         self.assertEqual(report, {})
+
+    def test_unsigned_hap_cli_checks_the_actual_packaged_rawfile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            hap, transport = Path(directory) / 'entry.hap', Path(directory) / 'transport.zip'
+            data = inner()
+            transport.write_bytes(pack([member(AUDIT.ASSET, data, 0)]))
+            for payload, method, reason in [(data, 0, None), (data, 8, 'Stored'),
+                                            (transport.read_bytes(), 0, 'differs')]:
+                hap.write_bytes(pack([member(AUDIT.HAP_ASSET, payload, method)]))
+                result = subprocess.run([sys.executable, '-I', '-B', AUDIT.__file__, hap, transport],
+                                        capture_output=True, text=True, timeout=20)
+                if reason:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(json.loads(result.stdout)['identicalToInput'])
 
     def test_exact_nested_archive_and_every_content(self):
         data = inner()

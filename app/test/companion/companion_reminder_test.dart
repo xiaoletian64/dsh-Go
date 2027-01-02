@@ -8,6 +8,7 @@ import 'package:dsh_app/l10n/gen/app_localizations.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/companion/companion_drawer_row.dart';
+import 'package:dsh_app/ui/companion/companion_form_sheet.dart';
 import 'package:dsh_app/ui/companion/companion_tasks_page.dart';
 import 'package:dsh_app/ui/shell/system_entry_host.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -260,21 +261,21 @@ void main() {
       final l10n = L10n.of(tester.element(find.byType(CompanionTasksPage)));
       await tester.tap(find.text(l10n.companionReminderEdit));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextFormField).at(1), '$prefix明天早上八点');
-      await tester.enterText(find.byType(TextFormField).at(2), '');
+      await tester.enterText(find.byType(TextField).at(1), '$prefix明天早上八点');
+      await tester.enterText(find.byType(TextField).at(2), '');
       await tester.tap(find.text(l10n.commonSave));
       await tester.pumpAndSettle();
       expect(find.text(l10n.companionReminderDateMissing), findsOneWidget);
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(CompanionFormSheet), findsOneWidget);
       expect(store.messages(), hasLength(1));
       expect(store.task(id), containsPair('task_rev', 1));
       expect(store.task(id), containsPair('epoch_ms', task['epoch_ms']));
       const next = 1773162000000;
       resolution = {'kind': 'unique', 'moments': [{'epochMs': next, 'offsetSeconds': -25200}]};
-      await tester.enterText(find.byType(TextFormField).at(1), '${prefix}2026-03-10 10:00');
+      await tester.enterText(find.byType(TextField).at(1), '${prefix}2026-03-10 10:00');
       await tester.tap(find.text(l10n.commonSave));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(CompanionFormSheet), findsNothing);
       expect(store.task(id), containsPair('task_rev', 2));
       expect(store.task(id), containsPair('epoch_ms', next));
       expect(store.messages(), hasLength(2));
@@ -527,7 +528,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text(missing ? '现在看不到手机上的提醒，等会儿再看看？' : '这条不是在这台手机上设的，我在这儿改不了也撤不了。'), findsOneWidget);
+        expect(find.text(missing ? '现在看不到手机上的提醒，等会儿再看看？' : '不是在这台手机上设的，这里改不了。'), findsOneWidget);
         expect(find.text('之前是设好过的。'), findsOneWidget);
         expect(find.text('设好了，到点我叫你。'), findsNothing);
         expect(find.byType(OutlinedButton), findsNothing);
@@ -543,7 +544,7 @@ void main() {
 
   // done: the native runner set the alarm anyway and keeps why it cannot ring
   // yet. waiting: an older build stopped before setting it; nothing claims it is.
-  for (final (state, line) in [('done', '设好啦，但系统通知关着，到点叫不到你。去系统设置打开通知就行。'), ('waiting', '好，提醒记下了，还没确认设好。')]) {
+  for (final (state, line) in [('done', '设好了，但系统通知关着，到点叫不到你。'), ('waiting', '好，提醒记下了，还没确认设好。')]) {
     testWidgets('D a $state reminder with notifications off asks for them and reads again on return', (tester) async {
       final created = (await submit(await source('create', _raw))).task;
       if (state == 'done') registered(created);
@@ -585,6 +586,47 @@ void main() {
     });
   }
 
+  testWidgets('only a finished task can be deleted, after confirmation, without deleting its source', (tester) async {
+    final created = (await submit(await source('create', _raw))).task;
+    final id = created['task_id']! as String;
+    owner = CompanionMemoryOwner(store, CompanionLocal.at(root));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [activeConnectionProvider.overrideWithValue(const AsyncData<HostConnection?>(null))],
+        child: MaterialApp(
+          theme: buildDarkTheme(),
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('zh'),
+          home: CompanionTasksPage(memory: owner, taskId: id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final remove = find.byTooltip('删除');
+    expect(remove, findsNothing);
+    registered(created);
+    owner!.changed();
+    await tester.pumpAndSettle();
+    expect(remove, findsNothing);
+    clock['utcMs'] = (created['epoch_ms']! as int) + 1;
+    owner!.changed();
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(store.task(id), isNotNull);
+    final messages = store.messages();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(store.task(id), isNull);
+    expect(store.messages(), messages);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('D a real integer cancellation row shows its unknown stop and offers no amendment', (tester) async {
     final created = (await submit(await source('create', _raw))).task;
     registered(created);
@@ -615,7 +657,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('取消的要求已记下，还没确认这条提醒已撤下。'), findsOneWidget);
+    expect(find.text('已记下取消，还没确认撤下。'), findsOneWidget);
     expect(find.text('这条提醒我不太确定设上没，你看一眼系统闹钟？'), findsNothing);
     expect(find.byType(OutlinedButton), findsNothing);
     await tester.pumpWidget(const SizedBox());
@@ -632,8 +674,8 @@ void main() {
           ? '好，提醒记下了，还没确认设好。'
           : "Okay, I've saved the reminder request. I haven't confirmed it's set.";
       final pending = language == 'zh'
-          ? '取消的要求已记下，还没确认这条提醒已撤下。'
-          : "Your request to cancel is saved. I haven't confirmed that this reminder has been removed.";
+          ? '已记下取消，还没确认撤下。'
+          : 'Cancellation noted, not confirmed yet.';
 
       Future<void> openTask(String taskId) async {
         await tester.pumpWidget(const SizedBox());

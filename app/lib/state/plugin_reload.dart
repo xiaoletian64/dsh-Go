@@ -26,18 +26,17 @@ bool isLocalPluginSource(String? source) {
       spec.startsWith('~/');
 }
 
-bool canReloadLocalPlugin(PluginBundle bundle, PluginHost? host, HostRef active, RuntimeStatus runtime) =>
-    active.isLocal &&
-    host != null &&
-    host.isLocal &&
-    !host.safeMode &&
-    !runtime.inSafeMode &&
-    runtime.phase == RuntimePhase.running &&
-    bundle.installed &&
-    bundle.enabled &&
-    !bundle.official &&
-    bundle.readOnlyReason == null &&
-    isLocalPluginSource(bundle.source);
+bool canReloadLocalPlugin(PluginBundle bundle, PluginHost? host, HostRef active, RuntimeStatus Function() localStatus) {
+  if (!active.isLocal || host == null || !host.isLocal || host.safeMode) return false;
+  final runtime = localStatus();
+  return !runtime.inSafeMode &&
+      runtime.phase == RuntimePhase.running &&
+      bundle.installed &&
+      bundle.enabled &&
+      !bundle.official &&
+      bundle.readOnlyReason == null &&
+      isLocalPluginSource(bundle.source);
+}
 
 enum PluginReloadResult { requested, cancelled, unavailable, busy }
 
@@ -64,7 +63,7 @@ class LocalPluginReloadController extends Notifier<bool> {
           bundle,
           ref.read(pluginHostProvider),
           ref.read(activeHostProvider),
-          ref.read(localRuntimeProvider).status,
+          () => ref.read(localRuntimeProvider).status,
         );
     if (!eligible(current())) return PluginReloadResult.unavailable;
     state = true;

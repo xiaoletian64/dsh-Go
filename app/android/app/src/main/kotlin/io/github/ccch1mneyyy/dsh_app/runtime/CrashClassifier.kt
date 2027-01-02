@@ -88,6 +88,11 @@ object CrashClassifier {
             "Allocation failed - JavaScript heap out of memory$",
     )
     private val NO_SPACE = Regex("ENOSPC|No space left on device")
+    // This overlay ships in the engine layer. A skipped bundle is only
+    // evidence of launch failure if the engine never became ready.
+    private const val WEB_OVERLAY =
+        """skipping profile bundle "@deepseek-ai/dsh-web-app": Error: dsh: failed to parse overlay """ +
+            "/opt/dsh/node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml: YAMLException:"
     // Fixed executable and shell prefix: a plugin's generic error is not launch evidence.
     private val EXEC_FAILED = Regex(
         "^(?:/bin/)?(?:sh|bash|dash): (?:[0-9]+: )?exec: /usr/local/bin/dsh: " +
@@ -95,13 +100,43 @@ object CrashClassifier {
     )
     // The first guest command failed before env or DSH could run; this is not an Android kill.
     private val PROOT_EXEC_FAILED = Regex(
-        "^proot error: execve\\(\"/usr/bin/env\"\\): (?:Permission denied|Too many symbolic links encountered)$",
+        "^proot error: execve\\(\"/usr/bin/env\"\\): (?:Permission denied|Too many symbolic links encountered|No such file or directory)$",
     )
+    // The Node platform scheduler creates this thread before it can load DSH.
+    private const val NODE_THREAD_FAILED = "#  Assertion failed: (0) == (uv_thread_create(t.get(), start_thread, this))"
     // The fixed guest env command could not execute its shell before DSH started.
     private const val ENV_SHELL_EXEC_FAILED = "/usr/bin/env: '/bin/sh': No such file or directory"
-    // This exact early assertion comes from the pinned PRoot, not an Android kill.
-    private const val PROOT_ASSERT_FAILED =
-        "./tracee/event.c:704: int handle_tracee_event(Tracee *, int): assertion \"IS_IN_SYSENTER(tracee)\" failed"
+    private const val ENV_LIBC_MISSING =
+        "/usr/bin/env: error while loading shared libraries: libc.so.6: cannot open shared object file: No such file or directory"
+    private const val PROOT_SIGILL = "proot info: vpid 1: terminated with signal 4"
+    private const val WEB_IMPORT_MISSING = "ReferenceError: existsSync is not defined"
+    // PRoot revisions move the assertion without changing its file, function or condition.
+    private val PROOT_ASSERT_FAILED = Regex(
+        """\./tracee/event\.c:[0-9]+: int handle_tracee_event\(Tracee \*, int\): assertion "IS_IN_SYSENTER\(tracee\)" failed""",
+    )
+    private const val TRACE_DENIED = "proot error: ptrace(TRACEME): Permission denied"
+    // Some builds emit the ptrace and execve diagnostics on one line.
+    private fun isProotTraceFailure(line: String): Boolean =
+        PROOT_ASSERT_FAILED.matches(line) || line == TRACE_DENIED ||
+            line.startsWith("${TRACE_DENIED}proot error: execve(\"/usr/bin/env\"): Permission denied")
+
+    /** A launcher diagnostic copied to stdout must not change the next launch method. */
+    internal fun keepForClassification(stream: String, line: String): Boolean =
+        stream == "stderr" || (stream == "stdout" && line != PROOT_SIGILL &&
+            line != ENV_LIBC_MISSING && !PROOT_ASSERT_FAILED.matches(line))
+
+    internal fun retryWithStandardTrace(failure: RunFailure, launchMode: String?): Boolean =
+        launchMode == "proot" && failure.kind == FailureKind.LAUNCH_FAILED &&
+            PROOT_ASSERT_FAILED.matches(failure.summary.orEmpty())
+
+    internal fun illegalInstruction(failure: RunFailure): Boolean =
+        failure.kind == FailureKind.LAUNCH_FAILED && failure.exitCode == 132 && failure.summary == PROOT_SIGILL
+
+    /** All launchers load the same bundled Web files. Changing launcher cannot repair them. */
+    internal fun isLauncherFailure(failure: RunFailure): Boolean =
+        failure.kind == FailureKind.LAUNCH_FAILED &&
+            failure.summary != WEB_IMPORT_MISSING && failure.summary?.startsWith(WEB_OVERLAY) != true
+
     private val DIRECT_FAILED = listOf(
         Regex("^\\[dsh-app-direct] launch failed: .+"),
         Regex("^/.*/opt/node/bin/node: (?:error while loading shared libraries: .+|.+: version [`'].+['`] not found.*)$"),
@@ -115,6 +150,8 @@ object CrashClassifier {
      */
     const val SIGSYS_EXIT = 128 + 31
     private const val SECCOMP_KILLED = "killed by the system's syscall filter (SIGSYS)"
+    fun isDirectSyscallFilterFailure(failure: RunFailure): Boolean =
+        failure.kind == FailureKind.LAUNCH_FAILED && failure.exitCode == SIGSYS_EXIT && failure.summary == SECCOMP_KILLED
     private val DIAGNOSTICS = Regex("^Full diagnostics: (\\S+)")
     private val REQUIRED_ROW = Regex("^\\s{2}(\\S+) \\(required\\)")
     private val PACKAGE = Regex("^\\s+Package: (\\S+)")
@@ -126,11 +163,12 @@ object CrashClassifier {
     private val TOKEN = Regex("(?<![A-Za-z0-9_.-])($TOKEN_NAME)=[A-Za-z0-9._~%:+/=-]+", RegexOption.IGNORE_CASE)
     private const val WEB_MODULES = "/profiles/web/node_modules/"
     private const val SHIPPED_SCOPE = "@deepseek-ai/"
+    private val MAIN_SIGNAL = Regex("proot info: vpid 1: terminated with signal [1-9][0-9]*")
     private const val SUMMARY_MAX = 240
 
-    /** A token deadline must not hide existing evidence, nor invent it for a silent loader. */
-    fun classifyAfterTokenTimeout(tokenTimedOut: Boolean, failure: RunFailure): Boolean =
-        tokenTimedOut && failure.kind in setOf(
+    /** A startup deadline must not hide existing evidence, nor invent it for a silent loader. */
+    fun classifyAfterStartupTimeout(timedOut: Boolean, failure: RunFailure): Boolean =
+        timedOut && failure.kind in setOf(
             FailureKind.STARTUP_FAILED, FailureKind.NO_SPACE, FailureKind.LAUNCH_FAILED,
         )
 
@@ -142,9 +180,9 @@ object CrashClassifier {
             .any { NO_SPACE.containsMatchIn(it.message.orEmpty()) }
 
     fun isProotCompatibilityFailure(failure: RunFailure, tail: List<String>): Boolean =
-        failure.kind == FailureKind.LAUNCH_FAILED && failure.exitCode == 126 &&
-            "sh: 0: getcwd() failed: Function not implemented" in tail &&
-            "/bin/sh: 1: exec: /usr/local/bin/dsh: Bad address" in tail
+        failure.kind == FailureKind.LAUNCH_FAILED && (tail.any(::isProotTraceFailure) ||
+            (failure.exitCode == 126 && "sh: 0: getcwd() failed: Function not implemented" in tail &&
+                "/bin/sh: 1: exec: /usr/local/bin/dsh: Bad address" in tail))
 
     fun redact(line: String): String = TOKEN.replace(line) { "${it.groupValues[1]}=•••" }
 
@@ -164,12 +202,18 @@ object CrashClassifier {
         // V8 running out of heap while starting or just after counts like a DSH fatal (#75);
         // later it stays KILLED, which restarts. Neither names a culprit plugin.
         val early = exitCode != 0 && (readyAt == null || now - readyAt <= EARLY_WINDOW_MS)
-        val fatal = tail.firstOrNull(::isFatal) ?: tail.firstOrNull { HEAP_OOM.matches(it) }?.takeIf { early }
-        val launch = if (readyAt == null && exitCode != 0) tail.firstOrNull {
-            EXEC_FAILED.matches(it) || (!directEngine && (PROOT_EXEC_FAILED.matches(it) || it == PROOT_ASSERT_FAILED ||
-                (exitCode == 127 && it == ENV_SHELL_EXEC_FAILED))) ||
-                (directEngine && DIRECT_FAILED.any { pattern -> pattern.matches(it) })
-        } ?: (if (directEngine && exitCode == SIGSYS_EXIT) SECCOMP_KILLED else null) else null
+        val heapFailure = if (exitCode != 0) tail.firstOrNull { HEAP_OOM.matches(it) } else null
+        val fatal = tail.firstOrNull(::isFatal) ?: heapFailure?.takeIf { early }
+        val launch = if (readyAt == null && exitCode != 0) tail.withIndex().firstOrNull { (index, line) ->
+            line.startsWith("dsh: $WEB_OVERLAY") || EXEC_FAILED.matches(line) || line.trimStart() == NODE_THREAD_FAILED ||
+                (!directEngine && (PROOT_EXEC_FAILED.matches(line) || isProotTraceFailure(line) ||
+                    (exitCode == 127 && (line == ENV_SHELL_EXEC_FAILED || line == ENV_LIBC_MISSING)) ||
+                    (exitCode == 132 && line == PROOT_SIGILL))) ||
+                // A plugin's ReferenceError is not evidence that a bundled file needs repair.
+                (line == WEB_IMPORT_MISSING &&
+                    tail.getOrNull(index + 1)?.trimStart()?.startsWith("at file:///opt/dsh-go/local-web.mjs:") == true) ||
+                (directEngine && DIRECT_FAILED.any { pattern -> pattern.matches(line) })
+        }?.value ?: (if (directEngine && exitCode == SIGSYS_EXIT) SECCOMP_KILLED else null) else null
         val kind = when {
             tail.any { NO_SPACE.containsMatchIn(it) } -> FailureKind.NO_SPACE
             fatal == null && launch != null -> FailureKind.LAUNCH_FAILED
@@ -193,6 +237,8 @@ object CrashClassifier {
             at = wallClock,
             safeMode = safeMode,
             summary = fatal?.let(::summarize)
+                ?: heapFailure?.takeIf { kind == FailureKind.KILLED }
+                ?: (if (kind == FailureKind.KILLED && exitCode != 0) tail.lastOrNull(MAIN_SIGNAL::matches) else null)
                 ?: (if (kind == FailureKind.LAUNCH_FAILED) launch else tail.lastOrNull { NO_SPACE.containsMatchIn(it) })
                     ?.let(::summarize),
             requiredRows = required.toList(),

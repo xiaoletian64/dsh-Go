@@ -5,7 +5,7 @@ import 'package:dsh_app/remote/relay/relay_backend.dart';
 import 'package:dsh_client/dsh_client.dart';
 
 /// Scriptable stand-in for the `dsh_remote` adapter.
-class FakeRelayBackend implements RelayBackend, RelayHostRemovalBackend {
+class FakeRelayBackend extends RelayBackend implements RelayHostRemovalBackend {
   FakeRelayBackend({this.user, List<RelayHost>? hosts, this.available = true})
     : hosts = List.of(hosts ?? sampleRelayHosts);
 

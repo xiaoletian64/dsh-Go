@@ -21,13 +21,14 @@ import '../../tavern/tavern_card_sites.dart';
 import '../../tavern/tavern_live2d.dart';
 import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_session_usage.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'tavern_deepseek_import.dart';
 import 'tavern_import_files.dart';
+import 'tavern_text_sheet.dart';
 
 /// The card picture, or — for a card without one — a quiet field in the
 /// theme's container colour with the name's first character.
@@ -90,7 +91,7 @@ class TavernPortrait extends StatelessWidget {
 /// Asks, then deletes [character] and its chats. True when it was deleted.
 Future<bool> deleteTavernCharacter(BuildContext context, WidgetRef ref, TavernCharacter character) async {
   final l10n = context.l10n;
-  final ok = await _confirmDelete(
+  final ok = await confirmTavernDelete(
     context,
     title: l10n.tavernDeleteCharacterTitle(character.name),
     message: l10n.tavernDeleteCharacterMessage,
@@ -106,7 +107,7 @@ Future<bool> deleteTavernCharacters(BuildContext context, WidgetRef ref, List<Ta
   if (characters.isEmpty) return false;
   if (characters.length == 1) return deleteTavernCharacter(context, ref, characters.single);
   final l10n = context.l10n;
-  final ok = await _confirmDelete(
+  final ok = await confirmTavernDelete(
     context,
     title: l10n.tavernDeleteCharactersTitle(characters.length),
     message: l10n.tavernDeleteCharacterMessage,
@@ -146,7 +147,11 @@ Future<void> _deleteCharacters(WidgetRef ref, List<TavernCharacter> characters) 
 /// Asks, then deletes one chat. True when it was deleted.
 Future<bool> deleteTavernChat(BuildContext context, WidgetRef ref, String chatId) async {
   final l10n = context.l10n;
-  final ok = await _confirmDelete(context, title: l10n.tavernDeleteChatTitle, message: l10n.tavernDeleteChatMessage);
+  final ok = await confirmTavernDelete(
+    context,
+    title: l10n.tavernDeleteChatTitle,
+    message: l10n.tavernDeleteChatMessage,
+  );
   if (!ok) return false;
   Feel.thud();
   await ref.read(tavernProvider).deleteChat(chatId);
@@ -161,28 +166,7 @@ Future<bool> confirmTavernDelete(
   required String title,
   required String message,
   String? action,
-}) => _confirmDelete(context, title: title, message: message, action: action);
-
-Future<bool> _confirmDelete(
-  BuildContext context, {
-  required String title,
-  required String message,
-  String? action,
-}) async {
-  final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: Text(message),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.commonCancel)),
-        TextButton(onPressed: () => Navigator.of(context).pop(true), child: Text(action ?? l10n.commonDelete)),
-      ],
-    ),
-  );
-  return ok == true;
-}
+}) => showConfirm(context, title: title, body: message, action: action ?? context.l10n.commonDelete, danger: true);
 
 /// The one card of a sheet without a title bar: the sheet's 20 gutter at
 /// the sides, as every sheet's cards and title have.
@@ -361,9 +345,15 @@ Future<TavernCharacter?> importTavernCardFromLink(BuildContext context, WidgetRe
       .catchError((Object _) => null);
   final copied = clip?.text?.trim() ?? '';
   if (!context.mounted) return null;
-  final link = await showAppDialog<String>(
-    context: context,
-    builder: (_) => _LinkDialog(initial: copied.startsWith(RegExp('https?://')) ? copied : ''),
+  final link = await askTavernText(
+    context,
+    title: l10n.tavernImportFromLink,
+    action: l10n.tavernImport,
+    hint: 'chub.ai/characters/…',
+    fieldKey: const ValueKey('tavern-link-field'),
+    actionKey: const ValueKey('tavern-link-go'),
+    initial: copied.startsWith(RegExp('https?://')) ? copied : '',
+    keyboardType: TextInputType.url,
   );
   if (link == null || link.trim().isEmpty) return null;
   // A site's address typed without its scheme, like chub.ai/characters/…, is https.
@@ -516,50 +506,6 @@ Future<void> shareTavernCard(
     await sink(tavernCardFileName(character.name, format), bytes, mime);
   } on Object {
     messenger.showSnackBar(SnackBar(content: Text(l10n.tavernExportFailed)));
-  }
-}
-
-/// Asks for a card file's link; owns its field, so it is let go with the route.
-class _LinkDialog extends StatefulWidget {
-  const _LinkDialog({required this.initial});
-
-  final String initial;
-
-  @override
-  State<_LinkDialog> createState() => _LinkDialogState();
-}
-
-class _LinkDialogState extends State<_LinkDialog> {
-  late final _field = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _field.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.tavernImportFromLink),
-      content: TextField(
-        key: const ValueKey('tavern-link-field'),
-        controller: _field,
-        autofocus: true,
-        keyboardType: TextInputType.url,
-        decoration: const InputDecoration(hintText: 'chub.ai/characters/…'),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.commonCancel)),
-        TextButton(
-          key: const ValueKey('tavern-link-go'),
-          onPressed: () => Navigator.of(context).pop(_field.text),
-          child: Text(l10n.tavernImport),
-        ),
-      ],
-    );
   }
 }
 

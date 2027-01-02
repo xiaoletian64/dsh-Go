@@ -73,6 +73,34 @@ class OverlayActivityDimmingTest {
         assertEquals(0.6f, OverlayMachine.DIM_ALPHA, 0f)
     }
 
+    @Test fun screenOffDoesNotUseUpTheVisibleIdleInterval() {
+        val machine = ready(always = true)
+        machine.decide(t0)
+        machine.interactive = false
+        assertEquals(Visibility.PAUSED, machine.decide(t0 + 1).visibility)
+        val wake = t0 + dim + 1
+        machine.interactive = true
+        val restored = machine.decide(wake)
+        assertEquals(Visibility.SHOWN, restored.visibility)
+        assertFalse(restored.dimmed)
+        assertEquals(wake + dim, restored.wakeAt)
+        assertTrue(machine.decide(wake + dim).dimmed)
+    }
+
+    @Test fun wakingDoesNotCountAsAnInteractionOrExtendTheCollapseTime() {
+        val machine = ready()
+        machine.onTouch(t0)
+        machine.decide(t0)
+        machine.interactive = false
+        machine.decide(t0 + 1)
+        machine.interactive = true
+        val collapse = t0 + OverlayMachine.IDLE_COLLAPSE_MS
+        val restored = machine.decide(collapse - 100)
+        assertFalse(restored.dimmed)
+        assertEquals(collapse, restored.wakeAt)
+        assertEquals(Visibility.HIDDEN, machine.decide(collapse).visibility)
+    }
+
     @Test fun holdingKeepsAnInactivePetLitWithoutOverridingScreenOff() {
         val machine = ready()
         machine.holding = true

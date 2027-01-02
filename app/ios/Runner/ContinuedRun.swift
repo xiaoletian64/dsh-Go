@@ -10,6 +10,7 @@ final class ContinuedRun {
   var onChange: ((Bool) -> Void)?
 
   private var wanted = false
+  private var departing = false
   /// The system or the user ended it: not again until the next turn.
   private var spent = false
   private var submitted: String?
@@ -21,6 +22,8 @@ final class ContinuedRun {
       self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
   }
 
   func update(running: Bool) {
@@ -29,6 +32,8 @@ final class ContinuedRun {
     trace(running ? "requested" : "idle")
     if running {
       spent = false
+      // A late first turn can arrive between willResignActive and didEnterBackground.
+      if departing { submit() }
     } else {
       finish(success: true)
     }
@@ -38,10 +43,14 @@ final class ContinuedRun {
   /// at the foreground-to-background boundary so an ordinary foreground chat
   /// does not leave an always-on progress card above the conversation.
   @objc private func willResignActive() {
+    departing = true
     if wanted { submit() }
   }
 
+  @objc private func enteredBackground() { departing = false }
+
   @objc private func becameActive() {
+    departing = false
     // Returning through Control Center or from another app ends the card. A
     // still-running turn can request a fresh task on the next departure.
     finish(success: true)

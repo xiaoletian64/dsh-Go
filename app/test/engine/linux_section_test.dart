@@ -80,19 +80,19 @@ class _Installer implements GuestInstaller {
 
 void main() {
   late _Installer installer;
+  late RecordingRuntime runtime;
   final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
 
   Future<void> show(WidgetTester tester, {RuntimePhase engine = RuntimePhase.installed}) async {
     usePhoneSurface(tester);
+    runtime = RecordingRuntime(LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: engine)));
     await tester.pumpWidget(
       goldenApp(
         brightness: Brightness.light,
         home: const Scaffold(body: SingleChildScrollView(child: LinuxSection())),
         overrides: [
           guestInstallerProvider.overrideWithValue(installer),
-          localRuntimeProvider.overrideWith(
-            () => RecordingRuntime(LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: engine))),
-          ),
+          localRuntimeProvider.overrideWith(() => runtime),
         ],
       ),
     );
@@ -156,7 +156,25 @@ void main() {
     installer.installing!.complete(installer.current = _status('installed', installed: true));
     await tester.pump();
     await tester.pump();
-    expect(find.text('已装好。重启本机引擎后，命令才会用上它。'), findsOneWidget);
+    final hint = find.text('已装好。重启本机引擎后，命令才会用上它。');
+    expect(hint, findsOneWidget);
+    await runtime.stop();
+    runtime.emit(const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.running)));
+    await tester.pump();
+    expect(hint, findsNothing);
+  }, variant: ios);
+
+  testWidgets('installing before first start does not ask for a redundant restart', (tester) async {
+    installer = _Installer(_status('notInstalled'));
+    await show(tester);
+    await tester.tap(find.text('安装 Linux 环境'));
+    await tester.pump();
+    installer.installing!.complete(installer.current = _status('installed', installed: true));
+    await tester.pump();
+    runtime.emit(const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.running)));
+    await tester.pump();
+    expect(find.textContaining('重启本机引擎'), findsNothing);
+    expect(find.text('Alpine 3.24.4'), findsOneWidget);
   }, variant: ios);
 
   testWidgets('a failed download says why; a cancelled one says nothing', (tester) async {
@@ -178,14 +196,19 @@ void main() {
     installer = _Installer(_status('installed', installed: true, suspended: true));
     await show(tester, engine: RuntimePhase.running);
     expect(find.text('已暂停'), findsOneWidget);
-    expect(find.textContaining('已先暂停 Linux'), findsOneWidget);
+    expect(find.textContaining('先暂停了 Linux'), findsOneWidget);
     await tester.tap(find.text('重新启用 Linux 环境'));
     await tester.pump();
     await tester.pump();
     expect(installer.calls, ['resume']);
     expect(find.text('已暂停'), findsNothing);
     expect(find.text('重新启用 Linux 环境'), findsNothing);
-    expect(find.text('已重新启用。重启本机引擎后，命令才会用上它。'), findsOneWidget);
+    final hint = find.text('已重新启用。重启本机引擎后，命令才会用上它。');
+    expect(hint, findsOneWidget);
+    await runtime.stop();
+    runtime.emit(const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.running)));
+    await tester.pump();
+    expect(hint, findsNothing);
   }, variant: ios);
 
   testWidgets('turning it back on while Linux is still busy says to wait', (tester) async {

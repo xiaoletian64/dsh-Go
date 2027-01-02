@@ -22,7 +22,10 @@ PURPOSES = {
         'Preflight the complete tree and retain its disposer; public idle hides maintenance (session-deletion-inbox, route).',
         'Fence creation, input, and late wakeups; upstream retirement has no deletion fence (session-deletion-inbox, live).',
     ],
-    'dsh-session-projection-cache': ['Forget checkpoints and fence stale reads/writes; upstream has no delete lifecycle (session-deletion-core, live).'],
+    'dsh-session-projection-cache': [
+        'Forget checkpoints and fence stale reads/writes; upstream has no delete lifecycle (session-deletion-core, live).',
+        'Keep overlapping snapshots ordered across log flush and mutation lease waits (title-projection-refresh).',
+    ],
     'dsh-session-query': ['Forget observations; upstream cache does not consume deletion events (session-deletion-route, live).'],
     'dsh-session-query-sqlite': ['Remove search rows and fence reconciliation; upstream has no delete operation (session-deletion-route, live).'],
     'dsh-schedule': [
@@ -136,7 +139,11 @@ def transforms():
     add('dsh-agent-loop', '\t\t\tconst agent = machine;\n\t\t\tassertLive();',
         '\t\t\tconst agent = machine;\n\t\t\tagent.dshGoDispose = dispose;\n\t\t\tassertLive();')
 
+    add('dsh-session-projection-cache', '''\t\tif (this.ctx.sessions.get(session.id) === session) await this.ctx.sessions.flush(session);
+\t\tawait this.put(session.id, identityOf(session.header, session.inheritedEventCount), rows);''',
+        '\t\tawait this.put(session.id, identityOf(session.header, session.inheritedEventCount), rows, session);')
     add('dsh-session-projection-cache', '\tasync put(id, identity, rows) {', '''\tdshGoDeletionVersion = 1;
+\tdshGoCheckpoints = new Map();
 \tasync dshGoForget(id) {
 \t\tfor (const session of this.dirty.keys()) if (session.id === id) {
 \t\t\tthis.markClean(session);
@@ -144,10 +151,25 @@ def transforms():
 \t\t}
 \t\tawait this.requireTable().delete(id);
 \t}
-\tasync put(id, identity, rows) {
-\t\tconst seam = this.ctx.get("sessionPersistence")?.dshGoDeletion;
-\t\tif (seam !== void 0) return seam.cacheWrite(id, () => this.dshGoPut(id, identity, rows));
-\t\treturn this.dshGoPut(id, identity, rows);
+\tasync put(id, identity, rows, session) {
+\t\t// A flush or lease wait can let a newer snapshot reach the domain queue first.
+\t\t// Compare only overlapping calls, never persisted seqs across log lifecycles.
+\t\tconst pending = this.dshGoCheckpoints.get(id) ?? { active: 0, issued: 0, queued: 0 };
+\t\tthis.dshGoCheckpoints.set(id, pending);
+\t\tconst order = ++pending.issued;
+\t\tpending.active++;
+\t\ttry {
+\t\t\tif (session !== void 0 && this.ctx.sessions.get(id) === session) await this.ctx.sessions.flush(session);
+\t\t\tconst commit = () => {
+\t\t\t\tif (order < pending.queued) return pending.write;
+\t\t\t\tpending.queued = order;
+\t\t\t\treturn pending.write = this.dshGoPut(id, identity, rows);
+\t\t\t};
+\t\t\tconst seam = this.ctx.get("sessionPersistence")?.dshGoDeletion;
+\t\t\tawait (seam === void 0 ? commit() : seam.cacheWrite(id, commit));
+\t\t} finally {
+\t\t\tif (--pending.active === 0) this.dshGoCheckpoints.delete(id);
+\t\t}
 \t}
 \tasync dshGoPut(id, identity, rows) {''')
     add('dsh-session-projection-cache', '\trecordFor(id, expected) {',

@@ -72,7 +72,31 @@ test('raw SRI is checked before gzip and strongest supported algorithm cannot do
   assert.equal(result.manifest.version, '1.0.0');
 }));
 
+test('npm dot aliases in https-proxy-agent and agent-base reuse identical bytes in either order', async () => fixture(async f => {
+  const data = Buffer.from('export const answer = 42;\n'.repeat(5000));
+  const result = await f.extract(archive([
+    entry('package/./dist/index.js', data), entry('package/dist/index.js', data),
+    entry('package/dist/index.d.ts', 'types'), entry('package/dist/./index.d.ts', 'types'),
+    entry('package/./dist/./empty'), entry('package/dist/empty'),
+  ]));
+  assert.deepEqual((await readdir(join(result.directory, 'dist'))).sort(), ['empty', 'index.d.ts', 'index.js']);
+  assert.deepEqual(await readFile(join(result.directory, 'dist/index.js')), data);
+}));
+
+test('dot aliases still count toward the entry limit', async () => fixture(async f => {
+  const bytes = archive(Array(ARCHIVE_LIMITS.entries).fill(entry('package/./empty')));
+  await assert.rejects(f.extract(bytes), { code: 'ERR_OHOS_PLUGIN_ARCHIVE_LIMIT' });
+  await f.clean();
+}));
+
 for (const [label, entries] of [
+  ['dot alias with conflicting bytes', [entry('package/./a', 'one'), entry('package/a', 'two')]],
+  ['dot alias with different length', [entry('package/a', 'one'), entry('package/./a', 'on')]],
+  ['dot alias directory conflict', [entry('package/./a', 'one'), entry('package/a/', '', '5')]],
+  ['dot alias without file name', [entry('package/./.', 'file')]],
+  ['empty segment', [entry('package/.//dist/a', 'file')]],
+  ['dot and parent path', [entry('package/./../outside', 'changed')]],
+  ['dot and bundled node_modules', [entry('package/./node_modules/hidden/index.js', 'code')]],
   ['parent path', [entry('package/../../outside', 'changed')]],
   ['absolute path', [entry('/tmp/ohos-extract-escape', 'changed')]],
   ['PAX path', [entry('PaxHeader', pax('path', 'package/../../outside'), 'x'), entry('package/innocent', 'changed')]],

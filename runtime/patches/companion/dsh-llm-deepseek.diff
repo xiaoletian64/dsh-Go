@@ -16,7 +16,7 @@
 +	if (image === null || typeof image !== "object" || Array.isArray(image) ||
 +		Object.keys(image).some((key) => !["mediaType", "width", "height", "data"].includes(key)) ||
 +		image.mediaType !== "image/jpeg" || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) ||
-+		image.width < 1 || image.width > 512 || image.height < 1 || image.height > 512 ||
++		image.width < 1 || image.width > 1024 || image.height < 1 || image.height > 1024 ||
 +		typeof image.data !== "string" || image.data.length > 1398104 ||
 +		!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) invalid();
 +	const data = Buffer.from(image.data, "base64");
@@ -56,12 +56,11 @@
 +	return { messages, versions };
 +}
  /** Normalize retained image references before converting Messages content.
-@@ -1911,3 +1956,4 @@
+@@ -1911,2 +1956,3 @@
  */
 -async function* parseSse(body, activity) {
 +async function* parseSse(body, activity, auxiliary) {
 +	let onlyHeartbeats = true;
- 	const events = body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({ onComment: activity }));
 @@ -1922,1 +1968,8 @@
  		const event = object(raw);
 +		const namedError = event.type === "error" && (frame.event === void 0 || frame.event === "error");
@@ -97,7 +96,7 @@
  			if (reason === void 0 || [...blocks.values()].some((block) => !block.closed)) return malformed("message_stop without settled blocks and stop reason");
 +			companionComplete(auxiliary, chat, reason);
  			if (blocks.size === 0 && reason.kind === "stop") throw new LlmError("DeepSeek Messages returned no content", "EMPTY_RESPONSE");
-@@ -2228,4 +2291,46 @@
+@@ -2228,4 +2291,47 @@
  });
 +/** A dispatch is fetch invocation, never a claim of remote delivery or billing. */
 +function companionAuxiliaryFetch(auxiliary, url, init) {
@@ -142,9 +141,10 @@
  var DeepSeekAdapter = class extends LlmAdapter {
 +	dshGoCompanionAuxiliary = true;
 +	dshGoCompanionScreenImage = true;
++	dshGoCompanionScreenMaxSide = 1024;
 +	dshGoCompanionChatUsage = true;
  	dependencies;
-@@ -2272,2 +2377,15 @@
+@@ -2272,2 +2378,15 @@
  	}
 +	/** Bound connection and private observer for one POST; optional screen pixels stay request-local. */
 +	async prepareCompanionAuxiliaryCall(provider, model, signal, observer) {
@@ -160,17 +160,17 @@
 +		};
 +	}
  	stream(options) {
-@@ -2283,3 +2401,3 @@
+@@ -2283,3 +2402,3 @@
  	}
 -	async *generate(options, connection) {
 +	async *generate(options, connection, auxiliary) {
  		const env_1 = {
-@@ -2294,3 +2412,3 @@
+@@ -2294,3 +2413,3 @@
  				watchdog.pulse();
 -			});
 +			}, auxiliary);
  			try {
-@@ -2318,5 +2436,10 @@
+@@ -2318,5 +2437,10 @@
  	}
 -	async *request(options, connection, signal, activity) {
 +	async *request(options, connection, signal, activity, auxiliary) {
@@ -183,22 +183,22 @@
 +			: prepareCompanionScreenImage(options.messages, connection, options.model, transientImage);
 +		const imageAccess = transientImage === void 0 ? this.imageAccess : () => void 0;
  		const auth = await this.dependencies.resolveAuth(connection, connection.baseURL);
-@@ -2330,3 +2453,3 @@
+@@ -2330,3 +2454,3 @@
  			}, connection.filePolicy, live, activity);
 -			let inline = false;
 +			let inline = transientImage !== void 0;
  			while (true) {
-@@ -2342,3 +2465,3 @@
+@@ -2342,3 +2466,3 @@
  				}
 -				const body = serialize(options, connection, inline ? inlineImages(messages, versions, connection) : messages, versions, this.imageAccess, (reason) => {
 +				const body = serialize(options, connection, inline ? inlineImages(messages, versions, connection) : messages, versions, imageAccess, (reason) => {
  					this.dependencies.onReplayDegrade?.({
-@@ -2355,3 +2478,3 @@
+@@ -2355,3 +2479,3 @@
  				};
 -				const extensions = await prepareRequestExtensions(body, {
 +				const extensions = auxiliary === void 0 ? await prepareRequestExtensions(body, {
  					...requestIdentity,
-@@ -2371,6 +2494,6 @@
+@@ -2371,6 +2495,6 @@
  					});
 -				});
 +				}) : { payload: JSON.stringify(body), accept: async () => {} };
@@ -207,12 +207,12 @@
 -				const response = await fetch(messagesURL, {
 +				const init = {
  					method: "POST",
-@@ -2387,3 +2510,3 @@
+@@ -2387,3 +2511,3 @@
  						...options.sessionId === void 0 ? {} : { "x-deepseek-harness-session-id": String(options.sessionId) },
 -						...this.dependencies.resolveHeaders?.(requestIdentity),
 +						...auxiliary === void 0 ? this.dependencies.resolveHeaders?.(requestIdentity) : {},
  						...auth.headers,
-@@ -2391,22 +2514,42 @@
+@@ -2391,22 +2515,42 @@
  					}
 -				});
 -				if (!response.ok) {

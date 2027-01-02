@@ -17,6 +17,7 @@ import '../../state/account_state.dart' show accountBrowserProvider;
 import '../../state/workshop_account_state.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/smooth_size.dart';
 import '../theme/theme.dart';
 
 Future<void> showWorkshopSignInSheet(BuildContext context) => showGitHubSignInSheet(
@@ -167,9 +168,9 @@ class _SignInSheetState extends ConsumerState<_SignInSheet> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
+          child: SmoothSize(
+            duration: AppMotion.of(context, AppMotion.standard),
+            curve: AppMotion.std,
             alignment: Alignment.topCenter,
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: body),
           ),

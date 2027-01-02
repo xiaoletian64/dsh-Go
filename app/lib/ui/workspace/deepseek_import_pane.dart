@@ -16,9 +16,11 @@ import 'package:dsh_client/dsh_client.dart'
         DeepSeekImportInterrupted,
         DeepSeekImportLimits,
         DeepSeekImportProgress,
+        DshClient,
         DshDeepSeekImport;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
@@ -32,6 +34,7 @@ import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/sliding_number.dart';
+import '../common/smooth_size.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -46,6 +49,24 @@ class DeepSeekImportPane extends ConsumerStatefulWidget {
 
 class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
   StreamSubscription<DeepSeekImportEvent>? _import;
+  DshClient? _client;
+
+  @override
+  void initState() {
+    super.initState();
+    _client = ref.read(readListLiveConnectionProvider)?.client;
+    // Workspace and imported session IDs belong to one connection. Drop
+    // this sheet's authority even if a picker is covering it during a switch.
+    ref.listenManual(readListLiveConnectionProvider, (_, next) {
+      if (_client == null || identical(_client, next?.client)) return;
+      unawaited(_import?.cancel());
+      setState(() {
+        _client = null;
+        _import = null;
+        _done = null;
+      });
+    });
+  }
 
   /// What the host last said while running; null before the first line.
   DeepSeekImportEvent? _step;
@@ -57,33 +78,50 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
 
   bool get _running => _import != null;
 
+  // A document provider can spend time measuring the previous ZIP after
+  // returning to this sheet. Only the most recent choice may start a job.
+  int _choice = 0;
+  DshClient? get _chooser => _running || _done != null ? null : _client;
+
   @override
   void dispose() {
     unawaited(_import?.cancel());
     super.dispose();
   }
 
-  Future<void> _fromAccount() async {
-    final client = ref.read(readListLiveConnectionProvider)?.client;
+  void _fromAccount() {
+    final client = _chooser;
     if (client == null) return;
+    _choice++;
     _account = true;
     _start(client.importDeepSeekFromAccount(workspaceId: widget.workspaceId));
   }
 
   Future<void> _fromArchive(DeepSeekImportLimits limits) async {
     final l10n = context.l10n;
-    final client = ref.read(readListLiveConnectionProvider)?.client;
-    final path = (await FilePicker.pickFile())?.path;
-    if (client == null || path == null || !mounted) return;
-    final file = File(path);
-    final length = await file.length();
-    if (!mounted) return;
-    if (length > limits.maxUploadBytes) {
-      setState(() => _error = l10n.dsImportTooLarge);
-      return;
+    final client = _chooser;
+    if (client == null) return;
+    final choice = ++_choice;
+    bool current() => mounted && _client == client && choice == _choice;
+    try {
+      final file = await FilePicker.pickFile();
+      if (!current() || file == null) return;
+      // A phone's document picker may return a stream without a local path.
+      final length = await file.length();
+      if (!current()) return;
+      if (length == null || length > limits.maxUploadBytes) {
+        setState(() => _error = length == null ? l10n.dsImportFailed : l10n.dsImportTooLarge);
+        return;
+      }
+      _account = false;
+      _start(
+        client.importDeepSeekArchive(workspaceId: widget.workspaceId, bytes: file.readAsByteStream(), length: length),
+      );
+    } on FileSystemException {
+      if (current()) setState(() => _error = l10n.dsImportFailed);
+    } on PlatformException {
+      if (current()) setState(() => _error = l10n.dsImportFailed);
     }
-    _account = false;
-    _start(client.importDeepSeekArchive(workspaceId: widget.workspaceId, bytes: file.openRead(), length: length));
   }
 
   void _start(Stream<DeepSeekImportEvent> events) {
@@ -91,6 +129,8 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
       _step = null;
       _done = null;
       _error = null;
+      // The SDK ends with an outcome or an error. An older stream can
+      // finish closing after a retry, so its onDone must not clear that retry.
       _import = events.listen(
         (event) => setState(() {
           switch (event) {
@@ -115,9 +155,6 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
             _import = null;
           });
         },
-        onDone: () {
-          if (mounted && _import != null) setState(() => _import = null);
-        },
         cancelOnError: true,
       );
     });
@@ -133,6 +170,7 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
   }
 
   void _open(String sessionId) {
+    if (_client == null) return;
     unawaited(ref.read(workspacePrefsProvider.notifier).select(widget.workspaceId));
     ref.read(currentSessionProvider.notifier).select(sessionId);
     Navigator.of(context).pop();
@@ -141,7 +179,10 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final limits = ref.watch(deepSeekImportLimitsProvider).value;
+    if (_client == null) {
+      return SafeArea(child: SheetTitleBar(l10n.voiceScribeHostChanged));
+    }
+    final limits = ref.watch(deepSeekImportLimitsProvider).asData?.value;
     final done = _done;
     final Widget body;
     if (done != null) {
@@ -153,7 +194,7 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
         key: const ValueKey('choose'),
         limits: limits,
         error: _error,
-        onAccount: () => unawaited(_fromAccount()),
+        onAccount: _fromAccount,
         onArchive: limits == null ? null : () => unawaited(_fromArchive(limits)),
       );
     }
@@ -168,7 +209,7 @@ class _DeepSeekImportPaneState extends ConsumerState<DeepSeekImportPane> {
             children: [
               SheetTitleBar(l10n.dsImportTitle),
               // The sheet's height glides between the three views while they cross-fade.
-              AnimatedSize(
+              SmoothSize(
                 duration: AppMotion.of(context, AppMotion.emphasized),
                 curve: AppMotion.glide,
                 alignment: Alignment.topCenter,

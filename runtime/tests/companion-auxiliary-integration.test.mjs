@@ -42,6 +42,56 @@ async function fixture(t, options) {
   return { ...f, agent, http, body };
 }
 
+integration('screen image detail respects both adapters and the selected model budget', async t => {
+  const pi = 'screen-limited', model = 'detail';
+  const f = await fixture(t, {
+    deepseekOptions: { models: [
+      { id: 'c750-fixture-model', inputModalities: ['text', 'image'], imagePixelBudget: 'low' },
+      { id: model, inputModalities: ['text', 'image'], imagePixelBudget: 1024 * 1024, imageTargetBytes: 240000 },
+    ] },
+    async configureLlm({ ctx, engine, providerOptions }) {
+      const plugin = await engine.load('dsh-llm-pi-ai');
+      ctx.provide('credentials', { resolve: async () => ({ value: 'local-test-credential' }) });
+      plugin.apply(ctx, plugin.Config({ providers: { [pi]: { api: 'openai-completions', baseURL: providerOptions.baseURL,
+        requestImageMaxDimension: 768, requestImageMaxBytes: 125000, apiKeyEnv: 'FIXTURE_SCREEN',
+        models: [{ id: model, input: ['text', 'image'], contextWindow: 8192, maxTokens: 256 }] } } }));
+    },
+  });
+  const capability = async (provider, id) => {
+    const result = await f.http('GET', undefined, path + '?kind=screen&provider=' + provider + '&model=' + id);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.supported, true);
+    return result.body.capability;
+  };
+  const roomy = await capability(f.route.provider, model);
+  assert.equal(roomy.transientImage, 'jpeg-512-inline', 'legacy clients keep their existing profile');
+  assert.equal(roomy.maxImageSide, 1024);
+  assert.equal(roomy.maxImageBytes, 240000);
+  assert.equal((await capability(f.route.provider, f.route.model)).maxImageSide, 512);
+  const limited = await capability(pi, model);
+  assert.equal(limited.maxImageSide, 768);
+  assert.equal(limited.maxImageBytes, 125000);
+  assert.equal(f.requests.length, 0, 'negotiation is a metadata read');
+  const before = f.agent.session.snapshotEvents(f.engine.session.SessionLogOffset(0));
+  // The real adapters parse the SOF dimensions; no image decoder is needed on the Host.
+  const jpeg = Buffer.from('/9j/wAALCAABAAEBAREA/9k=', 'base64');
+  jpeg.writeUInt16BE(512, 7);
+  jpeg.writeUInt16BE(1024, 9);
+  const image = { mediaType: 'image/jpeg', width: 1024, height: 512, data: jpeg.toString('base64') };
+  const send = id => f.http('POST', { v: 1, instanceId: f.body.instanceId, requestId: 'screen-' + id,
+    kind: 'screen', provider: f.route.provider, model: id, system: 'Describe.', input: 'Screen.', image, maxTokens: 128 },
+    path + '/screen');
+  const small = await send(f.route.model);
+  assert.equal(small.body.at(-1).dispatched, false);
+  assert.equal(f.requests.length, 0);
+  const detailed = await send(model);
+  assert.equal(detailed.status, 200);
+  assert.equal(detailed.body.at(-1).terminal, 'complete');
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].body.messages[0].content.find(block => block.type === 'image').source.data, image.data);
+  assert.deepEqual(f.agent.session.snapshotEvents(f.engine.session.SessionLogOffset(0)), before);
+});
+
 integration('full engine HTTP auxiliary uses selected model, emits physical/raw receipts, and leaves Session history unchanged', async t => {
   const f = await fixture(t);
   await f.send(f.agent, 'PREVIOUS_CONVERSATION_NOT_AUXILIARY_INPUT');

@@ -116,6 +116,19 @@ test('read-only sessions get read-only views; user-granted roots and other direc
   assert.equal(f.starts.length, 1);
 });
 
+test('missing bundled Linux is reported for command discovery as well as execution', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'linux-no-package-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const control = new LinuxControl({ hostPaths: { directory: root, nativeLibraryDirectory: root }, assetsDirectory: root });
+  const backend = new LinuxCommandBackend({ control, temporaryRoot: root, workspaceRoots: [] });
+  for (const command of linuxCommands) {
+    await assert.rejects(backend.resolveExecutable(command), /ERR_OHOS_LINUX_ASSETS_UNAVAILABLE/);
+  }
+  assert.equal(control.status().attemptId, null);
+  await backend.dispose();
+  await control.shutdown();
+});
+
 test('with Linux off a command ends with 127 and says where to turn it on; nothing starts', async t => {
   const f = await fixture(t, { enable: false });
   const result = await f.bash('python3 -c "print(1)"; echo "status=$?"');

@@ -1,30 +1,49 @@
 {
   "fileSharingTitle": "Carpetas compartidas de Ubuntu",
   "fileSharingWorkspaceTitle": "Compartir carpeta del espacio de trabajo",
-  "fileSharingWorkspaceHint": "Permite que gestores de archivos u otras apps lean y escriban en /root/workspace mientras el motor está activo.",
-  "fileSharingWorkspaceActive": "Activado: las apps compatibles con SAF pueden acceder a /root/workspace.",
+  "fileSharingWorkspaceHint": "Permite que otras apps lean y escriban en /root/workspace",
+  "fileSharingWorkspaceActive": "Activado: otras apps pueden leer y escribir en /root/workspace",
   "fileSharingRootMaintenanceTitle": "Raíz de Ubuntu (modo mantenimiento)",
-  "fileSharingRootMaintenanceHint": "Avanzado: detiene el motor y bloquea el inicio para reparar bibliotecas o configuración en todo el rootfs.",
-  "fileSharingRootMaintenanceActive": "Modo mantenimiento activo: el inicio del motor está bloqueado. Desactívalo al terminar.",
+  "fileSharingRootMaintenanceHint": "Detiene el motor y abre los archivos del sistema para repararlos. Un error puede impedir el arranque",
+  "fileSharingRootMaintenanceActive": "El motor está bloqueado. Desactívalo al terminar",
   "fileSharingOpenFilesTitle": "Abrir en gestor de archivos",
-  "fileSharingOpenFilesHint": "Solo disponible mediante Android SAF; esta carpeta no aparecerá por USB (MTP).",
+  "fileSharingOpenFilesHint": "No se ven en un ordenador por USB",
   "fileSharingWorking": "Procesando…",
-  "fileSharingEnableRootTitle": "¿Activar modo mantenimiento de rootfs de Ubuntu?",
-  "fileSharingEnableRootBody": "Esto detendrá por completo Ubuntu y el motor DSH, y bloqueará el inicio para evitar conflictos al editar archivos del sistema.\n\nTodo el rootfs (bibliotecas, scripts y configuración) quedará accesible para los gestores de archivos SAF que autorices. Desactiva el modo mantenimiento apenas termines para reanudar el motor.",
-  "fileSharingEnableRootConfirm": "Detener motor y activar",
-  "fileSharingDisableRootTitle": "Salir de mantenimiento y reanudar",
+  "fileSharingEnableRootTitle": "¿Detener el motor y activar el mantenimiento?",
+  "fileSharingEnableRootBody": "Los gestores de archivos que autorices podrán cambiar todos los archivos del sistema, y un error puede impedir el arranque. El motor no se iniciará hasta que lo desactives.",
+  "fileSharingEnableRootConfirm": "Detener y activar",
   "fileSharingBannerTitle": "Modo mantenimiento de rootfs de Ubuntu activo",
-  "fileSharingBannerBody": "El inicio del motor está bloqueado mientras el rootfs está expuesto a gestores de archivos externos. Desactívalo al terminar.",
+  "fileSharingBannerBody": "El motor está bloqueado. Al terminar, desactiva el mantenimiento e inícialo.",
   "fileSharingBannerOpen": "Guía de montaje",
   "fileSharingBannerExitAndStart": "Salir e iniciar motor",
-  "fileSharingBannerExitOnly": "Solo salir de mantenimiento",
   "fileSharingMountGuideTitle": "Cómo montar carpetas de DSH Go",
-  "fileSharingMountGuideBody": "Tu sistema no incluye un selector DocumentsUI nativo (común en algunas capas Android). Móntalo manualmente con un gestor de archivos SAF:\n\n1. Abre MT Manager o Material Files\n2. En el menú lateral elige «Añadir almacenamiento local» / «Storage Access Framework»\n3. Selecciona el espacio de trabajo o rootfs de «DSH Go» para conceder acceso\n\nNota: esta carpeta no aparece por USB (MTP). Al desactivar el interruptor se revocan de inmediato los accesos guardados.",
-  "fileSharingMountGuideEnableFirst": "Activa primero «Compartir carpeta del espacio de trabajo» o «Raíz de Ubuntu (modo mantenimiento)» antes de montar desde tu gestor de archivos.",
+  "fileSharingMountGuideBody": "Tu sistema no ofrece acceso directo; añádelo en un gestor de archivos:\n\n1. Abre MT Manager o Material Files\n2. Elige «Añadir almacenamiento local» en la barra lateral\n3. Elige una carpeta de «DSH Go» y autoriza el acceso\n\nEl acceso termina en cuanto desactivas el uso compartido.",
+  "fileSharingMountGuideEnableFirst": "Activa primero uno de los interruptores de arriba.",
   "fileSharingFailureAction": "Mantenimiento de rootfs",
   "fileSharingEngineLocked": "Modo mantenimiento de rootfs (inicio bloqueado)",
   "fileSharingUnavailable": "Esta versión no admite carpetas compartidas de Ubuntu. Actualiza la app.",
   "fileSharingSaveFailed": "No se pudo guardar el ajuste de carpetas compartidas. Inténtalo de nuevo.",
-  "fileSharingErrorLocked": "El modo mantenimiento de rootfs está activo. Desactívalo antes de iniciar el motor.",
-  "fileSharingErrorFailed": "La operación no finalizó. Revisa el estado del motor y los registros."
+  "fileSharingErrorLocked": "El modo mantenimiento está activo. Desactívalo para iniciar el motor.",
+  "fileSharingErrorFailed": "La operación no finalizó. Revisa el estado del motor y los registros.",
+  "fileSharingBackupTitle": "Copia de la carpeta personal",
+  "fileSharingBackupHint": "Guarda /root en un ZIP, con archivos ocultos",
+  "fileSharingBackupBody": "El ZIP no está cifrado y puede incluir chats, claves e inicios de sesión: guárdalo en un lugar de confianza. Hasta que termine, no edites archivos ni salgas del mantenimiento.",
+  "fileSharingBackupSaved": "Archivos guardados: {files}. Elementos omitidos: {skipped}.",
+  "fileSharingBackupFailed": "La copia no terminó. Revisa el espacio, borra el ZIP incompleto e inténtalo de nuevo.",
+  "fileSharingBackupDestination": "Elige una ubicación fuera de las carpetas compartidas de DSH Go.",
+  "fileSharingBackupUnavailable": "No se pudo elegir la ubicación. Comprueba que el mantenimiento esté activo o copia los archivos a mano.",
+  "@fileSharingBackupSaved": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "fileSharingBackupDshOnly": "Guardar solo /root/.dsh",
+  "fileSharingBackupDshOnlyHint": "Chats, historial y ajustes, sin espacios de trabajo",
+  "fileSharingBackupAsk": "¿Hacer copia de la carpeta personal?",
+  "fileSharingBackupConfirm": "Elegir ubicación"
 }

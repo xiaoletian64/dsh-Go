@@ -1,14 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.phone
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.Context
-import android.content.res.ColorStateList
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,16 +9,15 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import io.github.ccch1mneyyy.dsh_app.R
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.injectGuard
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptCard
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptDialog
 
 /** Fixed application chrome; request text is never parsed as markup, links or actions. */
 internal object PhonePromptUi {
@@ -57,33 +49,17 @@ internal object PhonePromptUi {
         PromptChoice.CONTINUE -> R.string.phone_prompt_continue
     })
 
-    fun card(ctx: Context, p: PromptPresentation): View {
-        val dark = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val bg = if (dark) 0xFF232730.toInt() else 0xFFFBFCFF.toInt()
-        val ink = if (dark) 0xFFE6E9F0.toInt() else 0xFF1E232E.toInt()
-        val accent = if (dark) 0xFF97B1F0.toInt() else 0xFF4B67B4.toInt()
-        val onAccent = if (dark) 0xFF121C34.toInt() else Color.WHITE
+    /** [onAnswer] runs when a button is pressed, before the request ends and takes the card down. */
+    fun card(ctx: Context, p: PromptPresentation, onAnswer: () -> Unit = {}, onFold: (Boolean) -> Unit = {}): View {
+        val look = PromptCard(ctx)
         val main = Handler(Looper.getMainLooper())
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(ctx, 18), dp(ctx, 16), dp(ctx, 18), dp(ctx, 16))
-            background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(ctx, 20).toFloat() }
-            filterTouchesWhenObscured = true
-        }
-        card.addView(TextView(ctx).apply {
-            text = title(ctx, p.ticket.content)
-            textSize = 14f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(ctx, 8))
-        })
         // Keep attribution outside the scroll area, including short landscape windows/large text.
-        val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(TextView(ctx).apply {
-            text = p.ticket.content.text
-            textSize = 16f; setTextColor(ink); setLineSpacing(0f, 1.2f)
-            setPadding(0, 0, 0, dp(ctx, 12))
-        })
-        val time = TextView(ctx).apply { textSize = 12f; setTextColor(ink); setPadding(0, 0, 0, dp(ctx, 12)) }
-        content.addView(time)
+        val card = look.frame(title(ctx, p.ticket.content))
+        card.filterTouchesWhenObscured = true
+        val content = look.column()
+        content.addView(look.body(p.ticket.content.text), look.below(8))
+        val time = look.note()
+        content.addView(time, look.below(12))
         val tick = object : Runnable {
             override fun run() {
                 if (!p.live) return
@@ -93,64 +69,55 @@ internal object PhonePromptUi {
         }
         tick.run()
         p.ticket.onFinished { main.removeCallbacks(tick) }
-        val armedAt = SystemClock.elapsedRealtime() + 600
-        fun outlined(b: TextView) = b.apply {
-            textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(ink)
-            minimumHeight = dp(ctx, 48); minimumWidth = dp(ctx, 48)
-            setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-            background = RippleDrawable(ColorStateList.valueOf(if (dark) 0x2297B1F0 else 0x224B67B4),
-                GradientDrawable().apply { cornerRadius = dp(ctx, 14).toFloat(); setColor(bg); setStroke(dp(ctx, 1), ink) }, null)
-        }
+        val armedAt = SystemClock.elapsedRealtime() + PromptCard.ARM_DELAY_MS
         p.ticket.content.takeover?.let { takeover ->
-            content.addView(takeOverButton(ctx, p, takeover, armedAt, main, ::outlined), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(ctx, 8) })
+            content.addView(takeOverButton(ctx, p, takeover, armedAt, main, look), look.below(20))
         }
-        for (choice in p.ticket.content.choices) {
-            val primary = choice in setOf(PromptChoice.ALLOW_ONCE, PromptChoice.ALLOW_APP, PromptChoice.ALLOW_VISUAL,
-                PromptChoice.OPEN, PromptChoice.CONTINUE)
-            val b = PromptButton(ctx, armedAt) { p.live }.apply {
-                text = label(ctx, choice)
-                textSize = 15f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(if (primary) onAccent else ink)
-                minimumHeight = dp(ctx, 48); minimumWidth = dp(ctx, 48)
-                setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-                background = RippleDrawable(ColorStateList.valueOf(if (dark) 0x2297B1F0 else 0x224B67B4),
-                    GradientDrawable().apply {
-                        cornerRadius = dp(ctx, 14).toFloat()
-                        setColor(if (primary) accent else bg)
-                        if (!primary) setStroke(dp(ctx, 1), ink)
-                    }, null)
-                setOnClickListener { p.choose(choice) }
+        val answers = p.choices.mapIndexed { index, choice ->
+            val tone = if (index == 0) PromptCard.Tone.PRIMARY else PromptCard.Tone.QUIET
+            look.style(PromptButton(ctx, armedAt) { p.live }, label(ctx, choice), tone).apply {
+                setOnClickListener { onAnswer(); p.choose(choice) }
             }
-            content.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(ctx, 8) })
         }
-        val max = (ctx.resources.displayMetrics.heightPixels * 0.72).toInt().coerceAtLeast(dp(ctx, 80))
-        card.addView(object : ScrollView(ctx) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val limit = minOf(max, if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) max else MeasureSpec.getSize(heightMeasureSpec))
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+        // A manual step may need the very area covered by the prompt. Keep Stop outside the
+        // scrollable details; folding neither answers nor replaces the pending handoff.
+        val outside = if (p.canFoldHandoff) answers.filterIndexed { i, _ -> p.choices[i] == PromptChoice.STOP } else emptyList()
+        content.addView(look.buttons(answers - outside.toSet()),
+            look.below(if (p.ticket.content.takeover == null) 20 else 10))
+        val details = look.scroll(content)
+        // Only the details give way when the window is short: the keys under them keep their height.
+        card.addView(details, look.below(0).apply { weight = 1f })
+        if (p.canFoldHandoff) {
+            val toggle = look.style(PromptButton(ctx, armedAt) { p.live },
+                AppStrings.get(ctx, R.string.overlay_collapse), PromptCard.Tone.QUIET)
+            toggle.setOnClickListener {
+                p.toggleHandoff()
+                details.visibility = if (p.handoffFolded) View.GONE else View.VISIBLE
+                toggle.text = AppStrings.get(ctx, if (p.handoffFolded) R.string.overlay_expand else R.string.overlay_collapse)
+                onFold(p.handoffFolded)
             }
-        }.apply { addView(content); isFillViewport = false },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            card.addView(look.buttons(listOf(toggle) + outside), look.below(10))
+        }
         return card
     }
 
     fun showDialog(activity: Activity, p: PromptPresentation): (() -> Unit)? {
         if (!p.live || activity.isFinishing || activity.isDestroyed || !AppVisibility.isResumed(activity)) return null
-        val dialog = Dialog(activity)
+        val dialog = PromptDialog(activity)
+        val handoff = p.ticket.content.kind == PromptKind.HANDOFF
         return try {
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-            dialog.setContentView(card(activity, p))
-            dialog.setCanceledOnTouchOutside(false)
             dialog.setOnCancelListener { p.dismiss() }
             dialog.window?.apply {
-                setBackgroundDrawableResource(android.R.color.transparent)
                 addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                // The fallback is modal. Keep a handoff clear of the chat composer
+                // and ask the system to hide the keyboard left open by that chat.
+                if (handoff) {
+                    setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                    setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+                }
             }
-            dialog.show()
-            dialog.window?.setLayout(minOf(activity.resources.displayMetrics.widthPixels - dp(activity, 24), dp(activity, 472)),
-                WindowManager.LayoutParams.WRAP_CONTENT)
+            // A handoff is a step under way, done beside this card: a tap there must not end it.
+            dialog.present(card(activity, p, onAnswer = { dialog.answered = true }), maxWidthDp = 472, outsideCancels = !handoff)
             if (!p.markShown()) { dialog.dismiss(); null } else ({ runCatching { dialog.dismiss() } })
         } catch (_: Exception) {
             runCatching { dialog.dismiss() }
@@ -163,7 +130,7 @@ internal object PhonePromptUi {
      * so Continue still ends the handoff; the button reports the move and then steps aside.
      */
     private fun takeOverButton(ctx: Context, p: PromptPresentation, takeover: HandoffTakeover, armedAt: Long, main: Handler,
-                               style: (TextView) -> TextView): View {
+                               look: PromptCard): View {
         val idle = AppStrings.get(ctx, R.string.overlay_take_over)
         lateinit var button: PromptButton
         fun ready() { button.text = idle; button.isEnabled = true; button.alpha = 1f }
@@ -181,9 +148,7 @@ internal object PhonePromptUi {
                 else -> { ready(); button.text = AppStrings.get(ctx, R.string.overlay_take_over_failed) }
             }
         }
-        button = PromptButton(ctx, armedAt) { p.live }.apply {
-            text = idle
-            style(this)
+        button = look.style(PromptButton(ctx, armedAt) { p.live && !p.handoffFolded }, idle, PromptCard.Tone.QUIET).apply {
             setOnClickListener {
                 val control = PhoneControl.peek()
                 if (!isEnabled || control == null) return@setOnClickListener
@@ -198,8 +163,6 @@ internal object PhonePromptUi {
         }
         return button
     }
-
-    private fun dp(ctx: Context, value: Int) = (ctx.resources.displayMetrics.density * value).toInt()
 
     /** Same injected/obscured-input boundary as ControlOverlay, also used by the Activity fallback. */
     internal class PromptButton(ctx: Context, private val armedAt: Long, private val live: () -> Boolean) : TextView(ctx) {

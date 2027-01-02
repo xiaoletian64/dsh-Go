@@ -2,6 +2,7 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/plugins_state.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/plugins/market_disclaimer.dart';
 import 'package:dsh_app/ui/plugins/market_tab.dart';
 import 'package:dsh_app/ui/plugins/plugin_widgets.dart';
@@ -79,8 +80,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, '更新到 0.4.0'));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.textContaining('更新会先卸载 0.3.0，再装 0.4.0'), findsOneWidget);
+      expect(find.byType(ConfirmDialog), findsOneWidget);
+      expect(find.textContaining('会先卸载 0.3.0，再装 0.4.0'), findsOneWidget);
       if (['other', 'roundtrip', 'no-frame'].contains(mode)) {
         c.read(activeHostProvider.notifier).select(HostRef.ssh('fake-host'));
         c.read(switchConnectionProvider.notifier).set(bh);
@@ -114,14 +115,14 @@ void main() {
       }
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.widgetWithText(mode == 'cancel' ? TextButton : FilledButton, mode == 'cancel' ? '取消' : '更新'),
+          of: find.byType(ConfirmDialog),
+          matching: find.widgetWithText(FilledButton, mode == 'cancel' ? '取消' : '更新'),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('更新「Approval Gate」？'), findsNothing);
       // A dispatched update on the phone ends in the restart offer; nothing else opens one.
-      expect(find.text('需要重启引擎'), ['same', 'refresh'].contains(mode) ? findsOneWidget : findsNothing);
+      expect(find.text('现在重启引擎？'), ['same', 'refresh'].contains(mode) ? findsOneWidget : findsNothing);
       expect(
         find.text('主机已切换，未执行'),
         !['same', 'refresh', 'cancel', 'version-changed', 'removed'].contains(mode) ? findsOneWidget : findsNothing,

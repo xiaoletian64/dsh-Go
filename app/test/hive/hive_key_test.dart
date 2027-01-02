@@ -1,6 +1,8 @@
 // The key in the chat's header: when there is a hive to go to, where it leads, what it marks.
 import 'package:dsh_app/state/agent_backend_state.dart';
 import 'package:dsh_app/state/hive_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_client/dsh_client.dart' show HiveHostView;
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/hive/hive_entry.dart';
@@ -47,10 +49,33 @@ void main() {
     hiveNearProvider.overrideWith((ref) => HiveModel.of(sources ?? hiveSample())),
     hiveSourcesProvider.overrideWith((ref) => sources ?? hiveSample()),
     hiveClockProvider.overrideWithValue(() => hiveNow),
+    activeHostProvider.overrideWithBuild((ref, _) => model.devices[member.device].host),
     activeAgentBackendProvider.overrideWithValue(null),
     currentSessionProvider.overrideWith(() => _Session(session)),
     settingsProvider.overrideWith(() => _Settings(seen)),
   ];
+
+  test('the conversation shortcut resolves same-named sessions on the active host', () {
+    final sources = hiveSample();
+    sources[0] = HiveSource(
+      host: HostRef.local,
+      name: 'Local',
+      phone: true,
+      view: HiveHostView(
+        id: 'phone',
+        name: 'Phone',
+        agents: [(id: 'dsh', label: 'DSH')],
+        sessions: [hiveSession('dsh/1', room: 'r2')],
+        rooms: const {},
+        talk: const [],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: overrides(session: '1', sources: sources),
+    );
+    addTearDown(container.dispose);
+    expect(container.read(hiveGlanceProvider).room, 'r1');
+  });
 
   test('there is a hive once somebody else is there; a room conversation knows its room', () {
     final container = ProviderContainer(overrides: overrides());

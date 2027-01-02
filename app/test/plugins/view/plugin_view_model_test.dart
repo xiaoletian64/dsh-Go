@@ -36,7 +36,31 @@ void main() {
       expect(dshUiPluginComponents, containsAll(['emptyState', 'gallery']));
     });
 
-    test('model cards keep the phase-one catalog', () {
+    test('plugin panels and live chat cards share inputs but have different catalogs', () {
+      final plugin = dshUiPluginComponents.toSet();
+      final chat = dshUiChatComponents.toSet();
+      expect(plugin.difference(chat), {'actions', 'image', 'avatar', 'emptyState', 'gallery'});
+      expect(chat.difference(plugin), {'plot', 'quiz', 'timer', 'countdown', 'checklist'});
+      expect(
+        plugin.intersection(chat),
+        containsAll(['list', 'keyValue', 'progress', 'table', ...dshUiPluginInputTypes]),
+      );
+    });
+
+    test('explicit v2 selects a live chat list even when the root name overlaps genui', () {
+      final model = parseDshUiUncached(
+        jsonEncode({
+          'v': 2,
+          'type': 'list',
+          'items': [
+            {'title': 'First'},
+          ],
+        }),
+      );
+      expect((model as DshUiParsed).view.root, isA<DshUiList>());
+    });
+
+    test('an unversioned empty list is not a static chat card', () {
       final model = parseDshUiUncached(jsonEncode({'type': 'list', 'items': []}));
       expect(model, isA<DshUiInvalid>());
       final plugin = parsePluginView(listView);

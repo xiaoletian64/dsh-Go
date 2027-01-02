@@ -12,8 +12,9 @@ import 'theme_pack.dart';
 
 const themeJsonCap = 128 * 1024;
 const themeImageByteCap = 8 * 1024 * 1024;
-const themeFontByteCap = 16 * 1024 * 1024;
 const themeTotalAssetByteCap = 32 * 1024 * 1024;
+// A full CJK face can use the whole budget. Reusing it across roles costs no extra space.
+const themeFontByteCap = themeTotalAssetByteCap;
 const themeImageSideCap = 4096;
 const themeImageDecodedCap = 16 * 1024 * 1024;
 

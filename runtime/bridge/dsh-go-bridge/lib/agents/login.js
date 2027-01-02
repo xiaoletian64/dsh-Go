@@ -240,7 +240,7 @@ async function checkStatus(backend, [file, ...args], signal, job, env) {
         // agy and Claude Code exit 1 when signed out; a kill or spawn failure tells nothing.
         else if (backend === 'codex'
           ? code === 1 && stripVTControlCharacters(`${stdout}${stderr}`).trim() === 'Not logged in'
-          : Number.isInteger(code)) auth = 'missing';
+          : backend === 'acp:agy' ? code === 1 : Number.isInteger(code)) auth = 'missing';
       }
       resolve(auth);
     });
@@ -471,9 +471,9 @@ export class AgentLogin {
     });
   }
 
-  #start(job, [file, ...args]) {
+  #start(job, [file, ...args], argv = FLOWS[job.backend].args) {
     const flow = FLOWS[job.backend];
-    const child = spawn(file, [...args, ...flow.args], { detached: GROUPED, stdio: [flow.stdin, 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
+    const child = spawn(file, [...args, ...argv], { detached: GROUPED, stdio: [flow.stdin, 'pipe', 'pipe'], windowsHide: true, env: injectNodeDir(job.env ?? process.env) });
     job.child = child;
     const stopping = stopOnAbort(child, this.#stop.signal, LOGIN_TIMEOUT_MS);
     job.stop = stopping.stop;
@@ -503,6 +503,16 @@ export class AgentLogin {
         await stopping.done;
         delete job.child;
         delete job.stop;
+        // Some agy releases only offer the interactive flow under acp.
+        // A status check, rejected code or interrupted login never starts it.
+        if (job.backend === 'acp:agy' && argv === flow.args && job.state === 'starting'
+          && !job.cancelled && !stopping.stopped && exitCode === 2
+          && /unexpected argument ["']login["']/i.test(stripVTControlCharacters(output))) {
+          this.#start(job, [file, ...args], ['acp', '--login']);
+          job.prompted.then(prompted);
+          resolve(job.done);
+          return;
+        }
         delete job.challenge;
         job.state = job.cancelled ? 'cancelled'
           : stopping.stopped ? (job.error ? 'failed' : 'timed-out')
@@ -679,6 +689,10 @@ export class AgentLogin {
 
   async #piListing(entry) {
     return piProviders(await this.#piRun(entry, ['list']));
+  }
+
+  signingIn(backend) {
+    return unfinished(this.#jobs.get(backend));
   }
 
   get busy() {

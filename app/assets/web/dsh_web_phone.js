@@ -195,14 +195,21 @@
   // The app offsets <body> under its floating bar; <html> shows above it, so
   // keep it the page colour (light/dark switches included). The layout the
   // app sets on <html> readies the drawer.
+  var pageBackground;
+  var mirroredBackground;
   function syncBackground() {
     // A load can finish before <body> exists (the injection then ran without
     // it and must not stop here: window.__dshApp below marks it done).
     if (!document.body) return;
     var bg = getComputedStyle(document.body).backgroundColor;
-    if (bg && bg !== 'rgba(0, 0, 0, 0)' && document.documentElement.style.backgroundColor !== bg) {
-      document.documentElement.style.backgroundColor = bg;
-    }
+    if (!bg) return;
+    // A wallpaper may make the body transparent. Give the page its own
+    // colour back, including any change it made while we were mirroring.
+    var style = document.documentElement.style;
+    if (style.backgroundColor !== mirroredBackground) pageBackground = style.backgroundColor;
+    var color = bg === 'rgba(0, 0, 0, 0)' ? pageBackground : bg;
+    if (style.backgroundColor !== color) style.backgroundColor = color;
+    mirroredBackground = style.backgroundColor;
   }
   syncBackground();
   var layout = document.documentElement.getAttribute('data-dsh-app-layout');
@@ -222,16 +229,21 @@
     attributes: true,
     attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'data-dsh-app-layout'],
   });
-  var watch = { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] };
+  var watch = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] };
   function watchBody() {
     syncBackground();
     new MutationObserver(syncBackground).observe(document.body, watch);
   }
+  // The class change can still read the old colour at the start of a transition.
+  document.addEventListener('transitionend', function (event) {
+    if (event.target === document.body && event.propertyName === 'background-color') syncBackground();
+  });
   if (document.body) watchBody();
   else document.addEventListener('DOMContentLoaded', watchBody);
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
-    setTimeout(syncBackground, 50);
-  });
+  var scheme = window.matchMedia('(prefers-color-scheme: dark)');
+  function schemeChanged() { setTimeout(syncBackground, 50); }
+  if (scheme.addEventListener) scheme.addEventListener('change', schemeChanged);
+  else if (scheme.addListener) scheme.addListener(schemeChanged);
 
   window.__dshApp = {
     toggleSidebar: function () { setSidebar(!sidebarOpen()); },

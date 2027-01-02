@@ -11,6 +11,7 @@ import '../../../plugins/seams/seams.dart';
 import '../../../state/sessions_state.dart';
 import '../../common/list_page_row.dart';
 import '../../theme/app_icons.dart';
+import '../../web/dsh_web_launcher.dart' show RelayDshWeb, dshWebAccessProvider;
 import '../../web/web_target.dart';
 import 'seat_links.dart' show seatWebOpenerProvider;
 
@@ -67,11 +68,11 @@ enum WebPlace {
   }
 
   /// Where 「网页版」 lands for this place.
-  DshWebTarget target({String? sessionId, List<String> pluginNames = const []}) => switch (this) {
+  DshWebTarget target({String? sessionId, List<String> pluginNames = const [], String? package}) => switch (this) {
     besideComposer || header || messages || rightbar || files => DshWebTarget(sessionId: sessionId),
     sidebar => const DshWebTarget(sidebar: true),
     settings => const DshWebTarget(settings: DshWebSettings.general),
-    plugins => DshWebTarget(pluginItem: pluginNames),
+    plugins => DshWebTarget(pluginItem: pluginNames, pluginPackage: package),
     newChat => const DshWebTarget(newSession: true),
     overlay || elsewhere || unknown => const DshWebTarget(),
   };
@@ -126,7 +127,15 @@ class PluginWebPlacesSection extends ConsumerWidget {
             .items
             .any((i) => i.mode == SeatMode.island && i.occupant.package == package);
     final places = pluginWebPlaces(inventory, package, overlaySeated: overlaySeated);
-    if (places.isEmpty) return const SizedBox.shrink();
+    // A relay can open the authenticated web home without exposing the HTTP
+    // boot graph. It cannot tell which plugin slots exist or deep-link to one.
+    final info = inventory.infoOf(package);
+    final relayHome = !inventory.webReachable &&
+        info.installed &&
+        info.enabled &&
+        !info.official &&
+        ref.watch(dshWebAccessProvider) is RelayDshWeb;
+    if (places.isEmpty && !relayHome) return const SizedBox.shrink();
     final l10n = context.l10n;
     return Padding(
       padding: const EdgeInsets.only(top: 16),
@@ -135,6 +144,14 @@ class PluginWebPlacesSection extends ConsumerWidget {
         title: l10n.plugslotsWebPlacesTitle,
         margin: EdgeInsets.zero,
         children: [
+          if (relayHome)
+            ListPageRow(
+              key: const ValueKey('web-place-relay-home'),
+              icon: AppIcons.webApp,
+              title: l10n.hubInterfaceOpenWeb,
+              chevron: true,
+              onTap: () => ref.read(seatWebOpenerProvider)(context, ref, const DshWebTarget()),
+            ),
           for (final place in places)
             ListPageRow(
               key: ValueKey('web-place-${place.name}'),
@@ -145,7 +162,11 @@ class PluginWebPlacesSection extends ConsumerWidget {
               onTap: () => ref.read(seatWebOpenerProvider)(
                 context,
                 ref,
-                place.target(sessionId: ref.read(currentSessionProvider), pluginNames: [...pluginNames, package]),
+                place.target(
+                  sessionId: ref.read(currentSessionProvider),
+                  pluginNames: [...pluginNames, package],
+                  package: package,
+                ),
               ),
             ),
         ],

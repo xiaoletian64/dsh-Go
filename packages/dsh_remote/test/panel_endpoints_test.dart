@@ -32,14 +32,49 @@ void main() {
 
   Map<String, Object?> argsOf(String endpoint) => host.calls.singleWhere((call) => call.$1 == endpoint).$2;
 
-  test('goal activation and optional translation use the active session', () async {
-    host.handlers['goals/get'] = (_) => _ok({
-      'id': 'g',
-      'revision': 2,
-      'objective': 'Review the draft',
-      'phase': 'active',
-      'activation': 'disarmed',
+  test('Remote child model selection uses user authority with no parent or implicit effort', () async {
+    const endpoint = 'subagents/selectModelByUser';
+    client.routeSubagent(const SubagentAddress(parentSessionId: 'p', childSessionId: 's'));
+    host.handlers[endpoint] = (_) => _ok({
+      'selected': {'provider': 'custom', 'model': 'chosen'},
     });
+    expect((await client.setModel('s', provider: 'custom', model: 'choice')).model, 'chosen');
+    expect(argsOf(endpoint), {
+      'request': {'childSessionId': 's', 'provider': 'custom', 'model': 'choice'},
+    });
+    host.deniedEndpoints.add(endpoint);
+    await expectLater(
+      client.setModel('s', provider: 'custom', model: 'other'),
+      throwsA(isA<SubagentReadOnlyException>()),
+    );
+    expect(host.calls.where((c) => c.$1 == 'session/selectModel'), isEmpty);
+  });
+
+  test('remote reading follows the Host and acknowledges the displayed completion once', () async {
+    host.onOpen = (stream) {
+      if (stream.endpoint == 'sessionStatus/follow') {
+        stream.push({
+          'type': 'baseline',
+          'items': [
+            {'sessionId': 's', 'completedTurn': 5, 'readTurn': 4},
+          ],
+        });
+      }
+    };
+    final records = await client.watchSessionReading().first;
+    expect(records['s']?.unread, isTrue);
+    host.handlers['sessionStatus/mark'] = (_) => _ok('x' * 200);
+    host.directResponseLimit = 100;
+    await expectLater(client.acknowledgeSession('s', 5), throwsA(_error('RESPONSE_TOO_LARGE')));
+    expect(argsOf('sessionStatus/mark'), {
+      'sessionId': 's',
+      'action': {'type': 'acknowledge', 'throughTurn': 5},
+    });
+  });
+
+  test('goal activation and optional translation use the active session', () async {
+    host.handlers['goals/get'] = (_) =>
+        _ok({'id': 'g', 'revision': 2, 'objective': 'Review the draft', 'phase': 'active', 'activation': 'disarmed'});
     host.handlers['cotTranslation/limits'] = (_) => _ok({
       'maxTextChars': 2000,
       'preferences': {'provider': 'bing', 'targetLanguage': 'zh'},
@@ -89,13 +124,8 @@ void main() {
           fail('Unexpected stream: ${stream.endpoint}');
       }
     };
-    host.handlers['mcpManager/probe'] = (_) => _ok({
-      'ok': false,
-      'stage': 'connect',
-      'message': 'Not reachable',
-      'durationMs': 12,
-      'closeConfirmed': true,
-    });
+    host.handlers['mcpManager/probe'] = (_) =>
+        _ok({'ok': false, 'stage': 'connect', 'message': 'Not reachable', 'durationMs': 12, 'closeConfirmed': true});
     host.handlers['mcpManager/restart'] = (_) => _ok();
     host.handlers['sessionAutoResume/decide'] = (_) => _ok();
     final server = (await client.watchMcpServers().first)!.single;
@@ -223,7 +253,9 @@ void main() {
     const job = {'id': 'j', 'status': 'running'};
     host.onOpen = (stream) {
       if (stream.endpoint == 'job/list') {
-        stream.push({'jobs': [job]});
+        stream.push({
+          'jobs': [job],
+        });
       } else {
         expect(stream.endpoint, 'job/follow');
         stream.push({'type': 'opened', 'job': job});
@@ -267,12 +299,7 @@ void main() {
   test('session/list keeps all 25 children and their typed projections above 4 KiB', () async {
     final catalog = [
       for (var i = 0; i < 25; i++)
-        {
-          'id': 'child-$i',
-          'createdAt': i,
-          'mode': 'continuable',
-          'label': 'child $i: ${'review the draft ' * 7}',
-        },
+        {'id': 'child-$i', 'createdAt': i, 'mode': 'continuable', 'label': 'child $i: ${'review the draft ' * 7}'},
     ];
     expect(utf8.encode(jsonEncode(catalog)).length, greaterThan(4096));
     host.handlers['session/list'] = (_) => _ok({
@@ -315,7 +342,7 @@ void main() {
   });
 
   test('wrong invocation kinds never leave the carrier', () async {
-    for (final endpoint in ['mcpManager/watch', 'sessionAutoResume/watch']) {
+    for (final endpoint in ['mcpManager/watch', 'sessionAutoResume/watch', 'sessionStatus/follow']) {
       await expectLater(client.rpc.call(endpoint), throwsA(_error('METHOD_NOT_ALLOWED')));
     }
     final initialStreams = host.openedStreamParams.length;
@@ -324,6 +351,7 @@ void main() {
       'mcpManager/probe',
       'mcpManager/restart',
       'sessionAutoResume/decide',
+      'sessionStatus/mark',
       'schedule/edit',
       'schedule/run',
       'job/kill',

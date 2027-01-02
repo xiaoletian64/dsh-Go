@@ -21,11 +21,11 @@ import 'package:dsh_client/dsh_client.dart' show AgentOption;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../desktop/platform.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
 import '../../../state/agent_settings_state.dart';
+import '../../../state/hosts_state.dart';
 import '../../common/app_sheet.dart';
 import '../../common/fluid_bits.dart';
 import '../../common/list_page_row.dart';
@@ -67,7 +67,7 @@ String? agentModeHint(L10n l10n, String backend, String mode) => switch ((backen
   ('claude', 'dontAsk') => l10n.agentControlModeDontAsk,
   ('claude', 'bypassPermissions') => l10n.agentControlModeBypass,
   ('codex', 'read-only') => l10n.agentControlModeReadOnly,
-  ('codex', 'auto') => !isDesktop ? l10n.agentControlModeCodexPhone : l10n.agentControlModeWorkspace,
+  ('codex', 'auto') => l10n.agentControlModeWorkspace,
   ('codex', 'full-access' || 'danger-full-access') => l10n.agentControlModeFullAccess,
   ('codex', 'plan') => l10n.agentControlModeCodexPlan,
   ('codex', 'custom') => l10n.agentControlModeCustom,
@@ -83,8 +83,8 @@ String? agentModeHint(L10n l10n, String backend, String mode) => switch ((backen
 
 /// Subtitle for [option] on [backend]: prefers the phone-specific Codex warning
 /// on `auto`, else any backend description, else [agentModeHint].
-String? agentModeSubtitle(L10n l10n, String backend, AgentOption option) {
-  if (!isDesktop && backend == 'codex' && option.id == 'auto') return l10n.agentControlModeCodexPhone;
+String? agentModeSubtitle(L10n l10n, String backend, AgentOption option, {required bool phone}) {
+  if (phone && backend == 'codex' && option.id == 'auto') return l10n.agentControlModeCodexPhone;
   final desc = option.description?.trim();
   if (desc != null && desc.isNotEmpty) return desc;
   return agentModeHint(l10n, backend, option.id);
@@ -379,8 +379,9 @@ class _ModeSheetState extends ConsumerState<_ModeSheet> {
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     // Before a session: what new chats start on (or an asleep chat's own mode).
-    final view = ref.watch(agentChatControlsProvider).view;
+    final view = ref.watch(agentPickerControlsProvider).view;
     final modes = view.capabilities.modes;
+    final phone = ref.watch(activeHostProvider).isLocal;
     final asleep = !view.started && view.saved != null;
     final current = _picked ?? view.mode ?? (asleep ? null : agentSafeDefaultMode(view.backendId, modes));
     final agent =
@@ -461,7 +462,7 @@ class _ModeSheetState extends ConsumerState<_ModeSheet> {
                     inMutuallyExclusiveGroup: true,
                     child: ListPageRow(
                       title: option.label,
-                      subtitle: agentModeSubtitle(l10n, view.backendId, option),
+                      subtitle: agentModeSubtitle(l10n, view.backendId, option, phone: phone),
                       subtitleMaxLines: 2,
                       onTap: _picked == null ? () => unawaited(_pick(option.id, current)) : null,
                       trailing: _picked == option.id

@@ -54,4 +54,16 @@ class MicArbiterTest {
         assertFalse(MicArbiter.dictating)
     }
 
+
+    @Test fun microphoneCheckWaitsForPluginsAndClosingDictation() {
+        val plugin = MicArbiter.Holder { error("a check must not take the microphone") }
+        assertFalse(MicArbiter.inUse)
+        assertTrue(MicArbiter.acquire(plugin))
+        assertTrue(MicArbiter.inUse)
+        MicArbiter.release(plugin)
+        val mic = MicArbiter.beginDictation()
+        assertTrue(MicArbiter.inUse)
+        MicArbiter.endDictation(mic)
+        assertFalse(MicArbiter.inUse)
+    }
 }

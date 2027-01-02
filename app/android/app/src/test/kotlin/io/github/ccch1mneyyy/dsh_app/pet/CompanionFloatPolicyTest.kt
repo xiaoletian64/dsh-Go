@@ -21,20 +21,110 @@ class CompanionFloatPolicyTest {
         assertNull(CompanionFloatEndpoint.parse(page.replace("127.0.0.1", "user@127.0.0.1")))
     }
 
+    @Test fun onlyTheRetryUsesTheSmallerCanvasOnTheSameLocalPage() {
+        val request = "$page&dpr=3&floatZoom=0.9&floatY=0"
+        val endpoint = checkNotNull(CompanionFloatEndpoint.parse(request))
+        assertEquals(request, endpoint.loadPage(retry = false))
+        val retry = endpoint.loadPage(retry = true)
+        assertEquals("$request&gpuBudget=low", retry)
+        assertTrue(endpoint.owns(retry))
+        assertEquals(request, endpoint.loadPage(retry = false))
+    }
+
+    @Test fun anEmptyFirstPictureKeepsTheStartupTimeout() {
+        val pending = mutableListOf<Runnable>()
+        val failures = mutableListOf<String>()
+        val frames = CompanionFloatFrames(
+            arm = { pending.add(it) },
+            cancel = { pending.remove(it) },
+            failed = { failures.add(it) },
+        )
+        frames.start()
+        repeat(3) { assertFalse(frames.accept(false)) }
+        pending.single().run()
+        assertEquals(listOf("companion_start_timeout"), failures)
+    }
+
+    @Test fun aPictureThatDisappearsGetsOneDeadlineAndCanRecoverOrClose() {
+        val pending = mutableListOf<Runnable>()
+        val failures = mutableListOf<String>()
+        val frames = CompanionFloatFrames(
+            arm = { pending.add(it) },
+            cancel = { pending.remove(it) },
+            failed = { failures.add(it) },
+        )
+        frames.start()
+        assertFalse(frames.accept(false)) // Initial shader setup keeps its original wait.
+        assertEquals(1, pending.size)
+        assertTrue(frames.accept(true))
+        assertTrue(frames.accept(true)) // New positions still reach the existing window.
+        assertTrue(pending.isEmpty())
+
+        assertTrue(frames.accept(false))
+        assertEquals(1, pending.size)
+        assertFalse(frames.accept(false))
+        assertEquals(1, pending.size)
+        assertTrue(frames.accept(true))
+        assertTrue(pending.isEmpty())
+        assertTrue(failures.isEmpty())
+
+        assertTrue(frames.accept(false))
+        pending.removeAt(0).run()
+        assertEquals(listOf("companion_render_failed"), failures)
+        frames.close()
+    }
+
+    @Test fun hidingTheOverlayCancelsAnInitialOrLaterFrameDeadline() {
+        for (lostPicture in listOf(false, true)) {
+            val pending = mutableListOf<Runnable>()
+            val frames = CompanionFloatFrames(
+                arm = { pending.add(it) },
+                cancel = { pending.remove(it) },
+                failed = { fail(it) },
+            )
+            frames.start()
+            if (lostPicture) {
+                frames.accept(true)
+                frames.accept(false)
+            }
+            assertEquals(1, pending.size)
+            frames.close()
+            assertTrue(pending.isEmpty())
+        }
+    }
+
     @Test fun oneRetryAndOneFallbackPerSelectionSurviveWindowAndScreenCycles() {
         val policy = CompanionFloatRecovery()
         assertEquals(CompanionFloatRecovery.Failure.IGNORE, policy.failed())
         policy.select(page)
         assertEquals(CompanionFloatRecovery.Failure.RETRY, policy.failed())
-        repeat(30) { policy.select(page) } // Ordinary pushes, resumes and window replacement.
+        repeat(30) { // Ordinary pushes, resumes and window replacement.
+            policy.select(page)
+            assertTrue(policy.retried)
+        }
         assertEquals(CompanionFloatRecovery.Failure.FALLBACK, policy.failed())
         assertTrue(policy.fallback)
         repeat(30) { assertEquals(CompanionFloatRecovery.Failure.IGNORE, policy.failed()) }
         policy.select(null)
+        assertFalse(policy.retried)
         assertFalse(policy.fallback)
         assertEquals(CompanionFloatRecovery.Failure.IGNORE, policy.failed())
         policy.select(page)
         assertEquals(CompanionFloatRecovery.Failure.RETRY, policy.failed())
+    }
+
+    @Test fun residentPixelPetStillOpensTheWorkConversation() {
+        assertFalse(openCompanionOnDoubleTap(resident = true, showingCompanion = false))
+        assertTrue(openCompanionOnDoubleTap(resident = true, showingCompanion = true))
+        assertFalse(openCompanionOnDoubleTap(resident = false, showingCompanion = true))
+        assertFalse(openCompanionOnDoubleTap(resident = false, showingCompanion = false))
+    }
+
+    @Test fun anAttachedPetStopsReportingVisibleWhenTheSystemHidesIt() {
+        assertTrue(petWindowShowing(attached = true, systemShown = true, capturing = false))
+        assertFalse(petWindowShowing(attached = true, systemShown = false, capturing = false))
+        assertFalse(petWindowShowing(attached = true, systemShown = true, capturing = true))
+        assertFalse(petWindowShowing(attached = false, systemShown = true, capturing = false))
     }
 
     @Test fun everyKnownHiddenOrPowerGateStopsTheRendererWithoutChangingPixelPolicy() {
@@ -152,6 +242,24 @@ class CompanionFloatPolicyTest {
         assertFalse(at(60_000)) // A reply gets read: counted from her last bubble, not the last touch.
         assertTrue(at(70_000))
         assertFalse(at(70_000, blocked = true)) // A drag, the bar or the menu.
+    }
+
+    @Test fun disablingIdleTuckStillAllowsFlingTouchAndBubble() {
+        val tuck = CompanionTuck(30_000)
+        val old = PetPush.fromMap(emptyMap<String, Any>(), 0)
+        val visible = PetPush.fromMap(mapOf("autoTuck" to false), 0)
+        fun want(push: PetPush, bubble: Boolean = false) = tuck.wanted(
+            bubble, held = false, blocked = false, calm = true, lastCallAt = 0, now = 60_000, autoTuck = push.autoTuck,
+        )
+        assertTrue(want(old))
+        assertFalse(want(visible))
+        tuck.putAway(null)
+        assertTrue(want(visible))
+        tuck.letGo()
+        assertFalse(want(visible))
+        tuck.putAway(null)
+        assertFalse(want(visible, bubble = true))
+        assertFalse(want(visible))
     }
 
     @Test fun putAwayByHandTakesHerReplyAlongButNotTheNextOne() {

@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -50,6 +51,7 @@ internal object CompanionAssistant {
 
     fun setSharePage(context: Context, enabled: Boolean) {
         preferences(context).edit().putBoolean("share_page", enabled).apply()
+        if (!enabled) pendingPage = null
     }
 
     fun selected(context: Context): Boolean = VoiceInteractionService.isActiveService(
@@ -59,19 +61,28 @@ internal object CompanionAssistant {
     fun openSettings(context: Context): Boolean {
         // Older Android versions also set the selected assistant's RecognitionService as
         // the system speech input. Keep the person's current provider for that delegation.
-        val service = Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
-            ?.let(ComponentName::unflattenFromString)
+        val service = try {
+            Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
+                ?.let(ComponentName::unflattenFromString)
+        } catch (_: SecurityException) { null }
         if (service != null && service.packageName != context.packageName)
             preferences(context).edit().putString("speech_service", service.flattenToString()).apply()
-        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
-            try {
-                context.startActivity(Intent(action))
-                return true
-            } catch (_: ActivityNotFoundException) {
-                // Some OEMs expose only the general default-apps page.
-            }
-        }
-        return false
+        // Some devices expose the voice settings activity but only let system apps launch it.
+        return open(context, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) ||
+            open(context, Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+    }
+
+    fun openPermissions(context: Context): Boolean = open(
+        context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+    )
+
+    private fun open(context: Context, intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 
     fun systemRecognizer(context: Context): ComponentName? {
@@ -150,7 +161,8 @@ private class CompanionAssistantSession(context: Context) : VoiceInteractionSess
         if (!awaitingPage) return
         awaitingPage = false
         main.removeCallbacks(openWithoutPage)
-        startAssistantActivity(EntryActivity.companionAssistant(context, page, returnToApp))
+        val shared = page?.takeIf { CompanionAssistant.sharePage(context) }
+        startAssistantActivity(EntryActivity.companionAssistant(context, shared, returnToApp))
     }
 
     override fun onHide() {

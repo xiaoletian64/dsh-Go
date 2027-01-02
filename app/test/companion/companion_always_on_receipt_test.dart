@@ -18,6 +18,7 @@ import 'package:dsh_app/companion/companion_residency.dart';
 import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/pets/overlay_channel.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
@@ -1237,10 +1238,17 @@ void main() {
     }
   });
 
-  Future<void> checkFloatingReply(String mark) async {
+  Future<void> checkFloatingReply(
+    String mark, {
+    bool fail = false,
+    bool fromFloat = true,
+    bool editShelf = false,
+  }) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     final root = await Directory.systemTemp.createTemp('float-answer-once-');
+    final keptReply = Completer<bool>();
+    var opens = 0;
     final memory = CompanionMemoryOwner(
       CompanionMemoryStore(sqlite3.openInMemory(), nowMilliseconds: () => _at),
       CompanionLocal.at(root, nowMilliseconds: () => _at),
@@ -1291,7 +1299,10 @@ void main() {
       overrides: [
         activeHostProvider.overrideWith(_Host.new),
         activeConnectionProvider.overrideWithValue(const AsyncData<HostConnection?>(null)),
-        companionFloatStoreProvider.overrideWithValue(() async => _Pack(root)),
+        companionFloatStoreProvider.overrideWithValue(() async {
+          opens++;
+          return _Pack(root);
+        }),
         companionMemoryOwnerProvider(root.absolute.path).overrideWith((ref) => memory),
         companionSpeakerProvider.overrideWithValue(speaker),
         companionEffectiveVoiceProvider.overrideWithValue(null),
@@ -1303,7 +1314,19 @@ void main() {
             mind: () => const CompanionMind.deepseek(apiKey: 'controlled-float-key'),
             client: () => MockClient((request) async {
               bodies.add(request.body);
-              if (++modelCalls == 1) return _reply(text: '$mark$answer');
+              if (fail) {
+                modelCalls++;
+                return http.Response('', 400);
+              }
+              if (++modelCalls == 1) {
+                if (editShelf) {
+                  // A removal from another view broadcasts a roster change even
+                  // if that character has just left the shelf.
+                  await _Pack(root).removeShelved('other-character');
+                  keptReply.complete(agent.running);
+                }
+                return _reply(text: '$mark$answer');
+              }
               // Anything else she notifies while looking at the screen.
               agent.notifyListeners();
               return _reply();
@@ -1324,20 +1347,39 @@ void main() {
     agent = container.read(companionAgentProvider);
     final finished = Completer<void>();
     void onFinished() {
-      if (!agent.running && agent.text.contains(answer) && !finished.isCompleted) finished.complete();
+      if (!agent.running && (fail ? agent.error != null : agent.text.contains(answer)) && !finished.isCompleted) {
+        finished.complete();
+      }
     }
 
     try {
       await container.read(companionResidencyProvider.notifier).refresh();
       await owner.submit(''); // Wait for the real resident to open.
       agent.addListener(onFinished);
-      expect(await owner.submit('你在吗', fromFloat: true), isTrue);
+      final opened = opens;
+      expect(await owner.submit('你在吗', fromFloat: fromFloat), isTrue);
+      if (editShelf) expect(await keptReply.future.timeout(const Duration(seconds: 5)), isTrue);
       await finished.future.timeout(const Duration(seconds: 5));
       await pumpEventQueue();
       expect(modelCalls, 1);
       expect(memory.store.requests().where((row) => row['category'] == 'chat'), hasLength(1));
+      if (fail) {
+        agent.notifyListeners();
+        await pumpEventQueue();
+        expect(bubbles.map((b) => b.text), fromFloat ? [appL10n.companionFloatFailed] : isEmpty);
+        expect(memory.store.messages().map((row) => row['text']), ['你在吗']);
+        return;
+      }
       final completed = bubbles.where((bubble) => bubble.text.contains(answer)).toList();
       expect(completed, isNotEmpty);
+      if (editShelf) {
+        expect(opens, opened, reason: 'a shelf-only revision must keep the active reader');
+        await _Pack(root).remove();
+        await owner.submit('');
+        expect(opens, opened + 1, reason: 'retiring the active pack still reloads its reader');
+        expect(owner.active, isTrue);
+        return;
+      }
       final firstShown = completed.first;
       expect(completed.map((bubble) => bubble.text).toSet(), {answer});
       expect(completed.map((bubble) => bubble.id).toSet(), {firstShown.id});
@@ -1430,7 +1472,11 @@ void main() {
     }
   }
 
+  test('a shelf-only removal does not interrupt a floating reply', () => checkFloatingReply('', editShelf: true));
   test('her answer in the floating chat is not shown again while she looks at the screen', () => checkFloatingReply(''));
+  test('a wordless model failure reaches the floating chat once', () => checkFloatingReply('', fail: true));
+  test('a wordless model failure from a notification stays out of the floating chat',
+      () => checkFloatingReply('', fail: true, fromFloat: false));
   for (final (kind, mark) in [('emotion', '[表情:开心]'), ('action', '[动作:点头]')]) {
     test('the Android floating Light reply hides its $kind mark on first display and reopening',
         () => checkFloatingReply(mark));

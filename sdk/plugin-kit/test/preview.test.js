@@ -74,6 +74,24 @@ test('a failed process or missing PNG cannot be reported as a rendered preview',
   assert.equal(second, 3)
 })
 
+test('preview distinguishes a failed launch from a partially rendered pair', t => {
+  const f = files(t)
+  const messages = []
+  t.mock.method(process.stderr, 'write', text => { messages.push(text); return true })
+  const args = [f.view, '--lang', 'en', '--out']
+  assert.equal(main([...args, f.out], () => ({ status: 1 })), 3)
+  assert.match(messages.join(''), /before test suite loaded/)
+  assert.match(messages.join(''), /new .*--out/)
+  messages.length = 0
+  const second = join(f.dir, 'partial')
+  assert.equal(main([...args, second], () => {
+    writeFileSync(join(second, 'light.png'), 'partial')
+    return { status: 1 }
+  }), 3)
+  assert.doesNotMatch(messages.join(''), /before test suite loaded/)
+  assert.ok(messages.join('').includes(second))
+})
+
 test('Windows starts flutter.bat through cmd.exe; other platforms and .exe start directly', () => {
   const args = ['test', '--no-pub', 'x_test.dart']
   assert.deepEqual(flutterCommand('/opt/flutter/bin/flutter', args, 'linux'), { file: '/opt/flutter/bin/flutter', args, options: {} })

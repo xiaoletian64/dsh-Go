@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 原生界面文字（通知、悬浮窗、前台服务、Toast），经 i18n/AppStrings.kt 跟随 App 语言。 -->
 <resources>
-    <string name="self_update_confirm_title">安装这次 DSH Go 更新？</string>
-    <string name="self_update_confirm">通道：%1$s（UID %2$d）\n版本：%3$s（%4$d）\nSHA-256：%5$s\n\n只允许这一次已校验的 DSH Go 更新。应用将关闭，正在进行的任务可能中断。现有应用数据会保留。系统签名验证和安全策略仍然生效，系统仍可能拒绝安装。</string>
-    <string name="self_update_allow_once">安装本次更新</string>
-    <string name="self_update_wait_title">结束本次安装等待？</string>
-    <string name="self_update_wait_confirm">先前的请求可能仍在系统安装器中执行。清除此本地记录不等于取消安装，请先确认系统没有正在进行的安装。清除记录不会安装、重试或切换安装通道。</string>
-    <string name="self_update_wait_end">清除等待记录</string>
-    <string name="phone_shell_confirm">执行 Android 系统命令（%1$s，UID %2$s）。这可能修改系统或应用数据；屏幕操作的免确认不适用。仅允许本条命令：\n\n%3$s</string>
+    <string name="self_update_confirm_title">安装这次更新？</string>
+    <string name="self_update_confirm">DSH Go 会关闭，正在进行的任务可能中断。对话和设置都会保留。</string>
+    <string name="self_update_confirm_detail">%3$s（%4$d）· %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">安装</string>
+    <string name="self_update_wait_title">不再等待安装结果？</string>
+    <string name="self_update_wait_confirm">先确认系统没有在安装。这只清除等待记录，不会取消安装。</string>
+    <string name="self_update_wait_end">不再等待</string>
+    <string name="phone_shell_confirm">执行 Android 系统命令（%1$s，UID %2$s）？可能修改系统或应用数据。\n\n%3$s</string>
     <!-- background -->
     <string name="background_shizuku_missing">未检测到可用的 Shizuku / Sui 接口</string>
     <string name="background_sui_stopped">Sui 接口当前不可用</string>
@@ -63,7 +64,7 @@
     <string name="overlay_continue">继续</string>
     <string name="overlay_public_approval">DSH 等你确认</string>
     <string name="overlay_channel">手机操控确认</string>
-    <string name="overlay_channel_description">DSH 操作手机时请你确认的提示（允许一次 / 本轮允许 / 取消）</string>
+    <string name="overlay_channel_description">DSH 操作手机前请你确认</string>
     <string name="overlay_stopped">已停止</string>
     <string name="overlay_paused">已暂停 · 点「继续」后 DSH 接着做</string>
     <string name="overlay_pause">暂停</string>
@@ -125,6 +126,7 @@
     <string name="pet_label">宠物</string>
     <string name="pet_open_channel">从宠物打开</string>
     <string name="pet_tap_open">点这里打开</string>
+    <string name="pet_open_blocked">请允许 DSH Go 在后台弹出界面，或开启宠物通知。</string>
     <string name="pet_probe_title">修复登录</string>
     <string name="pet_probe_done">做完了</string>
     <string name="pet_probe_public">有一轮完成了</string>
@@ -142,17 +144,21 @@
     <string name="pet_companion_answer">回她一句</string>
     <string name="pet_companion_typing">她在输入</string>
     <string name="pet_companion_room">去她的小屋</string>
+    <string name="pet_companion_to_work">切换到办公模式</string>
+    <string name="pet_companion_to_room">切换到小屋模式</string>
     <string name="pet_companion_unwatch">先别看屏幕</string>
     <string name="pet_companion_watch">再陪我看屏幕</string>
     <string name="pet_companion_tuck">收到屏幕边上</string>
     <string name="pet_companion_hide">隐藏一小时</string>
     <string name="pet_wheel_talk">聊两句</string>
     <string name="pet_wheel_room">去小屋</string>
+    <string name="pet_wheel_to_work">办公模式</string>
+    <string name="pet_wheel_to_room">小屋模式</string>
     <string name="pet_wheel_unwatch">别看屏幕</string>
     <string name="pet_wheel_watch">陪我看</string>
     <string name="pet_wheel_tuck">收到边上</string>
     <string name="pet_wheel_hide">隐藏一会</string>
-    <string name="pet_companion_unwatched">她不看屏幕了，想让她再看，长按她选「再陪我看屏幕」</string>
+    <string name="pet_companion_unwatched">已暂停看屏。想让她再看，长按她，在小屋模式中选「再陪我看屏幕」。</string>
     <string name="pet_companion_hidden">一小时后她再出来</string>
     <string name="pet_companion_task_done">那边做完了，要看看吗？</string>
     <string name="pet_companion_task_error">那边遇到点问题，一起看看吧。</string>
@@ -168,6 +174,7 @@
     <string name="pet_ask_send">发送</string>
     <string name="pet_ask_hold_to_talk">按住说话</string>
     <string name="pet_ask_sending">正在发送</string>
+    <string name="pet_ask_open_draft">未确认是否发出。点此在新对话中打开草稿。</string>
     <string name="pet_ask_failed">没发出去</string>
     <string name="pet_ask_listening">正在听，松开结束</string>
     <string name="pet_ask_transcribing">正在识别</string>
@@ -311,7 +318,6 @@
     <string name="service_stop_phone">停止手机操控</string>
     <string name="service_stop">停止引擎</string>
     <string name="service_package_checksum_failed">运行时包校验失败（sha256 不匹配），请重新安装 App</string>
-    <string name="service_storage_insufficient">存储空间不足：需要约 %1$s MB，当前可用 %2$s MB</string>
     <!-- voice call -->
     <string name="voice_call_channel">语音通话</string>
     <string name="voice_call_channel_description">语音通话在后台保持连接与收音时的常驻通知</string>

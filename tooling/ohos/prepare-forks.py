@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -44,7 +44,8 @@ def tree(root, ignored=()):
                 raise ValueError('non-regular package member: ' + str(path))
             data = path.read_bytes()
             rows.append({'path': relative, 'bytes': len(data), 'sha256': sha(data)})
-    rows.sort(key=lambda row: Path(row['path']))
+    # Pinned digests use POSIX component order, including case, on every host.
+    rows.sort(key=lambda row: PurePosixPath(row['path']))
     data = json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()
     return rows, sha(data)
 
@@ -232,7 +233,7 @@ def main():
         return
     if args.overrides is None or args.package:
         parser.error('--package-config requires --overrides and no --package')
-    original = args.overrides.read_text()
+    original = args.overrides.read_text(encoding='utf-8')
     if len(re.findall(r'^dependency_overrides:\s*$', original, re.M)) != 1:
         raise ValueError('expected one dependency_overrides mapping')
     roots = package_roots(args.package_config)
@@ -244,11 +245,11 @@ def main():
             raise ValueError('fork missing from package config: ' + name)
         output = args.output / name
         prepare(name, roots[name], output, config, config_sha)
-        relative = os.path.relpath(output / 'package', args.overrides.parent)
+        relative = Path(os.path.relpath(output / 'package', args.overrides.parent)).as_posix()
         additions.append(f'  {name}:\n    path: {json.dumps(relative)}\n')
-    if args.overrides.read_text() != original:
+    if args.overrides.read_text(encoding='utf-8') != original:
         raise ValueError('overrides changed while preparing')
-    args.overrides.write_text(original.rstrip('\n') + '\n' + ''.join(additions))
+    args.overrides.write_text(original.rstrip('\n') + '\n' + ''.join(additions), encoding='utf-8')
     print(json.dumps({'prepared': list(entries), 'overrides': str(args.overrides)}, indent=2))
 
 

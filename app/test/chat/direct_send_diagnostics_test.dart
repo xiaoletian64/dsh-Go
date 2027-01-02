@@ -12,7 +12,9 @@ import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/notify_state.dart' show appForegroundProvider, chatOnScreenProvider;
 import 'package:dsh_app/state/phone_state.dart';
+import 'package:dsh_app/state/sessions_state.dart' show currentSessionProvider;
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_app/usage/usage_stats.dart';
@@ -59,6 +61,9 @@ class _Carrier extends DshCarrier {
   bool autoReady = true;
   bool autoSnapshot = true;
   int seq = -1;
+  String? storedPrompt;
+  final injected = <Map<String, Object?>>[];
+  int get storedCursor => storedPrompt == null ? injected.length - 1 : 0;
 
   List<Map<String, Object?>> argsOf(String endpoint) => [
     for (final (name, args) in calls)
@@ -97,7 +102,7 @@ class _Carrier extends DshCarrier {
           'file': {'name': 'SYNTHETIC_FILE_PRIVATE', 'bytes': 4},
         });
       case 'session/projections':
-        return const RpcOk(null);
+        return RpcOk(storedCursor < 0 ? null : {'asOfSeq': storedCursor, 'values': <String, Object?>{}});
       default:
         throw StateError('unexpected fixture endpoint $endpoint');
     }
@@ -171,10 +176,17 @@ class _Link implements DshMuxLink {
       () => item(streamId, {
         'type': 'snapshot',
         'header': {'version': 4, 'id': _session, 'createdAt': 1800000000000, 'cwd': '/SYNTHETIC_CWD_PRIVATE'},
-        'cursor': -1,
-        'records': <Object?>[],
+        'cursor': carrier.storedCursor,
+        'records': [
+          ...carrier.injected,
+          if (carrier.storedPrompt case final id?)
+            {
+              'type': 'event',
+              'event': {'seq': 0, 'time': 1800000000000, 'type': 'user/message', 'data': _message(id)},
+            },
+        ],
         'hasMore': false,
-        'projections': {'asOfSeq': -1, 'values': <String, Object?>{}},
+        'projections': {'asOfSeq': carrier.storedCursor, 'values': <String, Object?>{}},
       }),
     );
   }
@@ -344,12 +356,14 @@ AppErrorRecord _failure(
   String host = 'ssh',
   required String category,
   bool unknown = false,
+  String? code,
 }) {
   final records = _added(before);
   expect(records, hasLength(1));
   final record = records.single;
   expect(record.source, AppErrorSource.session);
-  expect(record.message, 'chat_send_failure stage=$stage host=$host category=$category outcome_unknown=$unknown');
+  final suffix = code == null ? '' : ' code=$code';
+  expect(record.message, 'chat_send_failure stage=$stage host=$host category=$category outcome_unknown=$unknown$suffix');
   expect(record.stack, isEmpty);
   expect(record.message, isNot(contains('SYNTHETIC_')));
   return record;
@@ -390,6 +404,9 @@ void main() {
       expect(h.peer.carrier.prompts, hasLength(1));
       expect(h.state.pending, isEmpty);
       expect(h.state.error, appL10n.stateActionReason(appL10n.stateSendFailed, appL10n.stateChatWriterHeld));
+      expect(h.state.writerHeldRequestId, h.peer.carrier.prompts.single['requestId']);
+      expect(h.state.copyWith(clearError: true).writerHeldRequestId, isNull);
+      expect(h.state.copyWith(error: 'another error').writerHeldRequestId, isNull);
       expect(h.counts, isEmpty);
       final record = _failure(before, host: host.kind.name, category: 'session_writer_held');
 
@@ -470,6 +487,23 @@ void main() {
     });
   }
 
+  for (final stage in DshHttpTimeoutStage.values) {
+    testWidgets('a prompt timeout records ${stage.name} without replaying the message', (tester) async {
+      final h = await _Harness.start(tester);
+      final before = _before();
+      h.peer.carrier.promptError = DshTransportException('SYNTHETIC_TIMEOUT_PRIVATE', TimeoutException('wait'), stage);
+      expect(await h.chat.send(_text), isFalse);
+      _failure(before, category: 'http_${stage.name}_timeout', unknown: stage != DshHttpTimeoutStage.opening);
+      expect(h.state.error, isNot(contains('SYNTHETIC_')));
+      if (stage != DshHttpTimeoutStage.opening) expect(h.state.error, appL10n.stateChatSendUnconfirmed);
+      final first = h.peer.carrier.prompts.single['requestId'];
+      h.peer.carrier.promptError = null;
+      expect(await h.chat.send(_text), isTrue);
+      expect(h.peer.carrier.prompts.map((r) => r['requestId']), [first, first]);
+      h.dispose();
+    });
+  }
+
   for (final sample in <(Object, String)>[
     (const DshTransportException('SYNTHETIC_TRANSPORT_PRIVATE'), 'transport'),
     (const DshCarrierLostException('SYNTHETIC_CARRIER_PRIVATE'), 'carrier_lost'),
@@ -490,8 +524,28 @@ void main() {
       expect(await h.chat.send(_text), isTrue);
       expect(h.peer.carrier.prompts.last['requestId'], isNot(first));
       expect(h.counts, [UsageCount.turns, UsageCount.turns]);
+      h.dispose();
     });
   }
+
+  testWidgets('an attachment write refusal reaches the banner without leaking a private path', (tester) async {
+    final h = await _Harness.start(tester);
+    h.peer.carrier.uploadError = const DshRemoteException('session/attachment-invalid', 'SYNTHETIC_PATH_PRIVATE', {
+      'reason': 'ATTACHMENT_WRITE_FAILED',
+    });
+    final before = _before();
+    expect(await h.chat.send(_text, attachments: [_file()]), isFalse);
+    expect(h.peer.carrier.prompts, isEmpty);
+    expect(
+      h.state.error,
+      appL10n.stateActionReason(appL10n.stateAttachmentUploadFailed, appL10n.stateAttachmentWriteFailed),
+    );
+    _failure(before, stage: 'attachment_upload', category: 'remote_other', code: 'session/attachment-invalid');
+    h.peer.carrier.uploadError = null;
+    expect(await h.chat.send(_text, attachments: [_file()]), isTrue);
+    expect(h.peer.carrier.prompts, hasLength(1));
+    h.dispose();
+  });
 
   testWidgets('initial attachment upload failure is not a prompt failure', (tester) async {
     final h = await _Harness.start(tester);
@@ -532,7 +586,200 @@ void main() {
     expect(h.state.error, isNull);
     expect(h.counts, [UsageCount.turns]);
     expect(_added(before), isEmpty);
+    h.dispose();
   });
+
+  for (final host in [HostRef.local, _relay, _ssh]) {
+    testWidgets('silent follow on ${host.kind}: recover only the missing echo, never resend', (tester) async {
+      final h = await _Harness.start(tester, selected: host);
+      final carrier = h.peer.carrier;
+      final generation = h.peer.client.mux.generation;
+      expect(await h.chat.send(_text), isTrue);
+      carrier.storedPrompt = carrier.prompts.single['requestId']! as String;
+      expect(h.state.pending.single.requestId, carrier.storedPrompt);
+      await tester.pump(const Duration(seconds: 12));
+      await h.flush(tester);
+      expect(h.state.pending, isEmpty);
+      expect(h.state.items.whereType<UserChatItem>().single.requestId, carrier.storedPrompt);
+      expect(carrier.follows, hasLength(2));
+      expect(carrier.prompts, hasLength(1));
+      expect(h.peer.client.mux.generation, same(generation));
+    });
+  }
+
+  for (final gap in [true, false]) {
+    testWidgets('a scheduled local turn appears without sending or reconnecting (silent follow: $gap)', (tester) async {
+      final h = await _Harness.start(tester, selected: HostRef.local);
+      final carrier = h.peer.carrier;
+      final link = carrier.links.single;
+      final before = carrier.argsOf('session/projections').length;
+      void status(bool running) => link.item(link._eventsId!, {
+        'type': 'emit',
+        'event': 'api-session/status',
+        'args': [_session, running],
+      });
+      void record(String type, Map<String, Object?> data) {
+        final seq = carrier.injected.length;
+        carrier.injected.add({
+          'type': 'event',
+          'event': {'seq': seq, 'time': 1800000000000 + seq, 'type': type, 'data': data},
+        });
+        if (!gap) link.item(carrier.follows.single.$2, carrier.injected.last);
+      }
+
+      status(true);
+      record('turn/start', {'turn': 1});
+      record('user/message', _message('scheduler'));
+      record('assistant/message', {
+        'turn': 1,
+        'step': 1,
+        'message': {
+          'role': 'assistant',
+          'source': {'kind': 'llm'},
+          'content': [
+            {'type': 'text', 'text': 'scheduled reply'},
+          ],
+        },
+      });
+      record('turn/end', {
+        'turn': 1,
+        'reason': {'kind': 'completed'},
+      });
+      status(false);
+      await h.flush(tester);
+      await tester.pump(const Duration(seconds: 4));
+      await h.flush(tester);
+      expect(h.state.items.whereType<UserChatItem>().single.text, _text);
+      expect(h.state.items.whereType<AssistantChatItem>().single.text, 'scheduled reply');
+      expect(carrier.argsOf('session/projections'), hasLength(before + (gap ? 1 : 0)));
+      expect(carrier.follows, hasLength(gap ? 2 : 1));
+      expect(carrier.links, hasLength(1));
+      expect(carrier.prompts, isEmpty);
+    });
+  }
+
+  for (final (surface, visibility) in [
+    ('app', appForegroundProvider),
+    ('route', chatOnScreenProvider),
+    ('session', null),
+  ]) {
+    testWidgets('returning to the local $surface catches a completely silent turn', (tester) async {
+      final h = await _Harness.start(tester, selected: HostRef.local);
+      final carrier = h.peer.carrier;
+      final selected = h.container.read(currentSessionProvider.notifier)..select(_session);
+      void show(bool shown) {
+        if (visibility == null) {
+          selected.select(shown ? _session : 'another-session');
+        } else {
+          h.container.read(visibility.notifier).set(shown);
+        }
+      }
+
+      final before = carrier.argsOf('session/projections').length;
+      show(false);
+      // Both the follow and the separate Host status stream missed this plugin message.
+      carrier.storedPrompt = 'scheduler';
+      await tester.pump(const Duration(seconds: 3));
+      expect(carrier.argsOf('session/projections'), hasLength(before));
+      show(true);
+      await tester.pump(const Duration(seconds: 3));
+      await h.flush(tester);
+      expect(h.state.items.whereType<UserChatItem>().single.requestId, 'scheduler');
+      expect(carrier.argsOf('session/projections'), hasLength(before + 1));
+      expect(carrier.follows, hasLength(2));
+      expect(carrier.links, hasLength(1));
+      expect(carrier.prompts, isEmpty);
+
+      show(false);
+      show(true);
+      await tester.pump(const Duration(seconds: 3));
+      await h.flush(tester);
+      expect(carrier.follows, hasLength(2), reason: 'matching cursors keep the live follow');
+    });
+  }
+
+  testWidgets('return checks ignore a session left behind and a live follow that catches up', (tester) async {
+    final h = await _Harness.start(tester, selected: HostRef.local);
+    final carrier = h.peer.carrier;
+    final selected = h.container.read(currentSessionProvider.notifier);
+    selected.select(_session);
+    final foreground = h.container.read(appForegroundProvider.notifier);
+    final before = carrier.argsOf('session/projections').length;
+    foreground.set(false);
+    foreground.set(true);
+    selected.select('another-session');
+    await tester.pump(const Duration(seconds: 3));
+    selected.select(_session);
+    foreground.set(false);
+    foreground.set(true);
+    carrier.emit('user/message', _message('scheduler'));
+    await h.flush(tester);
+    await tester.pump(const Duration(seconds: 3));
+    expect(carrier.argsOf('session/projections'), hasLength(before));
+    expect(carrier.follows, hasLength(1));
+    expect(carrier.prompts, isEmpty);
+  });
+
+  testWidgets('a prompt accepted after a replacement snapshot still checks for its missing echo', (tester) async {
+    final h = await _Harness.start(tester);
+    final peer = h.peer;
+    final carrier = peer.carrier;
+    final gate = carrier.promptGate = Completer<RpcResult>();
+    final result = h.chat.send(_text);
+    await h.flush(tester);
+    final requestId = carrier.prompts.single['requestId']! as String;
+
+    carrier.autoReady = false;
+    carrier.links.last.lose();
+    await h.flush(tester);
+    carrier.links.last.ready();
+    await peer.client.mux.start();
+    await h.flush(tester);
+    expect(h.state.controlReady, isTrue);
+    expect(carrier.follows, hasLength(2));
+    expect(h.state.pending.single.requestId, requestId);
+
+    carrier.storedPrompt = requestId;
+    gate.complete(const RpcOk(null));
+    expect(await result, isTrue);
+    await tester.pump(const Duration(seconds: 12));
+    await h.flush(tester);
+    expect(h.state.pending, isEmpty);
+    expect(h.state.items.whereType<UserChatItem>().single.requestId, requestId);
+    expect(carrier.follows, hasLength(3));
+    expect(carrier.prompts, hasLength(1));
+  });
+
+  testWidgets('a later local echo does not cancel or postpone the earlier missing echo check', (tester) async {
+    final h = await _Harness.start(tester, selected: HostRef.local);
+    final carrier = h.peer.carrier;
+    final before = carrier.argsOf('session/projections').length;
+    expect(await h.chat.send('first'), isTrue);
+    await tester.pump(const Duration(seconds: 5));
+    expect(await h.chat.send(_text), isTrue);
+    carrier.emit('user/message', _message(carrier.prompts.last['requestId']! as String));
+    await h.flush(tester);
+    expect(h.state.pending.single.text, 'first');
+    await tester.pump(const Duration(seconds: 6));
+    expect(carrier.argsOf('session/projections'), hasLength(before + 1));
+    expect(carrier.follows, hasLength(1));
+    expect(carrier.prompts, hasLength(2));
+  });
+
+  for (final host in [HostRef.local, _relay, _ssh]) {
+    testWidgets('a normal echo on ${host.kind} needs no extra projection or follow', (tester) async {
+      final h = await _Harness.start(tester, selected: host);
+      final carrier = h.peer.carrier;
+      final before = carrier.argsOf('session/projections').length;
+      expect(await h.chat.send(_text), isTrue);
+      carrier.emit('user/message', _message(carrier.prompts.single['requestId']! as String));
+      await h.flush(tester);
+      await tester.pump(const Duration(seconds: 12));
+      expect(h.state.pending, isEmpty);
+      expect(carrier.argsOf('session/projections'), hasLength(before));
+      expect(carrier.follows, hasLength(1));
+    });
+  }
 
   testWidgets('empty input and normal success keep their original results and logging', (tester) async {
     final h = await _Harness.start(tester);
@@ -545,6 +792,7 @@ void main() {
     expect(h.state.error, isNull);
     expect(h.counts, [UsageCount.turns]);
     expect(_added(before), isEmpty);
+    h.dispose();
   });
 
   testWidgets('unsynchronized refusal and virtual sync deadline do not invent RPC failures', (tester) async {
@@ -558,6 +806,20 @@ void main() {
     expect(await pending, isFalse);
     expect(h.peer.carrier.prompts, isEmpty);
     expect(h.state.notice, appL10n.stateChatSyncRequired);
+    expect(_added(before), isEmpty);
+
+    // #4044: if the first snapshot never shows, reopen just the follow.
+    // This must not send the timed-out draft on the person's behalf.
+    final (link, old) = h.peer.carrier.follows.single;
+    h.peer.carrier.autoSnapshot = true;
+    await tester.pump(const Duration(seconds: 110));
+    await tester.pump(const Duration(seconds: 1));
+    await h.flush(tester);
+    expect(link.cancelled, contains(old));
+    expect(h.peer.carrier.follows, hasLength(2));
+    expect(h.peer.carrier.follows.last.$1, same(link));
+    expect(h.state.controlReady, isTrue);
+    expect(h.peer.carrier.prompts, isEmpty);
     expect(_added(before), isEmpty);
   });
 
@@ -613,6 +875,7 @@ void main() {
   for (final change in [
     'host',
     'host_aba_no_frame',
+    'host_aba_observed',
     'replacement_client',
     'new_generation',
     'follow_retired',
@@ -633,6 +896,12 @@ void main() {
           h.container.read(activeHostProvider.notifier).select(_relay);
           await h.flush(tester);
           expect(h.state.controlReady, isTrue);
+        case 'host_aba_observed':
+          h.container.read(activeHostProvider.notifier).select(_relay);
+          await h.flush(tester);
+          expect(h.state.pending, isEmpty);
+          h.container.read(activeHostProvider.notifier).select(_ssh);
+          await h.flush(tester);
         case 'host_aba_no_frame':
           final selected = h.container.read(activeHostProvider.notifier);
           selected.select(_relay);

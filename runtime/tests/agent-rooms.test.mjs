@@ -1,11 +1,14 @@
 // Agents on one host doing a job together in a room: by hand, across a restart, then at random.
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KINDS } from '../agent-host/lib/agents/room-names.js';
-import { nextTaskId } from '../agent-host/lib/agents/rooms.js';
+import { nextTaskId, Rooms } from '../agent-host/lib/agents/rooms.js';
+import { Peers } from '../agent-host/lib/agents/peers.js';
+import { Node } from '../agent-host/lib/hive/node.js';
 import { createAgentCommands, runAgentCommand } from '../agent-host/lib/agents/commands.js';
 import { RoomLog } from '../agent-host/lib/hive/room.js';
 import { mountDshPeer } from '../bridge/dsh-go-bridge/lib/agents/dsh-peer.js';
@@ -92,6 +95,291 @@ test('an agent opens a room itself; what they ask each other there is heard ther
 });
 const nodeRooms = s => [...s.rooms.feedOf('hive').entries.values()].flatMap(([, body]) => (body.room ? [body.room] : []));
 
+test('pausing before a seat opens keeps the missed message for its next turn exactly once', async t => {
+  const s = await stage(t, ['a', 'b'], async () => 'PASS');
+  const id = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'start' });
+  await s.settle();
+  const open = s.peers.open.bind(s.peers);
+  const barrier = Promise.withResolvers();
+  let opening = false;
+  s.peers.open = async (...args) => {
+    opening = true;
+    await barrier.promise;
+    return open(...args);
+  };
+  await s.rooms.say({ room: id, to: 'b', text: 'the missing question' });
+  await until(() => opening);
+  await s.rooms.stop({ room: id });
+  barrier.resolve();
+  await s.settle();
+  const seat = [...s.sessions.values()].find(session => session.agent === 'b');
+  assert.equal(seat.turns, 0);
+  await s.rooms.say({ room: id, to: 'b', text: 'continue now' });
+  await s.settle();
+  assert.equal(seat.turns, 1);
+  assert.match(seat.heard[0], /the missing question/);
+  await s.rooms.say({ room: id, to: 'b', text: 'one more' });
+  await s.settle();
+  assert.doesNotMatch(seat.heard[1], /the missing question/);
+});
+
+test('a queued question is not also read as news by the current turn (#4184)', async t => {
+  const busy = Promise.withResolvers(), next = Promise.withResolvers();
+  let briefing;
+  const s = await stage(t, ['a'], async ({ n, call }) => {
+    if (n === 1) {
+      busy.resolve();
+      await next.promise;
+      briefing = await call('work', {});
+    }
+    return 'PASS';
+  });
+  const id = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'start working' });
+  await busy.promise;
+  await s.rooms.say({ room: id, text: 'queued question' });
+  next.resolve();
+  await s.settle();
+  assert.doesNotMatch(briefing, /queued question/);
+  assert.equal(s.sessions.get('a/1').heard.filter(text => text.includes('queued question')).length, 1);
+});
+
+test('a refusal from before pause cannot mark the resumed seat as failed (#4184)', async t => {
+  const s = await stage(t, ['a'], async () => 'PASS');
+  const id = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'start' });
+  await s.settle();
+  const wake = s.peers.wake.bind(s.peers);
+  let pending;
+  s.peers.wake = (key, item) => { pending = [key, item]; };
+  await s.rooms.say({ room: id, text: 'old request' });
+  await until(() => pending);
+  s.peers.wake = wake;
+  await s.rooms.stop({ room: id });
+  await s.rooms.say({ room: id, text: 'continue' });
+  s.rooms.refused(...pending, 'old refusal');
+  await s.settle();
+  assert.equal(s.room(id).all().some(record => record.trouble === 'old refusal'), false);
+});
+
+test('an old stop arriving after resume does not stop the new turn or lose queued questions', async t => {
+  const barrier = Promise.withResolvers();
+  let working = false;
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (text.startsWith('The person says') && !working) {
+      working = true;
+      await barrier.promise;
+      await call('work', {});
+    }
+    return 'PASS';
+  });
+  const id = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'start' });
+  await s.settle();
+  await s.rooms.say({ room: id, text: 'interrupted question' });
+  await until(() => working);
+  await s.rooms.say({ room: id, text: 'still in inbox' });
+  await tick();
+  await s.rooms.stop({ room: id });
+  await s.rooms.say({ room: id, text: 'please continue' });
+  barrier.resolve();
+  await s.settle();
+  assert.equal(s.room(id).paused, false);
+  const { heard } = s.sessions.get('a/1');
+  assert.equal(heard.length, 3, 'do not run the old requests as separate turns');
+  assert.match(heard[2], /please continue/);
+  assert.match(heard[2], /interrupted question/);
+  assert.match(heard[2], /still in inbox/);
+});
+
+test('after pause and restart only the interrupted member gets the question again (#4184)', async t => {
+  const busy = Promise.withResolvers(), release = Promise.withResolvers();
+  const s = await stage(undefined, ['a', 'b'], async ({ agent, text, call }) => {
+    if (!text.includes('broadcast before pause')) return 'PASS';
+    if (agent === 'a') return 'already answered';
+    busy.resolve();
+    await release.promise;
+    await call('work', {});
+  });
+  const id = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'start' });
+  await s.settle();
+  await s.rooms.say({ room: id, text: 'broadcast before pause' });
+  await busy.promise;
+  await until(() => s.said(id).some(line => line.includes('already answered')));
+  await s.rooms.stop({ room: id });
+  release.resolve();
+  await s.settle();
+  await s.rooms.dispose();
+
+  const again = await stage(t, ['a', 'b'], async () => 'PASS', s.dataRoot);
+  await again.rooms.say({ room: id, text: 'continue' });
+  await again.settle();
+  const heard = agent => [...again.sessions.values()].find(session => session.agent === agent).heard;
+  assert.equal(heard('a').length, 1);
+  assert.equal(heard('b').length, 1);
+  assert.doesNotMatch(heard('a')[0], /broadcast before pause/);
+  assert.match(heard('b')[0], /broadcast before pause/);
+});
+
+test('a manually resumed session finds its saved seat on the first peer tool after restart (#4392)', async t => {
+  const s = await stage(undefined, ['a'], async () => 'PASS');
+  const id = await s.rooms.open({ agents: ['a'], cwd: '/work', title: 'manual return', text: 'start' });
+  await s.settle();
+  await s.rooms.dispose();
+
+  const again = await stage(t, ['a'], async () => 'PASS', s.dataRoot);
+  const key = await again.open('a');
+  const different = await again.open('a');
+  assert.match(await again.peers.call(different, 'work'), /You are in no room/);
+  // A DSH agent can load the peers plugin only on its first tool, after turn/start.
+  assert.match(await again.peers.call(key, 'work'), new RegExp(id));
+  assert.match(await again.peers.call(key, 'peers'), new RegExp(id));
+  assert.equal(again.running(), 0);
+});
+
+test('#3976 only local DSH room members get peer tools on a host without external agents', async t => {
+  const s = await stage(t, ['dsh'], async () => 'PASS');
+  const room = await s.rooms.open({ agents: ['dsh'], cwd: '/work', text: 'start' });
+  await s.settle();
+  const key = [...s.sessions.keys()][0];
+  const id = key.split('/')[1];
+  const hooks = new Map(), agents = new Map();
+  const create = (id, origin = 'user') => {
+    const tools = new Map();
+    const agent = { session: { id, header: { origin } }, tools, ctx: {
+      plugin({ apply }) {
+        apply({ tools: { register(tool) {
+          assert.ok(!tools.has(tool.name));
+          tools.set(tool.name, tool);
+        } } });
+        return { dispose() { tools.clear(); } };
+      },
+    } };
+    agents.set(id, agent);
+    hooks.get('agent/created')({agent});
+    return agent;
+  };
+  const ctx = {
+    on: (name, fn) => hooks.set(name, fn),
+    get: name => name === 'agents' ? agents : name === 'sessionController' ? {
+      prompt: ({ sessionId }) => { if (!agents.has(sessionId)) create(sessionId); },
+    } : undefined,
+  };
+  const peer = mountDshPeer(ctx, { getPeers: () => s.peers, wanted: () => false, skips: a => a.session.header.origin === 'companion' });
+  const live = create(id);
+  assert.equal(live.tools.size, 0);
+  peer.use(s.peers);
+  const other = await s.open('dsh');
+  s.peers.started(other); // A party record is not a seat.
+  assert.equal(create(other.split('/')[1]).tools.size, 0);
+  await peer.driver.deliver(key, 'one', 'work');
+  assert.ok(live.tools.has('peers_work'));
+  await peer.driver.deliver(key, 'two', 'work');
+  hooks.get('agent/status')({ agent: live, status: 'idle' });
+  assert.equal(live.tools.size, 0);
+  for (const origin of ['subagent', 'companion']) {
+    const skipped = create(id, origin);
+    await peer.driver.deliver(key, 'skip', 'work');
+    assert.equal(skipped.tools.size, 0);
+  }
+  agents.delete(id);
+  await peer.driver.deliver(key, 'cold', 'work');
+  const cold = agents.get(id);
+  const work = cold.tools.get('peers_work');
+  assert.ok(work);
+  await s.rooms.delete({room});
+  await assert.rejects(async () => work.execute({}, {agent: cold}), /no longer a room member/);
+  hooks.get('agent/status')({ agent: cold, status: 'idle' });
+  assert.equal(cold.tools.size, 0);
+  await peer.driver.deliver(key, 'left', 'hello');
+  assert.equal(cold.tools.size, 0);
+});
+
+for (const action of ['deliver', 'remove', 'pause', 'pause and resume']) {
+  test(`#3976 first DSH wake while room tools load: ${action}`, async t => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'dsh-room-tools-'));
+    const node = new Node('host', { journal: { push() {}, flat: () => [] } });
+    const ready = Promise.withResolvers(), tools = new Set(), prompts = [];
+    const agent = { status: 'idle', session: { id: 'one', header: { origin: 'user', cwd: '/work' } }, ctx: {
+      plugin({ apply }) {
+        apply({ tools: { register: tool => tools.add(tool.name) } });
+        return { await: () => ready.promise, dispose: () => tools.clear() };
+      },
+    } };
+    const agents = { get: id => id === 'one' ? agent : undefined, list: () => [agent] };
+    const sessionController = {
+      create: () => ({ sessionId: 'one' }),
+      prompt: ({ content }) => prompts.push(content[0].text),
+      cancel() {},
+    };
+    const ctx = { on() {}, get: name => ({ agents, sessionController })[name] };
+    const peer = mountDshPeer(ctx, { getPeers: () => peers, wanted: () => false });
+    const peers = new Peers([peer.driver]);
+    peer.use(peers);
+    const rooms = peers.rooms = new Rooms({ node, peers, dataRoot });
+    t.after(async () => { await rooms.dispose(); await rm(dataRoot, { recursive: true, force: true }); });
+    const room = await rooms.open({ agents: ['dsh'], cwd: '/work', text: 'start' });
+    await until(() => tools.has('peers_work'));
+    assert.deepEqual(prompts, []);
+    if (action === 'remove') await rooms.removeSeat({ room, seat: 'dsh' });
+    if (action.startsWith('pause')) await rooms.stop({ room });
+    if (action === 'pause and resume') await rooms.say({ room, text: 'go on' });
+    ready.resolve();
+    await tick();
+    if (action === 'remove' || action === 'pause') {
+      assert.deepEqual(prompts, []);
+      assert.equal(tools.size, 0);
+    } else {
+      await until(() => prompts.length > 0);
+      assert.equal(prompts.length, 1);
+      assert.match(prompts[0], action === 'deliver' ? /opened a room/ : /The person says[^\n]*:\n\ngo on/);
+      assert.ok(tools.has('peers_work'));
+    }
+  });
+}
+
+test('#3976 a declined DSH picture falls back to words only while its delivery is current', async () => {
+  const sent = [];
+  const controller = { async prompt({ content }) {
+    sent.push(content.map(part => part.type));
+    if (content.length > 1) throw new Error('image refused');
+  } };
+  const peer = mountDshPeer({ on() {}, get: name => name === 'sessionController' ? controller : undefined }, { wanted: () => false });
+  const pictures = [{ name: 'a.png', mediaType: 'image/png', bytes: Buffer.from('test') }];
+  const send = () => peer.driver.deliver('dsh/one', 'first', 'see attachment', pictures, () => active);
+  let active = true;
+  const pending = send();
+  active = false;
+  assert.equal((await pending).accepted, false);
+  assert.deepEqual(sent, [['text', 'image']]);
+  active = true;
+  assert.equal((await send()).accepted, true);
+  assert.deepEqual(sent, [['text', 'image'], ['text', 'image'], ['text']]);
+});
+
+test('a remote seat reset survives a restart between the reset and its local binding cleanup', async t => {
+  const s = await stage(undefined, ['a'], async () => 'PASS');
+  const id = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'private discussion' });
+  await s.settle();
+  assert.ok(s.sessions.has('a/1'));
+  await s.rooms.dispose();
+  // A peer's reset and our local handle clear are separate appends. Only
+  // the first reached disk. A newer binding must still win over the reset.
+  const file = join(s.dataRoot, 'hive', 'rooms.jsonl');
+  const record = s.room(id).draft({ by: 'you', seatRebind: { seat: 'a', reset: true } });
+  await appendFile(file, JSON.stringify({ room: id, record }) + '\n');
+  const again = await stage(undefined, ['a'], async () => 'PASS', s.dataRoot);
+  const previous = await again.open('a');
+  await assert.rejects(again.peers.call(previous, 'read', { from: `room/${id}` }), /not in room/);
+  assert.match(await again.peers.call(previous, 'work'), /You are in no room/);
+  await again.rooms.rebindSeat({ room: id, seat: 'a', session: 'a/2' });
+  await again.rooms.dispose();
+
+  const last = await stage(t, ['a'], async () => 'PASS', s.dataRoot);
+  await last.open('a');
+  const current = await last.open('a');
+  assert.match(await last.peers.call(current, 'read', { from: `room/${id}` }), /private discussion/);
+  assert.match(await last.peers.call(previous, 'work'), /You are in no room/);
+  assert.equal(last.running(), 0);
+});
+
 test('stopping holds everybody until the person speaks; a restart keeps the room and its sessions', async t => {
   let stop;
   const play = async ({ text, call }) => {
@@ -170,6 +458,54 @@ test('each member has a name of its own, of one kind in a room, in the language 
     assert.equal(new Set(all).size, all.length, 'a name tells its kind');
   }
   await s.settle();
+});
+
+test('#3858 two DSH members keep their original handles through a directed wake', async t => {
+  const s = await stage(t, ['dsh'], async () => 'PASS');
+  const live = await s.open('dsh'), sleeping = await s.open('dsh');
+  const first = s.sessions.get(live);
+  s.sessions.delete(sleeping);
+  const id = await s.rooms.open({
+    cwd: '/work', text: 'start with the reviewer',
+    members: [
+      { agent: 'dsh', session: live, name: 'Review', first: true },
+      { agent: 'dsh', session: sleeping, name: 'Build' },
+    ],
+  });
+  await s.settle();
+  assert.equal(s.sessions.get(live), first);
+  assert.match(first.heard.join(' '), /start with the reviewer/);
+  const before = first.turns;
+  await s.rooms.say({ room: id, to: 'dsh-2', text: 'continue the existing build' });
+  await s.settle();
+  assert.deepEqual([...s.sessions.keys()], [live, sleeping]);
+  assert.equal(s.sessions.get(sleeping).resumed, true);
+  assert.match(s.sessions.get(sleeping).heard.join(' '), /continue the existing build/);
+  assert.equal(first.turns, before);
+});
+
+test('a missing credential during wake does not orphan the sleeping seat', async t => {
+  const play = async ({ key }) => `here in ${key}`;
+  const before = await stage(undefined, ['a', 'b'], play);
+  const id = await before.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'begin' });
+  await before.settle();
+  await before.rooms.say({ room: id, to: 'b', text: 'remember me' });
+  await before.settle();
+  await before.rooms.dispose();
+
+  const after = await stage(t, ['a', 'b'], play, before.dataRoot);
+  const why = 'session credential not found';
+  const open = t.mock.method(after.peers, 'open', async () => { throw new Error(why); });
+  await after.rooms.say({ room: id, to: 'b', text: 'try again' });
+  await after.settle();
+  assert.equal(open.mock.callCount(), 1);
+  assert.ok(after.room(id).all().some(record => record.trouble === why));
+  open.mock.restore();
+  await after.rooms.say({ room: id, to: 'b', text: 'credentials restored' });
+  await after.settle();
+  assert.deepEqual([...after.sessions.keys()], ['b/2']);
+  assert.equal(after.said(id).at(-1), 'b: here in b/2');
+  assert.ok(!after.room(id).all().some(record => record.afresh));
 });
 
 test('a seat keeps its session while that one sleeps, and says so when it is lost', async t => {
@@ -270,11 +606,10 @@ test('what everybody lets go by is given to one of them, once; after that it wai
   assert.equal([...s.room(id).board().values()][0].why, 'cannot');
 });
 
-test('all answer the same on their own, then the first puts it together; who cannot is no hindrance', async t => {
+test('all answer the same on their own, then the first puts it together', async t => {
   let sum;
   const s = await stage(t, ['a', 'b', 'c'], async ({ agent, text, call }) => {
     if (/has an answer of their own/.test(text)) { sum = text; return 'We agree.'; }
-    if (agent === 'c') throw new Error('out of credit');
     assert.match(text, /each on their own/); assert.match(text, /\n  is this safe\?/);
     await tick(); await tick();
     const view = await call('work', { done: `${agent} says yes\nbecause` });
@@ -282,9 +617,30 @@ test('all answer the same on their own, then the first puts it together; who can
     return 'PASS';
   });
   const id = await s.rooms.open({ agents: ['a', 'b', 'c'], cwd: '/work', each: true, text: 'is this safe?' }); await s.settle();
-  assert.match(sum, /## A\na says yes\nbecause\n\n## B\nb says yes\nbecause\n\n## C\nout of credit/);
+  assert.match(sum, /## A\na says yes\nbecause\n\n## B\nb says yes\nbecause\n\n## C\nc says yes\nbecause/);
   assert.deepEqual(s.said(id), ['you: is this safe?', 'a: We agree.']);
   assert.deepEqual([...s.sessions.values()].map(each => each.turns), [2, 1, 1]);
+});
+
+test('a failed independent answer stays with its seat for retry, never a result to summarize', async t => {
+  const s = await stage(t, ['a', 'b'], async ({ agent, call, n, text }) => {
+    if (/has an answer of their own/.test(text)) return 'Both checked';
+    if (agent === 'b' && n === 1) throw new Error('out of credit');
+    await call('work', { done: 'verified' });
+    return 'PASS';
+  });
+  const id = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', each: true, text: 'check' });
+  await s.settle();
+  const task = [...s.room(id).board().values()].find(item => item.for === 'b');
+  assert.equal(task.state, 'open');
+  assert.equal(task.why, 'out of credit');
+  assert.ok(!task.result && !task.who);
+  assert.deepEqual([...s.sessions.values()].map(session => session.turns), [1, 1]);
+  assert.ok(!s.room(id).all().some(row => row.finished));
+  await s.rooms.assign({ room: id, task: task.id, to: 'b' });
+  await s.settle();
+  assert.equal(s.room(id).board().get(task.id).result, 'verified');
+  assert.equal(s.said(id).at(-1), 'a: Both checked');
 });
 
 test('a member asked by its plain name is the one in the room', async t => {
@@ -351,6 +707,25 @@ test('a person gives work out, adds some, and speaks to one; nobody else is woke
   assert.deepEqual([task.state, ...[...s.sessions.values()].map(each => each.turns)], ['open', 4, 2, 1], 'offered to each once, given to one, then left free');
   await s.rooms.assign({ room: id, task: task.id, to: 'c' }); await s.settle();
   assert.deepEqual(s.tasks(id), ['a chore done c c did it']);
+});
+
+test('room-add keeps the end of a long manual task in the details shown to its assignee', async t => {
+  const title = 'Collect raw data. '.repeat(16) + 'Send it only to the person.';
+  const s = await stage(t, ['a', 'b'], async ({ text, call }) => {
+    if (offered(text)) {
+      await call('work', { take: offered(text) });
+      await call('work', { done: 'done' });
+    }
+    return 'PASS';
+  });
+  const room = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'wait' });
+  await s.settle();
+  const cmds = createAgentCommands({ rooms: s.rooms });
+  assert.equal((await runAgentCommand(cmds, { op: 'room-add', room, title, to: 'b' })).ok, true);
+  await s.settle();
+  const [task] = s.room(room).board().values();
+  assert.equal(task.details, title);
+  assert.ok(s.sessions.get('b/2').heard.some(text => text.includes(title)));
 });
 
 test('unread overflow names omitted count, long say/done show read hints and cut counts, read(room/id/task) returns full text, and peers lists rooms with unread count', async t => {
@@ -556,11 +931,20 @@ test('finish review drops stale queued wakes when new tasks arrive, deduplicates
   // Let b finish t2 before a becomes idle, triggering cycle 2 finish wake while cycle 1 is still in a's inbox.
   await until(() => [...s.room(id).board().values()].filter(task => task.state === 'done').length >= 2);
   await tick(); await tick();
+  // The last wake in the batch is a direct message, but the review still needs t1.
+  await s.rooms.say({ room: id, to: 'a', text: 'Mention both tasks.' });
+  await until(() => !s.rooms.waking('a/1'));
   releaseA();
   await s.settle();
   assert.equal(aFinishes.length, 1, 'stale cycle 1 wake was dropped; only cycle 2 was delivered once');
+  assert.match(aFinishes[0], /Mention both tasks/);
+  assert.equal(aFinishes[0].match(/Use work to see the board/g)?.length, 1);
+  assert.match(aFinishes[0], /"t1": done by a: t1 ok/);
   assert.match(aFinishes[0], /"t2": done by b: t2 ok/);
   assert.equal(s.room(id).all().filter(record => record.finished).at(-1).finished, 2);
+  await s.rooms.say({ room: id, to: 'a', text: 'Anything else?' });
+  await s.settle();
+  assert.match(s.sessions.get('a/1').heard.at(-1), /No task changes/);
 
   // Fallback when first reviewer (mute) refuses delivery: no misleading finished record for mute; b takes over.
   const reviewedBy = [];
@@ -582,6 +966,34 @@ test('finish review drops stale queued wakes when new tasks arrive, deduplicates
   assert.deepEqual(reviewedBy, ['b']);
   const finRecords = s2.room(id2).all().filter(record => record.finished);
   assert.deepEqual(finRecords.map(({ by, finished }) => [by, finished]), [['b', 1]]);
+});
+
+test('a Chinese address ends at the member name, not after the following prose', async t => {
+  const s = await stage(t, ['a', 'b'], async () => 'PASS');
+  const room = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'address test' });
+  await s.settle();
+  await s.rooms.renameSeat({ room, seat: 'a', name: '小周' });
+  await s.rooms.renameSeat({ room, seat: 'b', name: '小周同学' });
+  const targets = async text => {
+    await s.rooms.say({ room, text });
+    await s.settle();
+    return s.room(room).all().find(record => record.say === text).to;
+  };
+  assert.deepEqual(await targets('@小周请联系 @小周同学'), ['a']);
+  assert.deepEqual(await targets('@小周同学请检查'), ['b']);
+  assert.deepEqual(await targets('@小周、@小周同学 请一起检查'), ['a', 'b']);
+  assert.deepEqual(await targets('B 你@小周试试'), []);
+});
+
+test('a queued room post cannot address a member removed by the previous command', async t => {
+  const s = await stage(t, ['a', 'b'], async () => 'PASS');
+  const room = await s.rooms.open({ agents: ['a', 'b'], cwd: '/work', text: 'address test' });
+  await s.settle();
+  await Promise.all([
+    s.rooms.removeSeat({ room, seat: 'b' }),
+    assert.rejects(s.rooms.say({ room, to: 'b', text: 'directed' }), /there is no b/),
+  ]);
+  assert.equal(s.room(room).all().some(record => record.say === 'directed'), false);
 });
 
 test('group message with @seat wakes only the mentioned member and ignores emails or expect_reply: false', async t => {
@@ -1131,6 +1543,20 @@ test('dead session handle during delivery auto-recovers in a fresh session inste
   assert.equal(lastBinding?.handle, freshKey);
 });
 
+test('new DSH seats use the registered workspace or the original folder, never both', async () => {
+  const calls = [];
+  const services = {
+    agents: new Map(),
+    workspaceRegistry: { resolveByPath: async path => path === '/work' ? { id: 'w' } : undefined },
+    sessionController: { create: async input => ({ sessionId: String(calls.push(input)) }) },
+  };
+  const { driver } = mountDshPeer({ on() {}, get: name => services[name] }, { wanted: () => false });
+  await driver.open('dsh', '/work');
+  await driver.open('dsh', '/other');
+  await driver.open('dsh', '/work', 'existing');
+  assert.deepEqual(calls, [{ workspaceId: 'w' }, { cwd: '/other' }]);
+});
+
 test('dsh-peer open verifies persisted session via resolveAgent before reusing (#3873)', async () => {
   const listeners = new Map();
   let created = 0;
@@ -1422,10 +1848,291 @@ test('room-seat-rename updates and clears seat names without resetting live sess
     .reduce((sum, [, sess]) => sum + sess.heard.length, 0);
   const heardBeforeA = heardTotal('a/');
   const heardBeforeC = heardTotal('c/');
-  await hostA.rooms.say({ room: sameHostId, text: 'hey @code reviewer please check after rename' });
+  await hostA.rooms.say({ room: sameHostId, text: '@code reviewer please check after rename' });
   await hostA.settle();
   const lastSay = hostA.room(sameHostId).all().filter(rec => rec.by === 'you' && rec.say).at(-1);
   assert.deepEqual(lastSay.to, ['a'], 'say() resolved @mention to exact seat id');
   assert.ok(heardTotal('a/') > heardBeforeA, 'multi-word @mention woke Code Reviewer');
   assert.equal(heardTotal('c/'), heardBeforeC, 'shorter prefix seat "Code" on same host was NOT woken');
+
+  const recipients = async (text, to) => {
+    await hostA.rooms.say({ room: sameHostId, text, to });
+    await hostA.settle();
+    return hostA.room(sameHostId).all().find(rec => rec.by === 'you' && rec.say === text.trim()).to;
+  };
+  assert.deepEqual(await recipients('B 你@Code Reviewer 试试'), []);
+  assert.deepEqual(await recipients('举例：“@Code”'), []);
+  assert.deepEqual(await recipients('  @Code，请联系 @Code Reviewer'), ['c']);
+  assert.deepEqual(await recipients('@Code、@Code Reviewer 一起检查'), ['c', 'a']);
+  assert.deepEqual(await recipients('@Code hello', 'a'), ['a']);
+});
+
+test('stopping one room cannot pause an unrelated question held by the same session in a second room', async t => {
+  const blocked = Promise.withResolvers(), release = Promise.withResolvers();
+  let other;
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (text.includes('needs a decision')) {
+      if (offered(text)) await call('work', { room: other, take: offered(text) });
+      await call('work', { room: other, ask: 'which version?' });
+    }
+    if (text.includes('cancel this turn')) {
+      blocked.resolve();
+      await release.promise;
+      await call('work', {});
+    }
+    return 'PASS';
+  });
+  const session = await s.open('a');
+  const open = title => s.rooms.open({ members: [{ agent: 'a', session }], cwd: '/work', text: title });
+  const first = await open('one');
+  await s.settle();
+  other = await open('two');
+  await s.settle();
+  await s.rooms.add({ room: other, title: 'needs a decision', to: 'a' });
+  await s.settle();
+  assert.equal([...s.room(other).board().values()][0].state, 'need');
+  await s.rooms.say({ room: first, text: 'cancel this turn' });
+  await blocked.promise;
+  await s.rooms.stop({ room: first });
+  release.resolve();
+  await s.settle();
+  assert.equal(s.room(first).paused, true);
+  assert.equal(s.room(other).paused, false);
+  assert.equal([...s.room(other).board().values()][0].state, 'need');
+});
+
+test('a shared session reports its plan only to the room that woke it', async t => {
+  const blocked = Promise.withResolvers(), release = Promise.withResolvers();
+  const s = await stage(t, ['a'], async ({ text }) => {
+    if (text.includes('report progress')) {
+      blocked.resolve();
+      await release.promise;
+    }
+    return 'PASS';
+  });
+  const session = await s.open('a');
+  const open = title => s.rooms.open({ members: [{ agent: 'a', session }], cwd: '/work', text: title });
+  const first = await open('one');
+  await s.settle();
+  const other = await open('two');
+  await s.settle();
+  await s.rooms.say({ room: first, text: 'report progress' });
+  await blocked.promise;
+  const task = id => [...s.room(id).board().values()][0];
+  try {
+    for (const room of [first, other]) {
+      await s.rooms.add({ room, title: 'a task' });
+      await s.rooms.assign({ room, task: task(room).id, to: 'a' });
+    }
+    s.peers.planned(session, [{ content: 'private' }, { content: 'steps' }]);
+    assert.deepEqual(task(first).steps, ['private', 'steps']);
+    assert.deepEqual(task(other).steps ?? [], []);
+  } finally {
+    release.resolve();
+    await s.settle();
+  }
+});
+
+test('the hive reports a shared session once and identifies the room of its active turn', async t => {
+  const blocked = Promise.withResolvers(), release = Promise.withResolvers();
+  const s = await stage(t, ['a'], async ({ text }) => {
+    if (text.includes('work in the second room')) {
+      blocked.resolve();
+      await release.promise;
+    }
+    return 'PASS';
+  });
+  const session = await s.open('a');
+  const open = title => s.rooms.open({ members: [{ agent: 'a', session }], cwd: '/work', text: title });
+  await open('one');
+  await s.settle();
+  const second = await open('two');
+  await s.settle();
+  const here = () => [...s.node.feed('hive').entries.values()].map(([, body]) => body.here).findLast(Boolean)?.sessions;
+  await s.rooms.say({ room: second, text: 'work in the second room' });
+  await blocked.promise;
+  try {
+    await until(() => here()?.[0]?.busy);
+    assert.equal(here()[0].room, second);
+  } finally {
+    release.resolve();
+    await s.settle();
+  }
+  s.sessions.delete(session);
+  s.peers.gone(session);
+  await until(() => !here()[0].busy);
+  assert.deepEqual(here().map(item => item.key), [session]);
+  assert.equal(here()[0].room, second);
+});
+
+test('#4548 archive is append-only, idempotent, survives restart and keeps old results readable', async t => {
+  const play = async ({ text, call }) => {
+    if (offered(text)) {
+      await call('work', { take: offered(text), done: 'checked the result' });
+    }
+    return 'PASS';
+  };
+  const s = await stage(t, ['a'], play);
+  const room = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'wait' });
+  await s.settle();
+  const commands = createAgentCommands({ rooms: s.rooms });
+  const archive = () => runAgentCommand(commands, { op: 'room-board-archive', room });
+  assert.deepEqual((await archive()).result, { archived: 0, ids: [] });
+  await s.rooms.add({ room, title: 'test result' });
+  await s.settle();
+  const [task] = s.room(room).board().values();
+  assert.equal(task.state, 'done');
+  const first = await Promise.all([archive(), archive()]);
+  assert.deepEqual(first.map(reply => reply.result.archived), [1, 0]);
+  assert.deepEqual(first[0].result.ids, [task.id]);
+  assert.equal(s.room(room).board().size, 0);
+  assert.equal(s.room(room).all().filter(entry => entry.boardCleared).length, 1);
+  assert.match(await s.peers.call('a/1', 'read', { from: `room/${room}/${task.id}` }), /checked the result/);
+  assert.match(await s.peers.call('a/1', 'work', { room }), /No tasks yet/);
+  await s.rooms.dispose();
+  const back = await stage(t, ['a'], play, s.dataRoot);
+  assert.equal(back.room(room).board().size, 0);
+  assert.equal(back.room(room).board({ withArchived: true }).get(task.id).result, 'checked the result');
+  await back.rooms.add({ room, title: 'new task' });
+  await back.settle();
+  assert.deepEqual([...back.room(room).board().values()].map(row => row.title), ['new task']);
+  assert.equal(back.room(room).board({ withArchived: true }).size, 2);
+});
+
+test('#4548 a concurrent addition remains on the board in any journal order', () => {
+  const entries = [
+    { id: 'a', at: [1, 'a'], add: { id: 'old', title: 'done' } },
+    { id: 'b', at: [2, 'a'], on: 'a', change: { state: 'done', result: 'ok' } },
+    { id: 'c', at: [3, 'b'], add: { id: 'new', title: 'another host', needs: ['old'] } },
+    { id: 'd', at: [4, 'a'], boardCleared: { ids: ['old'] } },
+  ];
+  for (const list of [entries, [...entries].reverse()]) {
+    const log = new RoomLog('a');
+    for (const record of list) {
+      log.know(record);
+      log.board();
+    }
+    assert.deepEqual([...log.board().keys()], ['new']);
+    assert.equal(log.ready()[0].id, 'new');
+    assert.equal(log.board({ withArchived: true }).get('old').result, 'ok');
+  }
+});
+
+test('#4548 a pending question prevents archiving and leaves its answer channel intact', async t => {
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (offered(text)) await call('work', { take: offered(text), ask: 'Which account?' });
+    return 'PASS';
+  });
+  const room = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'wait' });
+  await s.rooms.add({ room, title: 'confirm' });
+  await s.settle();
+  await assert.rejects(s.rooms.archiveBoard({ room }), /finish all tasks/);
+  assert.equal([...s.room(room).board().values()][0].state, 'need');
+  assert.ok(!s.room(room).all().some(record => record.boardCleared));
+});
+
+test('#4548 a direct message batched with an offer keeps its completed prerequisite', async t => {
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (/opened a room/.test(text)) {
+      const board = await call('work', { add: [{ title: 'original' }, { title: 'follow-up', needs: ['original'] }] });
+      await call('work', { take: idOf(board, 'original'), done: 'baseline verified' });
+    } else if (offered(text)) {
+      await call('work', { take: offered(text), done: 'checked' });
+    }
+    return 'PASS';
+  });
+  // Deliver both wakes in the same turn of the event loop.
+  const wake = s.peers.wake.bind(s.peers);
+  let pending;
+  s.peers.wake = (key, item) => {
+    if (item.offer) { pending = [key, item]; return; }
+    if (pending) { wake(...pending); pending = undefined; }
+    wake(key, item);
+  };
+  const room = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'start' });
+  await until(() => pending);
+  await s.rooms.say({ room, to: 'a', text: 'Check it carefully.' });
+  await s.settle();
+  const combined = s.sessions.get('a/1').heard.find(text => offered(text));
+  assert.match(combined, /Check it carefully/);
+  assert.match(combined, /"original": done by a: baseline verified/);
+  assert.match(combined, /"follow-up": free/);
+});
+
+test('#4477 #4548 a wake gives guidance and only the task changes; explicit work stays complete', async t => {
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (offered(text)) await call('work', { take: offered(text), done: 'result' });
+    return 'PASS';
+  });
+  const room = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'wait' });
+  await s.settle();
+  for (let i = 0; i < 4; ++i) {
+    await s.rooms.add({ room, title: 'old-' + i });
+    await s.settle();
+  }
+  const say = async text => {
+    await s.rooms.say({ room, text });
+    await s.settle();
+    return s.sessions.get('a/1').heard.at(-1);
+  };
+  const last = await say('How is it going?');
+  assert.match(last, /Use work.*report.*made.*@seat/);
+  assert.match(last, /No task changes/);
+  assert.doesNotMatch(last, /old-0/);
+  assert.match(await s.rooms.work('a/1', { room }), /old-0.*done by/);
+  await s.rooms.dispose();
+  const back = await stage(t, ['a'], () => 'PASS', s.dataRoot);
+  await back.rooms.say({ room, text: 'Review the summary' });
+  await back.settle();
+  const compact = back.sessions.get('a/1').heard.at(-1);
+  assert.match(compact, /done: 4 tasks/);
+  assert.doesNotMatch(compact, /old-0/);
+  const { ids } = await back.rooms.archiveBoard({ room });
+  await back.rooms.say({ room, text: 'What is left?' });
+  await back.settle();
+  const cleared = back.sessions.get('a/1').heard.at(-1);
+  assert.match(cleared, /Archived:/);
+  assert.ok(ids.every(id => cleared.includes(id)));
+});
+
+test('#4535 the first room window keeps state and pages speech across live appends', async t => {
+  const s = await stage(t, ['a'], () => 'PASS');
+  const room = await s.rooms.open({ agents: ['a'], cwd: '/work', text: 'start' });
+  await s.settle();
+  await s.rooms.dispose();
+  const line = (n, fields) => JSON.stringify({ room, record: {
+    id: `r${n}`, at: [n + 100, 'host'], time: n, by: 'a', to: [], ...fields,
+  } });
+  const rows = [
+    line(0, { add: { id: 'task', title: 'old task' } }),
+    line(1, { say: 'approval', kind: 'ask', ask: 'q1' }),
+    line(2, { say: 'file', files: [{ id: 'pic', name: 'file' }] }),
+    ...Array.from({ length: 76 }, (_, i) => line(i + 3, { say: `text-${i + 1}` })),
+  ];
+  await appendFile(join(s.dataRoot, 'hive', 'rooms.jsonl'), rows.join('\n') + '\n');
+  const next = await stage(t, ['a'], () => 'PASS', s.dataRoot);
+  const feed = next.node.feed(`t/${room}/recent`);
+  const initial = [...feed.entries.values()];
+  const words = initial.filter(entry => entry[2]?.n);
+  assert.equal(words.length, 30);
+  assert.equal(words[0][2].n, 47);
+  assert.ok(initial.some(([, record]) => record.add?.id === 'task'));
+  assert.ok(initial.some(([, record]) => record.ask === 'q1'));
+  assert.ok(initial.some(([, record]) => record.files?.length));
+  assert.ok(initial.some(([, record]) => record.start));
+  assert.equal(next.room(room).all().filter(record => record.say?.startsWith('text-')).length, 76);
+  const commands = createAgentCommands({ rooms: next.rooms });
+  const page = async (before, epoch = feed.epoch) =>
+    (await runAgentCommand(commands, { op: 'room-earlier', room, before, epoch })).result;
+  const middle = await page(words[0][2].n);
+  assert.equal(middle.before, 17);
+  await next.rooms.say({ room, text: 'live' });
+  await next.settle();
+  const first = await page(middle.before);
+  assert.equal(first.before, 1);
+  const complete = [...first.records, ...middle.records, ...words.map(([, record]) => record)];
+  assert.deepEqual(complete.map(record => record.say), Array.from({ length: 76 }, (_, i) => `text-${i + 1}`));
+  assert.deepEqual((await page(1)).records, []);
+  assert.deepEqual(await page(2, 'expired'), { reset: true });
+  assert.deepEqual(await page(90), { reset: true });
 });

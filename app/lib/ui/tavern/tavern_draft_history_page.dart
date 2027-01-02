@@ -12,7 +12,7 @@ import '../../tavern/tavern_authoring.dart';
 import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_tool_turns.dart' show tavernNewId;
 import '../bots/bot_format.dart' show shortTime;
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/brief_notice.dart';
 import '../common/empty_view.dart';
 import '../features/feature_kit.dart' show QuietSpinner;
@@ -44,18 +44,13 @@ class _TavernDraftHistoryPageState extends ConsumerState<TavernDraftHistoryPage>
 
   Future<void> _restore(TavernAuthoringRevisionSummary version, TavernAuthoringRevisionSummary current) async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.tavernDraftRestoreTitle(version.revision)),
-        content: Text(l10n.tavernDraftRestoreBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.tavernDraftRestore)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.tavernDraftRestoreTitle(version.revision),
+      body: l10n.tavernDraftRestoreBody,
+      action: l10n.tavernDraftRestore,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     final operation = _operation ??= tavernNewId();
     setState(() => _busy = true);
     String notice;

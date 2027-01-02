@@ -1,19 +1,48 @@
 // Controls the Theme Studio's groups share: a group that folds its advanced half away, captioned chip choices,
 // sliders that can fall back to a default, and text fields that stay in step with the draft.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
+import '../../../state/settings_state.dart';
 import '../../common/capsule_chip.dart';
 import '../../common/expand_reveal.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 
 String studioText(String zh, String en) => AppLocale.usesEnglishFallback ? en : zh;
+
+/// This slider is shared with the selected theme row. It never edits the zip.
+class AssistantAvatarSizePicker extends ConsumerWidget {
+  const AssistantAvatarSizePicker({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        StudioSlider(
+          label: l10n.hubSettingsAssistantAvatarSize,
+          value: ref.watch(settingsProvider.select((s) => s.assistantAvatarSize)),
+          fallback: AssistantAvatarSize.standard,
+          min: AssistantAvatarSize.min,
+          max: AssistantAvatarSize.max,
+          step: 2,
+          format: (v) => '${v.round()} dp',
+          onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setAssistantAvatarSize(v!)),
+        ),
+        Text(l10n.hubSettingsAssistantAvatarLocal, style: Theme.of(context).textTheme.bodySmall),
+      ],
+    );
+  }
+}
 
 /// One titled group: [basics] always show, [more] sits behind a fold at the bottom.
 class StudioGroup extends StatelessWidget {

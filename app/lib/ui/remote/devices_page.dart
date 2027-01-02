@@ -8,7 +8,7 @@ import 'package:dsh_client/dsh_client.dart'
         DeviceLogoutCompleted,
         DeviceLogoutFailed,
         DeviceLogoutRejected,
-        DshClient;
+        DshRemoteException;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,8 +16,7 @@ import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart' show hostNameProvider;
 import '../../state/device_hub_state.dart';
 import '../../state/hosts_state.dart';
-import '../../state/read_list_identity.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/empty_view.dart';
 import '../common/expand_reveal.dart';
 import '../common/fade_in.dart';
@@ -59,27 +58,35 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
     });
   }
 
-  Future<void> _signOut(DshClient client, DeviceInfo device) async {
+  Future<void> _signOut(DeviceHubOwner owner, DeviceHubList shown, DeviceInfo device) async {
+    bool current() =>
+        mounted &&
+        ref.read(deviceHubOwnerProvider) == owner &&
+        identical(owner.client.mux.generation, owner.generation);
+    if (!current()) return;
     final l10n = context.l10n;
-    final name = deviceName(l10n, device);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.devicesSignOutTitle(name)),
-        content: Text(l10n.devicesSignOutBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.devicesSignOut)),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
+    final name = deviceName(l10n, device);
+    final ok = await showConfirm(
+      context,
+      title: l10n.devicesSignOutTitle(name),
+      body: l10n.devicesSignOutBody,
+      action: l10n.devicesSignOut,
+    );
+    if (!ok || !current()) return;
+    // A poll can change the caller or retire the row while the dialog is open.
+    final latest = ref.read(deviceHubProvider).asData?.value;
+    if (latest == null ||
+        latest.hostId != shown.hostId ||
+        latest.currentDeviceId != shown.currentDeviceId ||
+        !latest.devices.any((item) => item.id == device.id)) {
+      return;
+    }
     setState(() => _signingOut.add(device.id));
     String message;
     try {
-      final result = await client.requestDeviceLogout(device.id);
-      if (result is DeviceLogoutCompleted) _gone.add(device.id);
+      final result = await owner.client.requestDeviceLogout(device.id);
+      if (current() && result is DeviceLogoutCompleted) _gone.add(device.id);
       message = switch (result) {
         DeviceLogoutCompleted() => l10n.devicesSignedOut(name),
         DeviceLogoutFailed() => l10n.devicesSignOutUnconfirmed(name),
@@ -89,10 +96,17 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
           _ => l10n.devicesSignOutUnsupported,
         },
       };
+    } on DshRemoteException catch (e) {
+      message = switch (e.code) {
+        'device-hub/current-device' => l10n.devicesCurrentHint,
+        'device-hub/device-required' => l10n.devicesReadOnly,
+        'METHOD_NOT_ALLOWED' => l10n.devicesSignOutBlocked,
+        _ => l10n.devicesSignOutFailed,
+      };
     } catch (_) {
       message = l10n.devicesSignOutFailed;
     }
-    if (!mounted) return;
+    if (!current()) return;
     setState(() => _signingOut.remove(device.id));
     // A failed issuer may have revoked part of it already: re-read, never guess.
     ref.invalidate(deviceHubProvider);
@@ -104,13 +118,25 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    ref.listen(deviceHubOwnerProvider, (_, _) {
+      _poll?.cancel();
+      _signingOut.clear();
+      _gone.clear();
+    });
     ref.listen(deviceHubProvider, (_, next) {
-      final list = next.value;
-      if (list != null && !next.isLoading) _schedule(list);
+      final list = next.asData?.value;
+      if (list != null && !next.isLoading) {
+        _gone.clear();
+        _schedule(list);
+      }
     });
     final async = ref.watch(deviceHubProvider);
-    final client = ref.watch(readListLiveConnectionProvider)?.client;
-    final list = async.value;
+    final owner = ref.watch(deviceHubOwnerProvider);
+    final list = async.asData?.value;
+    // The Host checks the caller's binding for every logout, regardless of
+    // target. A launch-token connection may list devices without one.
+    final recognized = list?.currentDeviceId != null;
+    final supported = owner?.client.carrier.allowsEndpoint('deviceHub/requestLogout') ?? false;
     final selected = ref.watch(activeHostProvider);
     final devices = [...?list?.devices];
     if (list != null) devices.sort((a, b) => _compare(list, a, b));
@@ -131,7 +157,9 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
                   device: device,
                   current: device.id == list.currentDeviceId,
                   busy: _signingOut.contains(device.id),
-                  onSignOut: client == null ? null : () => unawaited(_signOut(client, device)),
+                  onSignOut: owner != null && recognized && supported
+                      ? () => unawaited(_signOut(owner, list, device))
+                      : null,
                 ),
               ),
             ),
@@ -156,7 +184,12 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
     }
     return AppPage.list(
       title: l10n.devicesTitle,
-      subtitle: Text(l10n.devicesHint),
+      subtitle: Text(switch (list) {
+        null => l10n.devicesHint,
+        _ when !recognized => l10n.devicesReadOnly,
+        _ when !supported => l10n.devicesSignOutBlocked,
+        _ => l10n.devicesCurrentHint,
+      }),
       children: [
         AnimatedSwitcher(
           duration: AppMotion.of(context, AppMotion.standard),
@@ -211,7 +244,7 @@ class _DeviceRow extends StatelessWidget {
       title: deviceName(l10n, device),
       badge: device.secure ? null : StatusChip(tone: StatusTone.warn, label: l10n.devicesInsecure),
       subtitle: details.join(' · '),
-      trailing: current
+      trailing: current || onSignOut == null
           ? null
           : AnimatedSwitcher(
               duration: AppMotion.of(context, AppMotion.quick),

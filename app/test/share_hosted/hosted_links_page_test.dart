@@ -276,7 +276,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('hosted-delete-M000000001')));
     await tester.pumpAndSettle();
     expect(find.text('删除这个链接？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
     await tester.pumpAndSettle();
     expect(find.text(_links[0].title), findsOneWidget);
 

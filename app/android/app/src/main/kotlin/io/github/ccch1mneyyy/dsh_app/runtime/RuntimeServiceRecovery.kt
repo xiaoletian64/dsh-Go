@@ -41,6 +41,22 @@ internal class RuntimeServiceRecovery(
         runStopOwner = stopOwner
     }
 
+    enum class Retry { NONE, PROCESS, SERVICE }
+
+    // A stop clears the options before ACTION_STOP arrives. A newer START owns its own launch.
+    @Synchronized fun retryTarget(serviceRunning: Boolean): Retry = when {
+        runStopOwner != stopOwner || optionsForStart(recreated = false) == null -> Retry.NONE
+        serviceRunning -> Retry.PROCESS
+        else -> Retry.SERVICE
+    }
+
+    /** Cancel recovery before the queued STOP. An already accepted replacement START keeps its own options. */
+    @Synchronized fun stopOnRemoval(enabled: Boolean): String? {
+        if (!enabled || runStopOwner != stopOwner) return null
+        clear()
+        return runStopOwner
+    }
+
     @Synchronized fun clear() {
         requested = null
         updateHint(null)

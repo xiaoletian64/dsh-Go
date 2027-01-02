@@ -33,6 +33,7 @@ export 'src/account/remote_account.dart'
         RemotePairing,
         RemoteUser;
 export 'src/account/secret_store.dart';
+export 'src/attention.dart';
 export 'src/carrier/tunnel_carrier.dart';
 export 'src/channel/rpc_client.dart';
 export 'src/dsh_web.dart';

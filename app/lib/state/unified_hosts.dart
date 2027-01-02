@@ -3,8 +3,8 @@
 // one physical machine never appears twice across Mobile UI or Hive.
 
 import '../l10n/l10n.dart';
-import '../remote/relay/relay_backend.dart';
 import 'computers_state.dart';
+import 'hosts_state.dart';
 
 /// Whether [computer] and [relayHost] carry the exact same non-empty 32-byte
 /// base64url public key.
@@ -27,6 +27,15 @@ RelayHost? matchingRelayHost(PairedComputer computer, Iterable<RelayHost> relayH
     offlineMatch ??= host;
   }
   return offlineMatch;
+}
+
+/// A live relay can predate local pairing. Keep the selected connection
+/// even when its presence is stale or another listing of that computer is online.
+HostRef computerRowTarget(PairedComputer computer, Iterable<RelayHost> hosts, HostRef active) {
+  if (active.kind == HostKind.relay && hosts.any((h) => h.id == active.id && sameIdentityKey(computer, h))) {
+    return active;
+  }
+  return HostRef.computer(computer.id);
 }
 
 /// Filters out any [RelayHost] whose `identityKey` already matches a

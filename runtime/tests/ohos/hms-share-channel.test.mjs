@@ -286,10 +286,10 @@ test('all accepted URIs are requested before the first copy finishes; contents a
 
 test('incoming exact file/count/total caps, too-many and too-large map to actual Dart strings', async t => {
   const f = await shareFixture(t); const sources = [];
-  for (let i = 0; i < 10; i++) sources.push(await f.external(String(i), 'item'));
+  for (let i = 0; i < 21; i++) sources.push(await f.external(String(i), 'item'));
   f.receive(sources.map(source => ({ uri: source.uri, title: 'file', utd: 'general.file' })));
   await ready(f); await waitEvents(f, 1);
-  assert.equal(f.delivered[0].value.files.length, 9); assert.equal(f.delivered[0].value.skipped[0].reason, 'too_many');
+  assert.equal(f.delivered[0].value.files.length, 20); assert.equal(f.delivered[0].value.skipped[0].reason, 'too_many');
   const huge = await f.external('huge', ''); await fsp.truncate(huge.path, 200 * 1024 * 1024 + 1);
   f.receive([{ uri: huge.uri, utd: 'general.file' }]); await waitEvents(f, 2);
   assert.equal(f.delivered[1].value.files.length, 0); assert.equal(f.delivered[1].value.skipped[0].reason, 'too_large');
@@ -304,7 +304,7 @@ test('incoming policy matches Android and Dart while outgoing and count limits s
   const f = await shareFixture(t);
   assert.equal(f.policy.SHARE_MAX_FILE, 200 * 1024 * 1024);
   assert.equal(f.policy.SHARE_MAX_TOTAL, 400 * 1024 * 1024);
-  assert.equal(f.policy.SHARE_MAX_ITEMS, 9);
+  assert.equal(f.policy.SHARE_MAX_ITEMS, 20);
   assert.equal(f.policy.SHARE_OUT_MAX_BYTES, 300 * 1024 * 1024);
 });
 

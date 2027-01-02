@@ -47,9 +47,18 @@ class AgentInventoryCard extends ConsumerWidget {
     final l10n = context.l10n;
     final async = ref.watch(agentInventoryProvider(backendId));
     final inventory = async.value;
+    // ACP only lists servers supplied at session startup. Empty inventory
+    // fields don't tell us what the CLI loaded from its own configuration.
+    final acp = backendId.startsWith('acp:');
     Widget card(List<Widget> rows) => Padding(
       padding: const EdgeInsets.only(bottom: 24),
-      child: ListPageCard(title: l10n.agentInventoryGroup, children: rows),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListPageCard(title: l10n.agentInventoryGroup, children: rows),
+          if (acp && inventory != null) FeatureNote(l10n.agentInventoryAcpNote),
+        ],
+      ),
     );
     // Nothing to list yet: one quiet row saying when there will be.
     Widget quiet(String why, {VoidCallback? onTap}) => card([
@@ -69,7 +78,7 @@ class AgentInventoryCard extends ConsumerWidget {
     if (!async.isLoading && inventory == null) return quiet(l10n.agentInventoryLater);
     String? count(int? n) => switch (n) {
       null => null,
-      0 => l10n.agentInventoryNone,
+      0 => acp ? l10n.agentInventoryUnread : l10n.agentInventoryNone,
       final n => l10n.agentInventoryCount(n),
     };
     void open(AgentInventoryPart part) =>
@@ -152,18 +161,26 @@ class AgentInventoryPage extends ConsumerWidget {
         AgentInventoryPart.skills => _skills(context, inventory.skills, inventory.subagents),
         AgentInventoryPart.instructions => _instructions(context, inventory.instructionFiles),
       };
-      children = rows.isEmpty
-          ? [
-              FeatureMessage(
-                icon: AppIcons.pluginInventory,
-                title: switch (part) {
-                  AgentInventoryPart.mcp => l10n.agentInventoryNoMcp,
-                  AgentInventoryPart.skills => l10n.agentInventoryNoSkills,
-                  AgentInventoryPart.instructions => l10n.agentInventoryNoInstructions,
-                },
-              ),
-            ]
-          : [...rows, FeatureNote(l10n.agentInventoryNote(agent))];
+      if (backendId.startsWith('acp:')) {
+        children = [
+          ...rows,
+          if (rows.isEmpty) FeatureMessage(icon: AppIcons.pluginInventory, title: l10n.agentInventoryUnread),
+          FeatureNote(l10n.agentInventoryAcpNote),
+        ];
+      } else {
+        children = rows.isEmpty
+            ? [
+                FeatureMessage(
+                  icon: AppIcons.pluginInventory,
+                  title: switch (part) {
+                    AgentInventoryPart.mcp => l10n.agentInventoryNoMcp,
+                    AgentInventoryPart.skills => l10n.agentInventoryNoSkills,
+                    AgentInventoryPart.instructions => l10n.agentInventoryNoInstructions,
+                  },
+                ),
+              ]
+            : [...rows, FeatureNote(l10n.agentInventoryNote(agent))];
+      }
     }
     return AppPage.list(title: title, children: children);
   }
@@ -222,6 +239,7 @@ class AgentInventoryPage extends ConsumerWidget {
   ) {
     final l10n = context.l10n;
     if (servers.isEmpty) return const [];
+    final acp = backendId.startsWith('acp:');
     final caps = ref.watch(agentChatProvider.select((v) => v.backendId == backendId ? v.capabilities : null));
     bool acts(String status) => caps != null && (caps.mcpToggle || (caps.mcpReconnect && status != 'disabled'));
     return [
@@ -237,6 +255,7 @@ class AgentInventoryPage extends ConsumerWidget {
                   'failed' => l10n.agentMcpFailed,
                   'needs-auth' => l10n.agentMcpNeedsAuth,
                   'disabled' => l10n.agentMcpDisabled,
+                  'pending' when acp => l10n.agentMcpSupplied,
                   _ => l10n.agentMcpPending,
                 },
                 if (server.toolCount case final count?) l10n.agentMcpTools(count),
@@ -250,6 +269,7 @@ class AgentInventoryPage extends ConsumerWidget {
                 'failed' => StatusTone.error,
                 'needs-auth' => StatusTone.warn,
                 'disabled' => StatusTone.idle,
+                'pending' when acp => StatusTone.idle,
                 _ => StatusTone.busy,
               }),
             ),

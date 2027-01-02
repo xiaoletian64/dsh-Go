@@ -15,8 +15,8 @@ import 'package:path_provider/path_provider.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_provider.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
 import '../common/discard_guard.dart';
 import '../common/sheet_title_bar.dart';
 import '../features/feature_kit.dart';
@@ -148,18 +148,14 @@ class TavernPersonasPage extends ConsumerWidget {
 /// and what was already written stays. True when it was deleted.
 Future<bool> deleteTavernPersona(BuildContext context, WidgetRef ref, TavernPersona persona) async {
   final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.tavernPersonaDeleteTitle(persona.name)),
-      content: Text(l10n.tavernPersonaDeleteMessage),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(dialog).pop(false), child: Text(l10n.commonCancel)),
-        TextButton(onPressed: () => Navigator.of(dialog).pop(true), child: Text(l10n.commonDelete)),
-      ],
-    ),
+  final ok = await showConfirm(
+    context,
+    title: l10n.tavernPersonaDeleteTitle(persona.name),
+    body: l10n.tavernPersonaDeleteMessage,
+    action: l10n.commonDelete,
+    danger: true,
   );
-  if (ok != true) return false;
+  if (!ok) return false;
   Feel.thud();
   await ref.read(tavernProvider).deletePersona(persona.id);
   unawaited(_dropAvatar(persona.avatarPath));

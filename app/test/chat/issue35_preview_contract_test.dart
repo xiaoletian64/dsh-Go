@@ -12,7 +12,7 @@ import '../plugins/islands/support/fakes.dart';
 import 'support/harness.dart';
 
 void main() {
-  for (final extension in ['docx', 'html']) {
+  for (final (extension, local) in [('doc', false), ('docx', true), ('ppt', false), ('pptx', true), ('html', true)]) {
     for (final converts in [false, true]) {
       testWidgets('$extension menu advertises only supported preview modes (converter: $converts)', (tester) async {
         final artifact = Artifact(path: '/root/workspace/document.$extension', origin: ArtifactOrigin.linked, turn: 1);
@@ -30,8 +30,8 @@ void main() {
         );
         await tester.tap(find.text('open menu'));
         await tester.pumpAndSettle();
-        // HTML renders in the app; a Word document needs the Host to convert it.
-        expect(find.text('预览'), extension == 'html' || converts ? findsOneWidget : findsNothing);
+        // HTML, DOCX and PPTX have local readers. DOC and PPT need the Host converter.
+        expect(find.text('预览'), local || converts ? findsOneWidget : findsNothing);
         expect(find.text('用其他应用打开'), findsOneWidget);
         expect(tester.takeException(), isNull);
       });

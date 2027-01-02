@@ -110,8 +110,10 @@ withdrawn 投稿记录不能恢复。撤回尚未获批准的 draft / pending / 
 | `GET /admin/reports` | `?status=open&kind=pet&limit=20&cursor=<reportId>`；status、kind 可省略 | 200 `{reports, nextCursor}`；先筛选再分页；status 为 open / resolved |
 | `GET /admin/reports/<reportId>` | 无 | 200 `{report, target}`，包括被举报版本的当前指向与撤回记录 |
 | `POST /admin/reports/<reportId>/resolve` | `{decision: "handled" 或 "dismissed", reason}`，理由必填且 1..2000 码点 | 200 `{report, target}`；处理与审计同次 CAS，不自动撤回版本 |
-| `GET /admin/audit` | `?limit=20&cursor=<eventId>` | 200 `{events, nextCursor}`；只读 |
+| `GET /admin/audit` | `?limit=20&cursor=<eventId>` | 200 `{events, nextCursor, capacity}`；只读，容量按整份状态快照计算 |
 | `POST /admin/releases/withdraw` | `{kind, id, version, reason}`，`reason` 1..2000 码点 | 200 `{withdrawn:{kind, id, version, reason, at}}` |
+
+只有管理员读取审计页时才返回同一快照的 `capacity`。`stateBytes`、`byteLimit` 分别是状态对象实际字节数和容量上限。`liveSubmissions`、`activeReleases`、`openReports` 是未撤回投稿、未撤回发布和未处理举报的数量，对应预留 `submissionBytes`、`releaseBytes`、`reportBytes`。扣除这些预留后的 `remainingBytes`、`remainingAuditSlots` 和 `remainingWithdrawalSlots` 可能为负。`remainingSubmissionSlots`、`remainingReleaseSlots`、`remainingCurrentSlots`、`remainingReportSlots` 分别是投稿、发布、在架项目和举报记录的剩余条数。所有数值均为整数。读取容量不会清理记录或消耗写入预算。
 
 review 重复相同终态决策不重验、不改变当前公开行或原 review 信息，也不新增审计；对相反终态决策或已撤回记录返回 409。要重新发布未撤回的旧版，须使用新的 requestId，以原 SHA / size 创建新投稿、进入 pending 后再批准；对旧 approved 原 sid 重发 approve 只返回历史记录，不会重新上架。已进入版本撤回账本的 release 不能通过新投稿恢复。
 

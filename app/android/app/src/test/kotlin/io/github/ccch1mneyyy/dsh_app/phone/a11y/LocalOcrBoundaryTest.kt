@@ -47,6 +47,15 @@ class LocalOcrBoundaryTest {
         assertTrue(LocalOcrBoundary.message(empty).contains("未提供视觉元素"))
     }
 
+    @Test fun missingFrameAndDeadlineAreNotReportedAsDisabledOrMissingOcr() {
+        fun hint(reason: LocalOcrResult.Reason) = LocalOcrBoundary.message(LocalOcrResult.Unavailable(reason))
+        val missing = hint(LocalOcrResult.Reason.NO_FRAME)
+        assertTrue(missing.contains("无可用画面"))
+        assertTrue(missing.contains("handoff"))
+        assertTrue(hint(LocalOcrResult.Reason.DEADLINE).contains("超时"))
+        assertFalse(hint(LocalOcrResult.Reason.PRIVACY_UNVERIFIED).contains("重新"))
+    }
+
     @Test fun exceptionsBecomeFixedFailureWithoutTheirMessage() {
         val result = read { throw IllegalStateException("private raw OCR content") }
         assertEquals(LocalOcrResult.Failed(LocalOcrResult.Failure.ENGINE), result)

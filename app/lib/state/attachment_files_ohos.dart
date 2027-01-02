@@ -42,17 +42,28 @@ class OhosAttachmentFiles {
     required int maxImageBytes,
     required bool allowEmpty,
     required Future<T> Function(List<OhosAttachmentFile>) use,
-  }) async {
+  }) => _consume(
+    (owner) => channel.invokeListMethod<Object?>('pick', {
+      'owner': owner,
+      'limit': limit,
+      'maxFileBytes': maxFileBytes,
+      'maxTotalBytes': maxTotalBytes,
+      'maxImageBytes': maxImageBytes,
+      'allowEmpty': allowEmpty,
+    }),
+    use,
+  );
+
+  Future<void> consumeArchive(Future<void> Function(List<OhosAttachmentFile>) use) =>
+      _consume((owner) => channel.invokeListMethod<Object?>('pickArchive', {'owner': owner}), use);
+
+  Future<T> _consume<T>(
+    Future<List<Object?>?> Function(String owner) pick,
+    Future<T> Function(List<OhosAttachmentFile>) use,
+  ) async {
     final owner = 'dart-${DateTime.now().microsecondsSinceEpoch}-${_serial++}';
     try {
-      final values = await channel.invokeListMethod<Object?>('pick', {
-        'owner': owner,
-        'limit': limit,
-        'maxFileBytes': maxFileBytes,
-        'maxTotalBytes': maxTotalBytes,
-        'maxImageBytes': maxImageBytes,
-        'allowEmpty': allowEmpty,
-      });
+      final values = await pick(owner);
       return await use((values ?? []).map(OhosAttachmentFile.parse).toList(growable: false));
     } finally {
       // Also runs for a malformed reply, stream failure, limit rejection and

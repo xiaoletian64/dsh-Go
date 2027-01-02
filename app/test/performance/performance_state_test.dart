@@ -25,7 +25,7 @@ void main() {
 
   group('documented defaults', () {
     for (final tier in DeviceTier.values) {
-      test('${tier.name} selects the expected automatic defaults', () {
+      test('#440 ${tier.name} selects the expected automatic defaults', () {
         final policy = PerformanceDefaults.resolve(snapshot(tier), const PerformancePrefs());
         final full = tier != DeviceTier.low;
         expect(policy.blur, full);
@@ -38,7 +38,7 @@ void main() {
         expect(policy.petEnabled, full);
         expect(policy.autoStartLocal, full);
         expect(policy.recommendRemote, !full);
-        expect(policy.keepEngineInBackground, isFalse);
+        expect(policy.toMap(), isNot(contains('keepEngineInBackgroundDefault')));
       });
     }
 
@@ -94,6 +94,53 @@ void main() {
       });
     }
 
+    test('opening a new chat on launch is opt-in and persists', () async {
+      start();
+      await loaded(container);
+      expect(container.read(settingsProvider).startNewChat, isFalse);
+      await container.read(settingsProvider.notifier).setStartNewChat(true);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).startNewChat, isTrue);
+    });
+
+    test('queued sends are opt-in and persist across launches', () async {
+      start();
+      await loaded(container);
+      expect(container.read(settingsProvider).queueDuringTurn, isFalse);
+      await container.read(settingsProvider.notifier).setQueueDuringTurn(true);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).queueDuringTurn, isTrue);
+    });
+
+    test('mobile web Enter is an independent, persistent opt-in', () async {
+      start();
+      await loaded(container);
+      expect(container.read(settingsProvider).mobileWebEnterSends, isFalse);
+      await container.read(settingsProvider.notifier).setMobileWebEnterSends(true);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).mobileWebEnterSends, isTrue);
+      expect(container.read(settingsProvider).hardwareEnterSends, isFalse);
+    });
+
+    test('reply shortcuts stay independent across reloads', () async {
+      start();
+      await loaded(container);
+      expect(container.read(settingsProvider).hideReplyFork, isFalse);
+      expect(container.read(settingsProvider).hideReplyRegenerate, isFalse);
+      await container.read(settingsProvider.notifier).setHideReplyFork(true);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).hideReplyFork, isTrue);
+      expect(container.read(settingsProvider).hideReplyRegenerate, isFalse);
+      await container.read(settingsProvider.notifier).setHideReplyRegenerate(true);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).hideReplyRegenerate, isTrue);
+    });
+
     test('hardware Enter preference defaults off, persists, and reloads', () async {
       start();
       await loaded(container);
@@ -105,6 +152,16 @@ void main() {
       container.invalidate(settingsProvider);
       await loaded(container);
       expect(container.read(settingsProvider).hardwareEnterSends, isTrue);
+    });
+
+    test('holding the empty composer to talk defaults on and can be disabled across launches', () async {
+      start();
+      await loaded(container);
+      expect(container.read(settingsProvider).holdEmptyFieldToTalk, isTrue);
+      await container.read(settingsProvider.notifier).setHoldEmptyFieldToTalk(false);
+      container.invalidate(settingsProvider);
+      await loaded(container);
+      expect(container.read(settingsProvider).holdEmptyFieldToTalk, isFalse);
     });
 
     test('low device defaults do not create user preference keys', () async {

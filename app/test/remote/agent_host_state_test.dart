@@ -4,9 +4,11 @@
 @Timeout(Duration(minutes: 3))
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dsh_app/remote/secret_store.dart';
 import 'package:dsh_app/remote/ssh/agent_host_package.dart';
 import 'package:dsh_app/remote/ssh/ssh_link.dart';
 import 'package:dsh_app/remote/ssh/ssh_transport.dart';
@@ -20,6 +22,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/agent_host_sources.dart';
 import 'support/local_computer.dart';
+import 'support/fake_ssh.dart';
 
 class _Link extends SshHostLink {
   _Link(this._computer, SshDshMode mode)
@@ -32,6 +35,22 @@ class _Link extends SshHostLink {
   Future<SshTransport> get transport async => _computer;
 }
 
+class _AttachComputer extends LocalComputer {
+  _AttachComputer(super.home);
+  final _done = Completer<void>();
+  @override
+  Future<void> get done => _done.future;
+  @override
+  bool get isClosed => _done.isCompleted;
+  @override
+  void close() => _done.complete();
+  @override
+  Future<TunnelChannel> openTunnel(String host, int port) async {
+    if (port == 1) throw const TunnelRefused();
+    return super.openTunnel(host, port);
+  }
+}
+
 void main() {
   const host = HostRef.ssh('ssh-1');
   final files = agentHostSources();
@@ -39,7 +58,7 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    computer = LocalComputer(Directory.systemTemp.createTempSync('agent host '));
+    computer = _AttachComputer(Directory.systemTemp.createTempSync('agent host '));
   });
 
   /// A phone with the app version [id] of the host, connected to the computer.
@@ -70,6 +89,44 @@ void main() {
     expect(agentsOnly.view().supported, isTrue);
     await computer.discard();
   });
+
+  test('an attached DSH refusal exposes only the responding Agent Host, retaining its opt-out', () async {
+    final owner = phone('2.0.0+5', mode: SshDshMode.none);
+    expect(await owner.controller.connect(), isNotNull);
+    final config = sampleSsh.copyWith(dshMode: SshDshMode.attachOnly, remotePort: 1);
+    final attached = HostRef.ssh(config.id);
+    final scope = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        secretStoreProvider.overrideWithValue(MemorySecretStore()),
+        networkKicksProvider.overrideWithValue(const Stream.empty()),
+        sshTransportFactoryProvider.overrideWithValue((params, verify) async {
+          expect(await verify(FakeSshServer().hostKey), isTrue);
+          return computer;
+        }),
+      ],
+    );
+    addTearDown(scope.dispose);
+    final hosts = scope.read(hostsProvider.notifier);
+    await hosts.ready;
+    await hosts.saveSsh(
+      config,
+      secrets: const SshSecrets(password: 'pw', attachToken: 'fixture'),
+    );
+    scope.listen(remoteConnectionProvider(attached), (_, _) {});
+    final connection = await scope.read(remoteConnectionProvider(attached).future).timeout(const Duration(seconds: 8));
+    expect(connection!.hasDsh, isFalse);
+    final independent = await connection.client.agentHost!();
+    expect((await independent!.agentHostService()).build, owner.view().service!.build);
+    expect(scope.read(hostLinkProvider(attached))!.status.error!.kind, HostLinkErrorKind.tunnelFailed);
+    SharedPreferences.setMockInitialValues({'agent_host.on.ssh-1': false});
+    final optedOut = phone('2.0.0+5', mode: SshDshMode.attachOnly);
+    final before = computer.scripts;
+    expect(await optedOut.controller.attachRunning(), isFalse);
+    expect(computer.scripts, before);
+    await owner.controller.setOn(false);
+    await computer.discard();
+  }, skip: missingForAgentHost());
 
   test('agents-only SSH host brings up the agent host without prior opt-in', () async {
     final agentsOnly = phone('2.0.0+5', mode: SshDshMode.none);

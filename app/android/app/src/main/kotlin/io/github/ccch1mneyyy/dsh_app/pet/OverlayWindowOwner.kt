@@ -24,6 +24,8 @@ internal class OverlayWindowOwner(private val nonce: String = UUID.randomUUID().
 
     val pendingRemovals: Int get() = entries.values.count { !it.live }
     val registeredWindows: Int get() = entries.values.count { it.remove != null }
+    /** Includes the input's exit animation and a removal still awaiting platform detachment. */
+    val inputWindowPresent: Boolean get() = entries[Role.ASK]?.remove != null
 
     /** A host is an actual Context instance, not just its application/accessibility type. */
     fun isHost(value: Any) = host === value
@@ -107,6 +109,13 @@ internal class OverlayWindowOwner(private val nonce: String = UUID.randomUUID().
     fun openToken(): String? = entries[Role.PET]?.ticket?.takeIf(::owns)?.let { "$nonce:$generation:${it.sequence}" }
 
     fun acceptsOpen(token: String?) = token != null && token == openToken()
+
+    fun offerOpenFallback(token: String, post: () -> Boolean, explain: () -> Unit) {
+        if (!acceptsOpen(token)) return
+        // Permission can change between checking the channel and posting.
+        val posted = try { post() } catch (_: SecurityException) { false }
+        if (!posted) explain()
+    }
 }
 
 /**

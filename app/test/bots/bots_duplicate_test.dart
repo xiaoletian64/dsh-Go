@@ -38,7 +38,7 @@ void main() {
       jsonDecode(File('../packages/dsh_client/test/fixtures/dsbot_duplicate_bot.json').readAsStringSync()) as Map;
   final copy = (fixture['first']['value'] as Map).cast<String, Object?>();
   final row = find.byKey(const ValueKey('duplicate-bot-row'));
-  final confirm = find.byKey(const ValueKey('duplicate-bot-confirm'));
+  final confirm = find.widgetWithText(FilledButton, '复制');
   Future<ProviderContainer> open(
     WidgetTester t,
     FakeDsBotTransport old,
@@ -90,7 +90,7 @@ void main() {
     final old = fake();
     await open(t, old, fake());
     await start(t);
-    expect(find.textContaining('先发送一句问候'), findsOneWidget);
+    expect(find.textContaining('先发一句问候'), findsOneWidget);
     expect(old.endpoints, isNot(contains('duplicate-bot')));
     await t.tap(find.text('取消'));
     await frames(t);

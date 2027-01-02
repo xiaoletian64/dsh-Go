@@ -4,9 +4,14 @@
 // that revision, and its controls go back to the plugin with the action
 // name and value; `patch` and `stale` land on it.
 
+import 'dart:async';
+
 import 'package:dsh_app/plugins/native/native_model.dart';
 import 'package:dsh_app/plugins/seams/seams.dart';
+import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/plugins/native/native_panel.dart';
 import 'package:dsh_app/ui/plugins/seats/plugin_seat_page.dart';
@@ -102,9 +107,69 @@ FakeBridge usageBridge() {
   return bridge;
 }
 
+class _PanelSessions extends FakeSessions {
+  Completer<void>? pending;
+
+  @override
+  Future<String> createForConnection(
+    HostConnection conn, {
+    required bool Function() isCurrent,
+    bool autoApprove = true,
+    String? agentPreset,
+    void Function(String?, String)? onPresetFallback,
+  }) async {
+    expect(conn, same(fakeConnection));
+    expect(isCurrent(), isTrue);
+    if (pending case final wait?) await wait.future;
+    return create();
+  }
+}
+
 void main() {
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final brightness in Brightness.values) {
+    testWidgets('a narrow panel keeps two compact statistics together in ${brightness.name} mode', (tester) async {
+      usePhoneView(tester);
+      tester.view.physicalSize = const Size(640, 1688);
+      const metricRow = {
+        'v': 2,
+        'type': 'row',
+        'style': {
+          'columns': [1, 1],
+        },
+        'children': [
+          {'type': 'metric', 'label': '当前周期', 'value': '12'},
+          {'type': 'metric', 'label': '压缩次数', 'value': '5'},
+        ],
+      };
+      Widget page(double scale) => testApp(
+        Scaffold(
+          body: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: const SingleChildScrollView(
+              padding: EdgeInsets.all(16),
+              child: PluginFrame(
+                pluginName: '用量',
+                child: PluginView(view: metricRow),
+              ),
+            ),
+          ),
+        ),
+        brightness: brightness,
+      );
+      await tester.pumpWidget(page(1));
+      final first = find.text('当前周期');
+      final second = find.text('压缩次数');
+      expect(tester.getRect(first).top, tester.getRect(second).top);
+      expect(tester.getSize(first).width, closeTo(tester.getSize(second).width, 1));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(page(2));
+      expect(tester.getRect(second).top, greaterThan(tester.getRect(first).bottom));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   group('planner', () {
     test('a package with a native panel shows it, not its web tab; others unchanged', () {
@@ -164,6 +229,100 @@ void main() {
     // The frame names the plugin.
     expect(tester.widget<PluginFrame>(find.byType(PluginFrame)).pluginName, '用量');
   });
+
+  for (final action in [
+    'cancel',
+    'confirm',
+    'switch host',
+    'already offline',
+    'reconnect during confirmation',
+    'leave panel while creating',
+  ]) {
+    testWidgets('a command from Features offers a new chat without borrowing the current one ($action)', (
+      tester,
+    ) async {
+      usePhoneView(tester);
+      final bridge = usageBridge()
+        ..answer = (_) => DshGoInvokeResult.fromJson({
+          'effects': [
+            {'type': 'command', 'name': 'remote', 'args': 'all'},
+          ],
+        });
+      final sessions = _PanelSessions();
+      if (action == 'leave panel while creating') sessions.pending = Completer<void>();
+      final chats = <String, FakeChatController>{};
+      AsyncValue<HostConnection?> active = AsyncData(fakeConnection);
+      if (action == 'already offline') {
+        // ignore: invalid_use_of_internal_member
+        active = AsyncError<HostConnection?>(StateError('offline'), StackTrace.current).copyWithPrevious(active);
+      }
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => Navigator.push(context, NativePanelPage.route(panel: _usage)),
+                child: const Text('Features'),
+              ),
+            ),
+          ),
+          overrides: [
+            ...panelOverrides(bridge, inventory()),
+            activeConnectionProvider.overrideWith((_) => active),
+            sessionsProvider.overrideWith(() => sessions),
+            currentSessionProvider.overrideWith(() => FixedSession('older')),
+            chatProvider.overrideWith2((id) => chats[id] = FakeChatController(id, const ChatState(loading: false))),
+          ],
+        ),
+      );
+      final container = ProviderScope.containerOf(tester.element(find.text('Features')), listen: false);
+      await tester.tap(find.text('Features'));
+      await pumpFrames(tester);
+      await tester.tap(find.text('清零'));
+      await pumpFrames(tester);
+      expect(chats, isEmpty);
+      expect(sessions.creates, 0);
+      if (action == 'already offline') {
+        expect(find.text('/remote all'), findsNothing);
+        expect(find.text('连接引擎后即可发送'), findsOneWidget);
+        expect(container.read(currentSessionProvider), 'older');
+        return;
+      }
+      expect(find.text('/remote all'), findsOneWidget);
+      if (action == 'switch host') {
+        container.read(activeHostProvider.notifier).select(const HostRef.ssh('other'));
+      } else if (action == 'reconnect during confirmation') {
+        // ignore: invalid_use_of_internal_member
+        active = const AsyncLoading<HostConnection?>().copyWithPrevious(active);
+        container.invalidate(activeConnectionProvider);
+        expect(container.read(activeConnectionProvider).value, same(fakeConnection));
+      }
+      await tester.tap(action == 'cancel' ? find.text('取消') : find.text('新建并执行'));
+      await pumpFrames(tester);
+      if (action == 'leave panel while creating') {
+        tester
+            .state<NavigatorState>(find.byType(Navigator).first)
+            .push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Other page'))));
+        await pumpFrames(tester);
+        sessions.pending!.complete();
+        await pumpFrames(tester);
+        expect(sessions.creates, 1);
+        expect(find.text('Other page'), findsOneWidget);
+        expect(container.read(currentSessionProvider), 'older');
+        expect(chats, isEmpty);
+      } else if (action == 'confirm') {
+        expect(sessions.creates, 1);
+        expect(chats.keys, ['new-session']);
+        expect(chats['new-session']!.commandLines, ['/remote all']);
+        expect(container.read(currentSessionProvider), 'new-session');
+        expect(find.text('Features'), findsOneWidget);
+      } else {
+        expect(chats, isEmpty);
+        expect(sessions.creates, 0);
+        expect(container.read(currentSessionProvider), action == 'switch host' ? null : 'older');
+      }
+    });
+  }
 
   testWidgets('the panel follows the stream from its view revision; controls go back to the plugin', (tester) async {
     usePhoneView(tester);

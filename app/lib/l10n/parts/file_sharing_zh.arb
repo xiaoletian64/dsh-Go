@@ -1,30 +1,49 @@
 {
   "fileSharingTitle": "Ubuntu 目录共享",
   "fileSharingWorkspaceTitle": "开放工作区共享",
-  "fileSharingWorkspaceHint": "允许外部文件管理器或其他应用读写 /root/workspace（支持引擎运行期并发访问）。",
-  "fileSharingWorkspaceActive": "已开放：外部支持 SAF 的应用可读写 /root/workspace。",
+  "fileSharingWorkspaceHint": "让其他应用读写 /root/workspace",
+  "fileSharingWorkspaceActive": "已开放，其他应用可读写 /root/workspace",
   "fileSharingRootMaintenanceTitle": "Ubuntu 根目录（维护模式）",
-  "fileSharingRootMaintenanceHint": "高危：停机并锁定引擎启动，供外部文件管理器读写完整 rootfs 抢修系统库或配置。",
-  "fileSharingRootMaintenanceActive": "已开启维护模式：引擎启动已锁定，用完请及时关闭。",
+  "fileSharingRootMaintenanceHint": "停掉引擎，开放整个系统目录供修复。改错可能无法启动",
+  "fileSharingRootMaintenanceActive": "引擎已锁定，修好后关闭这里",
   "fileSharingOpenFilesTitle": "在文件管理器中查看",
-  "fileSharingOpenFilesHint": "仅通过 Android 存储访问框架（SAF）开放，电脑 USB（MTP）不会显示此目录。",
+  "fileSharingOpenFilesHint": "用 USB 连电脑时看不到这些目录",
   "fileSharingWorking": "处理中…",
-  "fileSharingEnableRootTitle": "开启 Ubuntu 根目录维护模式？",
-  "fileSharingEnableRootBody": "开启后将先彻底停止 Ubuntu 与 DSH 引擎，维护期间会锁定引擎启动入口，防止外部修改系统文件时冲突。\n\n完整 rootfs（含系统库、脚本和配置目录）将通过 SAF 对你授权的外部文件管理器开放读写。抢修或替换文件完成后，请立即关闭维护模式恢复启动。",
-  "fileSharingEnableRootConfirm": "停机并开启维护模式",
-  "fileSharingDisableRootTitle": "关闭维护模式并恢复启动",
+  "fileSharingEnableRootTitle": "停掉引擎并开启维护模式？",
+  "fileSharingEnableRootBody": "你授权的文件管理器能读写全部系统文件，改错可能无法启动。关闭维护模式前，引擎不能启动。",
+  "fileSharingEnableRootConfirm": "停止并开启",
   "fileSharingBannerTitle": "Ubuntu 根目录维护模式已开启",
-  "fileSharingBannerBody": "引擎启动已锁定，外部文件管理器现可读写 rootfs。修复完成后请关闭维护模式。",
+  "fileSharingBannerBody": "引擎已锁定。修好后关闭维护模式，再启动引擎。",
   "fileSharingBannerOpen": "挂载说明",
   "fileSharingBannerExitAndStart": "关闭并恢复启动",
-  "fileSharingBannerExitOnly": "仅关闭维护模式",
   "fileSharingMountGuideTitle": "如何挂载 DSH Go 目录",
-  "fileSharingMountGuideBody": "当前系统未提供原生文件选择器入口（常见于部分国产定制系统），请使用支持 SAF 的外部文件管理器手动挂载：\n\n1. 打开 MT 管理器或 Material Files\n2. 在侧边栏选择「添加本地存储」/「存储访问框架」\n3. 在列表中选择「DSH Go」对应的工作区或根目录完成授权\n\n提示：电脑通过 USB（MTP）连接手机时不会显示此目录；关闭上方开关后会立即断开旧书签权限。",
-  "fileSharingMountGuideEnableFirst": "请先开启「开放工作区共享」或「Ubuntu 根目录（维护模式）」，再前往外部文件管理器挂载。",
+  "fileSharingMountGuideBody": "系统没有自带入口，用文件管理器手动添加：\n\n1. 打开 MT 管理器或 Material Files\n2. 在侧边栏选「添加本地存储」\n3. 选「DSH Go」里的目录并授权\n\n关闭共享开关后，授权立即失效。",
+  "fileSharingMountGuideEnableFirst": "先开启上面的任意一个共享开关。",
   "fileSharingFailureAction": "根目录维护模式",
   "fileSharingEngineLocked": "根目录维护模式已开启（已锁定启动）",
   "fileSharingUnavailable": "当前版本不支持 Ubuntu 目录共享，请更新 App。",
   "fileSharingSaveFailed": "保存共享开关失败，请稍后重试。",
-  "fileSharingErrorLocked": "根目录维护模式已开启，请先关闭维护模式再启动引擎。",
-  "fileSharingErrorFailed": "操作未完成，请查看引擎状态和日志。"
+  "fileSharingErrorLocked": "维护模式已开启，关闭后才能启动引擎。",
+  "fileSharingErrorFailed": "操作未完成，请查看引擎状态和日志。",
+  "fileSharingBackupTitle": "备份家目录",
+  "fileSharingBackupHint": "把 /root 存成 ZIP，含隐藏文件",
+  "fileSharingBackupBody": "ZIP 没有加密，可能含聊天记录、密钥和登录信息，请存到可信的位置。保存完成前别改文件，也别退出维护模式。",
+  "fileSharingBackupSaved": "已备份 {files} 个文件，跳过 {skipped} 项。",
+  "fileSharingBackupFailed": "备份没完成。检查剩余空间，删掉不完整的 ZIP 再试。",
+  "fileSharingBackupDestination": "请选择 DSH Go 共享目录以外的位置。",
+  "fileSharingBackupUnavailable": "选不了保存位置。确认维护模式已开启，或用文件管理器手动复制。",
+  "@fileSharingBackupSaved": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "fileSharingBackupDshOnly": "仅备份 /root/.dsh",
+  "fileSharingBackupDshOnlyHint": "对话、历史和配置，不含工作区",
+  "fileSharingBackupAsk": "备份家目录？",
+  "fileSharingBackupConfirm": "选择位置"
 }

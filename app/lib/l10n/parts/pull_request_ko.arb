@@ -39,14 +39,14 @@
   "pullRequestOpenFailed": "브라우저를 열지 못했어요",
   "pullRequestRefresh": "새로고침",
   "pullRequestStale": "지금 GitHub에 연결할 수 없어 마지막으로 조회한 내용을 보여 드려요.",
-  "pullRequestRateLimited": "로그인하지 않으면 GitHub에서 같은 네트워크당 시간당 60회만 허용해요({time}에 초기화). 로그인하면 시간당 5,000회까지 사용할 수 있어요.",
-  "pullRequestSignInNeeded": "{repo} 저장소는 비공개일 수 있어요. PR과 검사를 보려면 GitHub에 로그인해 주세요.",
-  "pullRequestNoAccess": "GitHub 계정 @{login}으로는 {repo} 저장소에 접근할 수 없어요. 조직 저장소라면 GitHub에서 이 앱을 승인하거나 권한이 있는 계정으로 전환해 주세요.",
+  "pullRequestRateLimited": "GitHub 요청 한도에 도달했어요. {time}에 풀려요. 로그인하면 한도가 늘어나요",
+  "pullRequestSignInNeeded": "{repo}의 PR을 볼 수 없어요. GitHub에 로그인한 뒤 다시 시도하세요",
+  "pullRequestNoAccess": "@{login}에 {repo} 권한이 없어요. 다른 계정을 쓰거나 조직에 앱 승인을 요청하세요",
   "pullRequestSignIn": "GitHub 로그인",
   "pullRequestSwitchAccount": "다른 계정 사용",
   "pullRequestSignedIn": "GitHub 계정 @{login}(으)로 조회됨",
-  "pullRequestAnonymous": "GitHub 미로그인: 공개 저장소만 볼 수 있으며 네트워크당 시간당 60회로 제한돼요",
+  "pullRequestAnonymous": "로그인하지 않아 공개 저장소만 볼 수 있어요",
   "pullRequestSignOut": "로그아웃",
   "pullRequestSignInTitle": "GitHub에 로그인하여 PR 보기",
-  "pullRequestSignInLead": "로그인하면 비공개 저장소의 PR과 CI도 볼 수 있어요. GitHub의 repo 권한에는 쓰기도 포함되지만 이 앱은 PR, 검사, 리뷰 읽기만 사용해요. 토큰은 이 기기에만 저장되며 api.github.com으로만 전송돼요. 원할 때 GitHub의 'Settings › Applications'에서 해지할 수 있어요."
+  "pullRequestSignInLead": "비공개 저장소의 PR과 CI를 볼 수 있어요. 권한에 쓰기가 포함되지만 앱은 읽기만 해요. 토큰은 이 기기에만 저장되고 GitHub에만 전송돼요. GitHub의 Settings › Applications에서 언제든 취소할 수 있어요."
 }

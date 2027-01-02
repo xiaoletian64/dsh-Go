@@ -36,6 +36,10 @@ final class PetOverlayPictureInPicture: NSObject,
   private var starting = false
   private var playbackPaused = false
   private var timebase: CMTimebase?
+  typealias BufferPool = (width: Int, height: Int, pool: CVPixelBufferPool)
+  private var buffers: BufferPool?
+
+  func releaseBuffers() { buffers = nil }
 
   var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
   var possible: Bool { picture?.isPictureInPicturePossible == true }
@@ -194,34 +198,58 @@ final class PetOverlayPictureInPicture: NSObject,
 
   /// Returns false for ordinary display-layer backpressure, keeping the last
   /// picture. Failure to allocate/describe a frame is a reported hard failure.
-  func enqueue(_ image: CGImage) throws -> Bool {
+  func enqueue(size: CGSize, render: (CGContext) throws -> Void) throws -> Bool {
     let layer = sourceView.displayLayer
     if layer.status == .failed { layer.flushAndRemoveImage() }
     guard layer.isReadyForMoreMediaData else { return false }
-    layer.enqueue(try Self.sampleBuffer(from: image))
+    layer.enqueue(try Self.sampleBuffer(size: size, buffers: &buffers, render: render))
     return true
   }
 
   /// Shared by playback and the Apple-SDK capture fixture so that the real
   /// BGRA sample-buffer path, including row orientation, is testable.
-  static func sampleBuffer(from image: CGImage) throws -> CMSampleBuffer {
+  static func sampleBuffer(size: CGSize, buffers: inout BufferPool?,
+    render: (CGContext) throws -> Void) throws -> CMSampleBuffer {
+    let width = Int(size.width), height = Int(size.height)
+    // AVKit can still own the previous sample. The pool only recycles buffers
+    // after their last owner releases them, including across size changes.
+    if buffers?.width != width || buffers?.height != height {
+      let attributes: [CFString: Any] = [
+        kCVPixelBufferWidthKey: width,
+        kCVPixelBufferHeightKey: height,
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferCGImageCompatibilityKey: true,
+        kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+        kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+      ]
+      var pool: CVPixelBufferPool?
+      guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess,
+        let pool else { throw PetOverlayPackFailure("overlay_buffer_failed") }
+      buffers = (width, height, pool)
+    }
     var optionalBuffer: CVPixelBuffer?
-    let attributes: [CFString: Any] = [
-      kCVPixelBufferCGImageCompatibilityKey: true,
-      kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-      kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
-    ]
-    guard CVPixelBufferCreate(kCFAllocatorDefault, image.width, image.height,
-      kCVPixelFormatType_32BGRA, attributes as CFDictionary, &optionalBuffer) == kCVReturnSuccess,
-      let buffer = optionalBuffer else { throw PetOverlayPackFailure("overlay_buffer_failed") }
-    CVPixelBufferLockBaseAddress(buffer, [])
+    guard let buffers,
+      CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, buffers.pool, &optionalBuffer) == kCVReturnSuccess,
+      let buffer = optionalBuffer,
+      CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+      throw PetOverlayPackFailure("overlay_buffer_failed")
+    }
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-    guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
-      width: image.width, height: image.height, bitsPerComponent: 8,
+    guard let base = CVPixelBufferGetBaseAddress(buffer),
+      let context = CGContext(data: base,
+      width: width, height: height, bitsPerComponent: 8,
       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
       bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
       else { throw PetOverlayPackFailure("overlay_buffer_failed") }
-    context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
+    // UIKit draws from the top left. Draw directly into the displayable
+    // BGRA rows without making and copying a full-size intermediate image.
+    context.translateBy(x: 0, y: CGFloat(height))
+    context.scaleBy(x: 1, y: -1)
+    UIGraphicsPushContext(context)
+    do {
+      defer { UIGraphicsPopContext() }
+      try render(context)
+    }
     var format: CMVideoFormatDescription?
     guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
       imageBuffer: buffer, formatDescriptionOut: &format) == noErr, let format else {

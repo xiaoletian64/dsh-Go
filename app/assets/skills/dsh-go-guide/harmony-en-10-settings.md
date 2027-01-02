@@ -11,6 +11,8 @@ Settings are grouped into six areas: AI, Capabilities, Appearance, General, Host
 
 Tap **Search settings** at the top and type a name or everyday phrase in English or Chinese ("dark", "keep alive", "don't ask", "api key"). Renamed settings match their old names too. Tap a result to jump straight to that row; when nothing matches, you can send the question to the AI in a new chat.
 
+With the search field empty, you can remove individual searches or clear the settings search history on this device.
+
 ## Top card and Whale Island
 
 The top card shows your DeepSeek account or API key and balance; tap it to open your account ([Open](dshgo://open/account)). The bottom line shows the local engine state and opens its page. If no local runtime is installed, you aren't signed in, and a remote host is active, the card shows that host instead.
@@ -24,6 +26,7 @@ Below the top card, **Whale Island · 3D Diorama** opens the offline 360° 3D ca
 - **Personalization** ([Open](dshgo://open/personalization)):
   - **Personal preferences** (local engine only): standing instructions for new chats; clear and save to remove them.
   - **Visual replies** (local engine only): on by default, letting the AI reply with charts (line, bar, scatter, radar, gauge, heatmap, Gantt, funnel, waterfall, box plot, candlestick and more), function plots, comparison cards and tappable options, hand you a small calculator, quiz, timer or checklist you can drag and tap that works out results on the spot, or build a small web app you can use right in the chat. Cards fill in while they are written, charts and tables open full screen to zoom, and a long press on a card or chart saves or shares it as a picture or copies its data. Tap **Restart now** after changing it.
+    - To drag a plot or drawing board inside a card, ask the AI to add `data-dsh-gesture-owner="math-plot"` or `data-dsh-gesture-owner="canvas"` to the canvas element in the `dsh-app` block. Vertical swipes inside the mini app then go to the app. Start a swipe outside the card to scroll the chat.
   - **Agent presets** ([Open](dshgo://open/agent-presets)): pick the default working preset for new chats, or create, copy and edit presets. Coding presets such as **Standard mode** and **PTC mode** include `bash`, `run_code` and other command tools; pure persona presets may carry no tools at all.
 
 ## Capabilities
@@ -44,11 +47,14 @@ Below the top card, **Whale Island · 3D Diorama** opens the offline 360° 3D ca
 - **Interface** ([Open](dshgo://open/interface)):
   - **Simple mode**: at the top of Interface settings to put away features you don't use; see below.
   - **Mode** and home: set **Open on launch** (Work, Companion or Tavern), choose **Native** or **Web** as home, and adjust DSH Web options; see [Web mode](05-web.md).
+  - **Start a new chat on launch** is off by default. Turn it on to start a fresh native DSH chat on the selected host when the app launches. Your history and drafts stay available. A notification still opens its own chat.
   - Chat and shortcuts: toggle new-chat **Chat suggestions**, **Send with hardware Enter**, **Table tint**, and configure **Swipe-left shortcuts** (see [Chat](01-chat.md)).
-  - **Sounds & haptics**: **Haptic feedback** and **Haptics while replying** are on by default (completion, approval prompts, questions and errors each have their own rhythm). HarmonyOS has no UI sounds or launch sound yet.
+  - On mobile, turn on **Smaller group icons** to shrink the icons for pinned chats, folders and projects in the chat list. Text size and tap targets stay the same.
+  - **Sounds & haptics**: **Haptic feedback** and **Haptics while replying** are on by default (completion, approval prompts, questions and errors each have their own rhythm). HarmonyOS has no UI sounds or launch sound yet. **Launch haptics** is on by default. Turn it off to skip vibrations during the default launch animation while keeping other haptics.
 - **Language**: **System**, **简体中文** or **English**.
 - **Notifications** ([Open](dshgo://open/notifications)): turn on **Allow notifications**, then choose **Turn complete**, **Error or stopped**, **Needs approval**, **Questions for you** and **Show a progress notification** (a plain notification that stops updating once the system suspends the app). Alerts require the app running (and connected for remote hosts); sound, banners and lock-screen display live in system settings, with banners off by default.
 - **Voice** ([Open](dshgo://open/voice)): choose how voice input recognizes speech (**Automatic**, **DeepSeek**, **System** or **Another cloud service**; **Automatic** uses DeepSeek when signed in or an API key is set, otherwise system recognition; HarmonyOS's own engine has no local voice model, so **Voice model** appears only on remote hosts). Also includes **Reading voice** ([Open](dshgo://open/voice-reading), shared by read-aloud and voice calls), **Live captions** (HarmonyOS recognizer, no download needed), and voice-call options (**Call background**, **Interrupt by speaking**, **Pause before she answers**, **Spoken answers**, **Speakerphone by default**, **Thinking sound** and **Keep call in background**).
+  - When connected over SSH or DSH Remote, you can manage the current host’s voice models here. Downloading a model leaves your recognition mode unchanged. Host recognition sends recordings to that host for processing by its model or cloud service.
 - **Performance** ([Open](dshgo://open/performance)): choose **Auto**, **Full** or **Light**, adjust glass blur, interface motion, fluid motion and **Motion details** (when animations are on, toggle **Progressive edge blur**, **Thinking text shimmer**, **Text scramble reveal** and **Dynamic toolbar motion** individually), plus **Refresh rate** (Auto / Max / System) and **Frame cache**.
 - **Background running** ([Open](dshgo://open/background)): see [Troubleshooting](11-faq.md).
 - **System permissions** ([Open](dshgo://open/system-permissions)): review what each feature needs from HarmonyOS.
@@ -78,13 +84,13 @@ Put away what you won't use: **Companion room**, **Tavern**, **Pet**, **Whale Is
 
 - **Help**: starts a new chat asking what the app can do so the AI answers from this guide (hidden in Web mode).
 - **Community** ([Open](dshgo://open/community)): user groups and the forum.
-- **Diagnostics** ([Open](dshgo://open/diagnostics)): inspect the environment, export a bundle, **Let the AI read diagnostics**, or turn on **Automatic failure analysis** (off by default); when the keyboard covers the input, **This app's keyboard geometry** exports the last two minutes of keyboard positions without typed text. See [Troubleshooting](11-faq.md).
+- **Diagnostics** ([Open](dshgo://open/diagnostics)): inspect the environment, export a bundle, **Let the AI read diagnostics**, or turn on **Automatic failure analysis** (off by default); when the keyboard covers the input, **Keyboard diagnostics** reads the last two minutes of keyboard positions without typed text. See [Troubleshooting](11-faq.md).
 - **About DSH Go** ([Open](dshgo://open/about)):
   - **Whale Island · 3D Diorama** and Stargazer nameplate: the top card opens the offline 360° 3D diorama, where you can verify a GitHub star to claim a unique global serial number and export a six-palette **Whale Island card**; see [Companion room, Porch and Whale Island](19-companion.md).
   - **Version**: current version and build number in parentheses, e.g. `1.8.1 (10251234)`. Shows **Update available** on the Settings hub when a release is ready.
   - **Check for updates**: checks online and shows **What’s new**. HarmonyOS cannot install updates inside the app; follow the release page to get a package (a HarmonyOS build may not be posted yet), or tap **Skip this version**.
   - **Check automatically**: on by default, checking on launch or resume at most once per 24 hours after a successful check; skipped versions aren't offered again and nothing downloads or installs.
-  - **Star DSH Go on GitHub** and **Open-source licenses**.
+  - **Star DSH Go on GitHub** opens the repository. **Open-source licenses** lists third-party components. **Project license and assets** opens the licensing notes in the repository. **Project contributors** opens the contribution history on GitHub.
 
 ## Permissions
 

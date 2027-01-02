@@ -1,11 +1,19 @@
+import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui.dart';
+import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui_blocks.dart' show DshUiTableBlock;
 import 'package:dsh_app/ui/chat/render/code_block.dart';
 import 'package:dsh_app/ui/chat/render/diff_view.dart';
 import 'package:dsh_app/ui/chat/render/markdown_body.dart';
 import 'package:dsh_app/ui/common/edge_fade.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
+
+final _dshTable = (parseDshUiUncached(
+  '{"type":"table","columns":["${'很长的首列' * 6}","second wide column","third wide column"],'
+  '"rows":[["1","${'2' * 24}","${'3' * 24}"]]}',
+) as DshUiParsed).view.nodes.whereType<DshUiTable>().single;
 
 void main() {
   setUpAll(loadTestFonts);
@@ -16,6 +24,7 @@ void main() {
           '|---|---|---|\n'
           '| 1111111111111 | 222222222222 | 33333333333 |',
     ),
+    'dsh-ui table': DshUiTableBlock(node: _dshTable),
     'code': CodeBlock(code: 'final long = "${'x' * 200}";'),
     'diff': DiffView(diffText: '+${'x' * 200}'),
     'formula': MarkdownBody(text: '\$\$${List.generate(40, (i) => 'a_{$i}').join(' + ')}\$\$'),
@@ -58,6 +67,46 @@ void main() {
       expect(notifications, greaterThan(0));
     });
   }
+  // 360 宽的手机减去两侧各 16。
+  for (final (name, table) in [
+    (
+      'markdown',
+      MarkdownBody(text: '| ${'很长的首列' * 6} | 第二列 | 第三列 |\n|---|---|---|\n| 1 | ${'二' * 12} | ${'三' * 12} |'),
+    ),
+    ('dsh-ui', DshUiTableBlock(node: _dshTable)),
+  ]) {
+    testWidgets('a long first column of a $name table leaves room for the next', (tester) async {
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(width: 328, child: table),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final grid = tester.renderObject<RenderTable>(find.byType(Table));
+      expect(grid.column(0).first.size.width, lessThanOrEqualTo(180));
+      expect(grid.column(1).first.localToGlobal(Offset.zero).dx, lessThan(200));
+    });
+  }
+  testWidgets('an HTML table, a column without cells of its own included, still lays out', (tester) async {
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(
+          body: SizedBox(
+            width: 328,
+            child: MarkdownBody(
+              text: '<table><tr><td colspan="2">a wide cell</td></tr><tr><td colspan="2">b</td></tr></table>',
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('content that fits draws without a mask layer', (tester) async {
     await tester.pumpWidget(
       testApp(

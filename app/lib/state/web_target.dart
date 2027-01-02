@@ -21,6 +21,7 @@ class DshWebTarget {
     this.settingsPackage,
     this.settingsLabels = const [],
     this.pluginItem = const [],
+    this.pluginPackage,
     this.pluginsTab,
     this.rightbar,
     this.sidebar = false,
@@ -48,13 +49,16 @@ class DshWebTarget {
   /// and a bundle's package name (the page marks its card with it).
   final List<String> pluginItem;
 
+  /// Known bundle identity. Another card can have the same translated title.
+  final String? pluginPackage;
+
   /// A tab of the Plugins page another plugin adds (`plugins.tab` id, e.g.
   /// `connectors`); goes with [panel] plugins.
   final String? pluginsTab;
 
   /// [pluginItem] as the page can match it: trimmed, none empty (an empty
   /// name would match any icon on the page), each once.
-  List<String> get _pluginLabels => _labelsOf(pluginItem);
+  List<String> get _pluginLabels => _labelsOf([...pluginItem, ?pluginPackage]);
 
   static List<String> _labelsOf(List<String> values) => {
     for (final label in values)
@@ -89,6 +93,7 @@ class DshWebTarget {
     'settingsPackage': ?settingsPackage,
     if (settingsSection != null && _labelsOf(settingsLabels).isNotEmpty) 'settingsLabels': _labelsOf(settingsLabels),
     if (_pluginLabels case final labels when labels.isNotEmpty) 'pluginItem': labels,
+    'pluginPackage': ?pluginPackage,
     'pluginsTab': ?pluginsTab,
     'rightbar': ?rightbar?.key,
     if (sidebar) 'sidebar': true,
@@ -110,20 +115,22 @@ class DshWebTarget {
   /// and its package name, which is what the Plugins page shows and marks a
   /// card with. An entry id alone matches no card there.
   DshWebTarget withPluginNames(Iterable<PluginBundle>? bundles) {
-    if (bundles == null || pluginItem.isEmpty) return this;
+    if (bundles == null || pluginItem.isEmpty || pluginPackage != null) return this;
     final names = [..._pluginLabels];
+    final matches = <String>{};
     for (final label in _pluginLabels) {
       for (final bundle in bundles) {
         if (bundle.name == label || !bundle.rows.any((row) => row.rowId == label)) continue;
+        matches.add(bundle.name);
         for (final name in [...?bundle.meta?.title?.all, bundle.name]) {
           if (!names.contains(name)) names.add(name);
         }
       }
     }
-    return names.length == _pluginLabels.length ? this : _copy(sessionId: sessionId, pluginItem: names);
+    return matches.isEmpty ? this : _copy(sessionId: sessionId, pluginItem: names, package: matches.singleOrNull);
   }
 
-  DshWebTarget _copy({required String? sessionId, required List<String> pluginItem}) => DshWebTarget(
+  DshWebTarget _copy({required String? sessionId, required List<String> pluginItem, String? package}) => DshWebTarget(
     sessionId: sessionId,
     panel: panel,
     settings: settings,
@@ -131,6 +138,7 @@ class DshWebTarget {
     settingsPackage: settingsPackage,
     settingsLabels: settingsLabels,
     pluginItem: pluginItem,
+    pluginPackage: package ?? pluginPackage,
     pluginsTab: pluginsTab,
     rightbar: rightbar,
     sidebar: sidebar,

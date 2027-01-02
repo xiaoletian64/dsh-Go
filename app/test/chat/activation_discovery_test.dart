@@ -8,6 +8,56 @@ import 'support/session_sync_host.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'idle unassigned history stays passive across visits and accepts the first prompt once',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      final h = await SyncHarness.start(initialSnapshot: false);
+      var leave = h.chat.beginInteraction(() => true);
+      try {
+        h.host.indexHtml = '<script>globalThis["__DSH_BOOT__"] = {"rev":"test","entries":[],"release":{"version":"0.3.0-rc.2"}}</script>';
+        final beforeDiscovery = h.host.requests.where((r) => r['path'] == '/').length;
+        final main = h.follows.single;
+        main.socket.item(main.id, idleSnapshot());
+        await waitSync(() => h.state.controlReady, 'idle history');
+        expect(h.state.running, isFalse);
+        leave();
+        leave = h.chat.beginInteraction(() => true);
+        expect(await h.chat.send('resume'), isTrue);
+        expect(h.methods, ['session/prompt']);
+        expect(h.follows, hasLength(1));
+        expect(
+          h.host.requests.where((r) => r['path'] == '/'),
+          hasLength(beforeDiscovery),
+          reason: 'no activation discovery',
+        );
+
+        final legacy = idleSnapshot();
+        ((legacy['projections'] as Map)['values'] as Map).remove('agentPreset');
+        for (final baseline in [
+          legacy,
+          idleSnapshot(blank: true),
+          idleSnapshot(preset: 'standard'),
+          idleSnapshot(queued: true),
+        ]) {
+          final before = h.follows.length;
+          final resync = h.chat.resync();
+          await waitSync(() => h.follows.length == before + 1, 'replacement main follow');
+          final next = h.follows.last;
+          h.followMode = 'snapshot';
+          next.socket.item(next.id, baseline);
+          expect(await resync, isTrue);
+          await waitSync(() => h.follows.length == before + 2, 'ordinary activation');
+          h.followMode = 'hold';
+        }
+        expect(h.methods, ['session/prompt']);
+        expect(h.cancelledBackendRuns, isEmpty);
+      } finally {
+        leave();
+        await h.close();
+      }
+    }, RealSyncHttp()),
+  );
+
   for (final baselineFirst in [true, false]) {
     test(
       'fresh alpha2 activates with baseline first: $baselineFirst without replacing main follow',

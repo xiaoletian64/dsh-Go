@@ -53,12 +53,17 @@ class SessionPanels {
     this.planPending = false,
     this.todos,
     this.conversationContinuation,
+    this.continuedQuestions = const [],
     this.timeline,
   });
 
   static const empty = SessionPanels();
 
-  factory SessionPanels.fromProjections(Map<String, Object?> values) {
+  factory SessionPanels.fromProjections(
+    Map<String, Object?> values, {
+    TimelineView? keepTimeline,
+    List<UserQuestionRequest> continuedQuestions = const [],
+  }) {
     final plan = values['plan'];
     final todos = values['todos'];
     return SessionPanels(
@@ -67,7 +72,8 @@ class SessionPanels {
       planPending: plan is Map && plan['pending'] == true,
       todos: todos is List ? todos.map(TodoItem.fromJson).toList(growable: false) : null,
       conversationContinuation: SessionProjections(-1, values).conversationContinuation,
-      timeline: TimelineView.fromJson(values['timeline']),
+      continuedQuestions: continuedQuestions,
+      timeline: keepTimeline ?? TimelineView.fromJson(values['timeline']),
     );
   }
 
@@ -80,6 +86,10 @@ class SessionPanels {
 
   /// Failed turn/end that the Host currently permits an empty prompt to retry.
   final int? conversationContinuation;
+
+  /// Timed questions the Host permits answering after the original wait.
+  /// Not live waterfalls: ordinary chat input must remain ordinary input.
+  final List<UserQuestionRequest> continuedQuestions;
 
   /// DSH 0.3's Timeline view; null when the plugin is off or the host is older.
   final TimelineView? timeline;
@@ -99,29 +109,36 @@ class SessionPanelsController extends Notifier<SessionPanels> {
   int _seedTicket = 0;
   bool _hasControlCut = false;
 
-  static const _keys = {'goal', 'plan', 'todos', 'conversationContinuation', 'timeline'};
+  static const _actions = {'conversationContinuation', 'userQuestions', 'inbox'};
+  static const _keys = {'goal', 'plan', 'todos', 'timeline', ..._actions};
+  final _answering = <UserQuestionRequest>{};
 
   @override
   SessionPanels build() {
     final conn = ref.watch(activeConnectionProvider).value;
     _values = const {};
+    _answering.clear();
     _keySeq.clear();
     _hasControlCut = false;
     if (conn == null) return SessionPanels.empty;
     final hub = ref.watch(sessionControlHubProvider(conn.client));
     final owner = ref;
-    final cancel = hub.subscribe(sessionId, (update) => _onControl(update, hub), onReset: () {
-      if (!owner.mounted) return;
-      _values = {..._values}..remove('conversationContinuation');
-      final resetScope = hub.resetScope;
-      // Reconciliation can run inside build. Retire the private action value
-      // now, then publish current values only if this cut still owns the reset.
-      scheduleMicrotask(() {
-        if (owner.mounted && identical(resetScope, hub.resetScope)) {
-          state = SessionPanels.fromProjections(_values);
-        }
-      });
-    });
+    final cancel = hub.subscribe(
+      sessionId,
+      (update) => _onControl(update, hub),
+      onReset: () {
+        if (!owner.mounted) return;
+        _values = {..._values}..removeWhere((key, _) => _actions.contains(key));
+        final resetScope = hub.resetScope;
+        // Reconciliation can run inside build. Retire the private action value
+        // now, then publish current values only if this cut still owns the reset.
+        scheduleMicrotask(() {
+          if (owner.mounted && identical(resetScope, hub.resetScope)) {
+            _publish();
+          }
+        });
+      },
+    );
     ref.onDispose(cancel);
     if (!hub.hasResidentBaseline(sessionId)) unawaited(_seed(hub));
     return SessionPanels.empty;
@@ -143,8 +160,10 @@ class SessionPanelsController extends Notifier<SessionPanels> {
           projections == null) {
         return;
       }
-      _merge(projections, acceptContinuation: identical(resetScope, hub.resetScope) &&
-        client.mux.state == DshConnectionState.connected);
+      _merge(
+        projections,
+        acceptActions: identical(resetScope, hub.resetScope) && client.mux.state == DshConnectionState.connected,
+      );
     } catch (_) {
       // Quiet: the control stream fills it in.
     }
@@ -158,60 +177,138 @@ class SessionPanelsController extends Notifier<SessionPanels> {
         _hasControlCut = true;
         final mine = projections[sessionId];
         if (mine != null) {
-          _replace(mine, acceptContinuation: hub.client.mux.state == DshConnectionState.connected);
+          _replace(mine, acceptActions: hub.client.mux.state == DshConnectionState.connected);
         } else {
           // A baseline lists resident sessions. Keep a cold session's cache
           // while querying its current projections under the new cut.
           _keySeq.clear();
-          _clearContinuation();
+          _clearActions();
           unawaited(_seed(hub));
         }
       case SessionControlProjection(:final sessionId, :final key, :final value, :final seq)
           when sessionId == this.sessionId && _keys.contains(key):
-        if (key == 'conversationContinuation' && hub.client.mux.state != DshConnectionState.connected) return;
+        if (_actions.contains(key) && hub.client.mux.state != DshConnectionState.connected) return;
         if (seq <= (_keySeq[key] ?? -1)) return;
         _keySeq[key] = seq;
-        _values = {..._values, key: value};
-        state = SessionPanels.fromProjections(_values);
+        _values = {..._values, key: _decode(key, value)};
+        // Goal, plan and todo updates leave the tree and its decoded revisions intact.
+        _publish(timelineChanged: key == 'timeline');
       default:
         break;
     }
   }
 
-  void _clearContinuation() {
-    if (!_values.containsKey('conversationContinuation')) return;
-    _values = {..._values}..remove('conversationContinuation');
-    state = SessionPanels.fromProjections(_values);
+  Object? _decode(String key, Object? value) {
+    if (key == 'inbox') {
+      // Keep just the identifiers, never the queued prompts or their media.
+      return <String>{
+        if (value is Map)
+          for (final target in const ['next-turn', 'next-step'])
+            if (value[target] case final List messages)
+              for (final message in messages)
+                if (message case {'source': {'kind': 'user-question-reply', 'callId': final String id}}) id,
+      };
+    }
+    if (key != 'userQuestions') return value;
+    final cards = <UserQuestionRequest>[];
+    if (value case {'active': final List active}) {
+      for (final entry in active) {
+        if (entry case {'state': 'continued', 'callId': final String id, 'questions': final List questions}) {
+          if (id.isEmpty || questions.isEmpty) continue;
+          final card = UserQuestionRequest.fromWaterfall('continued:$id', sessionId, {
+            'questions': questions,
+            'wait': {'timed': true, 'callId': id},
+          });
+          cards.add(state.continuedQuestions.where(card.sameForm).firstOrNull ?? card);
+        }
+      }
+    }
+    return cards;
   }
 
-  void _replace(SessionProjections projections, {required bool acceptContinuation}) {
+  void _publish({bool timelineChanged = false}) {
+    final cards = _values['userQuestions'] as List<UserQuestionRequest>? ?? const [];
+    final queued = _values['inbox'] as Set<String>? ?? const <String>{};
+    state = SessionPanels.fromProjections(
+      _values,
+      keepTimeline: timelineChanged ? null : state.timeline,
+      continuedQuestions: cards.isEmpty
+          ? const []
+          : List.unmodifiable(cards.where((q) => !queued.contains(q.waitCallId))),
+    );
+  }
+
+  Future<bool> answerContinued(UserQuestionRequest request, List<QuestionAnswer> answers) async {
+    final owner = ref;
+    final client = owner.read(activeConnectionProvider).value?.client;
+    final callId = request.waitCallId;
+    if (client == null ||
+        callId == null ||
+        !state.continuedQuestions.contains(request) ||
+        !_values.containsKey('userQuestions') ||
+        !_answering.add(request)) {
+      return false;
+    }
+    try {
+      final accepted = await client.answerContinuedQuestion(sessionId, callId, answers);
+      if (owner.mounted && state.continuedQuestions.contains(request) && _values.containsKey('userQuestions')) {
+        // Admission can precede the inbox frame. A subsequent withdrawal
+        // makes the question available again. A false reply is already closed.
+        if (accepted) {
+          _values = {
+            ..._values,
+            'inbox': <String>{...?_values['inbox'] as Set<String>?, callId},
+          };
+        } else {
+          _values = {
+            ..._values,
+            'userQuestions': (_values['userQuestions'] as List<UserQuestionRequest>)
+                .where((q) => q != request)
+                .toList(),
+          };
+        }
+        _publish();
+      }
+      return accepted;
+    } finally {
+      _answering.remove(request);
+    }
+  }
+
+  void _clearActions() {
+    if (!_actions.any(_values.containsKey)) return;
+    _values = {..._values}..removeWhere((key, _) => _actions.contains(key));
+    _publish();
+  }
+
+  void _replace(SessionProjections projections, {required bool acceptActions}) {
     for (final key in _keys) {
       _keySeq[key] = projections.asOfSeq;
     }
     _values = {
       for (final key in _keys)
-        if (projections.values.containsKey(key) && (key != 'conversationContinuation' || acceptContinuation))
-          key: projections.values[key],
+        if (projections.values.containsKey(key) && (!_actions.contains(key) || acceptActions))
+          key: _decode(key, projections.values[key]),
     };
-    state = SessionPanels.fromProjections(_values);
+    _publish(timelineChanged: true);
   }
 
   /// A seed: only keys no newer frame has set yet.
-  void _merge(SessionProjections projections, {required bool acceptContinuation}) {
+  void _merge(SessionProjections projections, {required bool acceptActions}) {
     final values = {..._values};
     for (final key in _keys) {
-      if (key == 'conversationContinuation' && !acceptContinuation) continue;
+      if (_actions.contains(key) && !acceptActions) continue;
       final seen = _keySeq[key];
       if (seen != null && projections.asOfSeq <= seen) continue;
       _keySeq[key] = projections.asOfSeq;
       if (projections.values.containsKey(key)) {
-        values[key] = projections.values[key];
+        values[key] = _decode(key, projections.values[key]);
       } else {
         values.remove(key);
       }
     }
     _values = values;
-    state = SessionPanels.fromProjections(_values);
+    _publish(timelineChanged: true);
   }
 }
 

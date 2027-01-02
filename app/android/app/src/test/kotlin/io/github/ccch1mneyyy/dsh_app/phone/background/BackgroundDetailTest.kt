@@ -88,6 +88,7 @@ class BackgroundDetailTest {
                 background = true, poorTree = false, overflow = native, treeComplete = true,
                 omittedByHost = host)
             assertTrue(text, text.endsWith(expected))
+            assertTrue(text, text.contains("detail:true"))
             assertTrue(text.contains("[1] 按钮 行1"))
             assertTrue(text.contains("[120] 按钮 行120"))
             assertFalse(text.contains("[121]"))

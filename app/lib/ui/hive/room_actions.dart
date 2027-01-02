@@ -12,6 +12,7 @@ import '../../l10n/l10n.dart';
 import '../../state/hive_state.dart';
 import '../../state/hive_talk_style.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
 import '../common/fluid_bits.dart';
 import '../common/list_page_row.dart';
 import '../common/segmented_pill.dart';
@@ -87,60 +88,42 @@ class RoomDeleteButton extends StatelessWidget {
   }
 }
 
+Future<void> confirmArchiveBoard(BuildContext context, HiveRoom room) async {
+  final watch = room.source.watch!;
+  final l10n = context.l10n;
+  final confirmed = await showConfirm(
+    context,
+    title: l10n.roomArchiveTitle,
+    body: l10n.roomArchiveBody,
+    action: l10n.roomArchiveConfirm,
+  );
+  if (confirmed && context.mounted) await hiveTry(context, () => watch.archiveBoard(room.id));
+}
+
 /// Prompts the person to confirm deleting [room], stating what is removed and what is kept.
 /// Returns true once the room has been deleted on its Host.
 Future<bool> confirmDeleteHiveRoom(BuildContext context, HiveRoom room) async {
   final l10n = context.l10n;
-  final theme = Theme.of(context);
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Text(l10n.roomDeleteTitle(room.view.title)),
-      content: Text(l10n.roomDeleteBody),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          key: const ValueKey('room-delete-confirm'),
-          style: FilledButton.styleFrom(
-            backgroundColor: theme.colorScheme.error,
-            foregroundColor: theme.colorScheme.onError,
-          ),
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: Text(l10n.roomDeleteConfirm),
-        ),
-      ],
-    ),
+  final confirmed = await showConfirm(
+    context,
+    title: l10n.roomDeleteTitle(room.view.title),
+    body: l10n.roomDeleteBody,
+    action: l10n.commonDelete,
+    danger: true,
   );
-  if (confirmed != true || !context.mounted) return false;
+  if (!confirmed || !context.mounted) return false;
   return hiveTry(context, () => deleteHiveRoom(room));
 }
 
 /// Prompts the person to confirm removing [seat] from a room.
 /// Returns `true` when confirmed.
-Future<bool> confirmRemoveHiveSeat(BuildContext context, RoomSeat seat) async {
-  final l10n = context.l10n;
-  final theme = Theme.of(context);
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Text(l10n.roomSeatRemoveTitle(hiveSeatName(seat))),
-      content: Text(l10n.roomSeatRemoveBody),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          key: const ValueKey('room-seat-remove-confirm'),
-          style: FilledButton.styleFrom(
-            backgroundColor: theme.colorScheme.error,
-            foregroundColor: theme.colorScheme.onError,
-          ),
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: Text(l10n.roomSeatRemoveConfirm),
-        ),
-      ],
-    ),
-  );
-  return confirmed == true;
-}
+Future<bool> confirmRemoveHiveSeat(BuildContext context, RoomSeat seat) => showConfirm(
+  context,
+  title: context.l10n.roomSeatRemoveTitle(hiveSeatName(seat)),
+  body: context.l10n.roomSeatRemoveBody,
+  action: context.l10n.roomSeatRemoveConfirm,
+  danger: true,
+);
 
 /// Opens an action sheet for [seat] in [room]: configure member settings, rename, rebind to a
 /// fresh session, switch to another reachable agent, or remove the seat from the room.

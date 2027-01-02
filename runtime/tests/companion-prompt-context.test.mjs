@@ -56,6 +56,8 @@ test('memory guidance stays active with a custom full-mode persona', () => {
     });
     if (current) assert.equal(sections.get('deployment:persona-prefix').text({ agent: {} }), current.persona);
     const rules = sections.get('deployment:persona-suffix').text;
+    assert.match(rules, /companion_ 开头的工具只能通过本轮提供的工具调用接口使用/);
+    assert.match(rules, /XML 标签或代码块模拟调用/);
     assert.match(rules, /主动用 companion_remember/);
     assert.match(rules, /不用等对方说「记住」/);
     assert.match(rules, /事实、喜好、计划、心情/);

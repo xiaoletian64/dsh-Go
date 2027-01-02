@@ -22,12 +22,12 @@
 "Close caption" = "Закрыть субтитры";
 "Always show the pet?" = "Показывать питомца всегда?";
 "Enable the picture-in-picture pet?" = "Включить питомца в «Картинке в картинке»?";
-"The pet may keep its video and audio session active after phone control ends, allowing the local engine to continue while Picture in Picture is playing. iOS may interrupt it. This uses more battery; you can turn it off at any time." = "После завершения управления телефоном питомец может оставаться в режиме «Картинка в картинке», позволяя локальному движку продолжать работу. iOS может прервать его. Это повышает расход заряда; функцию можно отключить в любой момент.";
-"While a phone-control task is running, a visible pet video can continue in Picture in Picture when you leave DSH Go. iOS may interrupt it. This uses an audio session and may affect other audio. It stops when the task ends unless you separately choose Always show." = "Во время управления телефоном видео питомца может продолжаться в режиме «Картинка в картинке» после выхода из DSH Go. iOS может прервать его. Используется аудиосессия, что может повлиять на другой звук. Останавливается по завершении задачи, если отдельно не выбрано «Всегда показывать».";
+"The pet stays in Picture in Picture after phone control ends, keeping the local engine running. This uses more battery." = "После управления телефоном питомец останется в «Картинке в картинке», и локальный движок продолжит работать. Расход заряда вырастет.";
+"During phone control, the pet stays in Picture in Picture when you leave DSH Go, until the task ends. Other audio may be affected." = "Во время управления телефоном питомец остаётся в «Картинке в картинке» вне DSH Go и исчезает по завершении задачи. Это может повлиять на другой звук.";
 "Cancel" = "Отмена";
 "Enable" = "Включить";
 "Phone control paused" = "Управление телефоном на паузе";
-"Choose whether to continue this task or stop it. Returning to DSH Go is not approval for another action." = "Выберите, продолжить или остановить эту задачу. Возврат в DSH Go не является подтверждением следующего действия.";
+"Continue this task or stop it?" = "Продолжить задачу или остановить?";
 "Keep paused" = "Оставить на паузе";
 "Continue" = "Продолжить";
 "Stop task" = "Остановить задачу";

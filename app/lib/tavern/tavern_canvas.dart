@@ -714,6 +714,11 @@ ${lowPower ? '$tavernCalmJs  dshCalm();' : ''}
       }
       if(complete)older.disabled=false;
     },
+    jumpTo:function(node){
+      if(node===null){stopReadingWait();toBottom();reportReading();return;}
+      var row=Array.prototype.find.call(chat.children,function(m){return m.dataset.node===node;});
+      if(row)recoverReading(row,headerInset);
+    },
     render:function(list,resume){
       if(!Array.isArray(list)){
         var patch=list;list=lastList.slice(0,patch.length);
@@ -725,14 +730,20 @@ ${lowPower ? '$tavernCalmJs  dshCalm();' : ''}
       }
       // Replacing a draft is still part of writing it. Even within the
       // bottom threshold the reader may be partway through the reply.
-      var stay=!writing&&(nearBottom()||!chat.firstChild);
+      // A user line appended to this branch brings its writer back to the end.
+      // Replaying that same list or prepending history leaves reading alone.
+      var sent=false,wanted=new Map();
+      list.forEach(function(e,i){
+        wanted.set(e.node,e);
+        if(e.user&&i>0&&lastList.length&&list[i-1].node===lastList[lastList.length-1].node)sent=true;
+      });
+      var stay=sent||(!writing&&(nearBottom()||!chat.firstChild));
       var anchor=stay&&!(older&&older.disabled)?null:readingAnchor();
       clearStream();
       var replied=writing;writing=false;
       // A message drawn as it was is kept, not drawn again: its HTML (and
       // anything a card put in it) stays as it is.
-      var kept=Object.create(null),fresh=[],wanted=new Map(),keptMarks=new Map(),resumeRow=null;
-      list.forEach(function(e){wanted.set(e.node,e);});
+      var kept=Object.create(null),fresh=[],keptMarks=new Map(),resumeRow=null;
       // Removing obsolete rows first leaves the surviving iframes connected.
       for(var c=chat.firstElementChild,next;c;c=next){
         next=c.nextElementSibling;
@@ -779,6 +790,9 @@ ${lowPower ? '$tavernCalmJs  dshCalm();' : ''}
       else{
         if(resume)post({type:'reading',node:null,top:0});
         if(anchor&&!resume)restoreReading(anchor,list);else if(stay)toBottom();
+        // A growing draft can leave the reader above the latest reply
+        // without a scroll event. Offer the jump only once it is stored.
+        if(replied)reportReading();
       }
     },
     stream:function(name,html){

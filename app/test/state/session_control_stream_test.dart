@@ -61,7 +61,13 @@ void main() {
         seedCalls++;
         return {
           'ok': true,
-          'value': {'asOfSeq': 10, 'values': _projectionValues('seed', 10)},
+          'value': {
+            'asOfSeq': 10,
+            'values': {
+              ..._projectionValues('seed', 10),
+              'timeline': {'activeTreeId': 'first'},
+            },
+          },
         };
       };
       host.onOpen = (socket, id, endpoint, _) {
@@ -102,6 +108,7 @@ void main() {
         'all 3 hydrated from shared seed',
       );
 
+      final timeline = c.read(sessionPanelsProvider('S')).timeline!;
       // Push live deltas on the single control stream and verify all 3 update.
       for (final entry in _projectionValues('live', 25).entries) {
         streams.single.socket.item(streams.single.id, {
@@ -118,6 +125,36 @@ void main() {
             c.read(sessionPanelsProvider('S')).goal?.objective == 'live' &&
             c.read(teamProvider('S')).value?.failure == 'live',
         'all 3 updated from shared live delta',
+      );
+
+      expect(c.read(sessionUsageProvider('S')).contextFraction, 0.025);
+      streams.single.socket.item(streams.single.id, {
+        'type': 'projection',
+        'sessionId': 'S',
+        'key': 'contextPressure',
+        'value': {'pressureTokens': 25, 'projectedTokens': 740, 'contextWindow': 1000},
+        'seq': 26,
+      });
+      await waitSync(
+        () => c.read(sessionUsageProvider('S')).contextFraction == .74,
+        'a context-only delta refreshes the ring without a reconnect',
+      );
+      expect(c.read(sessionUsageProvider('S')).output, 25);
+      expect(
+        c.read(sessionPanelsProvider('S')).timeline,
+        same(timeline),
+        reason: 'other keys leave the task tree intact',
+      );
+      streams.single.socket.item(streams.single.id, {
+        'type': 'projection',
+        'sessionId': 'S',
+        'key': 'timeline',
+        'value': {'activeTreeId': 'second'},
+        'seq': 26,
+      });
+      await waitSync(
+        () => c.read(sessionPanelsProvider('S')).timeline?.activeTreeId == 'second',
+        'timeline updates still replace the task tree',
       );
 
       // Closing all 3 subscriptions disposes the autoDispose hub and cancels the stream.

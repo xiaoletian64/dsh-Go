@@ -1,3 +1,5 @@
+import { guestFaultedMessage } from './metadata.mjs';
+
 // Explicit raw-channel fallback: ordinary elapsed monotonic timers, not iOS activity time.
 const monotonicDeadline = (ms, reason) => {
   const controller = new AbortController();
@@ -73,7 +75,7 @@ export class SerialGuestChannel {
 
   #break(error) {
     if (this.#fault) return;
-    this.#fault = error instanceof GuestChannelFault ? error : new GuestChannelFault('Guest resource exit was not confirmed', { cause: error });
+    this.#fault = new GuestChannelFault(guestFaultedMessage, { cause: error });
     // A rejected waiter does not release native ownership. This instance is now
     // permanently unusable, including after a late exit notification.
     if (this.#active) {
@@ -103,7 +105,7 @@ export class SerialGuestChannel {
         Promise.resolve(job.operation.finished).then(result => {
           if (job.phase === 'settled') return;
           if (result?.resourcesSettled !== true) {
-            this.#break(new GuestChannelFault('Guest exited without a cleanup confirmation'));
+            this.#break(new Error('Guest exited without a cleanup confirmation'));
             return;
           }
           this.#settle(job, result, job.cancelling ? cancelled() : undefined);
@@ -144,7 +146,7 @@ export class SerialGuestChannel {
       job.killSent = true;
       try { Promise.resolve(job.operation.signal('SIGKILL')).catch(() => {}); } catch {}
       this.#after(job, this.#killWaitMs, () => {
-        if (job.phase !== 'settled') this.#break(new GuestChannelFault('Guest did not confirm exit after SIGKILL'));
+        if (job.phase !== 'settled') this.#break(new Error('Guest did not confirm exit after SIGKILL'));
       });
     };
     try { Promise.resolve(job.operation.signal('SIGTERM')).catch(kill); } catch { kill(); }

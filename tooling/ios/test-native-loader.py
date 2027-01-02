@@ -71,6 +71,21 @@ def run(loader, files, links=()):
         return json.loads(out.stdout)
 
 
+class IosPluginDiagnostics(unittest.TestCase):
+    def test_only_the_user_facing_platform_changes(self):
+        patch = (ROOT / 'runtime/patches/ohos/dsh-plugin-manager.diff').read_text()
+        inputs = {}
+        for part in patch.split('+++ b/')[1:]:
+            name, body = part.split('\n', 1)
+            inputs[name] = '\n'.join(line[1:] for line in body.splitlines() if line.startswith('+'))
+        for name in ('runtime/ohos/plugins/archive.mjs', 'runtime/ohos/plugins/store.mjs'):
+            inputs[name] = (ROOT / name).read_text()
+        for name, source in inputs.items():
+            with self.subTest(name=name):
+                actual = specializer.diagnostics_for_ios(name, source.encode()).decode()
+                self.assertEqual(actual, source.replace('鸿蒙本机', 'iOS 本机').replace('鸿蒙', ' iOS '))
+
+
 class IosNativeLoader(unittest.TestCase):
     def test_loads_each_addon_from_its_framework_once(self):
         result = run(ios_loader(), [FLOCK, REQUIRE])

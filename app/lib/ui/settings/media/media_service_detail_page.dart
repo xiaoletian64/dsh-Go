@@ -18,7 +18,8 @@ import '../../../state/engine_settings_state.dart';
 import '../../../state/media_catalog.dart';
 import '../../../state/media_generation.dart' show GenerateKind, GenerateModelTag, mediaCatalogProvider;
 import '../../../state/media_settings.dart';
-import '../../common/app_dialog.dart';
+import '../../common/app_sheet.dart';
+import '../../common/confirm_dialog.dart';
 import '../../engine_settings/field_row.dart';
 import '../../engine_settings/field_sheets.dart';
 import '../../engine_settings/schema_form.dart';
@@ -407,7 +408,6 @@ class _MediaServiceDetailBody extends ConsumerWidget {
           children: [
             EngineFieldRow(
               title: l10n.mediaConfigCheck,
-              subtitle: l10n.mediaConfigCheckNote,
               onTap: () {
                 final issues = <String>[
                   ?mediaUrlIssueText(l10n, mediaBaseUrlIssue(service.baseUrl, service.profile)),
@@ -418,19 +418,24 @@ class _MediaServiceDetailBody extends ConsumerWidget {
                     l10n.mediaConfigCheckModels,
                 ];
                 unawaited(
-                  showAppDialog<void>(
-                    context: context,
-                    builder: (dialog) => AlertDialog(
-                      title: Text(l10n.mediaConfigCheck),
-                      content: SingleChildScrollView(
-                        child: Text(
-                          [
-                            ...issues.isEmpty ? [l10n.mediaConfigCheckReady] : issues,
-                            l10n.mediaConfigCheckNote,
-                          ].join('\n\n'),
+                  showFieldSheet<void>(
+                    context,
+                    dismissal: SheetDismissal.drag,
+                    (_) => FieldSheetFrame(
+                      title: l10n.mediaConfigCheck,
+                      children: [
+                        SheetGroup(
+                          margin: EdgeInsets.zero,
+                          children: [
+                            if (issues.isEmpty)
+                              SettingsTile(icon: AppIcons.success, tinted: false, title: l10n.mediaConfigCheckReady),
+                            for (final issue in issues)
+                              SettingsTile(icon: AppIcons.warning, tinted: false, title: issue),
+                          ],
                         ),
-                      ),
-                      actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonDone))],
+                        SheetHelper(helper: l10n.mediaConfigCheckNote),
+                        const SizedBox(height: 12),
+                      ],
                     ),
                   ),
                 );
@@ -474,25 +479,14 @@ class _MediaServiceDetailBody extends ConsumerWidget {
     String title,
   ) async {
     final l10n = context.l10n;
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.mediaSettingsDeleteTitle(title)),
-        content: Text(l10n.mediaSettingsDeleteBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonDelete),
-          ),
-        ],
-      ),
+    final confirmed = await showConfirm(
+      context,
+      title: l10n.mediaSettingsDeleteTitle(title),
+      body: l10n.mediaSettingsDeleteBody,
+      action: l10n.commonDelete,
+      danger: true,
     );
-    if (confirmed != true || !context.mounted) return;
+    if (!confirmed || !context.mounted) return;
     Feel.thud();
     final defaultsField = FieldRef(ns, const ['defaults']);
     final nextDefaults = mediaDefaultsClearedFor(settings.valueOf(defaultsField), service.id);

@@ -57,7 +57,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Σ + R = T:'), findsNothing);
     final status = tester.widget<Text>(find.byKey(const ValueKey('trace-self-check-state')));
-    expect(status.data, 'Unconfirmed');
+    expect(status.data, 'Not sure');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
@@ -93,17 +93,17 @@ void main() {
 
       await startCheck();
       final state = find.byKey(const ValueKey('trace-self-check-state'));
-      expect(tester.widget<Text>(state).data, 'Unconfirmed');
-      expect(find.text('Phone or channel is busy.'), findsOneWidget);
+      expect(tester.widget<Text>(state).data, 'Not sure');
+      expect(find.text('The phone or channel is busy. Try again shortly.'), findsOneWidget);
       expect(timing, findsNothing);
       expect(find.byKey(const ValueKey('trace-self-check-refresh')), findsNothing);
       expect(readHandles, firstReadFails ? ['local-run', 'local-run'] : ['local-run']);
 
       await startCheck();
       expect(readHandles.last, 'next-run');
-      expect(tester.widget<Text>(state).data, 'Observed pass');
+      expect(tester.widget<Text>(state).data, 'OK');
       expect(timing, findsOneWidget);
-      expect(find.text('Phone or channel is busy.'), findsNothing);
+      expect(find.text('The phone or channel is busy. Try again shortly.'), findsNothing);
     });
   }
 

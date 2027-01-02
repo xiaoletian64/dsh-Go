@@ -412,7 +412,7 @@ extension _ScriptRegexBridge on _ScriptCoordinator {
         : anchor == null && group == null
         ? _emptyChatState(metadata)
         : engine._stateAt(chat.id, anchor);
-    final history = chat == null ? <StoredNode>[] : engine._historyTo(chat.id, anchor);
+    final history = chat == null ? <StoredNode>[] : engine._store.inputHistoryTo(chat.id, anchor);
     final live = chat == null ? null : engine._liveVariables[chat.id];
     final local = _runtimeCopy(
       live != null && live.leaf == anchor

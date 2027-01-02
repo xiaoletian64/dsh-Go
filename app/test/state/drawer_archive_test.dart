@@ -1,3 +1,5 @@
+import 'dart:ui' show GestureSettings;
+
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -79,6 +81,44 @@ void main() {
     await tester.tap(find.text('归档'));
     await _settle(tester);
   }
+
+  testWidgets('a left swipe on an ordinary session still closes the drawer', (tester) async {
+    final (host, _) = await start(tester);
+    final tile = find.widgetWithText(SessionTile, '归档测试');
+    await tester.drag(tile, const Offset(-300, 0));
+    await _settle(tester);
+    expect(tile.hitTestable(), findsNothing);
+    expect(host.argsOf('workspace/archiveSession'), isEmpty);
+  });
+
+  testWidgets('a short swipe cancels, a full swipe reveals archive with undo', (tester) async {
+    final (host, container) = await start(tester);
+    tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 16);
+    await _settle(tester);
+    final tile = find.widgetWithText(SessionTile, '归档测试');
+    final archive = find.byKey(const ValueKey('swipe-archive'));
+    await tester.drag(tile, const Offset(32, 0));
+    await _settle(tester);
+    expect(archive, findsNothing);
+    final finger = await tester.startGesture(tester.getCenter(tile));
+    for (var i = 0; i < 20; ++i) {
+      await finger.moveBy(const Offset(5, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await finger.up();
+    await _settle(tester);
+    expect(archive.hitTestable(), findsOneWidget);
+    expect(host.argsOf('workspace/archiveSession'), isEmpty);
+    await tester.tap(archive);
+    await _settle(tester);
+    expect(tile, findsNothing);
+    expect(find.text('已归档「归档测试」'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await _settle(tester);
+    expect(tile, findsOneWidget);
+    expect(container.read(currentSessionProvider), 's1');
+    expect(host.argsOf('workspace/archiveSession'), isEmpty);
+  });
 
   testWidgets('undo restores group, pin and current selection', (tester) async {
     final (host, container) = await start(tester);

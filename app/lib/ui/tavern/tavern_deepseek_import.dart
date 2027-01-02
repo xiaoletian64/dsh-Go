@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../tavern/tavern_archive.dart';
 import '../../tavern/tavern_provider.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
@@ -19,7 +20,6 @@ import '../common/sheet_title_bar.dart';
 import '../features/feature_kit.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
-import 'tavern_backup.dart' show tavernBackupPickerProvider;
 import 'tavern_chat_page.dart';
 
 /// Takes conversations in from the DeepSeek export at [path] (asked for when
@@ -28,18 +28,26 @@ Future<void> takeInDeepSeekExport(BuildContext context, WidgetRef ref, {String? 
   final l10n = context.l10n;
   final navigator = Navigator.of(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
-  final zip = path ?? await ref.read(tavernBackupPickerProvider)();
-  if (zip == null || !context.mounted) return;
-  final taken = await showAppSheet<List<TavernDeepSeekImported>>(
-    context,
-    heightFactor: 0.85,
-    builder: (_) => _DeepSeekSheet(path: zip),
-  );
-  if (taken == null || !navigator.mounted) return;
-  // What was ticked could not be read after all.
-  if (taken.isEmpty) return messenger?.showBriefNotice(l10n.tavernDeepSeekFailed);
-  if (taken.length > 1) messenger?.showBriefNotice(l10n.tavernDeepSeekTaken(taken.length));
-  unawaited(navigator.push(TavernChatPage.route(taken.first.chatId)));
+  Future<void> use(String zip) async {
+    if (!context.mounted) return;
+    final taken = await showAppSheet<List<TavernDeepSeekImported>>(
+      context,
+      heightFactor: 0.85,
+      builder: (_) => _DeepSeekSheet(path: zip),
+    );
+    if (taken == null || !navigator.mounted) return;
+    // What was ticked could not be read after all.
+    if (taken.isEmpty) return messenger?.showBriefNotice(l10n.tavernDeepSeekFailed);
+    if (taken.length > 1) messenger?.showBriefNotice(l10n.tavernDeepSeekTaken(taken.length));
+    unawaited(navigator.push(TavernChatPage.route(taken.first.chatId)));
+  }
+
+  if (path != null) return use(path);
+  try {
+    await ref.read(tavernArchivePickerProvider)(use);
+  } on Object {
+    messenger?.showBriefNotice(l10n.tavernDeepSeekFailed);
+  }
 }
 
 class _DeepSeekSheet extends ConsumerStatefulWidget {

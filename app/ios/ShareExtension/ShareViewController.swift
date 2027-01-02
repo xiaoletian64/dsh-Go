@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
   /// The same limits as SharePlugin.kt.
-  private static let maxItems = 9
+  private static let maxItems = 20
   private static let maxFileBytes: Int64 = 200 * 1024 * 1024
   private static let maxTotalBytes: Int64 = 400 * 1024 * 1024
   private static let maxTextCharacters = 200_000

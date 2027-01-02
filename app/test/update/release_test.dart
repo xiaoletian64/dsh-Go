@@ -89,6 +89,22 @@ void main() {
       expect(release.apks, hasLength(2));
     });
 
+    test('runtime follows the selected APK through checksum lookup and offer caching', () {
+      final release = parseUpdateManifest({
+        'version': '1.3.0',
+        'runtime': 'r15-arm64',
+        'assets': {
+          'arm64': {'name': 'a.apk'},
+          'x64': {'name': 'x.apk', 'runtime': 'r15-x64'},
+        },
+      }).withApkSha256(ApkFlavor.arm64, 'a' * 64);
+      final cached = parseUpdateManifest(jsonDecode(jsonEncode(release.toManifestJson())));
+      expect(cached.apkFor(ApkFlavor.arm64)!.runtimeVersion, 'r15-arm64');
+      expect(cached.apkFor(ApkFlavor.x64)!.runtimeVersion, 'r15-x64');
+      final legacy = parseUpdateManifest(jsonDecode(fixture('update.json')));
+      expect(legacy.apkFor(ApkFlavor.arm64)!.runtimeVersion, isNull);
+    });
+
     test('round-trips through toManifestJson (the cached offer)', () {
       final original = parseGithubRelease(jsonDecode(fixture('github_release.json')));
       final copy = parseUpdateManifest(jsonDecode(jsonEncode(original.toManifestJson())));

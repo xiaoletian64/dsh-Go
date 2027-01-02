@@ -135,8 +135,8 @@ void main() {
     await tester.ensureVisible(privacy);
     await tester.tap(privacy);
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsOneWidget);
-    expect(find.text('${appL10n.phoneLocalOcrDisclosure}\n\n${appL10n.phoneLocalOcrDetails}'), findsOneWidget);
+    expect(find.text(appL10n.phoneLocalOcrDisclosure), findsOneWidget);
+    expect(find.text(appL10n.phoneLocalOcrDetails), findsOneWidget);
     expect(native.callsOf('setPolicies'), isEmpty);
   });
 
@@ -144,7 +144,7 @@ void main() {
     await pumpPhone(tester, const PhoneControlScreen(), native: FakePhoneNative(status: phoneStatus(a11y: true)));
     await openPhoneFold(tester, 'phone-more-options');
     expect(find.byKey(const ValueKey('phone-local-ocr-switch')), findsNothing);
-    final text = find.text('暂时无法读取本机文字识别设置，请刷新后再试。');
+    final text = find.text(appL10n.phoneLocalOcrUnknown);
     await tester.scrollUntilVisible(text, 200, scrollable: find.byType(Scrollable).first);
     expect(text, findsOneWidget);
     expect(find.byKey(const ValueKey('phone-local-ocr-switch')), findsNothing);

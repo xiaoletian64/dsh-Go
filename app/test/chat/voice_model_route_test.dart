@@ -3,6 +3,7 @@
 // the phone service runs, and its failures fall back to the model.
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
@@ -64,6 +65,24 @@ void main() {
         expect(await said(tester, mode, harmony: true), zh.harmonyVoiceSystemUnavailable);
       });
     }
+
+    testWidgets('SSH without speech points to the host instead of the phone download', (tester) async {
+      final client = DshClient.withCarrier(FakeRpcCarrier({}));
+      addTearDown(client.close);
+      final voice = VoiceInputController(
+        input: input,
+        bridge: FakeVoiceBridge(caps: none),
+        client: () => client,
+        inputOwner: () => const HostRef.ssh('pc'),
+        observeLifecycle: false,
+      );
+      addTearDown(voice.dispose);
+      String? message;
+      voice.onMessage = (m) => message = m.text;
+      await voice.start();
+      await settleVoice(tester);
+      expect(message, zh.voiceRemoteNotReady);
+    });
 
     testWidgets('on Android: choose a service, or download the model', (tester) async {
       expect(await said(tester, VoiceMode.system, harmony: false), zh.voiceChooseSystem);

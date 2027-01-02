@@ -19,9 +19,10 @@ import '../../l10n/l10n.dart';
 import '../../state/workshop_catalog_state.dart';
 import '../../state/workshop_submissions_state.dart';
 import '../../workshop/workshop_models.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/discard_guard.dart';
 import '../common/empty_view.dart';
 import '../common/list_page_row.dart';
 import '../common/status_chip.dart';
@@ -136,23 +137,14 @@ class _WorkshopSubmissionSheetState extends ConsumerState<WorkshopSubmissionShee
       return;
     }
     final title = workshopTitleOf(submission.metadata, Localizations.localeOf(context).languageCode);
-    final colors = DshColors.of(context);
-    final go = await showAppDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.workshopMineWithdrawConfirmTitle),
-        content: Text(l10n.workshopMineWithdrawConfirmMessage(title)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(l10n.workshopMineWithdrawConfirm),
-          ),
-        ],
-      ),
+    final go = await showConfirm(
+      context,
+      title: l10n.workshopMineWithdrawConfirmTitle,
+      body: l10n.workshopMineWithdrawConfirmMessage(title),
+      action: l10n.workshopMineWithdrawConfirm,
+      danger: true,
     );
-    if (go != true || !mounted) return;
+    if (!go || !mounted) return;
     final accepted = await ref.read(workshopSubmissionsProvider.notifier).withdraw(_id, reason);
     if (!mounted) return;
     if (!accepted) {
@@ -230,137 +222,148 @@ class _WorkshopSubmissionSheetState extends ConsumerState<WorkshopSubmissionShee
     final asking = _asking && !withdrawn && (!unknown || _stillThere);
     const notePadding = EdgeInsets.only(bottom: 12);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SheetHeader(
-          l10n.workshopMineDetailTitle,
-          actions: [
-            if (rereading)
-              const SizedBox.square(
-                dimension: SheetHeader.buttonSize,
-                child: Center(child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))),
-              )
-            else
-              IconButton(
-                tooltip: l10n.workshopMineRefreshOne,
-                icon: Icon(AppIcons.refresh, size: 20, color: colors.textTertiary),
-                onPressed: subs.busy ? null : () => unawaited(_reread()),
-              ),
-          ],
-        ),
-        Expanded(
-          child: ListView(
-            controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-            children: [
-              PluginHero(
-                avatar: WorkshopAvatar(meta, size: 64),
-                title: workshopTitleOf(meta, Localizations.localeOf(context).languageCode),
-                subtitle: '${workshopKindText(l10n, meta.kind)} · ${meta.version}',
-                badges: [StatusChip(tone: workshopStatusTone(status), label: workshopStatusLabel(l10n, status))],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                workshopStatusAbout(l10n, status),
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.6),
-              ),
-              if (submission.reviewReason case final reason?) _Said(label: l10n.workshopMineReviewReason, text: reason),
-              if (submission.withdrawalReason case final reason?)
-                _Said(label: l10n.workshopMineWithdrawReason, text: reason),
-              const SizedBox(height: 16),
-              ListPageCard(
-                margin: EdgeInsets.zero,
-                children: [
-                  ListPageRow(title: l10n.workshopMineCreatedAt, value: workshopStamp(submission.createdAt)),
-                  ListPageRow(title: l10n.workshopMineUpdatedAt, value: workshopStamp(submission.updatedAt)),
-                ],
-              ),
-              const SizedBox(height: 16),
-              if (rereadFailure != null)
-                WorkshopNote(
-                  '${l10n.workshopMineDetailStale} ${workshopErrorLine(l10n, rereadFailure.code)}',
-                  padding: notePadding,
-                ),
-              if (unknown)
-                WorkshopNote(
-                  _stillThere ? l10n.workshopMineWithdrawStill : l10n.workshopMineWithdrawUnknown,
-                  tone: WorkshopNoteTone.warning,
-                  padding: notePadding,
-                ),
-              if (withdrawal.reconciled && withdrawn)
-                WorkshopNote(l10n.workshopMineWithdrawReconciled, padding: notePadding),
-              if (failure != null)
-                WorkshopNote(workshopExceptionText(l10n, failure), tone: WorkshopNoteTone.danger, padding: notePadding),
-              if (asking)
-                WorkshopReasonField(
-                  controller: _reason,
-                  label: l10n.workshopMineWithdrawReason,
-                  hint: l10n.workshopMineWithdrawReasonHint,
-                  error: _reasonError,
-                  enabled: !sending,
-                  autofocus: true,
-                  onChanged: (_) {
-                    if (_reasonError != null) setState(() => _reasonError = null);
-                  },
+    return DiscardGuard(
+      listenable: _reason,
+      isDirty: () => asking && !sending && _reason.text.trim().isNotEmpty,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(
+            l10n.workshopMineDetailTitle,
+            actions: [
+              if (rereading)
+                const SizedBox.square(
+                  dimension: SheetHeader.buttonSize,
+                  child: Center(
+                    child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: l10n.workshopMineRefreshOne,
+                  icon: Icon(AppIcons.refresh, size: 20, color: colors.textTertiary),
+                  onPressed: subs.busy ? null : () => unawaited(_reread()),
                 ),
             ],
           ),
-        ),
-        if (!withdrawn)
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(20, 8, 20, 12 + MediaQuery.viewInsetsOf(context).bottom),
-              child: AnimatedSwitcher(
-                duration: AppMotion.of(context, AppMotion.quick),
-                child: sending
-                    ? _Sending(key: const ValueKey('sending'), label: l10n.workshopMineWithdrawing)
-                    : unknown && !_stillThere
-                    // The result is unknown: the one thing on offer is to look.
-                    ? FilledButton(
-                        key: const ValueKey('query'),
-                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                        onPressed: subs.busy ? null : () => unawaited(_reread()),
-                        child: Text(l10n.workshopMineWithdrawQuery),
-                      )
-                    : asking
-                    ? Row(
-                        key: const ValueKey('reason'),
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                              onPressed: () => setState(() {
-                                _asking = false;
-                                _reasonError = null;
-                              }),
-                              child: Text(l10n.commonCancel),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: FilledButton(
-                              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                              onPressed: subs.busy ? null : () => unawaited(_withdraw(submission)),
-                              child: Text(l10n.commonContinue),
-                            ),
-                          ),
-                        ],
-                      )
-                    : OutlinedButton(
-                        key: const ValueKey('withdraw'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size.fromHeight(48),
-                          foregroundColor: colors.danger,
-                        ),
-                        onPressed: _ask,
-                        child: Text(l10n.workshopMineWithdraw),
-                      ),
-              ),
+          Expanded(
+            child: ListView(
+              controller: _scroll,
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+              children: [
+                PluginHero(
+                  avatar: WorkshopAvatar(meta, size: 64),
+                  title: workshopTitleOf(meta, Localizations.localeOf(context).languageCode),
+                  subtitle: '${workshopKindText(l10n, meta.kind)} · ${meta.version}',
+                  badges: [StatusChip(tone: workshopStatusTone(status), label: workshopStatusLabel(l10n, status))],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  workshopStatusAbout(l10n, status),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.6),
+                ),
+                if (submission.reviewReason case final reason?)
+                  _Said(label: l10n.workshopMineReviewReason, text: reason),
+                if (submission.withdrawalReason case final reason?)
+                  _Said(label: l10n.workshopMineWithdrawReason, text: reason),
+                const SizedBox(height: 16),
+                ListPageCard(
+                  margin: EdgeInsets.zero,
+                  children: [
+                    ListPageRow(title: l10n.workshopMineCreatedAt, value: workshopStamp(submission.createdAt)),
+                    ListPageRow(title: l10n.workshopMineUpdatedAt, value: workshopStamp(submission.updatedAt)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (rereadFailure != null)
+                  WorkshopNote(
+                    '${l10n.workshopMineDetailStale} ${workshopErrorLine(l10n, rereadFailure.code)}',
+                    padding: notePadding,
+                  ),
+                if (unknown)
+                  WorkshopNote(
+                    _stillThere ? l10n.workshopMineWithdrawStill : l10n.workshopMineWithdrawUnknown,
+                    tone: WorkshopNoteTone.warning,
+                    padding: notePadding,
+                  ),
+                if (withdrawal.reconciled && withdrawn)
+                  WorkshopNote(l10n.workshopMineWithdrawReconciled, padding: notePadding),
+                if (failure != null)
+                  WorkshopNote(
+                    workshopExceptionText(l10n, failure),
+                    tone: WorkshopNoteTone.danger,
+                    padding: notePadding,
+                  ),
+                if (asking)
+                  WorkshopReasonField(
+                    controller: _reason,
+                    label: l10n.workshopMineWithdrawReason,
+                    hint: l10n.workshopMineWithdrawReasonHint,
+                    error: _reasonError,
+                    enabled: !sending,
+                    autofocus: true,
+                    onChanged: (_) {
+                      if (_reasonError != null) setState(() => _reasonError = null);
+                    },
+                  ),
+              ],
             ),
           ),
-      ],
+          if (!withdrawn)
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(20, 8, 20, 12 + MediaQuery.viewInsetsOf(context).bottom),
+                child: AnimatedSwitcher(
+                  duration: AppMotion.of(context, AppMotion.quick),
+                  child: sending
+                      ? _Sending(key: const ValueKey('sending'), label: l10n.workshopMineWithdrawing)
+                      : unknown && !_stillThere
+                      // The result is unknown: the one thing on offer is to look.
+                      ? FilledButton(
+                          key: const ValueKey('query'),
+                          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                          onPressed: subs.busy ? null : () => unawaited(_reread()),
+                          child: Text(l10n.workshopMineWithdrawQuery),
+                        )
+                      : asking
+                      ? Row(
+                          key: const ValueKey('reason'),
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                                onPressed: () => setState(() {
+                                  _asking = false;
+                                  _reasonError = null;
+                                }),
+                                child: Text(l10n.commonCancel),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                                onPressed: subs.busy ? null : () => unawaited(_withdraw(submission)),
+                                child: Text(l10n.commonContinue),
+                              ),
+                            ),
+                          ],
+                        )
+                      : OutlinedButton(
+                          key: const ValueKey('withdraw'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(48),
+                            foregroundColor: colors.danger,
+                          ),
+                          onPressed: _ask,
+                          child: Text(l10n.workshopMineWithdraw),
+                        ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

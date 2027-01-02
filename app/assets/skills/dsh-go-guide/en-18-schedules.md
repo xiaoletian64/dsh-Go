@@ -9,7 +9,9 @@ Filter the list by **Active** or **Ended**, or search by name, instruction or ru
 
 ## Creating and editing
 
-Tap **New** and enter the name, instruction and schedule (requires an open conversation; some conversations such as subagents cannot receive automations). Open a task to inspect its rule, instruction and run history, or to **Edit**, **Run now** or delete it; ended tasks cannot be edited.
+Tap **New** and enter the name, instruction and schedule. A new task starts in its own chat by default. Choose an existing chat to keep scheduled instructions and ordinary messages in the same history.
+
+Open a task to inspect its rule, instruction and run history, edit it, run it now or delete it. Tap a history row with an arrow to open the chat that received that run. If the destination is unknown or unavailable, the record remains readable. Ended tasks cannot be edited.
 
 ## Separate authorization
 

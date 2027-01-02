@@ -1,4 +1,6 @@
 {
+  "agentForkSession": "分叉对话",
+  "agentForkCreated": "已创建分叉，可在历史对话中查看。",
   "agentControlModel": "模型",
   "agentControlMode": "权限模式",
   "agentControlModeSemantics": "权限模式：{mode}",
@@ -20,9 +22,9 @@
   "agentControlModeFullAccess": "不受沙箱限制，也不再请求同意，请谨慎使用",
   "agentControlModeCodexPlan": "先调研和规划，沿用当前的权限",
   "agentControlModeCustom": "沿用配置文件里的沙箱和审批设置",
-  "agentControlModeCodexPhone": "手机无沙箱，运行命令仍会询问；免确认请选「完全访问」",
+  "agentControlModeCodexPhone": "手机上没有沙箱，运行命令前会问你",
   "agentControlModeAsleepHint": "当前对话休眠中，切换仅在本对话唤醒后生效",
-  "agentControlModeSyntheticNote": "当前由主机自动放行工具权限，提问与方案确认仍会由你决定。",
+  "agentControlModeSyntheticNote": "主机会自动放行工具，提问和方案仍由你决定",
   "agentControlModeResetBypass": "关闭全部放行",
   "agentControlCompact": "压缩上下文",
   "agentControlCompactHint": "把之前的对话总结成摘要，腾出空间",
@@ -62,7 +64,7 @@
       }
     }
   },
-  "agentControlCost": "本会话花费",
+  "agentControlCost": "本对话花费",
   "agentControlAccount": "账号",
   "agentControlAccountLoading": "正在读取账号信息…",
   "agentControlAccountUnavailable": "读不到账号信息",
@@ -134,23 +136,34 @@
     }
   },
   "agentModelDefault": "默认模型",
-  "agentModelLater": "开一次对话后，这里会列出 {name} 能用的模型和思考深度。在那之前，新对话用它自己的默认设置。",
+  "agentModelsRefresh": "刷新可用模型",
+  "agentModelsRefreshed": "已读取当前对话提供的模型列表",
+  "agentModelsRefreshFailed": "未能刷新模型，已保留原列表",
+  "agentModelsRefreshEmpty": "当前对话没有返回可选模型",
+  "agentModelStartEmpty": "启动空对话并读取模型",
+  "agentModelStartHint": "先启动对话才能选模型，草稿不会发出去",
+  "agentModelLater": "和 {name} 开一次对话后，就能在这里选模型和思考深度",
   "@agentModelLater": {
     "placeholders": {
       "name": { "type": "String" }
     }
   },
-  "agentModelOwn": "{name} 没有给出可选的模型，用的是它自己的设置。",
+  "agentModelOwn": "{name} 没有可选模型，用它自己的设置",
   "@agentModelOwn": {
     "placeholders": {
       "name": { "type": "String" }
     }
   },
+  "agentPiChannelModels": "这里只有 DSH Go 渠道的模型。要用 Pi 自己的，请在主机上检查 Pi 的登录和 API Key",
+  "agentDshAcpModels": "这里用主机的 DSH acp 配置，模型可能和网页版不同",
+  "agentAgyGatewayModels": "模型由 Antigravity 提供。缺少时，检查主机上的 ACP 网关配置，再重开对话",
   "agentImagesUnsupported": "{name} 这个对话收不了图片",
   "@agentImagesUnsupported": {
     "placeholders": {
       "name": { "type": "String" }
     }
   },
-  "agentImagesTooLarge": "图片太多太大，一次发不过去，少放几张再发"
+  "agentImagesTooLarge": "图片太多太大，一次发不过去，少放几张再发",
+  "agentGatewayFallback": "未匹配时使用的网关模型",
+  "agentPiNoLevels": "Pi 没给出这个模型的思考深度，可在主机的 models.json 里设置"
 }

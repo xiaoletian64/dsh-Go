@@ -18,6 +18,20 @@ async function responseFor(schema,raw){
 }
 async function read(schema,raw){const response=await responseFor(schema,raw);assert.equal(response.status,200);return response.body;
 }
+test('ordinary fields retain native visibility and model pairing metadata',async()=>{
+ const condition={path:'options.mode',in:['remote']};
+ const picker={'dsh-go/model':{providerField:'service'}};
+ const model=z.string().extra('visibleWhen',condition).extra('extra',picker);
+ const schema=z.object({options:z.object({mode:z.string(),service:z.string(),model})});
+ const raw={options:{mode:'remote',service:'example',model:'compact'}};
+ const {schema:{refs,uid},value}=await read(schema,raw);
+ const options=refs[refs[uid].dict.options];
+ const meta=refs[options.dict.model].meta;
+ assert.deepEqual(meta.visibleWhen,condition);
+ assert.deepEqual(meta.extra,picker);
+ assert.deepEqual(value,raw);
+});
+
 function visible(){return z.string().default('VISIBLE_DEFAULT').description('Visible description').extra('group','display').extra('i18n',{zh:'可见字段',en:'Visible field'}).extra('examples',['ordinary example']);}
 function ordinary(){return z.object({secret:z.const(marker).default(marker).extra('examples',[marker]).description('Secret slot'),visible:visible()}).default({secret:marker,visible:'VISIBLE_DEFAULT'}).extra('example',{secret:marker,visible:'EXAMPLE_VISIBLE'}).extra('extra',{sample:marker}).description('Ordinary branch').extra('group','network').extra('i18n',{zh:'配置',en:'Config'});}
 function hidden(){return z.object({secret:z.string().role('secret'),visible:z.string()});}

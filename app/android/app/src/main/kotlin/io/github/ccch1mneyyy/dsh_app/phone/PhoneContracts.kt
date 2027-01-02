@@ -434,6 +434,9 @@ interface UserGate {
     /** Retire only the task status, preserving independently owned prompt tickets. */
     fun clearStatus(ifCurrent: (() -> Unit) -> Unit) = ifCurrent { status(null) }
 
+    /** The tool finished. A task's status and stop controls can outlive it. */
+    fun refreshExecution() {}
+
     /** Run [ifCurrent] at cleanup time; a newer task must keep its windows and pending questions. */
     fun close(ifCurrent: (() -> Unit) -> Unit = { it() }) = ifCurrent { status(null) }
 }

@@ -14,6 +14,7 @@
 // and key under several agents become one.
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { AgentError } from './errors.js';
 import {
   activeApiKey, apiKeyRows, backupPiOAuth, checkedKey, checkedUrl, credentialScopeOf,
@@ -246,17 +247,46 @@ function authCandidates(protocol, defaultAuths, key, authHeader) {
   return defaultAuths;
 }
 
-/** The model ids in a list answer: OpenAI's and Anthropic's `data`, Gemini's `models`, or a bare list. */
-function modelIds(body) {
-  const rows = [body, body?.data, body?.models].find(Array.isArray);
-  if (rows === undefined) return [];
-  const ids = rows
-    // Gemini also lists what cannot chat (embeddings and the like).
-    .filter(row => !Array.isArray(row?.supportedGenerationMethods) || row.supportedGenerationMethods.includes('generateContent'))
-    .map(row => (typeof row === 'string' ? row : row?.id ?? row?.name))
-    .filter(id => text(id, 256))
-    .map(id => id.trim().replace(/^models\//, ''));
-  return [...new Set(ids)].sort();
+// Service declarations are display metadata, never authority to enable a
+// tool. Keep the same small set of fields when saving a client selection.
+function modelDetailsOf(models, rows) {
+  if (!rows) return {};
+  const count = n => Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  const names = items => Array.isArray(items) ? [...new Set(items.map(item => text(item, 128)).filter(Boolean))] : [];
+  const entries = [];
+  for (const id of models) {
+    const row = rows[id];
+    if (!row || typeof row !== 'object') continue;
+    const name = text(row.display_name ?? row.displayName ?? row.name, 256);
+    const tools = row.capabilities?.tools ?? row.tools;
+    const levels = Array.isArray(row.supported_reasoning_levels)
+      ? row.supported_reasoning_levels.map(level => level?.effort) : undefined;
+    const fields = {
+      name: name && name !== id && name !== `models/${id}` ? name : undefined,
+      contextWindow: count(row.contextWindow ?? row.context_length ?? row.context_window ?? row.inputTokenLimit),
+      maxTokens: count(row.maxTokens ?? row.max_output_tokens ?? row.outputTokenLimit),
+      inputModalities: names(row.inputModalities ?? row.input_modalities ?? row.architecture?.input_modalities),
+      outputModalities: names(row.outputModalities ?? row.output_modalities ?? row.architecture?.output_modalities),
+      tools: typeof tools === 'boolean' ? tools : undefined,
+      efforts: names(row.efforts ?? row.reasoning?.supported_efforts ?? levels),
+      defaultEffort: text(row.defaultEffort ?? row.reasoning?.default_effort ?? row.default_reasoning_level, 128),
+    };
+    const detail = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && (!Array.isArray(v) || v.length)));
+    if (Object.keys(detail).length) entries.push([id, detail]);
+  }
+  return entries.length ? { modelDetails: Object.fromEntries(entries) } : {};
+}
+
+function modelCatalog(body) {
+  const rows = [body, body?.data, body?.models].find(Array.isArray) ?? [];
+  const byId = new Map();
+  for (const row of rows) {
+    if (Array.isArray(row?.supportedGenerationMethods) && !row.supportedGenerationMethods.includes('generateContent')) continue;
+    const id = text(typeof row === 'string' ? row : row?.id ?? row?.name, 256)?.replace(/^models\//, '');
+    if (id && !byId.has(id)) byId.set(id, row);
+  }
+  const models = [...byId.keys()].sort().slice(0, 1000);
+  return { models, ...modelDetailsOf(models, Object.fromEntries(byId)) };
 }
 
 /**
@@ -279,8 +309,8 @@ export async function listChannelModels({ endpoints, key, authHeader, headers: e
             if (response.status === 404 || response.status === 405) tryNextUrl = true;
             continue;
           }
-          const ids = modelIds(await response.json());
-          if (ids.length > 0) return ids.slice(0, 1000);
+          const catalog = modelCatalog(await response.json());
+          if (catalog.models.length) return catalog;
           failure ??= 'no model list';
         } catch (error) {
           failure ??= error.name === 'TimeoutError' ? 'timeout' : error.name === 'SyntaxError' ? 'no model list' : 'unreachable';
@@ -334,7 +364,7 @@ function chosenProtocolOf(channel, backendId) {
 }
 
 /** Read-only summary of the active channel for `hub.list()`, without opening the credential store. */
-export function activeChannelSummary(file, dirOf, backendId) {
+export function activeChannelSummary(file, dirOf, backendId, { includeModels = false } = {}) {
   let store;
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
@@ -372,12 +402,19 @@ export function activeChannelSummary(file, dirOf, backendId) {
   }
   const protocol = chosenProtocolOf(channel, backendId) ?? null;
   const host = protocol ? hostForProtocol(protocol, channel.endpoints[protocol]) : null;
+  // Antigravity lists its own Gemini options. On an unmatched request
+  // only a translated upstream implicitly takes the first configured ID.
+  const fallbackModel = backendId === 'acp:agy' && channel.transport === 'gateway'
+    ? (protocol === 'gemini' ? channel.modelSlots?.default : primaryModelOf(channel))
+    : undefined;
   return {
     id: channel.id,
     name: channel.name,
     transport: channel.transport ?? 'direct',
     protocol,
     host,
+    ...(fallbackModel ? { fallbackModel } : {}),
+    ...(includeModels && Array.isArray(channel.models) ? { models: channel.models, modelSlots: channel.modelSlots } : {}),
   };
 }
 
@@ -475,6 +512,7 @@ export class ModelChannels {
       name: channel.name,
       endpoints: channel.endpoints,
       models: channel.models,
+      ...(channel.modelDetails && { modelDetails: channel.modelDetails }),
       keyTail: (key ?? '').slice(-4),
       ...(channel.piProvider === undefined ? {} : { piProvider: channel.piProvider }),
       ...(channel.dsh === undefined ? {} : { dsh: channel.dsh }),
@@ -682,7 +720,7 @@ export class ModelChannels {
    * Ensures a gateway-backed backend's on-disk store (`channels.json`, `api-keys.json`,
    * `models.json`, or `channel-homes/`) points to the current loopback port and token.
    */
-  async syncGatewayForBackend(backendId, ensureGateway) {
+  async syncGatewayForBackend(backendId, ensureGateway, onChannel) {
     if (!this.isBackendGatewayActive(backendId)) return false;
     const store = this.#readStore();
     const natives = this.#natives(store.bindings);
@@ -699,11 +737,12 @@ export class ModelChannels {
     }
     const resolved = this.resolveForBackend(backendId);
     if (!resolved || resolved.channel.transport !== 'gateway') return false;
-    await this.#apply(backendId, resolved.channel, resolved.token, undefined, natives, store, { ensureGateway });
+    await this.#apply(backendId, resolved.channel, resolved.token, undefined, natives, store, { ensureGateway, refreshOnly: true });
+    onChannel?.(resolved.channel);
     return true;
   }
 
-  async #apply(backend, channel, key, offers, natives, store, { ensureGateway } = {}) {
+  async #apply(backend, channel, key, offers, natives, store, { ensureGateway, refreshOnly = false, prunedDefault } = {}) {
     if (typeof key !== 'string' || !key) {
       throw new AgentError('missing-key', 'this channel has no saved API key on this host; save a key first');
     }
@@ -735,7 +774,7 @@ export class ModelChannels {
         headers: channel.headers,
         extraEnv: channel.extraEnv,
         gateway: isGateway,
-      }, this.#debug, { scope: this.#scope });
+      }, this.#debug, { scope: this.#scope, refreshOnly, prunedDefault });
       return;
     }
 
@@ -754,6 +793,7 @@ export class ModelChannels {
           key: isGateway ? gw.token : key,
           url,
           api: PI_APIS[protocol],
+          upstreamUrl: channel.endpoints[protocol] || OFFICIAL_BASE[protocol],
           models: modelsList,
         });
       } else {
@@ -814,6 +854,7 @@ export class ModelChannels {
     if (raw.channelId === undefined) {
       if (key === undefined) throw bad('a new channel needs its key');
       const channel = { id: unique(this.#module.channelProfileSlug(fields.name), channels.map(each => each.id), '-'), ...fields };
+      Object.assign(channel, modelDetailsOf(fields.models, raw.modelDetails));
       this.#storeKey(channel.id, key);
       store.channels = [...channels, channel];
       this.#writeStore(store);
@@ -827,6 +868,8 @@ export class ModelChannels {
     const after = {
       id: before.id,
       ...fields,
+      ...modelDetailsOf(fields.models, raw.modelDetails ??
+        (isDeepStrictEqual(before.endpoints, fields.endpoints) ? before.modelDetails : undefined)),
       ...(before.native === undefined ? {} : { native: before.native }),
       ...(before.dsh === undefined ? {} : { dsh: before.dsh }),
     };
@@ -835,12 +878,25 @@ export class ModelChannels {
     this.#writeStore(store);
     const offers = await this.#offers([after]);
     const fits = fitsOf(after, offers, allTargets, natives.auth);
+    const refreshOnly = isDeepStrictEqual(before.models, after.models) && isDeepStrictEqual(before.modelSlots, after.modelSlots);
+    // The picker retains list order when removing entries. Compare the original
+    // arrays here, before integer-like model IDs reorder in the native map.
+    const primary = primaryModelOf(before);
+    const kept = new Set(after.models);
+    const prunedDefault = !after.modelSlots?.default && before.models.includes(primary) && !kept.has(primary)
+      && before.models.find(id => kept.has(id)) === after.models[0];
     for (const backend of used) {
-      if (backend === 'acp:pi' || !fits.includes(backend)) {
+      // Updating the same Pi endpoint in place preserves per-model metadata.
+      // A gateway keeps its loopback path even when its upstream changes.
+      const keepPi = backend === 'acp:pi' && !piSignedIn(before, oldKey, natives.auth)
+        && piRoute(after, offers, natives.auth) === 'endpoint' && isDeepStrictEqual(before.endpoints, after.endpoints);
+      if ((backend === 'acp:pi' && !keepPi) || !fits.includes(backend)) {
         await this.#unapply(backend, before, oldKey, natives, store);
       }
       if (fits.includes(backend)) {
-        await this.#apply(backend, after, key ?? oldKey, offers, this.#natives(store.bindings), store, { ensureGateway });
+        await this.#apply(backend, after, key ?? oldKey, offers, this.#natives(store.bindings), store, {
+          ensureGateway, refreshOnly, prunedDefault,
+        });
       }
     }
     return this.#answer(after, targetIds);

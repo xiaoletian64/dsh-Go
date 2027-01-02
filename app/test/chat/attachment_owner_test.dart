@@ -1,13 +1,17 @@
 import 'dart:async';
 
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,6 +33,7 @@ final _connectionProvider = NotifierProvider<_Connection, HostConnection?>(() =>
 
 class _PendingPicker extends FakePicker {
   final result = Completer<List<DraftAttachment>>();
+  PlatformException? galleryError;
   @override
   Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) {
     calls.add('files');
@@ -38,6 +43,7 @@ class _PendingPicker extends FakePicker {
   @override
   Future<List<DraftAttachment>> pickImages({required int limit}) {
     calls.add('images:$limit');
+    if (galleryError case final error?) return Future.error(error);
     return result.future;
   }
 
@@ -106,7 +112,7 @@ class _Rig {
   final second = HostConnection(client: DshClient.withCarrier(FakeRpcCarrier({})), isLocal: true);
   late ProviderContainer container;
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(WidgetTester tester, {String? os}) async {
     usePhoneView(tester);
     mockClipboard(tester);
     SharedPreferences.setMockInitialValues({});
@@ -115,6 +121,7 @@ class _Rig {
       testApp(
         const ChatScreen(),
         overrides: [
+          if (os != null) operatingSystemProvider.overrideWithValue(os),
           for (final override in ui.overrides)
             if (override.origin != activeConnectionProvider) override,
           _connectionProvider.overrideWith(() => _Connection(first)),
@@ -179,7 +186,103 @@ class _LocalConnection extends LocalConnectionController {
   Future<HostConnection?> build() async => connection;
 }
 
+void _mockImageClipboard(WidgetTester tester, Future<Uint8List?> Function() read) {
+  const channel = MethodChannel('dsh/files');
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+    if (call.method != 'pasteImage') return null;
+    expect(call.arguments, {'maxBytes': maxImageBytes});
+    return read();
+  });
+  addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+}
+
 void main() {
+  testWidgets('image paste reads on request and stays on the initiating draft', (tester) async {
+    final rig = _Rig();
+    final pending = Completer<Uint8List>();
+    var reads = 0;
+    _mockImageClipboard(tester, () async {
+      reads++;
+      return reads == 1 ? pending.future : tinyPng;
+    });
+    await rig.pump(tester, os: defaultTargetPlatform.name);
+    await rig.menu(tester);
+    expect(reads, 0);
+    await tester.tap(find.text('粘贴图片'));
+    await pumpFrames(tester);
+    expect(reads, 1);
+    await rig.session(tester, 'B');
+    pending.complete(tinyPng);
+    await pumpFrames(tester);
+    rig.noAttachment();
+    expect(find.byType(ComposerTray), findsNothing);
+
+    await tester.longPress(find.byType(TextField));
+    await pumpFrames(tester);
+    expect(reads, 1);
+    await tester.tap(find.text('粘贴图片'));
+    await pumpFrames(tester);
+    expect(reads, 2);
+    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items.single.bytes, tinyPng);
+    expect(rig.ui.controllers['B']!.sent, isEmpty);
+  }, variant: TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('Android image paste skips the clipboard with a full tray', (tester) async {
+    final rig = _Rig();
+    var reads = 0;
+    _mockImageClipboard(tester, () async {
+      reads++;
+      return null;
+    });
+    await rig.pump(tester, os: 'android');
+    await rig.choose(tester);
+    rig.picker.result.complete([
+      for (var i = 0; i < maxAttachments; i++) DraftAttachment.sniff('file-$i.txt', Uint8List.fromList([65])),
+    ]);
+    await pumpFrames(tester);
+    await rig.menu(tester);
+    await tester.tap(find.text('粘贴图片'));
+    await pumpFrames(tester);
+    expect(reads, 0);
+    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items, hasLength(maxAttachments));
+    expect(find.byType(SnackBar), findsOneWidget);
+  });
+
+  testWidgets('Android image paste cannot move a delayed result to a different host', (tester) async {
+    final rig = _Rig();
+    final pending = Completer<Uint8List>();
+    _mockImageClipboard(tester, () => pending.future);
+    await rig.pump(tester, os: 'android');
+    await rig.menu(tester);
+    await tester.tap(find.text('粘贴图片'));
+    await pumpFrames(tester);
+    await rig.host(tester, rig.second);
+    pending.complete(tinyPng);
+    await pumpFrames(tester);
+    rig.noAttachment();
+    expect(find.byType(ComposerTray), findsNothing);
+  });
+
+  for (final problem in ['empty', 'non-image', 'too_large', 'permission']) {
+    testWidgets('Android clipboard $problem produces feedback without an attachment', (tester) async {
+      final rig = _Rig();
+      _mockImageClipboard(tester, () async {
+        if (problem == 'empty') return null;
+        if (problem == 'non-image') return Uint8List.fromList('hello'.codeUnits);
+        throw PlatformException(code: problem);
+      });
+      await rig.pump(tester, os: 'android');
+      await rig.menu(tester);
+      await tester.tap(find.text('粘贴图片'));
+      await pumpFrames(tester);
+      rig.noAttachment();
+      expect(find.byType(ComposerTray), findsNothing);
+      expect(find.byType(SnackBar), findsOneWidget);
+      if (problem == 'too_large') expect(find.textContaining('20 MB'), findsOneWidget);
+      expect(rig.ui.controllers['A']!.sent, isEmpty);
+    });
+  }
+
   for (final stage in ['menu', 'success', 'failure', 'same-host']) {
     testWidgets('real Host selection cannot revive a new-draft attachment at $stage', (tester) async {
       usePhoneView(tester);
@@ -332,6 +435,46 @@ void main() {
     expect(composer(), '没发出去的那句');
   });
 
+  testWidgets('a second draft survives a failed upload and the first stays recoverable on its session', (tester) async {
+    final carrier = _HistoryCarrier();
+    final rig = _Rig(carrier: carrier);
+    await rig.pump(tester);
+    final started = rig.first.client.mux.ready();
+    await tester.pump();
+    carrier.latest!.ready();
+    await tester.pump();
+    await started;
+    await rig.choose(tester);
+    await rig.finish(tester);
+    final result = Completer<bool>();
+    final chat = rig.ui.controllers['A']!..sendResult = result.future;
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, 'first draft');
+    await tester.pump();
+    await tester.tap(find.byIcon(AppIcons.send));
+    await tester.pump();
+    expect(chat.sentAttachments.single.single.name, 'private-selection.txt');
+    await tester.enterText(field, 'second draft');
+    await tester.pump();
+    rig.first.client.mux.reconnect();
+    await tester.pump(const Duration(milliseconds: 1));
+    carrier.latest!.ready();
+    expect(rig.first.client.mux.generation!.number, 2);
+    result.complete(false);
+    await pumpFrames(tester);
+    expect(tester.widget<TextField>(field).controller!.text, 'second draft');
+    final original = rig.container.read(chatProvider('A')).pending.single;
+    expect(original.failed, isTrue);
+    expect(original.text, 'first draft');
+    expect(original.attachments.single, same(chat.sentAttachments.single.single));
+    expect(chat.sent, ['first draft']);
+    await rig.session(tester, 'B');
+    expect(rig.container.read(chatProvider('B')).pending, isEmpty);
+    await rig.session(tester, 'A');
+    expect(tester.widget<TextField>(field).controller!.text, 'second draft');
+    expect(rig.container.read(chatProvider('A')).pending, [original]);
+  });
+
   testWidgets('null to ready to null cannot hide a mux generation change', (tester) async {
     final carrier = _HistoryCarrier();
     final rig = _Rig(carrier: carrier);
@@ -385,10 +528,27 @@ void main() {
       await rig.pump(tester);
       await rig.choose(tester, source);
       await rig.finish(tester);
+      if (source == '拍照') {
+        rig.noAttachment();
+        await tester.tap(find.text('使用原图'));
+        await pumpFrames(tester);
+      }
       expect(find.text('private-selection.txt'), findsOneWidget);
       expect(_containerDraft(rig).single.name, 'private-selection.txt');
     });
   }
+
+  testWidgets('a photo preview cannot attach after its conversation changes', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester);
+    await rig.choose(tester, '拍照');
+    rig.picker.result.complete([DraftAttachment.sniff('picture.png', tinyPng)]);
+    await pumpFrames(tester);
+    await rig.session(tester, 'B');
+    await tester.tap(find.text('使用原图'));
+    await pumpFrames(tester);
+    rig.noAttachment();
+  });
 
   testWidgets('typing in the same draft while picking does not retire it', (tester) async {
     final rig = _Rig();
@@ -398,6 +558,46 @@ void main() {
     await rig.finish(tester);
     expect(find.text('private-selection.txt'), findsOneWidget);
     expect(rig.container.read(draftStoreProvider).drafts['A']!.text, 'still the same draft');
+  });
+
+  for (final code in ['missing_valid_image_uri', 'no_valid_image_uri']) {
+    testWidgets('an unreadable gallery selection offers a file pick on demand: $code', (tester) async {
+      final rig = _Rig();
+      rig.picker.galleryError = PlatformException(code: code);
+      await rig.pump(tester);
+      await rig.choose(tester, '相册');
+      expect(find.text('没能读取图片'), findsOneWidget);
+      expect(rig.picker.calls, ['images:$maxAttachments']);
+      await tester.tap(find.widgetWithText(FilledButton, '文件'));
+      await pumpFrames(tester);
+      expect(rig.picker.calls, ['images:$maxAttachments', 'files']);
+      await rig.finish(tester);
+      expect(_containerDraft(rig).single.name, 'private-selection.txt');
+      expect(rig.ui.controllers['A']!.sent, isEmpty);
+    });
+  }
+
+  testWidgets('a different chat cannot launch a fallback file picker', (tester) async {
+    final rig = _Rig();
+    rig.picker.galleryError = PlatformException(code: 'missing_valid_image_uri');
+    await rig.pump(tester);
+    await rig.choose(tester, '相册');
+    await rig.session(tester, 'B');
+    await rig.session(tester, 'A');
+    await tester.tap(find.widgetWithText(FilledButton, '文件'));
+    await pumpFrames(tester);
+    expect(rig.picker.calls, ['images:$maxAttachments']);
+    rig.noAttachment();
+  });
+
+  testWidgets('a gallery permission refusal never offers another picker', (tester) async {
+    final rig = _Rig();
+    rig.picker.galleryError = PlatformException(code: 'permission_denied');
+    await rig.pump(tester);
+    await rig.choose(tester, '相册');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(rig.picker.calls, ['images:$maxAttachments']);
   });
 
   testWidgets('a failure still shows feedback for the current selection', (tester) async {

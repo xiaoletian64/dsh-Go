@@ -3,6 +3,36 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('parseCompanionReply', () {
+    test('textual tool calls stay out of speech, stage marks and history ranges', () {
+      for (final tag in ['companion_remember"', 'companion_hive_start']) {
+        final block = '<$tag>\n[动作:点头]私人内容\n</${tag.replaceAll('"', '')}>';
+        final stream = CompanionReplyStream();
+        for (var i = 0; i <= block.length; i++) {
+          final raw = '甲${block.substring(0, i)}';
+          final part = stream.read(raw, streaming: true);
+          expect(part.words, '甲', reason: raw);
+          expect(part.marks, isEmpty);
+          expect(companionWithoutMarks(raw, streaming: true), '甲');
+        }
+        final raw = '甲$block乙';
+        final reply = stream.read(raw, streaming: false);
+        expect(reply.words, '甲乙');
+        expect(reply.wordRangesFrom(1, 1 + block.length), isEmpty);
+        expect(reply.wordRangesFrom(1 + block.length, raw.length), [(start: 1, end: 2)]);
+        expect(parseCompanionReply(raw).words, '甲乙');
+        expect(companionHasMarks(raw), isTrue);
+        expect(companionWithoutCompleteMarks(raw), '甲乙');
+      }
+    });
+
+    test('ordinary mentions and unmatched examples survive the final reply', () {
+      const raw = '工具 companion_remember 的例子是 <companion_remember>，还可以写 <b>文字</b>';
+      final stream = CompanionReplyStream();
+      stream.read(raw, streaming: true);
+      expect(stream.read(raw, streaming: false).words, raw);
+      expect(companionWithoutMarks(raw), raw);
+    });
+
     test('holds a split surrogate pair and repairs an unfinished final reply', () {
       final reader = CompanionReplyStream();
       const raw = '甲\uD83D';

@@ -277,6 +277,11 @@ class CompanionPackStore {
 
   Directory get pack => Directory('${root.path}/pack');
 
+  /// A broken or unreadable character can still own a chat. The setup
+  /// screen offers legacy recovery only when the pack folders are absent.
+  Future<bool> hasNoPacks() =>
+      _exclusive(() async => !await pack.exists() && (!await _shelf.exists() || await _shelf.list().isEmpty));
+
   Future<bool> installed() => _exclusive(
     () async =>
         await File('${pack.path}/runtime/live2dcubismcore.min.js').exists() &&
@@ -475,7 +480,7 @@ class CompanionPackStore {
     () => _change(() async {
       if (workshop != null && workshop.kind != 'companion') workshopInvalid('workshop_install_record');
       final key = workshop == null ? (bundled ? companionBundledCharacterKey : _newCharacterKey()) : null;
-      final incoming = key ?? _workshopKey(workshop!);
+      final incoming = key ?? companionWorkshopKey(workshop!);
       final current = shelve ? await _keepableKey() : null;
       if (workshop != null) {
         // Only an active pack this install replaces needs the Workshop's
@@ -727,7 +732,7 @@ String _newCharacterKey() {
   return 'local:${base64Url.encode(List<int>.generate(18, (_) => random.nextInt(256)))}';
 }
 
-String _workshopKey(WorkshopReceipt workshop) =>
+String companionWorkshopKey(WorkshopReceipt workshop) =>
     'workshop:${jsonEncode([workshop.origin.toString(), workshop.kind, workshop.id])}';
 
 /// A key holds `:`, `/` and a whole origin; its hash is a folder name.
@@ -740,7 +745,7 @@ Future<String?> _characterKeyOf(Directory pack, {bool assign = true}) async {
     return null;
   }
   final workshop = await WorkshopReceipt.read(pack);
-  if (workshop != null) return _workshopKey(workshop);
+  if (workshop != null) return companionWorkshopKey(workshop);
   final identity = File('${pack.path}/$_characterIdentityName');
   if (await identity.exists()) {
     if (await identity.length() > 256) {

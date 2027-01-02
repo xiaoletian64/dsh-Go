@@ -62,23 +62,25 @@ object LaunchStart {
         if (tried) return
         tried = true
         val app = context.applicationContext
-        // The first device probe includes sysfs. Start it beside Flutter, never on the UI thread.
+        // The controller probes the installation on its own worker. Overlap it with sysfs
+        // and wait for both here, leaving the main thread free to handle Flutter and STOP.
         thread(name = "dsh-launch-policy", isDaemon = true) {
+            val controller = try { RuntimeController.get(app) } catch (_: Exception) { null }
             val profile = runCatching { DevicePerformance.read(app) }.getOrDefault(DeviceProfile())
-            Handler(Looper.getMainLooper()).post { startIfAllowed(app, profile) }
+            controller?.awaitInitialProbe()
+            Handler(Looper.getMainLooper()).post { startIfAllowed(app, profile, controller) }
         }
     }
 
-    private fun startIfAllowed(context: Context, profile: DeviceProfile) {
+    private fun startIfAllowed(context: Context, profile: DeviceProfile, controller: RuntimeController?) {
         try {
             // An accepted STOP may have completed while the policy thread was still preparing this callback.
             if (decided != null) return
-            val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
-            val controller = RuntimeController.get(context)
-            if (!controller.shouldAutoStart(PerformancePolicy.autoStart(context, profile))) {
+            if (controller == null || !controller.shouldAutoStart(PerformancePolicy.autoStart(context, profile))) {
                 decided = false
                 return
             }
+            val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
             // The same call RootGate makes (runtime_state.dart start()): no env, the current mode.
             controller.start(
                 emptyMap(),

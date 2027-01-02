@@ -188,7 +188,7 @@ export async function installPackages(packages, { directory, global = false, sig
   const args = global
     ? ['install', '--global', '--no-audit', '--no-fund', '--save-exact', '--include=optional', ...specs]
     : manager.name === 'npm'
-      ? ['install', '--prefix', directory, '--no-audit', '--no-fund', '--omit=dev', '--save-exact', ...specs]
+      ? ['install', '--prefix', directory, '--no-audit', '--no-fund', '--omit=dev', '--include=optional', '--save-exact', ...specs]
       : ['add', '--dir', directory, '--prod', '--save-exact', '--reporter=append-only', ...specs];
   const run = extra => runManager(manager, [...args, ...extra], { ...options, onLine: text => progress('output', { text }) });
   let result = await run([]);

@@ -4,5 +4,8 @@
   "seamsOverlayNote": "常驻聊天区域，内存紧张时自动让位",
   "seamsSidebarPage": "侧栏入口",
   "seamsSettingsPage": "插件设置页",
-  "seamsDetailPage": "插件详情扩展"
+  "seamsDetailPage": "插件详情扩展",
+  "seamsChatPages": "在对话中显示网页插件",
+  "seamsChatPagesNote": "关闭后，聊天页不再显示插件的网页入口",
+  "seamsOpenPluginPages": "查看插件页面"
 }

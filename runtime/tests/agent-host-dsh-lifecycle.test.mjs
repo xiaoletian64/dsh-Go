@@ -414,6 +414,41 @@ test('GET /dsh-go/v1/dsh exposes externalInstances and dualInstance when another
   assert.equal(alive(remote.pid), true);
 });
 
+test('a failed PID registration does not leave a spawned web running', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const { root, home, dataRoot } = makeWorkspace(undo);
+  const { bin } = writeCountingFakeDsh(root);
+  const dsh = createDsh({ dataRoot, home, env: { PATH: bin } });
+  const pidFile = join(dataRoot, 'dsh', 'web.pid');
+  mkdirSync(pidFile, { recursive: true });
+  await assert.rejects(dsh.start(), error => error.path === pidFile);
+  rmSync(pidFile, { recursive: true });
+  assert.equal((await dsh.stop()).stopped, false);
+});
+
+test('a live managed child stays discoverable and stoppable if its pid or log file is lost', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const { root, home, dataRoot } = makeWorkspace(undo);
+  const { bin, stateFile } = writeCountingFakeDsh(root);
+  const dsh = createDsh({ dataRoot, home, env: { PATH: bin } });
+  const first = await dsh.start();
+  const pidFile = join(dataRoot, 'dsh', 'web.pid');
+  undo(async () => {
+    if (alive(first.pid)) {
+      writeFileSync(pidFile, String(first.pid));
+      await dsh.stop();
+    }
+  });
+  rmSync(pidFile);
+  assert.equal((await dsh.status()).pid, first.pid);
+  writeFileSync(join(dataRoot, 'dsh', 'web.log'), '');
+  assert.equal((await dsh.start()).port, first.port);
+  assert.equal(JSON.parse(readFileSync(stateFile, 'utf8')).count, 1);
+  writeFileSync(pidFile, String(process.pid));
+  assert.equal((await dsh.stop()).stopped, true);
+  assert.equal(await waitDead(first.pid), true);
+});
+
 test('concurrent start() while stop() is tearing down waits for stop() and keeps the new web.pid intact', TIMEOUT, async t => {
   const undo = cleanup(t);
   const { root, home, dataRoot } = makeWorkspace(undo);

@@ -110,7 +110,7 @@ data class LiveContent(
                 title = title.take(TITLE_MAX),
                 text = str("text", TEXT_MAX).orEmpty(),
                 chip = str("chip", CHIP_MAX),
-                publicText = str("publicText", TEXT_MAX) ?: title.take(TITLE_MAX),
+                publicText = str("publicText", TEXT_MAX) ?: AppStrings.APP_NAME,
                 sinceMs = (raw("sinceMs") as? Number)?.toLong()?.takeIf { it > 0 },
                 packId = str("packId", 64)?.takeIf { it != "none" },
                 mood = str("mood", 32) ?: "idle",

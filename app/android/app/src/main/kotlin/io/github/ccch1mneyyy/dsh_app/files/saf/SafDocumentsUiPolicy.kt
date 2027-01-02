@@ -14,7 +14,15 @@ internal object SafDocumentsUiPolicy {
         query: () -> List<Candidate>,
         openRoot: (Candidate) -> Unit,
     ): Boolean {
-        val candidates = runCatching(query).getOrDefault(emptyList())
+        // A vendor file manager may claim the root intent but open its own home page.
+        // Stable sorting keeps the system's original fallback order.
+        val candidates = runCatching(query).getOrDefault(emptyList()).sortedBy {
+            when (it.packageName) {
+                "com.google.android.documentsui" -> 0
+                "com.android.documentsui" -> 1
+                else -> 2
+            }
+        }
         for (candidate in candidates) {
             if (!candidate.exported || !candidate.system) continue
             if (runCatching { openRoot(candidate) }.isSuccess) return true

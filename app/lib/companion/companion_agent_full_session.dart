@@ -1,7 +1,7 @@
 part of 'companion_agent.dart';
 
 extension on _CompanionAgentVisit {
-  Future<void> sendInSession(_CompanionAgentRun run, Object scope) async {
+  Future<void> sendInSession(_CompanionAgentRun run, Object scope, CompanionRoomPhotos? photos) async {
     final connection = ref.read(activeConnectionProvider).value;
     final host = ref.read(activeHostProvider);
     final role = characterSourceKey;
@@ -11,6 +11,7 @@ extension on _CompanionAgentVisit {
     bool routeCurrent() =>
         ref.mounted &&
         ref.read(activeHostProvider) == host &&
+        (photos == null || ref.read(chatDraftOwnerProvider) == photos.owner) &&
         identical(ref.read(activeConnectionProvider).value?.client, connection?.client) &&
         identical(ref.read(modelSelectionScopeProvider), scope) &&
         characterSourceKey == role;
@@ -48,11 +49,16 @@ extension on _CompanionAgentVisit {
         memoryControlRevision: run.controlRevision,
         memoryHistoryAfterSeq: historyAfterSeq,
         replaceSessionId: replaceId,
-        requireSessionId: retry?.sessionId,
+        requireSessionId: retry?.sessionId ?? photos?.sessionId,
       );
       if (!current()) return;
       if (retry != null && retry.sessionId != binding.sessionId) throw _agentRetryClosed;
-      if (binding.inlinePersona) throw const CompanionHostError(CompanionHostFailure.unavailable);
+      if (photos?.sessionId case final intended? when intended != binding.sessionId) {
+        throw const CompanionHostError(CompanionHostFailure.selectionChanged);
+      }
+      if (binding.inlinePersona) {
+        throw const CompanionHostError(CompanionHostFailure.unavailable, 'companion/full-preset-unavailable');
+      }
       var session = fullSession;
       if (session == null || session.id != binding.sessionId || !identical(session.client, connection.client)) {
         session?.close();
@@ -63,6 +69,7 @@ extension on _CompanionAgentVisit {
           run,
           current,
           retryId: retry?.requestId,
+          photos: photos,
           // They are appended only after preparation succeeds, so a session
           // replaced for a stale preparation never received them.
           firstScreenLines: firstScreenLines,
@@ -258,10 +265,11 @@ class _CompanionFullSession {
     final wanted = {for (final row in lines) row['id']! as String};
     // The follow snapshot is a tail window. Read receipts without expanding
     // the UI transcript, and keep every screen id from each visited page.
+    final window = HistoryWindow();
     while (current() && !_screenHistoryComplete && !wanted.every(_screenReceipts.contains)) {
       final before = _screenHistoryBefore;
       try {
-        final page = await client.history(id, throughSeq: snapshot.cursor, beforeSeq: before, maxMessages: 500);
+        final page = await window.read(client, id, throughSeq: snapshot.cursor, beforeSeq: before, current: current);
         if (!current()) return null;
         _rememberScreenReceipts(page.events);
         if (!page.hasMore) {
@@ -291,6 +299,7 @@ class _CompanionFullSession {
     _CompanionAgentRun run,
     bool Function() current, {
     String? retryId,
+    CompanionRoomPhotos? photos,
     List<MemoryRow> firstScreenLines = const [],
   }) async {
     final controller = chat;
@@ -453,7 +462,8 @@ class _CompanionFullSession {
           }
         }
       }
-      final text = parts.reversed.join('\n');
+      final body = parts.reversed.join('\n');
+      final text = trace.endSeq == null ? body : _sealedReply(body);
       if (waitingForControl) {
         // A completed Host echo can be journaled now. The captured source and control are checked on write or replay.
         saveReply(req, text, confirmed: true);
@@ -571,6 +581,7 @@ class _CompanionFullSession {
     try {
       final accepted = await controller.send(
         run.source['text']! as String,
+        attachments: photos?.items ?? const [],
         verbatim: true,
         // A retry of an uncertain send must not stop the turn that may be that
         // very prompt: the Host drops the repeated id, so the work would just end.
@@ -587,6 +598,9 @@ class _CompanionFullSession {
             model: _model,
           );
           handedOff = true;
+          // A later model change applies to the next prompt. Keep following
+          // this one on its original connection through the durable reply.
+          run.modelCurrent = routeCurrent;
           return true;
         },
         beforeDeliver: (req) async {
@@ -658,7 +672,20 @@ class _CompanionFullSession {
       if (!accepted) {
         if (!current()) return;
         if (prepareError != null) throw prepareError!;
+        if (handedOff && controller.promptOutcomeUnknown(requestId!)) {
+          throw const CompanionHostError(CompanionHostFailure.unconfirmed);
+        }
+        if (handedOff && controller.promptOpeningTimedOut(requestId!)) {
+          throw const CompanionHostError(CompanionHostFailure.connectTimeout);
+        }
+        if (handedOff && visit.ref.read(provider).writerHeldRequestId == requestId) {
+          throw const CompanionHostError(CompanionHostFailure.writerHeld);
+        }
         throw CompanionHostError(CompanionHostFailure.requestFailed, visit.ref.read(provider).error);
+      }
+      if (photos != null) {
+        photos._accepted = true;
+        photos.onAccepted();
       }
       observeTurn(visit.ref.read(provider));
       await ended.future;

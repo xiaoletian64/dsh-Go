@@ -225,6 +225,71 @@ test('growing front ends keep a bottom reader attached and leave a reader of ear
   assert.equal(host.scrollY, 100);
 });
 
+test('a card can replace its body and keep resizing after load until the frame is released', () => {
+  const { host } = canvas();
+  const pending = [];
+  let changed, resize, watched, disconnected = false;
+  const { doc, events, frame } = front(host, 2, {
+    requestAnimationFrame: (fn) => pending.push(fn),
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe(element) { watched = element; }
+      disconnect() { watched = null; }
+    },
+    MutationObserver: class {
+      constructor(callback) { changed = callback; }
+      observe(element, options) {
+        assert.equal(element, doc.documentElement);
+        assert.equal(options.childList, true);
+        assert.ok(!options.subtree);
+      }
+      disconnect() { disconnected = true; }
+    },
+  });
+  doc.body.scrollHeight = 0;
+  doc.body.getBoundingClientRect = () => ({ bottom: 0 });
+  doc.dispatchEvent(new Event('DOMContentLoaded'));
+  assert.equal(frame.style.height, '1px');
+  assert.equal(watched, doc.body);
+  doc.body = { scrollHeight: 760, getBoundingClientRect: () => ({ bottom: 0 }) };
+  changed();
+  assert.equal(watched, doc.body);
+  resize();
+  assert.equal(pending.length, 1);
+  pending.shift()();
+  assert.equal(frame.style.height, '760px');
+  doc.body.scrollHeight = 840;
+  resize();
+  events.dispatchEvent(new Event('pagehide'));
+  pending.shift()();
+  assert.equal(frame.style.height, '760px');
+  assert.equal(watched, null);
+  assert.ok(disconnected);
+});
+
+test('a WebView without ResizeObserver refits late card text and embedded media', () => {
+  const { host } = canvas();
+  let changed, options, capture;
+  const { doc, frame } = front(host, 1, {
+    requestAnimationFrame: (fn) => fn(),
+    MutationObserver: class {
+      constructor(callback) { changed = callback; }
+      observe(element, config) { options = config; }
+    },
+    addEventListener(type, callback, useCapture) {
+      if (type === 'load' && useCapture === true) capture = callback;
+    },
+  });
+  doc.dispatchEvent(new Event('DOMContentLoaded'));
+  assert.ok(options?.childList && options.subtree && options.characterData);
+  doc.body.scrollHeight = 540;
+  changed();
+  assert.equal(frame.style.height, '540px');
+  doc.body.scrollHeight = 956;
+  capture();
+  assert.equal(frame.style.height, '956px');
+});
+
 test('an open card and a later card follow WebKit document text zoom', () => {
   const { host } = canvas();
   const root = host.document.documentElement;

@@ -57,7 +57,7 @@ class UiModeController extends Notifier<UiModeState> {
       // No preferences backend (tests) or an unreadable store: native.
     }
     // A switch made while reading back wins over the stored value.
-    if (!state.loaded) state = UiModeState(mode: mode, loaded: true);
+    if (ref.mounted && !state.loaded) state = UiModeState(mode: mode, loaded: true);
   }
 
   /// Switches and remembers it for the next launch.

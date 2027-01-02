@@ -400,7 +400,11 @@ class _ScriptCoordinator implements TavernScriptBridge, TavernHelperGenerationCo
     }
   }
 
-  void _checkChatCapture(_ScriptChatCapture capture, {String? expectedRevision, bool requireSamePath = false}) {
+  _ScriptChatCapture _checkChatCapture(
+    _ScriptChatCapture capture, {
+    String? expectedRevision,
+    bool requireSamePath = false,
+  }) {
     _context(capture.context.value.id);
     final current = _captureChatAt(capture.context, capture.chatId);
     if ((expectedRevision != null && current.revision != expectedRevision) ||
@@ -416,6 +420,7 @@ class _ScriptCoordinator implements TavernScriptBridge, TavernHelperGenerationCo
         contextId: capture.context.value.id,
       );
     }
+    return current;
   }
 
   @override

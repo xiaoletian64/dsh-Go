@@ -19,6 +19,9 @@
   "searchKwAppRules": "リスト,ブラックリスト,ホワイトリスト,禁止,アプリ一覧",
   "searchKwDnd": "邪魔しないモード,おやすみモード,Shizuku,Sui,root,ADB,バックグラウンド操作",
   "searchKwEngine": "エンジン,実行環境,起動,停止,再起動,DSH",
+  "searchKwEngineHeapCap": "低メモリ,ヒープサイズ,メモリ上限,Node",
+  "searchKwReleaseEngine": "メモリ解放,エンジン停止,ローカルエンジンを終了",
+  "searchKwSidebarBrowser": "サイドバー,ブラウザ,URLを開く,アプリ内ブラウザ",
   "searchKwBackground": "バックグラウンド,常駐,バッテリー最適化,自動起動,タスクキル,省電力",
   "searchKwSystemAccess": "権限一覧,許可,オーバーレイ,ユーザー補助,バックグラウンドポップアップ,マイク,ファイルアクセス,通知権限,制限付き設定",
   "searchKwDiagnostics": "ログ,トラブルシューティング,診断パッケージ,問題報告,エラー",
@@ -54,6 +57,7 @@
   "searchKwHelp": "ヘルプ,ガイド,AIに聞く,使い方,説明",
   "searchKwCommunity": "コミュニティ,グループ,フォーラム,フィードバック",
   "searchKwStar": "GitHub,スター,Star",
+  "searchKwContributors": "作者,開発者,謝辞,GitHub",
   "searchKwLicenses": "ライセンス,オープンソース,License",
   "searchKwDarkMode": "ダーク,ライト,ダークモード,夜間,テーマ,システムに従う,外観",
   "searchKwAccent": "カラー,テーマカラー,アクセントカラー,壁紙,配色",
@@ -109,6 +113,7 @@
   "searchSuggestPermission": "権限",
   "searchSuggestTextSize": "文字サイズ",
   "searchCommon": "よく使う設定",
+  "searchClearHistory": "検索履歴を消去",
   "searchRecent": "最近",
   "searchFeatures": "機能",
   "searchNoResults": "該当する設定が見つかりません",
@@ -127,5 +132,8 @@
   "searchNeedsSlimShown": "シンプルモードで非表示になっています",
   "searchKwSlimMode": "シンプル,簡潔,非表示,機能が多い,コンパニオン,ルーム,タバーン,デスクトップペット,クジラ島,コミュニティ,フォーラム",
   "searchKwAgents": "エージェント,Claude,Codex,Antigravity,agy,外部エージェント,エージェントログイン,権限モード",
-  "searchKwAgentChannels": "カスタムチャンネル,サードパーティチャンネル,リレー,APIキー,公式ログイン,OAuth,ローカルゲートウェイ,チャンネル切替"
+  "searchKwAgentChannels": "カスタムチャンネル,サードパーティチャンネル,リレー,APIキー,公式ログイン,OAuth,ローカルゲートウェイ,チャンネル切替",
+  "searchKwMoveDevice": "機種変更,新しいスマホ,データ移行",
+  "searchKwHideReplyFork": "分岐を隠す,会話を分岐,返信ボタン,その他のメニュー",
+  "searchKwHideReplyRegenerate": "再生成を隠す,再回答,やり直す,返信ボタン,その他のメニュー"
 }

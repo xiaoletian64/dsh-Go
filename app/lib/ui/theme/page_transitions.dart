@@ -2,12 +2,15 @@
 // Flutter's CupertinoPageTransition; the back gesture reuses the framework's
 // public PredictiveBackRoute hooks on TransitionRoute.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show PredictiveBackEvent;
 
+import '../../app_platform.dart';
 import 'motion.dart';
 import 'palette.dart';
 import 'shapes.dart';
@@ -31,8 +34,8 @@ import 'surfaces.dart';
 ///
 /// The fluid tier ([AppMotion.fluid]) adds two things:
 ///
-/// - the page underneath is drawn from a snapshot while it moves, so its glass
-///   doesn't re-sample the backdrop every frame (the transition gets cheaper);
+/// - where supported, the moving page underneath uses a snapshot so its glass
+///   doesn't re-sample the backdrop every frame;
 /// - a page pushed from a card ([CardOrigin]) grows out of that card, and shrinks
 ///   back into it on the way out.
 class AppPageTransitionsBuilder extends PageTransitionsBuilder {
@@ -54,8 +57,12 @@ class AppPageTransitionsBuilder extends PageTransitionsBuilder {
 
   @override
   DelegatedTransitionBuilder? get delegatedTransition =>
-      (context, animation, secondaryAnimation, allowSnapshotting, child) =>
-          _Recede(animation: secondaryAnimation, linear: false, child: child ?? const SizedBox.shrink());
+      (context, animation, secondaryAnimation, allowSnapshotting, child) => _Recede(
+        animation: secondaryAnimation,
+        linear: false,
+        allowSnapshotting: allowSnapshotting,
+        child: child ?? const SizedBox.shrink(),
+      );
 
   @override
   Widget buildTransitions<T>(
@@ -73,6 +80,7 @@ class AppPageTransitionsBuilder extends PageTransitionsBuilder {
         child: _Recede(
           animation: secondaryAnimation,
           linear: linear,
+          allowSnapshotting: route.allowSnapshotting,
           route: route,
           child: origin == null
               ? _PushIn(animation: animation, linear: linear, child: child)
@@ -90,11 +98,15 @@ class AppPageTransitionsBuilder extends PageTransitionsBuilder {
 /// origin; a tap that opens a sheet, or pushes after waiting for something, leaves
 /// it unused and gets the normal push. Only in the fluid tier.
 class CardOrigin {
-  CardOrigin._(this.rect, this.radius, this.source);
+  CardOrigin._(this.rect, this.radius, this.solid, this.source);
 
   /// In the navigator's coordinates.
   final Rect rect;
   final double radius;
+
+  /// The page comes on an opaque ground: it grows over other words at once, and both would
+  /// show through each other.
+  final bool solid;
 
   /// The page holding the card. It stays put while the card grows over it.
   final Route<dynamic>? source;
@@ -104,12 +116,17 @@ class CardOrigin {
   static final _covers = Expando<int>('CardOrigin.covers');
 
   /// [card]'s render box is the card's outline.
-  static void remember(BuildContext card, {double radius = AppShape.lg}) {
+  static void remember(BuildContext card, {double radius = AppShape.lg, bool solid = false}) {
     if (!AppMotion.fluid(card)) return;
     final box = card.findRenderObject();
     final frame = Navigator.maybeOf(card)?.context.findRenderObject();
     if (box is! RenderBox || !box.hasSize || frame is! RenderBox) return;
-    _pending = CardOrigin._(box.localToGlobal(Offset.zero, ancestor: frame) & box.size, radius, ModalRoute.of(card));
+    _pending = CardOrigin._(
+      box.localToGlobal(Offset.zero, ancestor: frame) & box.size,
+      radius,
+      solid,
+      ModalRoute.of(card),
+    );
     // Gone after the next frame, whether or not anything took it.
     SchedulerBinding.instance
       ..addPostFrameCallback((_) => _pending = null)
@@ -162,6 +179,9 @@ class _CardMorphState extends State<_CardMorph> {
   /// The page has faded in by this far along: the card is still small, so the
   /// page seems to be the card from early on.
   static const _fadeBy = 0.3;
+
+  /// A solid ground is there by this far along: the first frame or two.
+  static const _groundBy = 0.03;
 
   late CurvedAnimation _curved;
 
@@ -224,7 +244,16 @@ class _CardMorphState extends State<_CardMorph> {
                   child: ClipRRect(
                     clipBehavior: t < 1 ? Clip.antiAlias : Clip.none,
                     clipper: _PageCut(height: rect.height / scale, radius: origin.radius * (1 - t) / scale),
-                    child: Opacity(opacity: (t / _fadeBy).clamp(0.0, 1.0), alwaysIncludeSemantics: true, child: child),
+                    child: ColoredBox(
+                      color: origin.solid && t < _fadeBy
+                          ? Theme.of(context).colorScheme.surface.withValues(alpha: (t / _groundBy).clamp(0.0, 1.0))
+                          : Colors.transparent,
+                      child: Opacity(
+                        opacity: (t / _fadeBy).clamp(0.0, 1.0),
+                        alwaysIncludeSemantics: true,
+                        child: child,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -340,10 +369,17 @@ class _PushInState extends State<_PushIn> {
 /// left and dims slightly. Under a page growing out of one of its cards it stays
 /// where it is, and that page does the dimming.
 class _Recede extends StatefulWidget {
-  const _Recede({required this.animation, required this.linear, required this.child, this.route});
+  const _Recede({
+    required this.animation,
+    required this.linear,
+    required this.allowSnapshotting,
+    required this.child,
+    this.route,
+  });
 
   final Animation<double> animation;
   final bool linear;
+  final bool allowSnapshotting;
   final Widget child;
   final PageRoute<dynamic>? route;
 
@@ -357,7 +393,7 @@ class _RecedeState extends State<_Recede> {
   /// Only while the page moves: it would otherwise hold a full-screen image for
   /// as long as it is covered.
   final _snapshot = SnapshotController();
-  bool _fluid = false;
+  bool _canSnapshot = false;
 
   @override
   void initState() {
@@ -369,13 +405,16 @@ class _RecedeState extends State<_Recede> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _fluid = AppMotion.fluid(context);
+    // Avoid full-page captures on the HarmonyOS Skia/GL path. Keep the
+    // existing live transition for CanvasKit, which renders on the UI thread.
+    _canSnapshot = AppMotion.fluid(context) &&
+        !kIsWeb &&
+        (appOperatingSystem != 'ohos' || ui.ImageFilter.isShaderFilterSupported);
     _syncSnapshot(widget.animation.status);
   }
 
   void _syncSnapshot(AnimationStatus status) {
-    // CanvasKit renders on the UI thread: no gain there (see SnapshotWidget).
-    _snapshot.allowSnapshotting = !kIsWeb && _fluid && status.isAnimating && (widget.route?.allowSnapshotting ?? true);
+    _snapshot.allowSnapshotting = _canSnapshot && widget.allowSnapshotting && status.isAnimating;
   }
 
   CurvedAnimation _curve() => CurvedAnimation(
@@ -390,6 +429,8 @@ class _RecedeState extends State<_Recede> {
     if (old.animation != widget.animation) {
       old.animation.removeStatusListener(_syncSnapshot);
       widget.animation.addStatusListener(_syncSnapshot);
+    }
+    if (old.animation != widget.animation || old.allowSnapshotting != widget.allowSnapshotting) {
       _syncSnapshot(widget.animation.status);
     }
     if (old.animation != widget.animation || old.linear != widget.linear) {
@@ -497,6 +538,17 @@ class _BackGestureState extends State<_BackGesture> with WidgetsBindingObserver,
   // ── Android predictive back ────────────────────────────────────────────────
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The OS may take focus for a dialog without ever hiding the activity or
+    // delivering the swipe's final event. Leave an already released swipe alone.
+    if (state != AppLifecycleState.inactive && state != AppLifecycleState.hidden) return;
+    if (_gestureNavigator == null || _settle.isAnimating) return;
+    _progress = null;
+    if (_route.isCurrent) _route.handleUpdateBackGestureProgress(progress: 1);
+    handleCancelBackGesture();
+  }
+
+  @override
   bool handleStartBackGesture(PredictiveBackEvent backEvent) {
     if (backEvent.isButtonEvent || !_canGesture || _progress != null) {
       return false;
@@ -508,6 +560,7 @@ class _BackGestureState extends State<_BackGesture> with WidgetsBindingObserver,
 
   @override
   void handleUpdateBackGestureProgress(PredictiveBackEvent backEvent) {
+    if (_gestureNavigator == null) return;
     _route.handleUpdateBackGestureProgress(progress: 1 - backEvent.progress);
   }
 

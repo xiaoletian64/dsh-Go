@@ -18,16 +18,24 @@ data class OverlayPrefs(
     val autoFold: Boolean = DEFAULT_AUTO_FOLD,
     val edgeGlow: Boolean = DEFAULT_EDGE_GLOW,
     val systemIsland: Boolean = DEFAULT_SYSTEM_ISLAND,
+    val glowOnActionOnly: Boolean = false,
+    val actionCursor: Boolean = false,
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "idleOpacity" to idleOpacity.toDouble(), "autoCollapse" to autoFold, "edgeGlow" to edgeGlow, "systemIsland" to systemIsland,
+        "glowOnActionOnly" to glowOnActionOnly, "actionCursor" to actionCursor,
     )
+
+    fun showEdgeGlow(executing: Boolean, paused: Boolean, waiting: Boolean): Boolean =
+        edgeGlow && (!glowOnActionOnly || (executing && !paused && !waiting))
 
     companion object {
         const val FILE = "dsh_phone_overlay"
         const val K_OPACITY = "idleOpacity"
         const val K_AUTO_FOLD = "autoFold"
         const val K_EDGE_GLOW = "edgeGlow"
+        const val K_GLOW_ON_ACTION_ONLY = "glowOnActionOnly"
+        const val K_ACTION_CURSOR = "actionCursor"
         const val K_SYSTEM_ISLAND = "systemIsland"
         private const val K_CAPSULE_ANCHOR = "capsuleAnchor"
         private const val K_CAPSULE_Y = "capsuleY"
@@ -66,16 +74,20 @@ data class OverlayPrefs(
             p.getBoolean(K_AUTO_FOLD, DEFAULT_AUTO_FOLD),
             p.getBoolean(K_EDGE_GLOW, DEFAULT_EDGE_GLOW),
             p.getBoolean(K_SYSTEM_ISLAND, DEFAULT_SYSTEM_ISLAND),
+            p.getBoolean(K_GLOW_ON_ACTION_ONLY, false),
+            p.getBoolean(K_ACTION_CURSOR, false),
         )
 
-        /** Writes what [map] carries (`idleOpacity` 0.3–1, `autoCollapse`, `edgeGlow`, `systemIsland`); the rest stays. */
+        /** Only change the settings carried by [map]. */
         fun write(context: Context, map: Map<*, *>?): OverlayPrefs {
             val p = prefs(context)
             val edit = p.edit()
             (map?.get("idleOpacity") as? Number)?.let { edit.putFloat(K_OPACITY, clampOpacity(it.toFloat())) }
             (map?.get("autoCollapse") as? Boolean)?.let { edit.putBoolean(K_AUTO_FOLD, it) }
             (map?.get("edgeGlow") as? Boolean)?.let { edit.putBoolean(K_EDGE_GLOW, it) }
+            (map?.get("glowOnActionOnly") as? Boolean)?.let { edit.putBoolean(K_GLOW_ON_ACTION_ONLY, it) }
             (map?.get("systemIsland") as? Boolean)?.let { edit.putBoolean(K_SYSTEM_ISLAND, it) }
+            (map?.get("actionCursor") as? Boolean)?.let { edit.putBoolean(K_ACTION_CURSOR, it) }
             edit.apply()
             return from(p)
         }

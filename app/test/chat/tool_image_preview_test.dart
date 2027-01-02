@@ -263,6 +263,59 @@ void main() {
   });
 
   group('TurnProcess thumbnail strip', () {
+    testWidgets('a completed phone turn with 41 screenshots only loads its visible thumbnails', (tester) async {
+      usePhoneView(tester);
+      final requested = <int>[];
+      final tools = [
+        for (var i = 0; i < 41; i++)
+          _imageTool('s$i', name: 'mcp__phone__screen', args: {'image': true}, attachments: [imageAt(i)]),
+        for (var i = 0; i < 93; i++) tool('t$i', 'mcp__phone__tap', {'id': 1}),
+        for (var i = 0; i < 29; i++) tool('w$i', 'mcp__phone__type', {'text': 'example'}),
+      ];
+      final start = DateTime(2026, 12, 3);
+      final trace = TurnTrace(
+        turn: 2,
+        startSeq: 1,
+        start: start,
+        spans: const [],
+        endSeq: tools.length + 2,
+        end: start.add(const Duration(minutes: 4)),
+        endReason: const TurnEndReason('completed'),
+      );
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: MarkdownImageScope(
+              sessionId: 's1',
+              turn: 2,
+              child: TurnProcess(
+                row: TurnProcessRow(trace, [ToolGroupRow(tools)], toolCalls: tools.length, messages: 0),
+                buildRow: (_) => fail('folded phone turn built its hidden tool rows'),
+                gapBefore: (_, _) => 4,
+              ),
+            ),
+          ),
+          overrides: [
+            for (var i = 0; i < 41; i++)
+              sessionImageProvider(('s1', imageAt(i))).overrideWith((ref) async {
+                requested.add(i);
+                return portrait;
+              }),
+          ],
+        ),
+      );
+      await _decodeAllImages(tester);
+
+      expect(requested, [0, 1, 2]);
+      expect(find.text('+38'), findsOneWidget);
+      expect(find.byType(Image), findsNWidgets(3));
+      for (final image in tester.widgetList<Image>(find.byType(Image))) {
+        final provider = image.image as ResizeImage;
+        expect(provider.width, inInclusiveRange(1, 128));
+        expect(provider.height, inInclusiveRange(1, 128));
+      }
+    });
+
     testWidgets('shows thumbnails on folded turn header and opens gallery directly without expanding turn', (
       tester,
     ) async {

@@ -6,6 +6,7 @@ import '../../l10n/l10n.dart';
 import '../common/tool_glyph.dart';
 import 'dsh_ui/dsh_ui_model.dart' show DshUiParse, DshUiParsed;
 import 'dsh_ui/dsh_ui_plugin.dart';
+import 'dsh_ui/intelligent_ui_card.dart';
 import '../../state/sessions_state.dart' show localWorkspaceDir;
 import 'render/code_block.dart' show languageForPath;
 import 'render/diff_view.dart';
@@ -17,9 +18,25 @@ import 'widgets/peer_message.dart' show peerName;
 DshUiParse? toolCardParse(ToolChatItem item) {
   if (item.status != ToolStatus.succeeded) return null;
   final meta = item.meta;
-  if (meta is! Map || !meta.containsKey(toolCardViewKey)) return null;
-  return parsePluginView(meta[toolCardViewKey], budget: PluginViewBudget.toolCard);
+  if (meta is! Map) return null;
+  if (meta.containsKey(toolCardViewKey)) {
+    return parsePluginView(meta[toolCardViewKey], budget: PluginViewBudget.toolCard);
+  }
+  if (meta['ok'] != true || (item.name != 'ui_render' && item.name != 'ui_compose')) return null;
+  // The same meta can accompany different arguments. Cache by call and let
+  // parsePluginView re-parse on locale or theme changes as usual.
+  final (view,) = _intelligentCards[item] ??= (
+    intelligentUiCard(
+      meta['normalized'] ?? meta['ui'] ?? ToolView._decode(item.arguments),
+      compose: item.name == 'ui_compose',
+    ),
+  );
+  if (view == null) return null;
+  final parsed = parsePluginView(view, budget: PluginViewBudget.toolCard);
+  return parsed is DshUiParsed && completeIntelligentUiCard(parsed.view.root) ? parsed : null;
 }
+
+final _intelligentCards = Expando<(Map<String, Object?>?,)>('intelligent ui');
 
 /// 生成的图片 / 视频(结果 meta 里的 `dsh-go/media`,见
 /// `docs/design/media-generation.md` §2.5):null = 没有。任何状态都读(视频
@@ -105,10 +122,24 @@ enum ToolCardPlacement {
   rowOnly,
 }
 
-/// 本机没有沙箱后端时,DSH 默认 `workspace-write` 预设下第一次 bash 会被拒,
-/// 模型随后带 `danger-full-access` 重试并触发审批。这次失败不是用户的错,
-/// 工具行要把它显示成中性的"需要授权",而不是红色错误。
+final _shellSpawnFailure = RegExp(r'\bspawn (?:/usr/bin/|/bin/)?(?:bash|rg) (?:ENOENT|EACCES)\b');
+
+final _windowsJobInitFailure = RegExp(
+  r'Windows Job runner exited with exit code (?:3221225794|0xC0000142)\b',
+  caseSensitive: false,
+);
+
+/// A denied tool can also mean that approval was unavailable or cancelled.
+String toolDenialLabel(L10n l10n, ApprovalOutcome? outcome, {bool expanded = false}) => switch (outcome) {
+  ApprovalOutcome.unavailable => l10n.chatToolApprovalUnavailable,
+  ApprovalOutcome.cancelled => l10n.commonCancelled,
+  ApprovalOutcome.unknown => l10n.chatToolNotApproved,
+  _ => expanded ? l10n.chatToolDeclined : l10n.commonDeclined,
+};
+
+/// Older hosts only report a sandbox refusal in the error text.
 const _sandboxUnavailableMarker = 'no sandbox backend is usable';
+const _codeSandboxUnavailableMarker = 'code run failed (sandbox-unavailable)';
 
 // DSH 0.3 keeps what grep / glob found when ripgrep could not read part of the
 // tree, and ends the result with this note; the presentation meta does not
@@ -148,6 +179,7 @@ class ToolView {
           other.status == item.status &&
           other.arguments == item.arguments &&
           identical(other.resultParts, item.resultParts) &&
+          identical(other.subcalls, item.subcalls) &&
           identical(other.meta, item.meta) &&
           other.failure == item.failure &&
           other.pendingApproval?.eventId == item.pendingApproval?.eventId);
@@ -205,11 +237,29 @@ class ToolView {
     _ => false,
   };
 
-  /// 第一次 bash 撞上"没有可用沙箱"的拒绝(见 [_sandboxUnavailableMarker])。
-  late final bool sandboxBlocked =
+  late final bool _sandboxUnavailable =
       item.status == ToolStatus.failed &&
-      ((item.resultText.contains(_sandboxUnavailableMarker)) ||
+      (item.failure?.code == 'SANDBOX_UNAVAILABLE' ||
+          item.resultText.contains(_sandboxUnavailableMarker) ||
           (item.failure?.reason?.contains(_sandboxUnavailableMarker) ?? false));
+
+  /// A refused shell command may be retried. A failed code runtime must stay
+  /// in the error count and keep its original diagnostic in the expanded row.
+  bool get sandboxBlocked => name != 'run_code' && _sandboxUnavailable;
+
+  late final bool codeSandboxUnavailable =
+      name == 'run_code' &&
+      item.status == ToolStatus.failed &&
+      (_sandboxUnavailable ||
+          item.resultText.contains(_codeSandboxUnavailableMarker) ||
+          (item.failure?.reason?.contains(_codeSandboxUnavailableMarker) ?? false));
+
+  late final bool shellSpawnFailed =
+      (name == 'bash' || name == 'grep' || name == 'glob') && _shellSpawnFailure.hasMatch(failureText ?? '');
+
+  late final bool windowsJobInitFailed =
+      item.status == ToolStatus.failed &&
+      (_windowsJobInitFailure.hasMatch(item.failure?.reason ?? '') || _windowsJobInitFailure.hasMatch(item.resultText));
 
   /// grep / glob 成功了,但有些地方读不了,结果不全(见 [_partialSearchMarker])。
   late final bool searchIncomplete =
@@ -277,6 +327,13 @@ class ToolView {
   /// bash / pwsh 的完整命令。
   String? get command => isTerminal ? arg('command') : null;
 
+  String? get _commandDescription {
+    if (name != 'bash' && name != 'pwsh') return null;
+    if (item.pendingApproval != null || item.status == ToolStatus.awaitingApproval) return null;
+    final description = arg('description')?.trim();
+    return description == null || description.isEmpty ? null : description;
+  }
+
   /// 摘要是不是命令 / 路径 / 模式(用等宽)。
   bool get summaryIsCode => switch (name) {
     'bash' ||
@@ -296,6 +353,11 @@ class ToolView {
   /// 一行摘要(行内显示时由 Text 自己省略)。
   String get summary => _summary();
 
+  /// Only a folded row may substitute prose for the command. Approval,
+  /// live activity, the trajectory and expanded details name the command.
+  String get foldedSummary => _summary(foldedDescription: _commandDescription);
+  bool get foldedSummaryIsCode => summaryIsCode && _commandDescription == null;
+
   /// 插件工具的原生卡片,见 [toolCardParse]。
   /// Read through the parse cache each time: it starts over when the
   /// person's palette changes (a card that asked for `accent: "app"`).
@@ -312,7 +374,21 @@ class ToolView {
     _ => null,
   };
 
-  String _summary() {
+  // Count file operations only, ignoring diff lines and move destinations.
+  static final _patchHeader = RegExp(r'^\*\*\* (?:Add|Update|Delete) File: (.+)$', multiLine: true);
+
+  late final String _patchSummary = () {
+    final paths = {
+      for (final match in _patchHeader.allMatches(arg('input') ?? '')) match[1]!.trim(),
+    };
+    return switch (paths.length) {
+      0 => '',
+      1 => displayPath(paths.single),
+      _ => appL10n.botsFileCount(paths.length),
+    };
+  }();
+
+  String _summary({String? foldedDescription}) {
     String oneLine(String s) {
       final trimmed = s.trimLeft();
       if (trimmed.isEmpty) return '';
@@ -328,8 +404,13 @@ class ToolView {
     }
 
     switch (canonicalName) {
+      case 'run_code' when item.subcalls.isNotEmpty:
+        return appL10n.chatTurnToolCalls(item.subcalls.length);
+      case 'apply_patch':
+        final description = oneLine(arg('description') ?? '');
+        return description.isEmpty ? _patchSummary : description;
       case 'bash' || 'pwsh':
-        return oneLine(arg('command') ?? arg('description') ?? '');
+        return oneLine(foldedDescription ?? arg('command') ?? arg('description') ?? '');
       // present: `files: [{path, description?}]` (the declared deliverables).
       case 'present' when args?['files'] is List:
         return [
@@ -348,6 +429,9 @@ class ToolView {
       case 'web_fetch':
         return (arg('url') ?? '').replaceFirst(_httpScheme, '');
       case 'web_search':
+        if (args?['queries'] case final List queries when queries.isNotEmpty) {
+          return oneLine(queries.whereType<String>().join(appL10n.activityToolListSeparator));
+        }
         return arg('query') ?? '';
       case 'todo_write':
         final todos = args?['todos'];
@@ -411,6 +495,9 @@ class ToolView {
       case final other when other.startsWith('photos_'):
         return oneLine(arg('query') ?? arg('label') ?? '');
     }
+    // The attachment is the result. Its private Host path belongs in the
+    // expanded arguments, not in the caption of an inline image.
+    if (_sentImages) return oneLine(arg('description') ?? '');
     for (final key in const [
       'command',
       'file_path',
@@ -626,22 +713,26 @@ class ToolView {
 
   /// Legacy path-only image reads use the Host file API, not the phone filesystem.
   String? get imagePath {
-    if (item.status != ToolStatus.succeeded || images.isNotEmpty || name != 'read_image') return null;
+    if (item.status != ToolStatus.succeeded || item.hasAgentImages || images.isNotEmpty || name != 'read_image') {
+      return null;
+    }
     final meta = item.meta;
     return meta is Map && meta['path'] is String ? meta['path'] as String : path;
   }
 
   bool get hasImages => images.isNotEmpty || imagePath != null;
 
-  /// Explicit image reads (`read_image`, or `read` that returned an image block)
-  /// preview directly beneath the standalone row without opening raw details.
+  bool get _sentImages => images.isNotEmpty && arg('action') == 'send';
+
+  /// Explicit image reads and images sent as attachments preview directly
+  /// beneath the standalone row without opening raw details.
   /// High-frequency capture tools stay collapsed on standalone rows and surface
   /// through group / turn thumbnail strips instead.
   bool get hasInlineImagePreview =>
       hasImages &&
       media == null &&
       pluginView is! DshUiParsed &&
-      (name == 'read_image' || (name == 'read' && images.isNotEmpty));
+      (name == 'read_image' || (name == 'read' && images.isNotEmpty) || _sentImages);
 
   /// 结果文本(原样,含 ANSI)。
   String get resultText => item.resultText;

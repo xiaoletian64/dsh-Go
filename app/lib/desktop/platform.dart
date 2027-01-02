@@ -1,9 +1,9 @@
 // Whether this run is the desktop app (docs/design/desktop.md): one Flutter app, the
 // screens change on a computer.
 
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart';
+
+import '../app_platform.dart';
 
 /// Tests run on a computer too: they say which layout they mean.
 @visibleForTesting
@@ -18,4 +18,4 @@ bool get desktopUsesMeta => defaultTargetPlatform == TargetPlatform.macOS;
 /// [key] with the system's command modifier, as a sentence writes it: 「Ctrl+K」, 「⌘K」.
 String commandKeysInText(String key) => desktopUsesMeta ? '⌘$key' : 'Ctrl+$key';
 
-bool get isDesktop => debugDesktop ?? (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+bool get isDesktop => debugDesktop ?? const {'windows', 'macos', 'linux'}.contains(appOperatingSystem);

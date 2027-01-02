@@ -118,7 +118,7 @@
 
 ## インストール
 
-- **Android（8.0+）**：[GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) または [go.chimneys.ai](https://go.chimneys.ai/download) から `arm64` APK を入手（アプリ内更新対応）。
+- **Android（8.0+）**：[GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) または [go.chimneys.ai](https://go.chimneys.ai/download) から `arm64` APK を入手（アプリ内更新対応）。この APK には `arm64-v8a` 対応の Android が必要です。`armeabi-v7a` のみをサポートする 32 ビット環境にはインストールできません。
 - **iOS（15.0+）**：Releases の `*-ios-unsigned.ipa` を自己署名するか、[app/ios/README.md](app/ios/README.md) に沿ってビルドします。
 - **HarmonyOS（7.0 / API 26+）**：Releases の `*-ohos-unsigned.hap` をサイドロードします（[初回導入ガイド](docs/design/harmonyos/first-device.md) · [app/ohos/README.md](app/ohos/README.md)）。
 - **Windows（x64）**：`dsh-go-windows-x64-*.zip` を展開して起動（Node 22 と VC++ ランタイム同梱。スマホから QR コードを読み取るだけで LAN ペアリングできます）。

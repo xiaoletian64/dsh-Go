@@ -67,6 +67,17 @@ void main() {
       expect(floating, isA<OpenCompanionEntry>().having((e) => e.room, 'room', isFalse));
     });
 
+    test('only automatic phone returns keep a call open after resolving a companion session', () {
+      for (final id in ['s1', 'companion:room:t1:r1']) {
+        final tap = {'kind': 'chat', 'sessionId': id};
+        expect(LauncherEntry.parse(tap)!.phoneReturn, isFalse);
+        final pending = LauncherEntry.parse({...tap, 'phoneReturn': true})!;
+        final room = pending.forCompanion((_, _) => true, active: HostRef.local);
+        expect(room, isA<OpenCompanionEntry>());
+        expect(room.phoneReturn, isTrue);
+      }
+    });
+
     test("her full-mode session's way back is her room too; other chats stay chats", () {
       bool hers(HostRef host, String id) => host == HostRef.local && id == 's-hers';
       const local = HostRef.local;

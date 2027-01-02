@@ -24,3 +24,15 @@ abstract interface class WorkspaceUploadCarrier {
 
   Future<WorkspaceUploadedFile> uploadWorkspaceFile(String sessionId, List<int> bytes, {required String name});
 }
+
+/// Implemented by transports that report confirmed bytes before publishing.
+/// Existing carriers without per-chunk acknowledgements can omit this interface.
+abstract interface class WorkspaceUploadProgressCarrier implements WorkspaceUploadCarrier {
+  @override
+  Future<WorkspaceUploadedFile> uploadWorkspaceFile(
+    String sessionId,
+    List<int> bytes, {
+    required String name,
+    void Function(int receivedBytes)? onProgress,
+  });
+}

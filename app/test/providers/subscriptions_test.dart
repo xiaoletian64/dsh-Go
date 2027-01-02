@@ -2,6 +2,8 @@
 // step of the sign-in sheet against a fake bridge, polling that stops with
 // the sheet, and the signed-in page's sign-out.
 
+import 'dart:async';
+
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/account_state.dart' show accountBrowserProvider;
 import 'package:dsh_app/state/android_features.dart';
@@ -13,10 +15,11 @@ import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/providers/providers_page.dart';
 import 'package:dsh_app/ui/providers/subscription_page.dart';
 import 'package:dsh_app/ui/providers/subscription_sheet.dart';
+import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart' show AsyncData;
+import 'package:flutter_riverpod/flutter_riverpod.dart' show AsyncData, ProviderScope;
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -97,14 +100,22 @@ class _OpenerState extends State<_Opener> {
   );
 }
 
-Future<void> _pump(WidgetTester tester, Widget home, List<Override> overrides, {double height = 900}) async {
+Future<void> _pump(
+  WidgetTester tester,
+  Widget home,
+  List<Override> overrides, {
+  double height = 900,
+  bool animations = false,
+}) async {
   await tester.runAsync(loadGoldenFonts);
   tester.view.devicePixelRatio = 2;
   tester.view.physicalSize = Size(390 * 2, height * 2);
   tester.view.padding = const FakeViewPadding(top: 64, bottom: 48);
   tester.view.viewPadding = const FakeViewPadding(top: 64, bottom: 48);
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(goldenApp(home: home, brightness: Brightness.light, overrides: overrides));
+  await tester.pumpWidget(
+    goldenApp(home: home, brightness: Brightness.light, overrides: overrides, animations: animations),
+  );
   await settle(tester);
 }
 
@@ -163,6 +174,60 @@ void main() {
       expect(find.text('C'), findsOneWidget);
     });
 
+    testWidgets('#284 the host controls names and order without duplicating catalog profiles', (tester) async {
+      final other = Subscription.fromListing({'id': 'future-service', 'displayName': 'Future Service'})!;
+      final grok = Subscription.fromListing({'id': 'xai', 'displayName': 'Grok'})!;
+      final bridge = FakeSubscriptionBackend(
+        statuses: [
+          SubscriptionStatus(subscription: other, signedIn: true),
+          SubscriptionStatus(subscription: grok, signedIn: true),
+        ],
+      );
+      await _pump(
+        tester,
+        const ProvidersPage(),
+        providerOverrides(
+          FakeProviderBackend(
+            profiles: const [
+              ProviderProfile(route: 'future-service', displayName: 'Future API', apiKeyEnv: 'FUTURE_API_KEY'),
+              ProviderProfile(route: 'xai', displayName: 'Grok'),
+            ],
+          ),
+          subscriptions: bridge,
+        ),
+      );
+      final rows = tester.widgetList<ListPageRow>(find.byType(ListPageRow)).map((row) => row.title);
+      expect(rows.whereType<String>(), containsAllInOrder(['Future Service', 'Grok', 'Future API']));
+      expect(find.text('Grok'), findsOneWidget);
+      expect(find.text('ChatGPT'), findsNothing);
+    });
+
+    testWidgets('#461 a Grok row uses the host device flow and cancels it when dismissed', (tester) async {
+      final browser = FakeBrowser();
+      final grok = Subscription.fromListing({'id': 'xai', 'displayName': 'Grok'})!;
+      final bridge = FakeSubscriptionBackend(
+        statuses: [SubscriptionStatus(subscription: grok, signedIn: false)],
+        steps: const [
+          LoginStep(phase: LoginPhase.device, url: 'https://example.invalid/device', userCode: 'TEST-ONLY'),
+        ],
+      );
+      await _pump(tester, const ProvidersPage(), [
+        ...providerOverrides(FakeProviderBackend(), subscriptions: bridge),
+        accountBrowserProvider.overrideWithValue(browser),
+      ]);
+      await tester.tap(find.text('Grok'));
+      await settle(tester);
+      expect(bridge.calls, contains('begin:xai'));
+      expect(find.text('TEST-ONLY'), findsOneWidget);
+      expect(browser.opened, isEmpty);
+      await tester.tap(find.text('打开验证页'));
+      await tester.pump();
+      expect(browser.opened, [Uri.parse('https://example.invalid/device')]);
+      await tester.tap(find.byTooltip('关闭'));
+      await settle(tester);
+      expect(bridge.calls, contains('cancel:att-1'));
+    });
+
     testWidgets('no bridge on the engine: no rows, no gap', (tester) async {
       await _pump(
         tester,
@@ -192,7 +257,7 @@ void main() {
 
   group('official OpenAI', () {
     testWidgets('local Android shows OpenAI under DeepSeek and starts SIWC in the shared sheet', (tester) async {
-      final bridge = FakeSubscriptionBackend(
+      final bridge = _CancellationBridge(
         statuses: [..._signedInChatGpt, _signedOutOfficial],
         steps: const [LoginStep(phase: LoginPhase.open, url: _url)],
       );
@@ -202,7 +267,7 @@ void main() {
         operatingSystemProvider.overrideWithValue('android'),
         modelCatalogProvider.overrideWith((ref) async => _codexCatalog),
         accountBrowserProvider.overrideWithValue(browser),
-      ]);
+      ], animations: true);
       final officialCard = find.widgetWithText(ListPageCard, appL10n.engineProvidersOfficial);
       final rows = find.descendant(of: officialCard, matching: find.byType(ListPageRow));
       expect(tester.widgetList<ListPageRow>(rows).map((row) => row.title), ['DeepSeek', 'OpenAI']);
@@ -219,9 +284,68 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       expect(bridge.calls.where((call) => call.startsWith('begin:')), ['begin:openai-siwc']);
       expect(browser.opened, [Uri.parse(_url)]);
+      const fresh = 'https://auth.example.com/new-attempt';
+      bridge.steps = const [LoginStep(phase: LoginPhase.open, url: fresh)];
+      final stopping = Completer<void>();
+      bridge.delayedCancel = stopping.future;
+      final restart = tester.getCenter(find.text('重新发起授权'));
+      await tester.tapAt(restart);
+      await tester.tapAt(restart); // Before the first frame replaces the button.
+      await tester.pump(const Duration(milliseconds: 30));
+      await tester.tapAt(restart);
+      await tester.pump();
+      expect(bridge.calls.where((c) => c.startsWith('begin:')), ['begin:openai-siwc']);
+      stopping.complete();
+      await settle(tester);
+      expect(browser.opened, [Uri.parse(_url), Uri.parse(fresh)]);
+      expect(bridge.calls, containsAllInOrder(['cancel:att-1', 'begin:openai-siwc', 'poll:att-2']));
       await tester.tap(find.byTooltip('关闭'));
       await settle(tester);
-      expect(bridge.calls, contains('cancel:att-1'));
+      expect(bridge.calls, contains('cancel:att-2'));
+    });
+
+    testWidgets('a replacement OpenAI URL waits for explicit consent, then opens only the new page', (tester) async {
+      const renewed = 'https://auth.example.com/oauth/authorize?state=renewed';
+      final bridge = FakeSubscriptionBackend(
+        statuses: const [_signedOutOfficial],
+        steps: const [LoginStep(phase: LoginPhase.open, url: _url)],
+      );
+      final browser = FakeBrowser();
+      final copied = _mockClipboard(tester);
+      await _pump(tester, const ProvidersPage(), [
+        ...providerOverrides(FakeProviderBackend(), subscriptions: bridge),
+        operatingSystemProvider.overrideWithValue('android'),
+        accountBrowserProvider.overrideWithValue(browser),
+      ]);
+      final openAi = find.widgetWithText(ListPageRow, 'OpenAI');
+      await tester.tap(find.descendant(of: openAi, matching: find.widgetWithText(FilledButton, '登录')));
+      await settle(tester);
+      expect(browser.opened, [Uri.parse(_url)]);
+      bridge.steps = const [LoginStep(phase: LoginPhase.starting)];
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.text(appL10n.engineAccountFinishingSignIn), findsOneWidget);
+      expect(find.text(appL10n.engineSubscriptionReopen), findsNothing);
+      expect(find.text(appL10n.commonCopyLink), findsNothing);
+
+      bridge.steps = const [LoginStep(phase: LoginPhase.open, url: renewed)];
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(browser.opened, [Uri.parse(_url)]);
+      expect(find.text(appL10n.engineSubscriptionLinkReplaced), findsOneWidget);
+      await tester.tap(find.text(appL10n.commonCopyLink));
+      await tester.pump();
+      expect(copied, [renewed]);
+      await tester.tap(find.widgetWithText(OutlinedButton, appL10n.commonOpen));
+      await tester.pump();
+      expect(browser.opened, [Uri.parse(_url), Uri.parse(renewed)]);
+      expect(bridge.calls.where((call) => call.startsWith('begin:')), ['begin:openai-siwc']);
+      bridge.steps = const [LoginStep(phase: LoginPhase.done)];
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(SubscriptionLoginSheet.doneDwell);
+      await settle(tester);
+      expect(find.byType(SubscriptionLoginSheet), findsNothing);
+      expect(bridge.calls, isNot(contains('cancel:att-1')));
     });
 
     for (final (button, expected) in [
@@ -242,11 +366,12 @@ void main() {
         final openAi = find.widgetWithText(ListPageRow, 'OpenAI');
         await tester.tap(find.descendant(of: openAi, matching: find.byType(LoginCapsule)));
         await settle(tester);
-        expect(find.widgetWithText(AlertDialog, '登录 ChatGPT'), findsOneWidget);
-        expect(find.widgetWithText(FilledButton, '登录原账号'), findsOneWidget);
-        expect(find.widgetWithText(TextButton, '使用其他账号'), findsOneWidget);
+        expect(find.text('登录 ChatGPT'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '登录原账号'), findsOneWidget);
+        expect(find.widgetWithText(SettingsTile, '使用其他账号'), findsOneWidget);
         expect(bridge.calls.where((call) => call.startsWith('begin:')), isEmpty);
-        await tester.tap(find.text(button));
+        // 点旁边就是取消。
+        await (button == '取消' ? tester.tapAt(const Offset(195, 60)) : tester.tap(find.text(button)));
         await settle(tester);
         expect(bridge.calls.where((call) => call.startsWith('begin:')), [?expected]);
         expect(find.byType(SubscriptionLoginSheet), expected == null ? findsNothing : findsOneWidget);
@@ -383,6 +508,89 @@ void main() {
   });
 
   group('sheet', () {
+    testWidgets('dismissing a login retires a pending browser launch before the exit animation ends', (tester) async {
+      final delayed = Completer<LoginStep>();
+      final bridge = _CancellationBridge()..delayedPoll = delayed.future;
+      final browser = FakeBrowser();
+      await _pump(tester, const _Opener(), [
+        subscriptionBackendProvider.overrideWithValue(bridge),
+        accountBrowserProvider.overrideWithValue(browser),
+      ], animations: true);
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      expect(bridge.polls, 1);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pump();
+      delayed.complete(const LoginStep(phase: LoginPhase.open, url: _url));
+      await settle(tester);
+      expect(browser.opened, isEmpty);
+      expect(bridge.calls.where((c) => c.startsWith('cancel:')), ['cancel:att-1']);
+      expect(find.text('result: false'), findsOneWidget);
+    });
+
+    testWidgets('switching to a disconnected host retires the old login immediately', (tester) async {
+      final first = FakeSubscriptionBackend(steps: const [LoginStep(phase: LoginPhase.prompt)]);
+      var selected = HostRef.local;
+      await _pump(tester, const _Opener(), [
+        activeHostProvider.overrideWithBuild((ref, _) => selected),
+        subscriptionBackendProvider.overrideWith((ref) => ref.watch(activeHostProvider).isLocal ? first : null),
+      ]);
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(SubscriptionLoginSheet)), listen: false);
+      selected = const HostRef.ssh('offline');
+      scope.invalidate(activeHostProvider);
+      await settle(tester);
+      expect(first.calls.where((c) => c.startsWith('cancel:')), ['cancel:att-1']);
+      expect(find.byType(SubscriptionLoginSheet), findsNothing);
+      expect(find.text('result: false'), findsOneWidget);
+    });
+
+    testWidgets('switching hosts cancels a pending login on the old host only', (tester) async {
+      final first = FakeSubscriptionBackend(steps: const [LoginStep(phase: LoginPhase.prompt)]);
+      final second = FakeSubscriptionBackend();
+      SubscriptionBackend? current = first;
+      await _pump(tester, const _Opener(), [subscriptionBackendProvider.overrideWith((ref) => current)]);
+      await tester.tap(find.text('open'));
+      await settle(tester);
+      final context = tester.element(find.byType(SubscriptionLoginSheet));
+      final scope = ProviderScope.containerOf(context, listen: false);
+      current = null;
+      scope.invalidate(subscriptionBackendProvider);
+      await tester.pump();
+      current = first;
+      scope.invalidate(subscriptionBackendProvider);
+      await tester.pump();
+      expect(find.byType(SubscriptionLoginSheet), findsOneWidget);
+      expect(first.calls, isNot(contains('cancel:att-1')));
+      current = second;
+      scope.invalidate(subscriptionBackendProvider);
+      await settle(tester);
+      expect(find.byType(SubscriptionLoginSheet), findsNothing);
+      expect(find.text('result: false'), findsOneWidget);
+      expect(first.calls.where((c) => c.startsWith('cancel:')), ['cancel:att-1']);
+      expect(second.calls, isEmpty);
+    });
+
+    testWidgets('finishing sign-in closes only its own sheet under a newer dialog', (tester) async {
+      final bridge = FakeSubscriptionBackend(steps: const [LoginStep(phase: LoginPhase.done)]);
+      await _openSheet(tester, bridge);
+      final context = tester.element(find.byType(SubscriptionLoginSheet));
+      final dialog = showDialog<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('Newer dialog')),
+      );
+      await tester.pump();
+      await tester.pump(SubscriptionLoginSheet.doneDwell);
+      await settle(tester);
+      expect(find.text('Newer dialog'), findsOneWidget);
+      expect(find.byType(SubscriptionLoginSheet), findsNothing);
+      Navigator.pop(tester.element(find.byType(AlertDialog)));
+      await settle(tester);
+      await dialog;
+      expect(find.text('result: true'), findsOneWidget);
+    });
+
     testWidgets('open: the browser opens once, polling every second, reopen and copy', (tester) async {
       final copied = _mockClipboard(tester);
       final bridge = FakeSubscriptionBackend(
@@ -447,6 +655,18 @@ void main() {
       expect(copy.height, 48);
       expect(copy.left - reopen.right, 12);
     });
+
+    for (final url in ['https://[broken', 'custom://app/action']) {
+      testWidgets('a non-browser login URL is not launched: $url', (tester) async {
+        final bridge = FakeSubscriptionBackend(
+          steps: [LoginStep(phase: LoginPhase.open, url: url)],
+        );
+        final browser = await _openSheet(tester, bridge);
+        expect(browser.opened, isEmpty);
+        expect(find.text('没能打开浏览器'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('a browser that cannot open says so in place', (tester) async {
       final bridge = FakeSubscriptionBackend(
@@ -559,6 +779,17 @@ void main() {
       });
     });
 
+    testWidgets('workspace policy denial explains who can change it without showing callback data', (tester) async {
+      const code = '3p_delegated_access_policy_denied';
+      final bridge = FakeSubscriptionBackend(
+        steps: const [LoginStep(phase: LoginPhase.failed, error: 'error=$code&state=sample-private')],
+      );
+      await _openSheet(tester, bridge);
+      expect(find.text(appL10n.stateSubscriptionAccessPolicy), findsOneWidget);
+      expect(find.textContaining('sample-private'), findsNothing);
+      expect(describeLoginError(const DshRemoteException(code, 'denied')), appL10n.stateSubscriptionAccessPolicy);
+    });
+
     testWidgets('failed: the reason and 再试一次 starts a new attempt', (tester) async {
       final bridge = FakeSubscriptionBackend(
         steps: const [LoginStep(phase: LoginPhase.failed, error: '授权已过期')],
@@ -623,7 +854,7 @@ void main() {
       }
     });
 
-    testWidgets('[login-cancel] failed answer is cancelled before the next poll', (tester) async {
+    testWidgets('[login-cancel] failed answer stops polling and is cancelled exactly once', (tester) async {
       final bridge = _CancellationBridge(
         steps: const [LoginStep(phase: LoginPhase.prompt, message: 'Paste the code')],
         failAnswer: true,
@@ -639,7 +870,9 @@ void main() {
         expect(session.answering, isFalse);
         expect(bridge.polls, 1);
 
-        // Do not advance the existing polling timer before this close.
+        await tester.pump(const Duration(seconds: 2));
+        expect(bridge.polls, 1);
+        expect(session.step.phase, LoginPhase.failed);
         session.close();
         session.close();
         await Future.wait(bridge.cancellations);
@@ -650,6 +883,24 @@ void main() {
         session.dispose();
         await Future.wait(bridge.cancellations);
       }
+    });
+
+    testWidgets('a delayed poll cannot undo a later failed answer on the same attempt', (tester) async {
+      final bridge = _CancellationBridge(steps: const [LoginStep(phase: LoginPhase.prompt)], failAnswer: true);
+      final session = LoginSession(bridge, Subscription.claude);
+      addTearDown(session.dispose);
+      await session.start();
+      final delayed = Completer<LoginStep>();
+      bridge.delayedPoll = delayed.future;
+      await tester.pump(const Duration(seconds: 1));
+      expect(bridge.polls, 2);
+      await session.answer('test');
+      expect(session.step.phase, LoginPhase.failed);
+      delayed.complete(const LoginStep(phase: LoginPhase.prompt));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(session.step.phase, LoginPhase.failed);
+      expect(bridge.polls, 2);
     });
 
     for (final phase in [LoginPhase.done, LoginPhase.failed, LoginPhase.cancelled]) {
@@ -718,6 +969,24 @@ void main() {
       } finally {
         await _closeCancellationSheet(tester, bridge);
       }
+    });
+
+    testWidgets('[login-cancel] a fresh URL waits for loopback shutdown and closing stops the retry', (tester) async {
+      final bridge = _CancellationBridge(
+        steps: const [LoginStep(phase: LoginPhase.open, url: _url)],
+      );
+      final session = LoginSession(bridge, Subscription.chatgptOfficial);
+      addTearDown(session.dispose);
+      await session.start();
+      final stopping = Completer<void>();
+      bridge.delayedCancel = stopping.future;
+      final retry = session.start();
+      await tester.pump();
+      expect(bridge.calls, ['begin:openai-siwc', 'poll:att-1', 'cancel:att-1']);
+      session.close();
+      stopping.complete();
+      await retry;
+      expect(bridge.calls, ['begin:openai-siwc', 'poll:att-1', 'cancel:att-1']);
     });
 
     testWidgets('[login-cancel] retry after local failure still cancels when begin fails', (tester) async {
@@ -862,14 +1131,21 @@ class _FlakyBridge extends FakeSubscriptionBackend {
 
 /// The existing backend seam, with only ordinary transport errors added.
 class _CancellationBridge extends FakeSubscriptionBackend {
-  _CancellationBridge({super.steps, this.failPoll = false, this.failAnswer = false});
+  _CancellationBridge({super.steps, super.statuses, this.failPoll = false, this.failAnswer = false});
 
   final bool failPoll;
   final bool failAnswer;
+  Future<LoginStep>? delayedPoll;
+  Future<void>? delayedCancel;
   final cancellations = <Future<void>>[];
 
   @override
   Future<LoginStep> poll(String attemptId) async {
+    if (delayedPoll case final pending?) {
+      delayedPoll = null;
+      calls.add('poll:$attemptId');
+      return pending;
+    }
     if (!failPoll) return super.poll(attemptId);
     calls.add('poll:$attemptId');
     throw const DshTransportException('timeout');
@@ -883,7 +1159,7 @@ class _CancellationBridge extends FakeSubscriptionBackend {
 
   @override
   Future<void> cancel(String attemptId) {
-    final cancellation = super.cancel(attemptId);
+    final cancellation = super.cancel(attemptId).then((_) => delayedCancel);
     cancellations.add(cancellation);
     return cancellation;
   }

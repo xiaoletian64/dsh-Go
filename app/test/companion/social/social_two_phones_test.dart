@@ -2136,6 +2136,22 @@ void main() {
     expect(hostRunner.calls, isEmpty);
   });
 
+  test('a configured model rejecting a visit pauses the line without claiming there is no model', () async {
+    final (guestRunner, _, _, _) = await enableDialogues();
+    guestRunner.beforeStep = (_) async => throw const SocialException(SocialFailure.modelRequestFailed);
+    await guest.actions.sendVisit(host.id, gift: VisitGift.tea);
+    await guest.until((state) => state.visitFailure == SocialFailure.modelRequestFailed);
+    expect(guest.state.hasRetryableVisits, isTrue);
+    final visitId = guest.state.outing!.visitId!;
+    await guest.actions.sync();
+    expect(guestRunner.calls, ['reply:0']);
+    guestRunner.beforeStep = null;
+    await guest.actions.retryVisit(visitId: visitId);
+    await guest.until((state) => state.outing?.transcript.length == 1);
+    expect(guest.state.hasRetryableVisits, isFalse);
+    expect(guestRunner.calls, ['reply:0', 'reply:0']);
+  });
+
   for (final role in VisitSpeaker.values) {
     test('asynchronous ${role.name} missing model waits for an explicit retry', () async {
       final (guestRunner, hostRunner, _, _) = await enableDialogues();
@@ -3225,8 +3241,11 @@ void main() {
         expect(secrets.identityReads, greaterThan(0));
         expect(storeOpens, 1);
         expect(modelCallbacks, 0);
-        expect(inboxGets, greaterThan(0));
+        expect(inboxGets, 0, reason: 'a fresh room stays local until its first publication');
         expect(phone.state.ready, isTrue);
+        await phone.publish();
+        await actions.sync();
+        expect(inboxGets, 1);
       }
     });
   }

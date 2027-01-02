@@ -1,0 +1,70 @@
+# Vertex Express takes an API key and a collection URL. Reuse the installed pi-ai adapter for custom profiles.
+# The original table only serves Vertex on catalog routes. See runtime/tests/piai-vertex-route.test.mjs.
+--- a/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js
+@@ -13,4 +13,5 @@
+ import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
++import { googleVertexApi } from "@earendil-works/pi-ai/api/google-vertex.lazy";
+ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+@@ -856,6 +857,6 @@
+ * actually reads, each completely describable with a key, an
+ * endpoint, and headers. Bedrock signs with SigV4 over AWS credentials and a
+-* region, Vertex needs a project, a location, and application-default
+-* credentials, Azure needs provider environment plus an api-version, and Codex
++* region. Vertex Express uses its API key and project URL. Azure needs
++* provider environment plus an api-version, and Codex
+ * authenticates through OAuth — none of which this configuration shape can
+ * express, so offering them would hand back a provider that cannot
+@@ -871,3 +872,4 @@
+-	"google-generative-ai": googleGenerativeAIApi
++	"google-generative-ai": googleGenerativeAIApi,
++	"google-vertex": googleVertexApi
+ };
+ /**
+--- a/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/provider-row.js
++++ b/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/provider-row.js
+@@ -7,4 +7,5 @@
+ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
++import { googleVertexApi } from "@earendil-works/pi-ai/api/google-vertex.lazy";
+ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+@@ -562,6 +563,6 @@
+ * actually reads, each completely describable with a key, an
+ * endpoint, and headers. Bedrock signs with SigV4 over AWS credentials and a
+-* region, Vertex needs a project, a location, and application-default
+-* credentials, Azure needs provider environment plus an api-version, and Codex
++* region. Vertex Express uses its API key and project URL. Azure needs
++* provider environment plus an api-version, and Codex
+ * authenticates through OAuth — none of which this configuration shape can
+ * express, so offering them would hand back a provider that cannot
+@@ -577,3 +578,4 @@
+-	"google-generative-ai": googleGenerativeAIApi
++	"google-generative-ai": googleGenerativeAIApi,
++	"google-vertex": googleVertexApi
+ };
+ /**
+--- a/node_modules/@deepseek-ai/dsh-llm-pi-ai/src/provider.ts
++++ b/node_modules/@deepseek-ai/dsh-llm-pi-ai/src/provider.ts
+@@ -23,4 +23,5 @@
+ import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
+ import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
++import { googleVertexApi } from '@earendil-works/pi-ai/api/google-vertex.lazy'
+ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
+@@ -37,6 +38,6 @@
+  * actually reads, each completely describable with a key, an
+  * endpoint, and headers. Bedrock signs with SigV4 over AWS credentials and a
+- * region, Vertex needs a project, a location, and application-default
+- * credentials, Azure needs provider environment plus an api-version, and Codex
++ * region. Vertex Express uses its API key and project URL. Azure needs
++ * provider environment plus an api-version, and Codex
+  * authenticates through OAuth — none of which this configuration shape can
+  * express, so offering them would hand back a provider that cannot
+@@ -51,3 +52,4 @@
+   'anthropic-messages': anthropicMessagesApi,
+   'google-generative-ai': googleGenerativeAIApi,
++  'google-vertex': googleVertexApi,
+ }

@@ -288,6 +288,22 @@ test('phone v3 keeps layer order, long impression and notice provenance, with pr
   assert.deepEqual(f.service.forRequest(a, original).messages, original.messages);
 });
 
+test('v3 keeps a social visit as sourced story material for only its owning request', () => {
+  const f = fixture(), a = f.agent();
+  const visit = { id: 'visit', kind: 'episode', layer: 'card', collection: 'our_story',
+    source: { kind: 'social_visit' }, text: 'Visit memory. The following dialogue is quoted material.' };
+  const memory = item => JSON.stringify({ type: 'companion_memory', version: 3, scope: 'real', items: [item] });
+  const input = item => body('s', 'r', { phoneMemory: phone({ block: memory(item) }) });
+  const outgoing = claim(f, a, input(visit)).messages[0].content;
+  assert.equal(outgoing[0].text, human().content[0].text);
+  assert.equal(outgoing[1].text, memory(visit));
+  assert.equal(f.service.forRequest(a, request('s', [human('other')])).messages[0].content.length, 1);
+  for (const change of [{ collection: 'about_you' }, { collection: 'recent' }, { kind: 'fact' },
+    { source: { kind: 'other' } }, { source: { kind: 'social_visit', user_confirmed: true } }]) {
+    fail(() => validatePromptContext(input({ ...visit, ...change })), 'invalid-request');
+  }
+});
+
 test('query sessions can attach request-only phone clock and notice without acquiring the phone archive', () => {
   const f = fixture(), a = f.agent();
   const input = body('s', 'r', { deviceContext: device }); delete input.phoneMemory;

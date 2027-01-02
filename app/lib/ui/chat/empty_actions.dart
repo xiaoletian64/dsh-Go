@@ -720,9 +720,9 @@ int Function(int count) tipStart = (count) => math.Random().nextInt(count);
 const tipDwell = Duration(seconds: 7);
 
 /// One quiet line under the suggestions: a small bulb and one tip about using
-/// DSH Go. The tips turn on their own every [tipDwell]; a tap shows the next
-/// one at once and starts the wait again. With reduced motion they stay put
-/// until tapped. Screen readers get the tip shown, not a live region. Every
+/// DSH Go. On mobile the tips turn every [tipDwell] and a tap restarts the
+/// wait. On desktop and with reduced motion they stay put until tapped, so
+/// an idle window can rest. Screen readers get the current tip. Every
 /// tip is shown whole: the line is as tall as the longest tip at this width
 /// and text size, so nothing is cut and nothing below shifts as tips turn.
 class TipLine extends StatefulWidget {
@@ -752,6 +752,7 @@ class _TipLineState extends State<TipLine> with WidgetsBindingObserver {
   bool get _canTurn {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     return _many &&
+        !isDesktop &&
         _tickerEnabled &&
         _routeCurrent &&
         (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&

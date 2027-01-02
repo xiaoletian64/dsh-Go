@@ -14,6 +14,7 @@ import '../../state/connection_state.dart';
 import '../../state/features_state.dart';
 import '../chat/render/ansi_text.dart' show stripAnsi;
 import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../common/status_dot.dart';
 import '../engine/log_view.dart' show TerminalCard;
@@ -42,7 +43,7 @@ class JobsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final connected = ref.watch(activeConnectionProvider).value != null;
+    final connected = ref.watch(activeConnectionProvider).value?.hasDsh == true;
     final jobs = ref.watch(jobsProvider(sessionId));
     final list = jobs.value;
     return AppPage.list(
@@ -50,7 +51,7 @@ class JobsPage extends ConsumerWidget {
       subtitle: Text(l10n.featuresJobsSubtitle),
       children: [
         if (!connected)
-          const FeatureOffline()
+          const DshFeatureOffline()
         else if (list == null && jobs.hasError)
           FeatureMessage.error(
             title: l10n.featuresJobsReadFailed,
@@ -192,20 +193,18 @@ class _JobOutputPageState extends ConsumerState<JobOutputPage> {
     final l10n = context.l10n;
     final ok = await showAppDialog<bool>(
       context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.featuresJobStopTitle),
-        content: Text(_job.label, maxLines: 4, overflow: TextOverflow.ellipsis),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonStop),
-          ),
-        ],
+      builder: (_) => ConfirmDialog(
+        title: l10n.featuresJobStopTitle,
+        content: Text(
+          _job.label,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        action: l10n.commonStop,
+        danger: true,
       ),
     );
     if (ok != true || !mounted) return;

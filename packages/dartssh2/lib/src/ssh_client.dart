@@ -1773,7 +1773,10 @@ class SSHClient {
     final request = SSH_Message_Channel_Open.directTcpip(
       senderChannel: localChannelId,
       initialWindowSize: _initialWindowSize,
-      maximumPacketSize: _maximumPacketSize,
+      // Tunnel traffic shares the UI isolate. Yielding between packets
+      // cannot shorten a single 32 KiB decode. Ask for smaller bursts while
+      // retaining the full window and existing receive limits.
+      maximumPacketSize: 8 * 1024,
       host: remoteAddress,
       port: remotePort,
       originatorIP: bindAddress,

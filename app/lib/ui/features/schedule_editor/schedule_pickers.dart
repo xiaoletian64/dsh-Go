@@ -100,7 +100,6 @@ Future<T?> _wheelSheet<T>(
   var value = initial;
   return showAppSheet<T>(
     context,
-    dismissal: SheetDismissal.button,
     builder: (sheet) => SafeArea(
       top: false,
       child: Column(
@@ -216,7 +215,6 @@ Future<Set<int>?> showMonthDaysSheet(BuildContext context, {required Set<int> da
   final picked = {...days};
   return showAppSheet<Set<int>>(
     context,
-    dismissal: SheetDismissal.button,
     builder: (sheet) => SafeArea(
       top: false,
       child: StatefulBuilder(

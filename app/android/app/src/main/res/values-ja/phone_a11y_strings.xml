@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="phone_a11y_label">DSH スマホ操作</string>
-    <string name="phone_a11y_description">DSH にスマホ上の操作を依頼したときだけ動作します。現在の画面の文字を読み取り（必要に応じてスクリーンショットを取得）、指示に沿ってタップ・入力・スワイプを行います。画面内容は DSH で選択した DeepSeek モデルに送信されます。動作中は画面上部のバーからいつでも一時停止・停止・割り込み指示ができ、送信・支払い・削除などの操作は事前に確認します。DSH がパスワードや認証コードを自動入力したり、代わりに支払ったり、システム設定や権限を変更することはありません。</string>
+    <string name="phone_a11y_description">DSH にスマホの操作を頼んだときだけ動作します。画面の文字を読み取り（必要に応じてスクリーンショット）、指示に沿ってタップ・入力・スワイプします。画面内容は選択した DeepSeek モデルに送信されます。送信・削除の前には確認し、支払い、パスワード、認証コードはご自身で行います。</string>
     <string name="overlay_ball_running">DSH がスマホを操作中。タップで展開、長押しで停止</string>
     <string name="overlay_ball_paused">一時停止中。タップで展開、長押しで停止</string>
     <string name="overlay_ball_waiting">DSH が確認を待っています。タップで展開</string>
@@ -17,7 +17,7 @@
     <string name="overlay_stop_row">停止</string>
     <string name="overlay_step">ステップ %1$d</string>
     <string name="overlay_dsh_working">DSH が操作中</string>
-    <string name="overlay_screen_view">バックグラウンド画面（閲覧専用）。タップでサイズ切替</string>
+    <string name="overlay_screen_view">バックグラウンド画面（閲覧専用）。タップでサイズ切替、ピンチで拡大縮小。</string>
     <string name="overlay_screen_minimize">バックグラウンド画面を最小化</string>
     <string name="overlay_screen_restore">バックグラウンド画面を最小化中。タップで展開</string>
     <string name="overlay_move_left">左へ移動</string>

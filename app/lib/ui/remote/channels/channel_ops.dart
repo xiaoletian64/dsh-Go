@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
+import '../../../state/hosts_state.dart';
 import '../../../state/model_channels_state.dart';
 import '../../bots/bot_sheets.dart' show confirmDelete;
 import '../model_channel_page.dart';
@@ -45,12 +46,13 @@ Future<String> probeChannel(BuildContext context, WidgetRef ref, ModelChannel ch
 Future<bool> removeChannelWithConfirm(BuildContext context, WidgetRef ref, ModelChannel channel) async {
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.maybeOf(context);
+  final host = ref.read(activeHostProvider);
   final sure = await confirmDelete(
     context,
     title: l10n.agentApiKeyRemoveTitle(channel.name),
     body: l10n.modelChannelRemoveBody,
   );
-  if (!sure) return false;
+  if (!sure || !context.mounted || ref.read(activeHostProvider) != host) return false;
   try {
     await ref.read(modelChannelActionsProvider).remove(channel);
     ref.read(agentBackendsRefreshProvider.notifier).refresh();

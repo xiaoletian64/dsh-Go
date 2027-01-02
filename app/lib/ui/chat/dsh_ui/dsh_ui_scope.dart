@@ -18,6 +18,7 @@ class DshUiScope extends InheritedWidget {
     required this.state,
     this.onReply,
     this.onAskResend,
+    this.cardsOnly = false,
     required super.child,
   });
 
@@ -35,13 +36,22 @@ class DshUiScope extends InheritedWidget {
   /// 视图格式有误时「让它重发」：发出一条说明错误的消息。
   final DshUiSend? onAskResend;
 
+  /// An external agent can answer a card but has no DSH session for a dsh-app.
+  final bool cardsOnly;
+
   static DshUiScope? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<DshUiScope>();
+
+  static DshUiScope? forApp(BuildContext context) {
+    final scope = maybeOf(context);
+    return scope?.cardsOnly == true ? null : scope;
+  }
 
   @override
   bool updateShouldNotify(DshUiScope old) =>
       old.sessionId != sessionId ||
       old.messageId != messageId ||
       old.state != state ||
+      old.cardsOnly != cardsOnly ||
       old.onReply != onReply ||
       old.onAskResend != onAskResend;
 }

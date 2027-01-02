@@ -28,6 +28,7 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'tavern_backup.dart';
+import 'tavern_card_storage_page.dart';
 import 'tavern_channels_page.dart' show TavernAuxiliaryTile;
 import 'tavern_import_files.dart';
 import 'tavern_model_rows.dart';
@@ -205,6 +206,14 @@ List<Widget> tavernSettingsGroups(BuildContext context, WidgetRef ref) {
         ],
         selected: settings.textSpeed,
         onChanged: (speed) => unawaited(controller.setTextSpeed(speed)),
+      ),
+      SettingsSwitchTile(
+        key: const ValueKey('tavern-vn-hold-page'),
+        icon: AppIcons.bookmark,
+        title: l10n.tavernVnHoldPage,
+        subtitle: l10n.tavernVnHoldPageHint,
+        value: settings.vnHoldPage,
+        onChanged: (hold) => unawaited(controller.setVnHoldPage(hold)),
       ),
       TavernNumberTile(
         key: const ValueKey('tavern-text-size'),
@@ -423,6 +432,29 @@ List<Widget> tavernSettingsGroups(BuildContext context, WidgetRef ref) {
         title: l10n.tavernUsageStats,
         subtitle: l10n.tavernUsageStatsSubtitle,
         onTap: () => unawaited(Navigator.of(context).push(TavernUsagePage.route())),
+      ),
+      SettingsTile(
+        key: const ValueKey('tavern-card-storage'),
+        icon: AppIcons.profile,
+        title: l10n.tavernCardStorage,
+        subtitle: l10n.tavernCardStorageHint,
+        onTap: () => unawaited(Navigator.of(context).push(TavernCardStoragePage.route())),
+      ),
+      if (ref.watch(tavernPromptLimitProvider).value case final limit?)
+        SettingsSwitchTile(
+          key: const ValueKey('tavern-prompt-limit'),
+          icon: AppIcons.scheduled,
+          title: l10n.tavernPromptLimit,
+          subtitle: l10n.tavernPromptLimitHint,
+          value: limit,
+          onChanged: (on) => unawaited(setTavernPromptLimit(context, ref, on)),
+        ),
+      SettingsTile(
+        key: const ValueKey('tavern-prompt-cleanup'),
+        icon: AppIcons.clearAll,
+        title: l10n.tavernPromptCleanup,
+        subtitle: l10n.tavernPromptCleanupHint,
+        onTap: () => unawaited(cleanupTavernPrompts(context, ref)),
       ),
       SettingsTile(
         key: const ValueKey('tavern-storage'),

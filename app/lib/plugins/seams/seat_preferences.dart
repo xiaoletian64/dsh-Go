@@ -1,4 +1,4 @@
-// Local, per-host choices for opt-in plugin overlays. ui.json takes precedence.
+// Local, per-host choices for plugin overlays and chat web entries.
 
 import 'dart:convert';
 
@@ -12,7 +12,10 @@ typedef SeatPreferences = Map<String, Map<String, bool>>;
 String seatPreferenceHostKey(HostRef host) => '${host.kind.name}:${host.id}';
 
 class SeatPreferencesController extends Notifier<SeatPreferences> {
+  SeatPreferencesController([this._storageKey = prefsKey]);
+
   static const prefsKey = 'plugins.seats.overlays';
+  final String _storageKey;
 
   late Future<void> _loaded;
   Future<void> _writes = Future<void>.value();
@@ -28,7 +31,7 @@ class SeatPreferencesController extends Notifier<SeatPreferences> {
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(prefsKey);
+      final raw = prefs.getString(_storageKey);
       if (raw == null) return;
       final json = jsonDecode(raw);
       if (json is! Map) return;
@@ -42,14 +45,14 @@ class SeatPreferencesController extends Notifier<SeatPreferences> {
       }
       if (ref.mounted) state = Map.unmodifiable(restored);
     } catch (_) {
-      // Missing preferences backend or corrupt data: overlays stay opt-in.
+      // Missing preferences backend or corrupt data: use the defaults.
       // A subsequent user write still reports persistence failures to the UI.
     }
   }
 
   /// Completes only after persistence succeeds. Serial writes preserve choices
   /// when two plugin details change preferences before either write finishes.
-  Future<void> setOverlay(HostRef host, String package, bool enabled) {
+  Future<void> setVisible(HostRef host, String package, bool enabled) {
     final write = _writes.then((_) async {
       await _loaded;
       final prefs = await SharedPreferences.getInstance();
@@ -58,7 +61,7 @@ class SeatPreferencesController extends Notifier<SeatPreferences> {
         ...state,
         key: Map<String, bool>.unmodifiable({...?state[key], package: enabled}),
       });
-      if (!await prefs.setString(prefsKey, jsonEncode(next))) {
+      if (!await prefs.setString(_storageKey, jsonEncode(next))) {
         throw StateError('seat_preferences_save_failed');
       }
       if (ref.mounted) state = next;
@@ -72,3 +75,16 @@ class SeatPreferencesController extends Notifier<SeatPreferences> {
 final seatPreferencesProvider = NotifierProvider<SeatPreferencesController, SeatPreferences>(
   SeatPreferencesController.new,
 );
+
+final chatPluginPreferencesProvider = NotifierProvider<SeatPreferencesController, SeatPreferences>(
+  () => SeatPreferencesController('plugins.seats.chat'),
+);
+
+final hiddenChatWebPluginsProvider = Provider<Set<String>>((ref) {
+  final host = ref.watch(activeHostProvider);
+  final prefs = ref.watch(chatPluginPreferencesProvider)[seatPreferenceHostKey(host)] ?? const <String, bool>{};
+  return {
+    for (final entry in prefs.entries)
+      if (!entry.value) entry.key,
+  };
+});

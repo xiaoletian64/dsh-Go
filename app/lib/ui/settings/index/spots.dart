@@ -30,8 +30,15 @@ enum SpotCondition {
   /// Only with this phone's engine in use.
   localHost,
 
+  /// The memory controls live on the device, even when viewing a remote host.
+  localEngineBundled,
+  localEngineRunning,
+
   /// Only while 手机操控 is on.
   phoneControlOn,
+
+  /// Android can promote the notification into a status bar chip.
+  liveUpdates,
 
   /// Not in 网页模式 (the native chat takes the question).
   nativeUi,
@@ -45,6 +52,9 @@ enum SpotCondition {
   /// Only with animations on.
   animationsOn,
 
+  /// Only while completed turns collapse.
+  turnsFolded,
+
   /// Only in builds that come with a Workshop.
   workshopBuilt,
 
@@ -52,17 +62,24 @@ enum SpotCondition {
   petsShown,
 
   /// Only while 精简模式 hasn't put 社区 away.
-  communityShown;
+  communityShown,
+
+  /// The recovery entry follows the same switch as the tavern itself.
+  tavernShown;
 
   String label(L10n l10n) => switch (this) {
     localHost => l10n.searchNeedsLocal,
+    localEngineBundled => l10n.phoneEngineNotInstalled,
+    localEngineRunning => l10n.shellEngineNotRunning,
     phoneControlOn => l10n.searchNeedsPhoneControl,
+    liveUpdates => l10n.searchNeedsLiveUpdates,
     nativeUi => l10n.searchNeedsNativeUi,
     engineField => l10n.searchNeedsEngineField,
     openChat => l10n.searchNeedsChat,
     animationsOn => l10n.searchNeedsAnimations,
+    turnsFolded => l10n.chatNeedsCollapsedSteps,
     workshopBuilt => l10n.searchNeedsWorkshop,
-    petsShown || communityShown => l10n.searchNeedsSlimShown,
+    petsShown || communityShown || tavernShown => l10n.searchNeedsSlimShown,
   };
 }
 
@@ -160,8 +177,8 @@ class SettingsPageMeta {
   final List<String> links;
   final SpotCondition? condition;
 
-  /// Whether [parent] draws a row for it. 全部功能 has none: the drawer opens
-  /// it, and search still finds it.
+  /// Whether [parent] draws a row for it by default. 全部功能 moves to the
+  /// hub only if its drawer button is hidden. Search always finds it.
   final bool row;
 
   /// Android's own (androidSystemFeaturesProvider), and so is all that is on
@@ -715,12 +732,49 @@ abstract final class Spots {
     freq: Freq.medium,
     link: 'chat-text-size',
   );
+  static final chatFollowWindow = SettingSpot(
+    'chat-follow-window',
+    page: SettingsPageId.hub,
+    group: _look,
+    title: (l) => l.hubSettingsChatFollowWindow,
+    keywords: (l) => l.hubSettingsChatFollowWindowHint,
+  );
   static final foldTurns = SettingSpot(
     'fold-turns',
     page: SettingsPageId.hub,
     group: _look,
     title: (l) => l.hubSettingsCollapseSteps,
     keywords: (l) => l.searchKwFoldTurns,
+  );
+  static final liveProcessCount = SettingSpot(
+    'live-process-count',
+    page: SettingsPageId.hub,
+    group: _look,
+    title: (l) => l.hubSettingsLiveProcessCount,
+    keywords: (l) => '${l.searchKwFoldTurns},${l.hubSettingsLiveProcessCountHint}',
+    condition: SpotCondition.turnsFolded,
+  );
+  static final keepFoldedReplies = SettingSpot(
+    'keep-folded-replies',
+    page: SettingsPageId.hub,
+    group: _look,
+    title: (l) => l.chatKeepFoldedReplies,
+    keywords: (l) => l.searchKwFoldTurns,
+    condition: SpotCondition.turnsFolded,
+  );
+  static final hideInlineThinking = SettingSpot(
+    'hide-inline-thinking',
+    page: SettingsPageId.hub,
+    group: _look,
+    title: (l) => l.hubSettingsHideInlineThinking,
+    keywords: (l) => '${l.shellHideReasoning},${l.hubSettingsHideInlineThinkingHint}',
+  );
+  static final jumpToReplyStart = SettingSpot(
+    'jump-to-reply-start',
+    page: SettingsPageId.hub,
+    group: _look,
+    title: (l) => l.chatJumpToReplyStart,
+    keywords: (l) => l.chatJumpToReplyStartHint,
   );
   static final language = SettingSpot(
     'language',
@@ -737,6 +791,14 @@ abstract final class Spots {
     keywords: (l) => l.searchKwHelp,
     condition: SpotCondition.nativeUi,
   );
+  static final tavernStorage = SettingSpot(
+    'tavern-card-storage',
+    page: SettingsPageId.diagnostics,
+    title: (l) => l.tavernCardStorage,
+    keywords: (l) => [l.tavernTitle, l.tavernBackup, l.tavernRestore].join(','),
+    condition: SpotCondition.tavernShown,
+  );
+
   static final community = SettingSpot(
     'community',
     page: SettingsPageId.hub,
@@ -836,6 +898,20 @@ abstract final class Spots {
     keywords: (l) => l.searchKwPhoneEdgeGlow,
     condition: SpotCondition.phoneControlOn,
   );
+  static final phoneGlowOnActionOnly = SettingSpot(
+    'phone-glow-on-action-only',
+    page: SettingsPageId.phone,
+    title: (l) => l.phoneGlowOnActionOnly,
+    keywords: (l) => l.searchKwPhoneEdgeGlow,
+    condition: SpotCondition.phoneControlOn,
+  );
+  static final phoneActionCursor = SettingSpot(
+    'phone-action-cursor',
+    page: SettingsPageId.phone,
+    title: (l) => l.phoneActionCursor,
+    keywords: (l) => l.phoneActionCursorHint,
+    condition: SpotCondition.phoneControlOn,
+  );
   static final phoneSystemIsland = SettingSpot(
     'phone-system-island',
     page: SettingsPageId.phone,
@@ -924,6 +1000,12 @@ abstract final class Spots {
     title: (l) => l.wallpaperTitle,
     keywords: (l) => l.searchKwWallpaper,
   );
+  static final assistantStyle = SettingSpot(
+    'assistant-style',
+    page: SettingsPageId.appearance,
+    title: (l) => l.hubAssistantStyle,
+    keywords: (l) => l.searchKwAssistantStyle,
+  );
 
   // 宠物.
   static final petSize = SettingSpot(
@@ -937,6 +1019,12 @@ abstract final class Spots {
     page: SettingsPageId.pets,
     title: (l) => l.botsPetQuiet,
     keywords: (l) => l.searchKwPetQuiet,
+  );
+  static final petFollowHost = SettingSpot(
+    'pet-follow-host',
+    page: SettingsPageId.pets,
+    title: (l) => l.botsPetFollowHost,
+    keywords: (l) => 'ui.json pet.id',
   );
   static final petOutsideApp = SettingSpot(
     'pet-outside-app',
@@ -959,6 +1047,34 @@ abstract final class Spots {
     page: SettingsPageId.pets,
     title: (l) => l.botsPetFadeIdle,
     keywords: (l) => l.searchKwPetFade,
+    androidOnly: true,
+  );
+  static final petAutoTuck = SettingSpot(
+    'pet-auto-tuck',
+    page: SettingsPageId.pets,
+    title: (l) => l.botsPetAutoTuck,
+    keywords: (l) => l.botsPetAutoTuckHint,
+    androidOnly: true,
+  );
+  static final petTapAsk = SettingSpot(
+    'pet-tap-ask',
+    page: SettingsPageId.pets,
+    title: (l) => l.botsPetTapAsk,
+    keywords: (l) => l.botsPetTapAskHint,
+    androidOnly: true,
+  );
+  static final petAppShortcuts = SettingSpot(
+    'pet-app-shortcuts',
+    page: SettingsPageId.pets,
+    title: (l) => l.botsPetAppShortcuts,
+    keywords: (l) => l.botsPetAppShortcutsHint,
+    androidOnly: true,
+  );
+  static final petScreenshotHere = SettingSpot(
+    'pet-screenshot-here',
+    page: SettingsPageId.pets,
+    title: (l) => l.botsPetScreenshotHere,
+    keywords: (l) => l.botsPetScreenshotHereHint,
     androidOnly: true,
   );
   static final petOverlayShows = SettingSpot(
@@ -1003,11 +1119,77 @@ abstract final class Spots {
     title: (l) => l.hubInterfaceHome,
     keywords: (l) => l.searchKwUiMode,
   );
+  static final startNewChat = SettingSpot(
+    'start-new-chat',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubStartNewChat,
+    keywords: (l) => l.hubStartNewChatHint,
+  );
+  static final foldAfterLines = SettingSpot(
+    'fold-after-lines',
+    page: SettingsPageId.interface,
+    title: (l) => l.chatFoldLongMessages,
+    keywords: (l) => l.chatFoldLongMessagesHint,
+  );
+  static final translateOnExpand = SettingSpot(
+    'translate-on-expand',
+    page: SettingsPageId.interface,
+    title: (l) => l.chatTranslateOnExpand,
+    keywords: (l) => l.chatTranslateOnExpandHint,
+  );
+  static final showMessageTimes = SettingSpot(
+    'show-message-times',
+    page: SettingsPageId.interface,
+    title: (l) => l.chatShowMessageTimes,
+    keywords: (l) => l.chatShowMessageTimesHint,
+  );
+  static final queueDuringTurn = SettingSpot(
+    'queue-during-turn',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubQueueDuringTurn,
+    keywords: (l) => l.hubQueueDuringTurnHint,
+  );
+  static final chooseShareChat = SettingSpot(
+    'choose-share-chat',
+    page: SettingsPageId.interface,
+    title: (l) => l.shellChooseShareChat,
+    keywords: (l) => l.shellChooseShareChatHint,
+  );
+  static final hideReplyFork = SettingSpot(
+    'hide-reply-fork',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubHideReplyFork,
+    keywords: (l) => l.searchKwHideReplyFork,
+  );
+  static final hideReplyRegenerate = SettingSpot(
+    'hide-reply-regenerate',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubHideReplyRegenerate,
+    keywords: (l) => l.searchKwHideReplyRegenerate,
+  );
   static final hardwareEnterSends = SettingSpot(
     'hardware-enter-sends',
     page: SettingsPageId.interface,
     title: (l) => l.hubHardwareEnterSends,
     keywords: (l) => l.hubHardwareEnterSendsHint,
+  );
+  static final composerShortcut = SettingSpot(
+    'composer-shortcut',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubComposerShortcut,
+    keywords: (l) => l.hubComposerShortcutHint,
+  );
+  static final compactColumns = SettingSpot(
+    'compact-columns',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubCompactColumns,
+    keywords: (l) => l.hubCompactColumnsHint,
+  );
+  static final detailPanelStart = SettingSpot(
+    'detail-panel-start',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubDetailPanelStart,
+    keywords: (l) => l.hubDetailPanelStartHint,
   );
   static final chatSuggestions = SettingSpot(
     'chat-suggestions',
@@ -1021,11 +1203,23 @@ abstract final class Spots {
     title: (l) => l.feelHaptics,
     keywords: (l) => l.searchKwFeelHaptics,
   );
+  static final feelTouchStrength = SettingSpot(
+    'feel-touch-strength',
+    page: SettingsPageId.interface,
+    title: (l) => l.feelTouchStrength,
+    keywords: (l) => l.searchKwFeelHaptics,
+  );
   static final feelStreamHaptics = SettingSpot(
     'feel-stream-haptics',
     page: SettingsPageId.interface,
     title: (l) => l.feelStreamHaptics,
     keywords: (l) => l.searchKwFeelHaptics,
+  );
+  static final feelLaunchHaptics = SettingSpot(
+    'feel-launch-haptics',
+    page: SettingsPageId.interface,
+    title: (l) => l.feelLaunchHaptics,
+    keywords: (l) => l.searchKwFeelLaunchHaptics,
   );
   // HarmonyOS has no player for them yet (lib/feel/feel.dart).
   static final feelSounds = SettingSpot(
@@ -1050,6 +1244,30 @@ abstract final class Spots {
     title: (l) => l.hubQuickPanel,
     keywords: (l) => l.searchKwQuickPanel,
   );
+  static final drawerFeaturesButton = SettingSpot(
+    'drawer-features-button',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubDrawerFeaturesButton,
+    keywords: (l) => l.shellChatList,
+  );
+  static final drawerSmallGroupIcons = SettingSpot(
+    'drawer-small-group-icons',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubDrawerSmallGroupIcons,
+    keywords: (l) => '${l.shellChatList} ${l.hubDrawerSmallGroupIconsHint}',
+  );
+  static final recentPluginCapsules = SettingSpot(
+    'recent-plugin-capsules',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubRecentPluginCapsules,
+    keywords: (l) => l.plugslotsSurfaceComposerActions,
+  );
+  static final equalWidthCapsules = SettingSpot(
+    'equal-width-capsules',
+    page: SettingsPageId.interface,
+    title: (l) => l.chatEqualWidthCapsules,
+    keywords: (l) => '${l.plugslotsSurfaceComposerActions} ${l.chatEqualWidthCapsulesHint}',
+  );
   static final tableTint = SettingSpot(
     'table-tint',
     page: SettingsPageId.interface,
@@ -1070,11 +1288,30 @@ abstract final class Spots {
     title: (l) => l.hubInterfaceOpenWeb,
     keywords: (l) => l.searchKwOpenWeb,
   );
+  static final mobileWebEnterSends = SettingSpot(
+    'mobile-web-enter-sends',
+    page: SettingsPageId.interface,
+    title: (l) => l.hubMobileWebEnterSends,
+    keywords: (l) => l.hubMobileWebEnterSendsHint,
+  );
   static final webPhoneLayout = SettingSpot(
     'web-phone-layout',
     page: SettingsPageId.interface,
     title: (l) => l.hubInterfacePhoneLayout,
     keywords: (l) => l.searchKwWebPhoneLayout,
+  );
+  static final sidebarBrowser = SettingSpot(
+    'sidebar-browser',
+    page: SettingsPageId.interface,
+    title: (l) => l.webSidebarBrowser,
+    keywords: (l) => l.searchKwSidebarBrowser,
+  );
+  static final webCompatibility = SettingSpot(
+    'web-compatibility',
+    page: SettingsPageId.interface,
+    title: (l) => l.webCompatibility,
+    keywords: (l) => '${l.webCompatibilityHint},WebView',
+    androidOnly: true,
   );
   static final webCodingView = SettingSpot(
     'web-coding-view',
@@ -1108,6 +1345,36 @@ abstract final class Spots {
     title: (l) => l.performanceRefresh,
     keywords: (l) => l.searchKwRefreshRate,
     iosLacks: true,
+  );
+  static final keepScreenOn = SettingSpot(
+    'keep-screen-on',
+    page: SettingsPageId.performance,
+    title: (l) => l.performanceKeepScreenOn,
+    keywords: (l) => l.performanceKeepScreenOnHint,
+    androidOnly: true,
+  );
+  static final engineHeapCap = SettingSpot(
+    'engine-heap-cap',
+    page: SettingsPageId.performance,
+    title: (l) => l.performanceEngineHeapCap,
+    keywords: (l) => l.searchKwEngineHeapCap,
+    condition: SpotCondition.localEngineBundled,
+    androidOnly: true,
+  );
+  static final releaseEngine = SettingSpot(
+    'release-engine',
+    page: SettingsPageId.performance,
+    title: (l) => l.diagnosticsReleaseEngine,
+    keywords: (l) => l.searchKwReleaseEngine,
+    condition: SpotCondition.localEngineRunning,
+    androidOnly: true,
+  );
+  static final slowConnect = SettingSpot(
+    'slow-connect',
+    page: SettingsPageId.performance,
+    title: (l) => l.performanceSlowConnect,
+    keywords: (l) => l.performanceSlowConnectHint,
+    androidOnly: true,
   );
   static final blur = SettingSpot(
     'blur',
@@ -1188,6 +1455,12 @@ abstract final class Spots {
     title: (l) => l.pluginsQuestions,
     keywords: (l) => l.searchKwNotifyQuestion,
   );
+  static final notifyHideDetails = SettingSpot(
+    'notify-hide-details',
+    page: SettingsPageId.notifications,
+    title: (l) => l.notifyHideDetails,
+    keywords: (l) => l.searchKwNotifyHideDetails,
+  );
   static final notifyLive = SettingSpot(
     'notify-live',
     page: SettingsPageId.notifications,
@@ -1195,6 +1468,14 @@ abstract final class Spots {
     ohosTitle: (l) => l.harmonyLiveSwitch,
     keywords: (l) => l.searchKwNotifyLive,
     ohosKeywords: (l) => l.harmonyKwNotifyLive,
+  );
+  static final notifyLiveChipStatus = SettingSpot(
+    'notify-live-chip-status',
+    page: SettingsPageId.notifications,
+    title: (l) => l.liveChipStatus,
+    keywords: (l) => l.searchKwLiveChipStatus,
+    condition: SpotCondition.liveUpdates,
+    androidOnly: true,
   );
   static final notifySystem = SettingSpot(
     'notify-system',
@@ -1204,11 +1485,40 @@ abstract final class Spots {
   );
 
   // 隐私与分享.
+  static final appSettingsBackup = SettingSpot(
+    'app-settings-backup',
+    page: SettingsPageId.privacy,
+    title: (l) => l.hubBackupTitle,
+    keywords: (l) => '${l.hubBackupOpen},${l.hubBackupSave},${l.hubBackupSsh},JSON,${l.searchKwMoveDevice}',
+  );
+
+  static final recentsTask = SettingSpot(
+    'recents-task',
+    page: SettingsPageId.background,
+    title: (l) => l.hubRecentsTask,
+    keywords: (l) => l.hubRecentsTaskHint,
+    androidOnly: true,
+  );
+
+  static final recentsPreview = SettingSpot(
+    'recents-preview',
+    page: SettingsPageId.privacy,
+    title: (l) => l.hubRecentsPreview,
+    keywords: (l) => l.hubRecentsPreviewHint,
+    androidOnly: true,
+  );
+
   static final shareConfig = SettingSpot(
     'share-config',
     page: SettingsPageId.privacy,
     title: (l) => l.hubSettingsShareConfig,
-    keywords: (l) => l.searchKwShareConfig,
+    keywords: (l) => '${l.searchKwShareConfig},${l.searchKwMoveDevice}',
+  );
+  static final importConfig = SettingSpot(
+    'import-config',
+    page: SettingsPageId.privacy,
+    title: (l) => l.pluginsImportProfile,
+    keywords: (l) => '${l.pluginsImportProfile},dshgo,${l.searchKwMoveDevice}',
   );
   static final usageStats = SettingSpot(
     'usage-stats',
@@ -1232,6 +1542,13 @@ abstract final class Spots {
     page: SettingsPageId.engine,
     title: (l) => l.phoneEngineAutoStart,
     keywords: (l) => l.searchKwAutoStart,
+  );
+  static final stopOnTaskRemoval = SettingSpot(
+    'stop-on-task-removal',
+    page: SettingsPageId.engine,
+    title: (l) => l.hubStopOnTaskRemoval,
+    keywords: (l) => l.hubStopOnTaskRemovalHint,
+    androidOnly: true,
   );
   static final autoSafe = SettingSpot(
     'auto-safe',
@@ -1266,7 +1583,7 @@ abstract final class Spots {
     'saf-root-maintenance',
     page: SettingsPageId.engine,
     title: (l) => l.fileSharingRootMaintenanceTitle,
-    keywords: (l) => l.searchKwRootMaintenance,
+    keywords: (l) => '${l.searchKwRootMaintenance},${l.fileSharingBackupTitle},ZIP',
     androidOnly: true,
   );
   static final openDocumentsUi = SettingSpot(
@@ -1274,6 +1591,21 @@ abstract final class Spots {
     page: SettingsPageId.engine,
     title: (l) => l.fileSharingOpenFilesTitle,
     keywords: (l) => l.searchKwOpenDocumentsUi,
+    androidOnly: true,
+  );
+  static final engineNetworkProxy = SettingSpot(
+    'engine-network-proxy',
+    page: SettingsPageId.engine,
+    title: (l) => l.linuxProxyTitle,
+    keywords: (l) => 'HTTP_PROXY,HTTPS_PROXY,proxy',
+    androidOnly: true,
+  );
+  static final engineUbuntuTools = SettingSpot(
+    'engine-ubuntu-tools',
+    page: SettingsPageId.engine,
+    title: (l) => l.engineUbuntuTools,
+    keywords: (l) => 'apt,apt-get,curl,unzip,zstd,jq,less,file',
+    condition: SpotCondition.localHost,
     androidOnly: true,
   );
   static final engineReset = SettingSpot(
@@ -1303,6 +1635,12 @@ abstract final class Spots {
     title: (l) => l.remoteAddSshHost,
     keywords: (l) => l.searchKwAddSshHost,
   );
+  static final addDirectHost = SettingSpot(
+    'add-direct-host',
+    page: SettingsPageId.remote,
+    title: (l) => l.remoteDirectAdd,
+    keywords: (l) => 'HTTPS,DSH Web,${l.remoteDirectAddress}',
+  );
   static final remoteAutoConnect = SettingSpot(
     'remote-auto-connect',
     page: SettingsPageId.remote,
@@ -1315,6 +1653,31 @@ abstract final class Spots {
     page: SettingsPageId.remote,
     title: (l) => l.backupTitle,
     keywords: (l) => l.backupSearchKeywords,
+  );
+
+  static final remoteTransport = SettingSpot(
+    'remote-transport',
+    page: SettingsPageId.remote,
+    title: (l) => l.remoteTransportTitle,
+    keywords: (l) => 'LAN,P2P,WebRTC,TURN,Relay,${l.remoteTransportTurn},${l.remoteTransportRelay}',
+    androidOnly: true,
+    iosToo: true,
+  );
+
+  static final remoteCellularRelay = SettingSpot(
+    'remote-cellular-relay',
+    page: SettingsPageId.remote,
+    title: (l) => l.remoteCellularRelay,
+    keywords: (l) => 'Wi-Fi,5G,4G,LTE,${l.remoteTransportAuto}',
+    androidOnly: true,
+    iosToo: true,
+  );
+
+  static final remoteRetainSsh = SettingSpot(
+    'remote-retain-ssh',
+    page: SettingsPageId.remote,
+    title: (l) => l.remoteRetainSsh,
+    keywords: (l) => l.remoteRetainSshHint,
   );
 
   static final remoteCompactHistory = SettingSpot(
@@ -1363,6 +1726,13 @@ abstract final class Spots {
     title: (l) => l.updateCheck,
     keywords: (l) => l.searchKwUpdate,
   );
+  static final updateSource = SettingSpot(
+    'update-source',
+    page: SettingsPageId.about,
+    androidOnly: true,
+    title: (l) => l.updateSourceTitle,
+    keywords: (l) => l.searchKwUpdateSource,
+  );
   static final updateAuto = SettingSpot(
     'update-auto',
     page: SettingsPageId.about,
@@ -1375,6 +1745,18 @@ abstract final class Spots {
     title: (l) => l.starSettingsTitle,
     keywords: (l) => l.searchKwStar,
   );
+  static final contributors = SettingSpot(
+    'about-contributors',
+    page: SettingsPageId.about,
+    title: (l) => l.hubAboutContributors,
+    keywords: (l) => l.searchKwContributors,
+  );
+  static final projectLicense = SettingSpot(
+    'about-project-license',
+    page: SettingsPageId.about,
+    title: (l) => l.hubAboutProjectLicense,
+    keywords: (_) => 'AGPL,MIT,SDK',
+  );
   static final licenses = SettingSpot(
     'licenses',
     page: SettingsPageId.about,
@@ -1385,10 +1767,16 @@ abstract final class Spots {
 
 final _rows = <SettingSpot>[
   Spots.chatTextSize,
+  Spots.chatFollowWindow,
   Spots.foldTurns,
+  Spots.liveProcessCount,
+  Spots.keepFoldedReplies,
+  Spots.hideInlineThinking,
+  Spots.jumpToReplyStart,
   Spots.language,
   Spots.askAi,
   Spots.community,
+  Spots.tavernStorage,
   Spots.agents,
   Spots.addProvider,
   Spots.permissionCurrent,
@@ -1400,6 +1788,8 @@ final _rows = <SettingSpot>[
   Spots.phoneConfirm,
   Spots.phoneAutoCollapse,
   Spots.phoneEdgeGlow,
+  Spots.phoneGlowOnActionOnly,
+  Spots.phoneActionCursor,
   Spots.phoneSystemIsland,
   Spots.phoneReturn,
   Spots.phoneBackgroundGuide,
@@ -1412,32 +1802,62 @@ final _rows = <SettingSpot>[
   Spots.iconShortcut,
   Spots.launchScreen,
   Spots.wallpaper,
+  Spots.assistantStyle,
   Spots.petSize,
   Spots.petQuiet,
+  Spots.petFollowHost,
   Spots.petOutsideApp,
   Spots.petDisplayWhen,
   Spots.petOverlayFade,
+  Spots.petAutoTuck,
+  Spots.petTapAsk,
+  Spots.petAppShortcuts,
+  Spots.petScreenshotHere,
   Spots.petOverlayShows,
   Spots.petOverlayFraming,
   Spots.petMake,
   Spots.workshop,
   Spots.slimMode,
   Spots.uiMode,
+  Spots.startNewChat,
+  Spots.foldAfterLines,
+  Spots.showMessageTimes,
+  Spots.queueDuringTurn,
+  Spots.chooseShareChat,
+  Spots.hideReplyFork,
+  Spots.hideReplyRegenerate,
   Spots.hardwareEnterSends,
+  Spots.translateOnExpand,
+  Spots.composerShortcut,
+  Spots.compactColumns,
+  Spots.detailPanelStart,
   Spots.chatSuggestions,
   Spots.feelHaptics,
+  Spots.feelTouchStrength,
   Spots.feelStreamHaptics,
+  Spots.feelLaunchHaptics,
   Spots.feelSounds,
   Spots.feelLaunchSound,
   Spots.quickPanel,
+  Spots.drawerFeaturesButton,
+  Spots.drawerSmallGroupIcons,
+  Spots.recentPluginCapsules,
+  Spots.equalWidthCapsules,
   Spots.tableTint,
   Spots.webApp,
   Spots.openWeb,
+  Spots.mobileWebEnterSends,
   Spots.webPhoneLayout,
+  Spots.sidebarBrowser,
+  Spots.webCompatibility,
   Spots.webCodingView,
   Spots.webCollapse,
   Spots.webBusySend,
   Spots.refreshRate,
+  Spots.keepScreenOn,
+  Spots.engineHeapCap,
+  Spots.releaseEngine,
+  Spots.slowConnect,
   Spots.blur,
   Spots.animations,
   Spots.fluidMotion,
@@ -1450,23 +1870,36 @@ final _rows = <SettingSpot>[
   Spots.notifyFailed,
   Spots.notifyApproval,
   Spots.notifyQuestion,
+  Spots.notifyHideDetails,
   Spots.notifyLive,
+  Spots.notifyLiveChipStatus,
   Spots.notifySystem,
   Spots.shareConfig,
+  Spots.importConfig,
+  Spots.appSettingsBackup,
+  Spots.recentsTask,
+  Spots.recentsPreview,
   Spots.usageStats,
   Spots.chatLogUpload,
   Spots.autoStart,
+  Spots.stopOnTaskRemoval,
   Spots.autoSafe,
   Spots.safeMode,
   Spots.workspaceRecovery,
   Spots.workspaceShare,
   Spots.rootMaintenance,
   Spots.openDocumentsUi,
+  Spots.engineNetworkProxy,
+  Spots.engineUbuntuTools,
   Spots.engineReset,
   Spots.engineUninstall,
   Spots.pairComputer,
   Spots.addSshHost,
+  Spots.addDirectHost,
   Spots.remoteAutoConnect,
+  Spots.remoteTransport,
+  Spots.remoteCellularRelay,
+  Spots.remoteRetainSsh,
   Spots.remoteCompactHistory,
   Spots.remoteSessionBackup,
   Spots.subagentDepth,
@@ -1474,7 +1907,10 @@ final _rows = <SettingSpot>[
   Spots.commandTimeout,
   Spots.version,
   Spots.updateCheck,
+  Spots.updateSource,
   Spots.updateAuto,
   Spots.star,
   Spots.licenses,
+  Spots.contributors,
+  Spots.projectLicense,
 ];

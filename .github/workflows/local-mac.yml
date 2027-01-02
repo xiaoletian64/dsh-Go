@@ -1,0 +1,118 @@
+# Whether the local Mac has free macOS VM slots to take jobs. Its dispatcher updates
+# MAC_RUNNER_SEEN and MAC_RUNNER_SLOTS; once stale (asleep, shut down, or deleted) or when
+# all macOS VM slots are already busy/queued, the outputs are empty and callers immediately
+# use GitHub's macos-26 runners instead of queueing.
+name: Local Mac
+
+on:
+  workflow_call:
+    inputs:
+      priority:
+        description: high (iOS compile/regression) claims slots first; low (UI tour) yields on shared pushes
+        type: string
+        default: high
+    outputs:
+      ios:
+        description: Label of its throwaway macOS VMs (slot 1), or empty
+        value: ${{ jobs.seen.outputs.ios }}
+      ios2:
+        description: Label of its throwaway macOS VMs (slot 2), or empty
+        value: ${{ jobs.seen.outputs.ios2 }}
+
+permissions:
+  actions: read
+
+jobs:
+  seen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.seen.outputs.ios }}
+      ios2: ${{ steps.seen.outputs.ios2 }}
+    steps:
+      - id: seen
+        env:
+          SEEN: ${{ vars.MAC_RUNNER_SEEN }}
+          SLOTS: ${{ vars.MAC_RUNNER_SLOTS }}
+          PRIORITY: ${{ inputs.priority }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          now=$(date +%s)
+          mac_max=2
+          mac_busy=0
+          seen=0
+          alive=0
+          if [ -n "$SLOTS" ]; then
+            read -r seen mac_max mac_busy _ _ <<< "$SLOTS"
+            if [ $((now - ${seen:-0})) -lt 900 ]; then alive=1; fi
+          elif [ $((now - ${SEEN:-0})) -lt 900 ]; then
+            alive=1
+          fi
+          if [ "$alive" -ne 1 ]; then
+            echo "Local Mac offline; using GitHub macOS runners."
+            exit 0
+          fi
+          # Yield briefly for low-priority workflows so a simultaneously triggered iOS compile
+          # on the same commit claims Mac slots first without racing into a queue.
+          if [ "${PRIORITY:-high}" = "low" ]; then
+            sleep 8
+          fi
+          used=$(MAC_MAX="$mac_max" python3 - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          import json, os, subprocess
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          cur_run = int(os.environ['GITHUB_RUN_ID'])
+          cur_sha = os.environ['GITHUB_SHA']
+          priority = os.environ.get('PRIORITY', 'high')
+          mac_max = int(os.environ.get('MAC_MAX', '2'))
+          cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).strftime('%Y-%m-%dT%H:%M:%SZ')
+          used = 0
+          try:
+              for status in ('in_progress', 'queued'):
+                  out = subprocess.check_output(
+                      ['gh', 'api', '--paginate', f'repos/{repo}/actions/runs?status={status}&per_page=100',
+                       '--jq', '.workflow_runs[] | @json'],
+                      stderr=subprocess.DEVNULL,
+                  ).decode('utf-8')
+                  for line in out.split('\n'):
+                      line = line.strip()
+                      if not line:
+                          continue
+                      run = json.loads(line)
+                      if run['id'] == cur_run or (run.get('created_at') or '') < cutoff:
+                          continue
+                      jobs_out = subprocess.check_output(
+                          ['gh', 'api', '--paginate', f'repos/{repo}/actions/runs/{run["id"]}/jobs?per_page=100',
+                           '--jq', '.jobs[] | @json'],
+                          stderr=subprocess.DEVNULL,
+                      ).decode('utf-8')
+                      run_mac = 0
+                      for jline in jobs_out.split('\n'):
+                          jline = jline.strip()
+                          if not jline:
+                              continue
+                          j = json.loads(jline)
+                          if j.get('status') in ('queued', 'in_progress') and 'dsh-go-mac-vm' in (j.get('labels') or []):
+                              run_mac += 1
+                      used += run_mac
+                      if (priority == 'low' and run.get('name') == 'iOS compile'
+                              and run.get('head_sha') == cur_sha and run_mac == 0):
+                          used += 2
+          except Exception:
+              # Fail closed on API errors so we route cleanly to GitHub runners rather than queueing.
+              used = mac_max
+          print(used)
+          PY
+          )
+          if [ -n "$SLOTS" ] && [ $((now - ${seen:-0})) -lt 60 ] && [ "${mac_busy:-0}" -gt "${used:-0}" ]; then
+            used=$mac_busy
+          fi
+          free=$((mac_max - ${used:-0}))
+          echo "Local Mac macOS slots: max=$mac_max used=${used:-0} free=$free (priority=${PRIORITY:-high})"
+          if [ "$free" -ge 1 ]; then
+            echo "ios=dsh-go-mac-vm" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$free" -ge 2 ]; then
+            echo "ios2=dsh-go-mac-vm" >> "$GITHUB_OUTPUT"
+          fi

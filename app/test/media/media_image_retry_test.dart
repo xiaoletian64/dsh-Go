@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dsh_app/state/artifact_files.dart';
+import 'package:dsh_app/state/artifacts.dart' show FilesChannel;
 import 'package:dsh_app/ui/chat/media/media_card.dart';
 import 'package:dsh_app/ui/chat/media/media_image_feedback.dart';
 import 'package:dsh_app/ui/chat/media/media_viewer.dart';
 import 'package:dsh_app/ui/chat/render/markdown_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -41,6 +44,36 @@ Widget _cell({String session = 's1'}) => Scaffold(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('Android media images and video posters resolve absolute guest paths before reading', () async {
+    final directory = await Directory.systemTemp.createTemp('guest-media-');
+    addTearDown(() => directory.delete(recursive: true));
+    final guest = [mediaMeta().items.single.path, mediaMeta(video: true).items.single.poster!];
+    final requests = <String>[];
+    const channel = MethodChannel('dsh/files');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'resolveGuest');
+      final path = (call.arguments as Map)['path'] as String;
+      requests.add(path);
+      final local = File('${directory.path}/${path.split('/').last}');
+      await local.writeAsBytes([1, 2, 3]);
+      return local.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final reader = ArtifactImageReader(
+      ArtifactFiles(connection: fakeConnection, channel: const FilesChannel(), operatingSystem: 'android'),
+    );
+    for (final path in guest) {
+      expect(path, startsWith('/root/workspace/generated/'));
+      final image = (await reader.read('s1', path)) as RasterImage;
+      final file = (image.provider as FileImage).file;
+      expect(file.parent.path, directory.path);
+      expect(await file.readAsBytes(), [1, 2, 3]);
+    }
+    expect(requests, guest);
+  });
+
   testWidgets('pending card shows loading; a failed file reload never invokes generation', (tester) async {
     final first = Completer<LoadedImage>();
     final bytes = (await tester.runAsync(() => drawPicture(32, 32)))!;

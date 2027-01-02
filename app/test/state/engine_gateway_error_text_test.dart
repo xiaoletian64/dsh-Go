@@ -101,7 +101,7 @@ void main() {
     );
     expect(
       describeSettingsError(const DshRemoteException('credential/rejected', privateMessage)),
-      appL10n.stateCredentialFromEnvironment,
+      appL10n.stateCredentialWriteRejected,
     );
     expect(
       describeSettingsError(const DshRemoteException('gateway/internal', 'expected number >= 2')),

@@ -122,6 +122,34 @@ void main() {
     expect(live.target, a);
   });
 
+  test('a status chip uses short words, with privacy and waiting behavior intact', () {
+    LiveActivity running({bool hide = false}) => liveActivityOf(
+      pet: _pet(PetStateName.thinking, target: a),
+      runs: [_run('a', title: '私密对话')],
+      pending: const [],
+      showStatusChip: true,
+      hideDetails: hide,
+    )!;
+    final status = running();
+    expect(status.toMap(), isNot(contains('sinceMs')));
+    expect(status.chip, status.focusChip);
+    expect(status.chip, '思考中');
+    expect(status.title, '私密对话');
+    final hidden = running(hide: true);
+    expect(hidden.title, isNot(status.title));
+    expect(hidden.chip, '干活中');
+    expect(hidden.text, hidden.publicText);
+
+    final approval = liveActivityOf(
+      pet: _pet(PetStateName.notification, target: a),
+      runs: [_run('a')],
+      pending: [const PetPending(host: _local, sessionId: 'a', key: 'e1')],
+      showStatusChip: true,
+    )!;
+    expect(approval.kind, LiveKind.waiting);
+    expect(approval.since, _t0);
+  });
+
   test('other conversations running are counted, across hosts', () {
     final live = liveActivityOf(
       pet: _pet(PetStateName.thinking, target: a),
@@ -327,6 +355,26 @@ void main() {
         expect(item.focusChip!.runes.length, inInclusiveRange(1, 6), reason: '${locale.languageCode}: ${item.focusChip}');
       }
     }
+  });
+
+  test('a private live activity retains its target without details or a blind approval (#4194)', () {
+    final live = liveActivityOf(
+      pet: _pet(PetStateName.notification, target: a),
+      runs: [_run('a', title: 'hidden title')],
+      pending: [const PetPending(host: _local, sessionId: 'a', key: 'req-42', detail: 'hidden command')],
+      hideDetails: true,
+    )!;
+    final push = LivePush(enabled: true, hideDetails: true, activity: live);
+    expect(live.kind, LiveKind.waiting);
+    expect(live.eventId, 'req-42');
+    expect(live.target, a);
+    expect(live.text, live.publicText);
+    expect(live.requestId, isNull);
+    expect(live.approveLabel, isNull);
+    expect(live.declineLabel, isNull);
+    expect(push.toMap().toString(), isNot(contains('hidden')));
+    expect(push.toMap()['hideDetails'], isTrue);
+    expect(push, isNot(LivePush(enabled: true, hideDetails: false, activity: live)));
   });
 
   test('waiting approval carries requestId & button labels; plan review and synthetic keys omit requestId', () {

@@ -39,7 +39,7 @@ class _QuotaCarrier extends DshCarrier {
 }
 
 void main() {
-  test('quota never uses retained connections while loading or failed', () async {
+  test('quota and sign-in never use retained connections while loading or failed', () async {
     final firstCarrier = _QuotaCarrier(75);
     final secondCarrier = _QuotaCarrier(10);
     final first = HostConnection(client: DshClient.withCarrier(firstCarrier), isLocal: true);
@@ -55,6 +55,7 @@ void main() {
       await second.client.close();
     });
 
+    expect((container.read(subscriptionBackendProvider) as ClientSubscriptionBackend).client, same(first.client));
     expect((await container.read(provider.future))!.windows.single.usedPercent, 75);
     expect(firstCarrier.calls, 1);
 
@@ -62,6 +63,7 @@ void main() {
     // ignore: invalid_use_of_internal_member
     active = const AsyncLoading<HostConnection?>().copyWithPrevious(AsyncData(first));
     container.invalidate(activeConnectionProvider);
+    expect(container.read(subscriptionBackendProvider), isNull);
     expect(await container.read(provider.future), isNull);
     expect(firstCarrier.calls, 1);
 
@@ -69,11 +71,13 @@ void main() {
     // ignore: invalid_use_of_internal_member
     active = AsyncError<HostConnection?>(StateError('offline'), StackTrace.current).copyWithPrevious(AsyncData(first));
     container.invalidate(activeConnectionProvider);
+    expect(container.read(subscriptionBackendProvider), isNull);
     expect(await container.read(provider.future), isNull);
     expect(firstCarrier.calls, 1);
 
     active = AsyncData(second);
     container.invalidate(activeConnectionProvider);
+    expect((container.read(subscriptionBackendProvider) as ClientSubscriptionBackend).client, same(second.client));
     expect((await container.read(provider.future))!.windows.single.usedPercent, 10);
     expect(firstCarrier.calls, 1);
     expect(secondCarrier.calls, 1);

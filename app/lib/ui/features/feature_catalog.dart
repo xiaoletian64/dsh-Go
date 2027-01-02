@@ -73,7 +73,8 @@ class FeatureItem {
     this.needsSession = false,
     this.webInSession = false,
     this.requiresDsh = false,
-  }) : _localizedTitle = null,
+  }) : searchAlias = null,
+       _localizedTitle = null,
        _localizedSummary = null,
        assert(native != null || action != null || web != null);
 
@@ -81,6 +82,7 @@ class FeatureItem {
     required this.id,
     required String Function(L10n) title,
     required String Function(L10n) summary,
+    this.searchAlias,
     required this.icon,
     this.tile,
     this.native,
@@ -100,6 +102,7 @@ class FeatureItem {
   final String _summary;
   final String Function(L10n)? _localizedTitle;
   final String Function(L10n)? _localizedSummary;
+  final String? Function(L10n)? searchAlias;
 
   // Resolve on read: the catalog and its provider keep the same objects
   // across language changes.
@@ -128,8 +131,11 @@ class FeatureItem {
   /// The web page belongs to the open conversation: open it there first.
   final bool webInSession;
 
-  /// Needs a DSH host (hidden on pure-agents hosts or external agents without DSH).
+  /// The regular route needs DSH. An external chat can expose its own [agentFeature] route.
   final bool requiresDsh;
+
+  bool get agentFiles => id == 'files' || id == 'artifacts';
+  bool get agentFeature => agentFiles || id == 'session-detail';
 
   /// The app has its own page or flow for it.
   bool get hasNative => native != null || action != null;
@@ -147,7 +153,7 @@ class FeatureSection {
     : _title = '',
       _localizedTitle = title;
 
-  /// Names a section the page draws something more for ([settingsFeatureSection]).
+  /// Stable across languages, platform-specific items and plugin contributions.
   final String? id;
 
   final String _title;
@@ -214,6 +220,7 @@ final featureSections = <FeatureSection>[
     FeatureItem.localized(
       id: 'artifacts',
       title: (l10n) => l10n.catalogArtifacts,
+      searchAlias: (l10n) => l10n.catalogArtifactsAlias,
       summary: (l10n) => l10n.catalogArtifactsSummary,
       icon: AppIcons.artifacts,
       needsSession: true,
@@ -272,9 +279,8 @@ final featureSections = <FeatureSection>[
       title: (l10n) => l10n.catalogSkills,
       summary: (l10n) => l10n.catalogSkillsSummary,
       icon: AppIcons.skill,
-      needsSession: true,
       requiresDsh: true,
-      native: (id) => SkillsPage(sessionId: _session(id)),
+      native: (id) => SkillsPage(sessionId: id),
     ),
     FeatureItem.localized(
       id: 'subagents',
@@ -293,7 +299,7 @@ final featureSections = <FeatureSection>[
       icon: AppIcons.mention,
       action: _backToChat,
     ),
-  ]),
+  ], id: 'chat'),
   FeatureSection.localized((l10n) => l10n.catalogAutomationSection, [
     FeatureItem.localized(
       id: 'schedules',
@@ -304,7 +310,7 @@ final featureSections = <FeatureSection>[
       requiresDsh: true,
       native: (_) => const SchedulesPage(),
     ),
-  ]),
+  ], id: 'automation'),
   FeatureSection.localized((l10n) => l10n.catalogPlugins, [
     FeatureItem.localized(
       id: 'plugins',
@@ -355,7 +361,7 @@ final featureSections = <FeatureSection>[
       // l10n:keep DSH Web plugin title aliases used for deep-link matching
       web: const DshWebTarget(pluginItem: ['语音输入', 'Voice input']),
     ),
-  ]),
+  ], id: 'plugins'),
   FeatureSection.localized((l10n) => l10n.catalogCommunitySharingSection, [
     FeatureItem.localized(
       id: 'forum',
@@ -388,7 +394,7 @@ final featureSections = <FeatureSection>[
       requiresDsh: true,
       action: (context, ref, _) => showShareProfileSheet(context),
     ),
-  ]),
+  ], id: 'community'),
   FeatureSection.localized((l10n) => l10n.catalogToolsSection, [
     FeatureItem.localized(
       id: 'search',
@@ -420,7 +426,7 @@ final featureSections = <FeatureSection>[
       requiresDsh: true,
       web: const DshWebTarget(),
     ),
-  ]),
+  ], id: 'tools'),
   // The same pages as in 设置 (one home, one name), for people who look
   // here first; 全部设置 follows them (AllFeaturesPage).
   FeatureSection.localized((l10n) => l10n.commonSettings, [
@@ -459,9 +465,8 @@ final featureSections = <FeatureSection>[
   ], id: settingsFeatureSection),
 ];
 
-/// [featureSections] with HarmonyOS's own page where 手机操控 isn't there
-/// (androidSystemFeaturesProvider).
-final _sectionsWithoutAndroid = <FeatureSection>[
+/// Only HarmonyOS replaces phone control with system actions.
+List<FeatureSection> _withoutPhone({required bool harmony}) => [
   for (final section in featureSections)
     section.items.any((item) => item.id == 'phone')
         ? FeatureSection.localized(
@@ -470,7 +475,7 @@ final _sectionsWithoutAndroid = <FeatureSection>[
               for (final item in section.items)
                 if (item.id != 'phone')
                   item
-                else
+                else if (harmony)
                   FeatureItem.localized(
                     id: 'system-actions',
                     title: (l10n) => l10n.catalogSystemActions,
@@ -525,28 +530,33 @@ final dshFeaturesAvailableProvider = Provider.autoDispose<bool>((ref) {
 });
 
 /// [sections] without DSH-only items (dropping any section left empty).
-List<FeatureSection> _withoutDsh(List<FeatureSection> sections) => [
-  for (final section in sections)
-    if (section.items.any((item) => !item.requiresDsh))
-      FeatureSection.localized(
-        section.titleIn,
-        [
-          for (final item in section.items)
-            if (!item.requiresDsh) item,
-        ],
-        note: section.note,
-        id: section.id,
-      ),
-];
+List<FeatureSection> _withoutDsh(List<FeatureSection> sections, {required bool external}) {
+  bool available(FeatureItem item) => !item.requiresDsh || external && item.agentFeature;
+  return [
+    for (final section in sections)
+      if (section.items.any(available))
+        FeatureSection.localized(
+          section.titleIn,
+          section.items.where(available).toList(),
+          note: section.note,
+          id: section.id,
+        ),
+  ];
+}
 
 /// 全部功能's sections, with an entry per plugin panel the host has (`main`)
 /// at the end of 插件, and without 社区 when 精简模式 put it away. Exactly
 /// [featureSections] without either (on Android).
 final featureSectionsProvider = Provider.autoDispose<List<FeatureSection>>((ref) {
-  final base = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
+  final os = ref.watch(operatingSystemProvider);
+  final base = ref.watch(androidSystemFeaturesProvider) || os == 'ios'
+      ? featureSections
+      : _withoutPhone(harmony: os == 'ohos');
   final community = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.community)));
   final sections = community ? base : _withoutCommunity(base);
-  if (!ref.watch(dshFeaturesAvailableProvider)) return _withoutDsh(sections);
+  if (!ref.watch(dshFeaturesAvailableProvider)) {
+    return _withoutDsh(sections, external: ref.watch(activeAgentBackendProvider) != null);
+  }
   final plan = ref.watch(seatPlanProvider(const SeatRequest(slot: Slots.main, placement: SeatPlacement.page)));
   final items = plan.visible;
   final canvases = [
@@ -590,7 +600,7 @@ FeatureItem pluginPanelFeature(SeatItem item, {List<PluginBundle>? bundles, Seat
   final bundle = seatBundleOf(bundles, o.package);
   // The panel's name is on its sidebar entry; `main` itself has none.
   final title = seatEntryTitle(o, inventory: inventory, bundle: bundle);
-  final by = owner ?? bundle?.title() ?? o.package;
+  final by = owner ?? bundle?.title(appL10n.localeName) ?? o.package;
   final named = by.trim().isNotEmpty && by != o.package && by != title;
   final native = inventory?.nativePanel(o.package, o.cell);
   final page = SeatRequest(slot: Slots.main, placement: SeatPlacement.page, package: o.package, cell: o.cell);
@@ -598,6 +608,7 @@ FeatureItem pluginPanelFeature(SeatItem item, {List<PluginBundle>? bundles, Seat
     id: 'plugin-panel:${o.package}#${o.cell}',
     title: (_) => title,
     summary: (l10n) => named ? by : l10n.catalogPluginPanel,
+    searchAlias: (l10n) => owner ?? bundle?.title(l10n.localeName),
     icon: nativeIcon(native?.icon) ?? AppIcons.plugin,
     requiresDsh: true,
     native: item.mode == SeatMode.webLink ? null : (_) => PluginSeatPage(title: title, request: page),
@@ -613,6 +624,7 @@ FeatureItem pluginCanvasFeature(NativeCanvas canvas, {String? owner}) {
     id: 'plugin-canvas:${canvas.package}#${canvas.id}',
     title: (_) => canvas.title,
     summary: (l10n) => named ? by : l10n.plugslotsSurfaceCanvases,
+    searchAlias: (_) => owner,
     icon: nativeIcon(canvas.icon) ?? AppIcons.browser,
     requiresDsh: true,
     action: (context, ref, sessionId) {

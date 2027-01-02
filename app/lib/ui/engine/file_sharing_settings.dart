@@ -24,15 +24,14 @@ class _FileSharingSettingsState extends ConsumerState<FileSharingSettings> {
   bool _busy = false;
   Object? _failure;
 
-  Future<void> _toggleWorkspaceShare(bool enabled) async {
+  Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
-    final container = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _busy = true;
       _failure = null;
     });
     try {
-      await EngineControl.setWorkspaceShare(container, enabled: enabled);
+      await action();
     } catch (error) {
       if (mounted) setState(() => _failure = error);
     } finally {
@@ -41,21 +40,10 @@ class _FileSharingSettingsState extends ConsumerState<FileSharingSettings> {
   }
 
   Future<void> _toggleRootMaintenance(bool enabled) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _failure = null;
-    });
-    try {
-      if (enabled) {
-        await FileSharingActions.enableRootMaintenance(context, showErrorNotice: false);
-      } else {
-        await FileSharingActions.disableRootMaintenance(context, restart: false, showErrorNotice: false);
-      }
-    } catch (error) {
-      if (mounted) setState(() => _failure = error);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    if (enabled) {
+      await FileSharingActions.enableRootMaintenance(context, showErrorNotice: false);
+    } else {
+      await FileSharingActions.disableRootMaintenance(context, restart: false, showErrorNotice: false);
     }
   }
 
@@ -74,8 +62,8 @@ class _FileSharingSettingsState extends ConsumerState<FileSharingSettings> {
     }
 
     final l10n = context.l10n;
-    final canToggleWorkspace = runtime.loaded && status.phase != RuntimePhase.installing && !_busy;
-    final canToggleRoot = runtime.loaded && status.phase != RuntimePhase.installing && !_busy;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final available = runtime.loaded && status.phase != RuntimePhase.installing && !_busy;
     final scope = status.rootMaintenanceEnabled ? 'rootfs' : 'workspace';
 
     return SettingsSection(
@@ -87,7 +75,9 @@ class _FileSharingSettingsState extends ConsumerState<FileSharingSettings> {
           title: l10n.fileSharingWorkspaceTitle,
           subtitle: status.workspaceShareEnabled ? l10n.fileSharingWorkspaceActive : l10n.fileSharingWorkspaceHint,
           value: status.workspaceShareEnabled,
-          onChanged: canToggleWorkspace ? (v) => unawaited(_toggleWorkspaceShare(v)) : null,
+          onChanged: available
+              ? (v) => unawaited(_run(() => EngineControl.setWorkspaceShare(container, enabled: v)))
+              : null,
         ),
         SettingsSwitchTile(
           key: const ValueKey('saf-root-maintenance'),
@@ -97,8 +87,15 @@ class _FileSharingSettingsState extends ConsumerState<FileSharingSettings> {
               ? l10n.fileSharingRootMaintenanceActive
               : l10n.fileSharingRootMaintenanceHint,
           value: status.rootMaintenanceEnabled,
-          onChanged: canToggleRoot ? (v) => unawaited(_toggleRootMaintenance(v)) : null,
+          onChanged: available ? (v) => unawaited(_run(() => _toggleRootMaintenance(v))) : null,
         ),
+        if (status.rootMaintenanceEnabled)
+          SettingsTile(
+            key: const ValueKey('saf-backup-home'),
+            title: l10n.fileSharingBackupTitle,
+            subtitle: l10n.fileSharingBackupHint,
+            onTap: available ? () => unawaited(_run(() => FileSharingActions.backupHome(context))) : null,
+          ),
         SettingsTile(
           key: const ValueKey('saf-open-documents-ui'),
           spot: Spots.openDocumentsUi,

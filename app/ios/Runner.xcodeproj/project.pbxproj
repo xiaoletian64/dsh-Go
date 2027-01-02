@@ -22,6 +22,7 @@
 		D5500000000000000000040B /* IOSPhoneXCTestObservationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5500000000000000000040A /* IOSPhoneXCTestObservationTests.swift */; };
 		D55000000000000000000409 /* IOSPhoneClipboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55000000000000000000408 /* IOSPhoneClipboardTests.swift */; };
 		D55000000000000000000407 /* IOSPhoneOperationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55000000000000000000406 /* IOSPhoneOperationTests.swift */; };
+		D5500000000000000000E931 /* IOSAttachmentMediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5500000000000000000E930 /* IOSAttachmentMediaTests.swift */; };
 		D55000000000000000000611 /* IOSPhoneApprovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55000000000000000000610 /* IOSPhoneApprovalTests.swift */; };
 		D55000000000000000000405 /* IOSPhoneScreenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55000000000000000000404 /* IOSPhoneScreenTests.swift */; };
 		D55000000000000000000621 /* IOSPhoneDDIBackgroundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55000000000000000000620 /* IOSPhoneDDIBackgroundTests.swift */; };
@@ -56,6 +57,7 @@
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
+		D5480000000000000000A031 /* AppLocalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000A032 /* AppLocalizer.swift */; };
 		D5480000000000000000A001 /* DshPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000A002 /* DshPlugin.swift */; };
 		D5480000000000000000A003 /* VoiceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000A004 /* VoiceChannel.swift */; };
 		D5480000000000000000C0A1 /* IOSPhoneActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C040 /* IOSPhoneActions.swift */; };
@@ -75,6 +77,7 @@
 		D5480000000000000000C027 /* LaunchChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C026 /* LaunchChannel.swift */; };
 		D5480000000000000000C029 /* NativeFilesChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C028 /* NativeFilesChannel.swift */; };
 		D5480000000000000000C02B /* NativeMediaChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C02A /* NativeMediaChannel.swift */; };
+		D5480000000000000000E92B /* MediaVideoChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000E92A /* MediaVideoChannel.swift */; };
 		D5480000000000000000C02D /* IslandsChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C02C /* IslandsChannel.swift */; };
 		D5480000000000000000C011 /* EngineChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C010 /* EngineChannel.swift */; };
 		D5480000000000000000C013 /* EngineRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5480000000000000000C012 /* EngineRuntime.swift */; };
@@ -194,6 +197,7 @@
 		D5500000000000000000040A /* IOSPhoneXCTestObservationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneXCTestObservationTests.swift; sourceTree = "<group>"; };
 		D55000000000000000000408 /* IOSPhoneClipboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneClipboardTests.swift; sourceTree = "<group>"; };
 		D55000000000000000000406 /* IOSPhoneOperationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneOperationTests.swift; sourceTree = "<group>"; };
+		D5500000000000000000E930 /* IOSAttachmentMediaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAttachmentMediaTests.swift; sourceTree = "<group>"; };
 		D55000000000000000000610 /* IOSPhoneApprovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneApprovalTests.swift; sourceTree = "<group>"; };
 		D55000000000000000000404 /* IOSPhoneScreenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneScreenTests.swift; sourceTree = "<group>"; };
 		D55000000000000000000620 /* IOSPhoneDDIBackgroundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPhoneDDIBackgroundTests.swift; sourceTree = "<group>"; };
@@ -231,6 +235,7 @@
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		D5480000000000000000A032 /* AppLocalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalizer.swift; sourceTree = "<group>"; };
 		D5480000000000000000A002 /* DshPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DshPlugin.swift; sourceTree = "<group>"; };
 		D5480000000000000000A004 /* VoiceChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C090 /* IOSSystemTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSystemTools.swift; sourceTree = "<group>"; };
@@ -247,6 +252,7 @@
 		D5480000000000000000C026 /* LaunchChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C028 /* NativeFilesChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFilesChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C02A /* NativeMediaChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaChannel.swift; sourceTree = "<group>"; };
+		D5480000000000000000E92A /* MediaVideoChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaVideoChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C02C /* IslandsChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandsChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C010 /* EngineChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineChannel.swift; sourceTree = "<group>"; };
 		D5480000000000000000C012 /* EngineRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineRuntime.swift; sourceTree = "<group>"; };
@@ -396,6 +402,7 @@
 				D5500000000000000000040A /* IOSPhoneXCTestObservationTests.swift */,
 				D55000000000000000000408 /* IOSPhoneClipboardTests.swift */,
 				D55000000000000000000406 /* IOSPhoneOperationTests.swift */,
+				D5500000000000000000E930 /* IOSAttachmentMediaTests.swift */,
 				D55000000000000000000610 /* IOSPhoneApprovalTests.swift */,
 				D55000000000000000000404 /* IOSPhoneScreenTests.swift */,
 				D55000000000000000000620 /* IOSPhoneDDIBackgroundTests.swift */,
@@ -472,6 +479,7 @@
 				D5480000000000000000F007 /* GuestKernelAccess.swift */,
 				D5480000000000000000F009 /* libsqlite3.tbd */,
 				D5480000000000000000F00B /* libz.tbd */,
+				D5480000000000000000A032 /* AppLocalizer.swift */,
 				D5480000000000000000A002 /* DshPlugin.swift */,
 				D5480000000000000000A004 /* VoiceChannel.swift */,
 				D55000000000000000000600 /* IOSAudioSessionCoordinator.swift */,
@@ -501,6 +509,7 @@
 				D5480000000000000000C026 /* LaunchChannel.swift */,
 				D5480000000000000000C028 /* NativeFilesChannel.swift */,
 				D5480000000000000000C02A /* NativeMediaChannel.swift */,
+				D5480000000000000000E92A /* MediaVideoChannel.swift */,
 				D5480000000000000000C02C /* IslandsChannel.swift */,
 				D5480000000000000000C010 /* EngineChannel.swift */,
 				D5480000000000000000C012 /* EngineRuntime.swift */,
@@ -813,6 +822,7 @@
 				D5500000000000000000040B /* IOSPhoneXCTestObservationTests.swift in Sources */,
 				D55000000000000000000409 /* IOSPhoneClipboardTests.swift in Sources */,
 				D55000000000000000000407 /* IOSPhoneOperationTests.swift in Sources */,
+				D5500000000000000000E931 /* IOSAttachmentMediaTests.swift in Sources */,
 				D55000000000000000000611 /* IOSPhoneApprovalTests.swift in Sources */,
 				D55000000000000000000405 /* IOSPhoneScreenTests.swift in Sources */,
 				D55000000000000000000621 /* IOSPhoneDDIBackgroundTests.swift in Sources */,
@@ -848,6 +858,7 @@
 				D5480000000000000000F004 /* GuestRootfsInstaller.swift in Sources */,
 				D5480000000000000000F006 /* GuestChannel.swift in Sources */,
 				D5480000000000000000F008 /* GuestKernelAccess.swift in Sources */,
+				D5480000000000000000A031 /* AppLocalizer.swift in Sources */,
 				D5480000000000000000A001 /* DshPlugin.swift in Sources */,
 				D5480000000000000000A003 /* VoiceChannel.swift in Sources */,
 				D55000000000000000000601 /* IOSAudioSessionCoordinator.swift in Sources */,
@@ -878,6 +889,7 @@
 				D5480000000000000000C027 /* LaunchChannel.swift in Sources */,
 				D5480000000000000000C029 /* NativeFilesChannel.swift in Sources */,
 				D5480000000000000000C02B /* NativeMediaChannel.swift in Sources */,
+				D5480000000000000000E92B /* MediaVideoChannel.swift in Sources */,
 				D5480000000000000000C02D /* IslandsChannel.swift in Sources */,
 				D5480000000000000000C011 /* EngineChannel.swift in Sources */,
 				D5480000000000000000C013 /* EngineRuntime.swift in Sources */,

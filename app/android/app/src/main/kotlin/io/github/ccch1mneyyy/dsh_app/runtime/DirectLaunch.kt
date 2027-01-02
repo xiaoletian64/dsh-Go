@@ -69,6 +69,29 @@ object DirectLaunch {
         return Selection(reason == null, reason)
     }
 
+    private val OLD_TRACE_KERNEL = Regex("""^(?:3\.18|4\.4)(?:[.+-]|$)""")
+
+    /** PRoot 5.1 on Linux 3.18 and 4.4 can misclassify the syscall stop order and abort in
+     * handle_tracee_event. Vendor backports can report a different kernel version.
+     * The variable belongs to the PRoot host, before the guest's env -i. */
+    internal fun prepareProotHost(
+        argv: MutableList<String>,
+        env: MutableMap<String, String>,
+        kernelRelease: String,
+        hasApex: Boolean,
+        knownTraceFailure: Boolean = false,
+    ) {
+        if (knownTraceFailure || OLD_TRACE_KERNEL.containsMatchIn(kernelRelease)) {
+            env["PROOT_NO_SECCOMP"] = "1"
+        }
+        if (!hasApex) {
+            val index = argv.indexOf("/apex")
+            if (index > 0 && index < argv.indexOf("/usr/bin/env") && argv[index - 1] == "-b") {
+                argv.subList(index - 1, index + 1).clear()
+            }
+        }
+    }
+
     /** NODE_OPTIONS for a PRoot launch: the caller's flags (heap, DNS order) plus [PROOT_DNS]. */
     fun prootNodeOptions(nodeOptions: String?): String =
         listOfNotNull(nodeOptions?.ifEmpty { null }, "--import=$PROOT_DNS").joinToString(" ")

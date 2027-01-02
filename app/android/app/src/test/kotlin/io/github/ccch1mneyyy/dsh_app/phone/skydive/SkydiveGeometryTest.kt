@@ -33,6 +33,78 @@ class SkydiveGeometryTest {
         assertEquals(1L, rotated.rotationEpoch)
     }
 
+    @Test fun rotatingMainProjectionUpdatesWireAndTouchBoundsTogether() {
+        val portrait = GeometrySnapshot(464, 1056, 1200, 2670)
+        val tracker = GeometryTracker(portrait)
+        val planner = SkydiveActionPlanner(tracker)
+        planner.plan(SkydiveCommand.Click("left", SkydiveCoord.Absolute(12.0), null))
+        val stream = computeStreamSize(2670, 1200)
+        val landscape = GeometrySnapshot(stream.width, stream.height, 2670, 1200)
+        tracker.updateProjection(landscape)
+        tracker.updateProjection(landscape)
+        assertEquals(1L, tracker.load().rotationEpoch)
+        assertEquals(listOf(ResolvedAction.Tap(1335, 600)), planner.plan(SkydiveCommand.Click("left", null, null)))
+        val right = planner.plan(SkydiveCommand.Click("left", SkydiveCoord.Absolute(1000.0), null)).single()
+        assertEquals(ResolvedAction.Tap(2528, 600), right)
+        tracker.updateProjection(portrait)
+        assertEquals(2L, tracker.load().rotationEpoch)
+        assertEquals(listOf(ResolvedAction.Tap(600, 1335)), planner.plan(SkydiveCommand.Click("left", null, null)))
+    }
+
+    @Test fun oppositeLandscapeRotationsHaveTheSameSizeButCannotShareADrag() {
+        val left = MainScreenGeometry(2670, 1200, rotation = 1)
+        val right = left.copy(rotation = 3)
+        val tracker = GeometryTracker(left.projection(1056))
+        val planner = SkydiveActionPlanner(tracker)
+        val down = planner.plan(SkydiveCommand.Drag(SkydiveCoord.Absolute(200.0), SkydiveCoord.Absolute(250.0))).single()
+        planner.dispatched(down, tracker.load().rotationEpoch)
+        assertFalse(tracker.load().matches(right))
+        assertTrue(tracker.updateProjection(right.projection(1056)))
+        assertTrue(tracker.load().matches(right))
+        assertEquals(1L, tracker.load().rotationEpoch)
+        assertTrue(planner.cancelStaleDrag())
+        assertEquals(ResolvedAction.NoOp, planner.plan(SkydiveCommand.Release).single())
+        assertFalse(tracker.updateProjection(right.projection(1056)))
+        assertEquals(1335 to 600, tracker.load().mapPoint(528.0, 232.0))
+    }
+
+    @Test fun rotationCancelsOnlyTheDispatchedDragAndNeverItsReplacement() {
+        val portrait = GeometrySnapshot.passthrough(480, 1056)
+        val landscape = GeometrySnapshot.passthrough(1056, 480)
+        val tracker = GeometryTracker(portrait)
+        val planner = SkydiveActionPlanner(tracker)
+        val drag = SkydiveCommand.Drag(SkydiveCoord.Absolute(120.0), SkydiveCoord.Absolute(250.0))
+        fun dispatch(cmd: SkydiveCommand) = planner.plan(cmd).single().also {
+            planner.dispatched(it, tracker.load().rotationEpoch)
+        }
+        assertEquals(ResolvedAction.TouchDown(120, 250), dispatch(drag))
+        assertFalse(tracker.updateProjection(portrait))
+        assertFalse(planner.cancelStaleDrag())
+        assertTrue(tracker.updateProjection(landscape))
+        assertTrue(planner.cancelStaleDrag())
+        assertFalse(planner.cancelStaleDrag())
+        assertEquals(ResolvedAction.NoOp, dispatch(SkydiveCommand.Release))
+
+        // A callback delayed until after the next Drag must not release it.
+        assertEquals(ResolvedAction.TouchDown(120, 250), dispatch(drag))
+        assertFalse(planner.cancelStaleDrag())
+        assertEquals(ResolvedAction.TouchUp(120, 250), dispatch(SkydiveCommand.Release))
+        tracker.updateProjection(portrait)
+        assertFalse(planner.cancelStaleDrag())
+
+        // Release planned on old bounds, but the physical screen changed before dispatch.
+        dispatch(drag)
+        assertTrue(planner.plan(SkydiveCommand.Release).single() is ResolvedAction.TouchUp)
+        assertTrue(planner.cancelStaleDrag(epoch = null))
+        assertEquals(ResolvedAction.NoOp, dispatch(SkydiveCommand.Release))
+
+        // A deferred edge gesture has not sent a touch.
+        assertEquals(ResolvedAction.NoOp, dispatch(drag.copy(x = SkydiveCoord.Absolute(1.0))))
+        tracker.updateProjection(landscape)
+        assertFalse(planner.cancelStaleDrag())
+        assertEquals(ResolvedAction.NoOp, dispatch(SkydiveCommand.Release))
+    }
+
     @Test fun cursorTrackingMoveClickAndRelativeClamping() {
         val tracker = GeometryTracker(GeometrySnapshot.passthrough(480, 1056))
         val planner = SkydiveActionPlanner(tracker)

@@ -2,6 +2,7 @@
 // Ruby uses), the authorize URL, the redirect, sign-out; and the HTTP client's
 // headers, paths and error mapping.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -323,6 +324,58 @@ void main() {
       await client.markNotificationsRead();
       expect('${seen.last.method} ${seen.last.url.path}', 'PUT /notifications/mark-read.json');
     });
+
+    for (final (error, message) in [
+      (const SocketException('hidden', osError: OSError('private host', 111)), '论坛连接被拒绝，稍后再试或切换网络'),
+      (TimeoutException('hidden'), '论坛响应超时，稍后再试或切换网络'),
+      (const HandshakeException('hidden'), '无法与论坛建立安全连接'),
+    ]) {
+      test('forum reads and uploads give the same safe message for ${error.runtimeType}', () async {
+        final api = DiscourseClient(
+          baseUrl: Uri.parse('https://forum.test'),
+          client: MockClient((_) async => throw error),
+        );
+        addTearDown(api.close);
+        final failure = throwsA(
+          isA<ForumException>()
+              .having((e) => e.kind, 'kind', ForumErrorKind.network)
+              .having((e) => e.message, 'message', message)
+              .having((e) => e.toString(), 'log', isNot(contains('hidden'))),
+        );
+        await expectLater(api.site(), failure);
+        await expectLater(api.upload([0, 1], 'sample.png'), failure);
+      });
+    }
+
+    for (final stall in ['headers', 'body']) {
+      test('forum timeout aborts the $stall wait and a retry uses the same client', () async {
+        var calls = 0;
+        final gate = Completer<void>();
+        final api = DiscourseClient(
+          baseUrl: Uri.parse('https://forum.test'),
+          timeout: Duration.zero,
+          client: MockClient.streaming((request, _) async {
+            if (++calls == 1) {
+              if (request case http.Abortable(:final abortTrigger?)) {
+                unawaited(abortTrigger.then((_) => gate.complete()));
+              }
+              if (stall == 'headers') await gate.future;
+              return http.StreamedResponse(gate.future.then((_) => utf8.encode('{}')).asStream(), 200);
+            }
+            return http.StreamedResponse(Stream.value(utf8.encode('{"categories":[]}')), 200);
+          }),
+        );
+        addTearDown(api.close);
+        await expectLater(
+          api.site(),
+          throwsA(isA<ForumException>().having((e) => e.kind, 'kind', ForumErrorKind.network)),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(gate.isCompleted, isTrue);
+        await api.site();
+        expect(calls, 2);
+      });
+    }
 
     test('errors: Discourse messages kept, statuses mapped', () async {
       var status = 422;

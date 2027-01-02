@@ -187,17 +187,17 @@ void main() {
     expect(pluginRoute.isCurrent, isFalse);
     expect(pending.canUndo, isTrue);
     expect(host.argsOf('pluginManager/removeBundle'), isEmpty);
-    final before = tester.widget<SnackBar>(find.byType(SnackBar)).content as Text;
-    expect(before.data, contains('Cross B'));
-    expect(snackBarOnTop(tester, before.data!), isTrue);
+    final before = noticeText(tester);
+    expect(before, contains('Cross B'));
+    expect(snackBarOnTop(tester, before), isTrue);
     host.archiveReply.complete();
     await _settle(tester);
     expect(pending.canUndo, isTrue, reason: 'B is still in its pre-dispatch window');
     expect(host.argsOf('pluginManager/removeBundle'), isEmpty);
     expect(find.widgetWithText(SnackBarAction, '撤销'), findsOneWidget);
-    final after = tester.widget<SnackBar>(find.byType(SnackBar)).content as Text;
-    expect(after.data, contains('Cross B'));
-    expect(snackBarOnTop(tester, after.data!), isTrue);
+    final after = noticeText(tester);
+    expect(after, contains('Cross B'));
+    expect(snackBarOnTop(tester, after), isTrue);
     await tester.tap(find.widgetWithText(SnackBarAction, '撤销'));
     await tester.pump(const Duration(seconds: 5));
     expect(await pending.done, isNull);
@@ -235,7 +235,7 @@ void main() {
     // The pending snackbar covers f87's bottom Settings button. Dismiss the
     // visible bar by its real swipe gesture; the underlying waiting plan is
     // still sent at once when the later plugin plan takes over the shared slot.
-    await tester.drag(find.byType(SnackBar), const Offset(0, 150));
+    await tester.drag(find.text(noticeText(tester)), const Offset(0, 150));
     await tester.pumpAndSettle();
     await _openPlugins(tester, root);
     final pending = await _remove(tester, container, host, root);

@@ -15,9 +15,17 @@ Touching and holding a chat in the chat list, or choosing **Share** in a deliver
 2. Choose what to include: **Thinking**, **Tool calls** and **Images** (all on by default). This one setting applies to every option below; the preview card updates, and the line under it shows the message count and that secrets are hidden.
 3. Choose how to share: **Link**, **Image**, **File** or **Text**.
 
+### Chat recap
+
+Choose **Entire chat**, then tap **Recap** beside the message count. The recap uses only messages loaded when you open it. It shows the message count, the time span when available, and excerpts from the first prompt and latest reply. If older messages are still loading, reopen the recap after they arrive.
+
+With **Tool calls** on, the recap counts tool calls, shell calls, successful write and edit calls, and failed calls. These counts don’t tell you how many files changed or whether the task succeeded. The app builds the recap locally, applies the usual redaction rules and leaves out reasoning, attachments, tool arguments and outputs. Review the excerpts before saving or sharing the preview as a Markdown file.
+
 ### Link
 
 End-to-end encrypted; the server can't see your content. Choose **7 days**, **30 days** (default) or **Forever** and tap **Create link**. Then **Copy link**, show the **QR code**, **Share** it, or **Stop sharing**: after you confirm, you have 4 seconds to tap **Undo**. If you don't, deletion starts after that window; the link stops working once deletion succeeds.
+
+Open **QR code** to save the card to your photos or share it. The card includes the title, expiry and app name. Short links may show an icon in the middle. Longer links keep the full code for easier scanning. Anyone with the picture can open a valid link, so share it only with your intended recipients.
 
 ### Image
 

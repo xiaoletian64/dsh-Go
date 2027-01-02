@@ -70,6 +70,24 @@ class _PendingCarrier extends DshCarrier {
   Future<void> close() async {}
 }
 
+class _RetryMux extends DshMux {
+  _RetryMux(super.carrier);
+
+  @override
+  DshConnectionState state = DshConnectionState.connected;
+
+  @override
+  bool waitingToRetry = false;
+}
+
+class _RetryClient extends DshClient {
+  _RetryClient() : super.withCarrier(_PendingCarrier());
+
+  late final _retryMux = _RetryMux(carrier);
+  @override
+  _RetryMux get mux => _retryMux;
+}
+
 class _StubRemoteCarrier extends RemoteTunnelCarrier {
   _StubRemoteCarrier({
     required super.hostId,
@@ -303,6 +321,9 @@ void main() {
       expect(sameIdentityKey(computerA, otherHost), isFalse);
       expect(sameIdentityKey(computerA, legacyHost), isFalse);
 
+      expect(computerRowTarget(computerA, [otherHost], HostRef.relay(otherHost.id)), HostRef.computer(computerA.id));
+      expect(computerRowTarget(computerA, [onlineSame], HostRef.ssh(onlineSame.id)), HostRef.computer(computerA.id));
+
       // Prefers the online descriptor when multiple share the same key.
       expect(matchingRelayHost(computerA, [offlineSame, onlineSame, otherHost])?.id, 'r-same-on');
       expect(matchingRelayHost(computerA, [offlineSame, otherHost])?.id, 'r-same-off');
@@ -344,6 +365,63 @@ void main() {
   });
 
   group('Same-key deduplication & unified QR in HostSheet and RemoteScreen', () {
+    for (final sheet in [true, false]) {
+      testWidgets('merged computer follows the live relay in ${sheet ? 'HostSheet' : 'RemoteScreen'}', (tester) async {
+        const live = HostRef.relay('active');
+        final relay = _MultiHostFakeRelay(
+          user: sampleRelayUser,
+          hosts: [
+            RelayHost(id: 'other', name: '另一条记录', online: true, identityKey: keyA),
+            RelayHost(id: live.id, name: '活动连接', online: false, identityKey: keyA),
+          ],
+        );
+        SharedPreferences.setMockInitialValues({
+          ComputersController.prefsKey: jsonEncode([computerA.toJson()]),
+        });
+        final statuses = StreamController<HostLinkStatus>.broadcast();
+        addTearDown(statuses.close);
+        usePhoneSurface(tester);
+        await tester.pumpWidget(
+          goldenApp(
+            home: sheet ? const _Launcher() : const RemoteScreen(),
+            brightness: Brightness.light,
+            overrides: [
+              secretStoreProvider.overrideWithValue(MemorySecretStore()),
+              networkKicksProvider.overrideWithValue(const Stream.empty()),
+              relayBackendProvider.overrideWithValue(relay),
+              hostLinkStatusProvider.overrideWith(
+                (ref, host) => host == live ? statuses.stream : Stream.value(HostLinkStatus.idle),
+              ),
+              localRuntimeProvider.overrideWith(
+                () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+        scope.read(activeHostProvider.notifier).select(live);
+        if (sheet) await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey('${sheet ? 'host-row-computer' : 'computer'}-${computerA.id}'));
+        expect(row, findsOneWidget);
+        statuses.add(const HostLinkStatus(HostLinkPhase.connected));
+        await tester.pump();
+        await tester.pump();
+        expect(find.descendant(of: row, matching: find.text('已连接')), findsOneWidget);
+        statuses.add(const HostLinkStatus(HostLinkPhase.reconnecting));
+        await tester.pump();
+        await tester.pump();
+        expect(find.descendant(of: row, matching: find.text('重新连接中')), findsOneWidget);
+        if (sheet) {
+          await tester.tap(find.text(computerA.name));
+          await tester.pumpAndSettle();
+          expect(scope.read(activeHostProvider), live);
+          expect(find.byType(HostSheet), findsNothing);
+        }
+      });
+    }
+
     testWidgets('HostSheet merges same-key computer once with combined subtitle and removes switch warning', (
       tester,
     ) async {
@@ -395,6 +473,16 @@ void main() {
       expect(find.byKey(const ValueKey('host-row-relay-r-studio')), findsOneWidget);
       // Obsolete single-host switching warning is removed.
       expect(find.textContaining('切换主机时会断开'), findsNothing);
+
+      // Removing a local pairing must leave the account's relay available.
+      await tester.longPress(find.text('书房电脑'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '移除'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HostSheet), findsOneWidget);
+      expect(find.textContaining('192.168.1.8:47120'), findsNothing);
+      expect(find.byKey(const ValueKey('host-row-relay-r-study')), findsOneWidget);
+      expect(find.byKey(const ValueKey('host-row-relay-r-studio')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -451,6 +539,80 @@ void main() {
   });
 
   group('UnifiedComputerLink smart fallback & pin security', () {
+    test('retry on a missing computer cannot borrow another host configuration', () async {
+      const missing = HostRef.computer('missing');
+      final relay = _MultiHostFakeRelay(user: sampleRelayUser, hosts: sampleRelayHosts);
+      final scope = ProviderContainer(
+        overrides: [
+          activeHostProvider.overrideWithBuild((_, _) => missing),
+          relayBackendProvider.overrideWithValue(relay),
+        ],
+      );
+      addTearDown(scope.dispose);
+      await scope.read(computersProvider.notifier).ready;
+      final watch = scope.listen(remoteConnectionProvider(missing), (_, _) {});
+      addTearDown(watch.close);
+      scope.read(remoteConnectionProvider(missing).notifier).retry();
+      await scope.pump();
+      expect(watch.read().requireValue, isNull);
+      expect(relay.connected, isEmpty);
+    });
+
+    test('manual fallback retry replaces a stalled handshake only, including its gateway road', () async {
+      final paired = HostRef.computer(computerA.id);
+      final relay = _MultiHostFakeRelay(
+        user: sampleRelayUser,
+        hosts: [RelayHost(id: 'r-study', name: computerA.name, online: true, identityKey: keyA)],
+        clientFactory: (_) => _RetryClient(),
+      );
+      final roads = <_FakeRoad>[];
+      SharedPreferences.setMockInitialValues({
+        ComputersController.prefsKey: jsonEncode([computerA.toJson()]),
+      });
+      final scope = ProviderContainer(
+        overrides: [
+          activeHostProvider.overrideWithBuild((_, _) => paired),
+          relayBackendProvider.overrideWithValue(relay),
+          computerRoadProvider(paired).overrideWith((_) {
+            final road = _FakeRoad(null);
+            roads.add(road);
+            return road;
+          }),
+        ],
+      );
+      addTearDown(scope.dispose);
+      await scope.read(computersProvider.notifier).ready;
+      await scope.read(relayAccountProvider.future);
+      final provider = remoteConnectionProvider(paired);
+      final watch = scope.listen(provider, (_, _) {});
+      addTearDown(watch.close);
+      final original = (await scope.read(provider.future))!.client as _RetryClient;
+      expect(roads, hasLength(1));
+      relay.lastOnState!(RelayConnectionState.reconnecting, null);
+      await scope.pump();
+      void retry() => scope.read(provider.notifier).retry();
+      retry(); // The transport recovered before its ready event reached the UI.
+      await scope.pump();
+      expect(roads, hasLength(1));
+      original.mux
+        ..state = DshConnectionState.reconnecting
+        ..waitingToRetry = true;
+      retry(); // The current backoff can be skipped in place.
+      await scope.pump();
+      expect(roads, hasLength(1));
+      expect(relay.reconnected, contains(original));
+      original.mux.waitingToRetry = false;
+      retry();
+      await scope.pump();
+      final fresh = (await scope.read(provider.future))!.client;
+      expect(fresh, isNot(same(original)));
+      expect(roads, hasLength(2));
+      await pumpEventQueue(); // The retired link drains its fallback before closing the road.
+      expect(roads.first.closed, isTrue);
+      expect(roads.last.closed, isFalse);
+      expect(relay.connected, ['r-study', 'r-study']);
+    });
+
     test('uses Gateway primary directly when reachable and never touches Relay', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
         final host = await _FakeHostHttp.start(hasDsh: false);
@@ -528,6 +690,42 @@ void main() {
       await link.close();
       expect(relay.disconnectedHosts, ['r-study']);
     });
+
+    for (final phase in [RelayConnectionState.reconnecting, RelayConnectionState.failed]) {
+      test('a paired fallback cannot publish a false connection after an immediate ${phase.name}', () async {
+        final host = RelayHost(id: 'r-study', name: computerA.name, online: true, identityKey: keyA);
+        const error = HostLinkError(HostLinkErrorKind.unreachable, 'lost after ready', retryable: true);
+        late final _MultiHostFakeRelay relay;
+        relay = _MultiHostFakeRelay(
+          user: sampleRelayUser,
+          hosts: [host],
+          clientFactory: (_) {
+            relay.lastOnState!(RelayConnectionState.connected, null);
+            relay.lastOnState!(phase, error);
+            return _RetryClient();
+          },
+        );
+        final link = UnifiedComputerLink(
+          primary: ComputerLink(road: _FakeRoad(null), name: host.name, retryFirstOpen: false),
+          computerKey: keyA,
+          resolveFallback: () async => (backend: relay, host: host),
+          backoff: Backoff(maxAttempts: 0),
+        );
+        addTearDown(link.close);
+        final states = <HostLinkPhase>[];
+        final sub = link.statuses.listen((status) => states.add(status.phase));
+        addTearDown(sub.cancel);
+        final client = await link.open();
+        expect(link.currentClient, isNull);
+        expect(link.status.error, same(error));
+        expect(link.status.phase.name, phase.name);
+        expect(states, isNot(contains(HostLinkPhase.connected)));
+        relay.lastOnState!(RelayConnectionState.connected, null);
+        expect(link.currentClient, same(client));
+        expect(link.status.isConnected, isTrue);
+        expect(relay.connected, [host.id]);
+      });
+    }
 
     test('reconnect handoff switches from dropped Gateway LAN to DSH Remote fallback', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
@@ -835,6 +1033,53 @@ void main() {
   });
 
   group('Multi-host concurrent Remote Hive sources', () {
+    for (final sameKey in [true, false]) {
+      test('Hive preserves a selected relay and opens only distinct paired identities (same key: $sameKey)', () async {
+        const selected = HostRef.relay('cloud');
+        final paired = HostRef.computer(computerA.id);
+        final client = DshClient.withCarrier(_PendingCarrier());
+        addTearDown(client.close);
+        final connection = HostConnection(
+          client: client,
+          isLocal: false,
+          kind: HostKind.relay,
+          hostId: selected.id,
+          name: computerA.name,
+        );
+        final backend = _MultiHostFakeRelay(
+          user: sampleRelayUser,
+          hosts: [RelayHost(id: selected.id, name: computerA.name, online: true, identityKey: sameKey ? keyA : keyB)],
+        );
+        SharedPreferences.setMockInitialValues({
+          ComputersController.prefsKey: jsonEncode([computerA.toJson()]),
+        });
+        final opened = <HostRef>[];
+        final container = ProviderContainer(
+          overrides: [
+            activeHostProvider.overrideWithBuild((_, _) => selected),
+            activeConnectionProvider.overrideWith((_) => AsyncData<HostConnection?>(connection)),
+            relayBackendProvider.overrideWithValue(backend),
+            settingsProvider.overrideWith(() => _FixedSettings(const AppSettings(loaded: true, hiveAcross: true))),
+            localConnectionProvider.overrideWith(() => _FixedLocalConnection(null)),
+            remoteConnectionProvider.overrideWith2((host) {
+              opened.add(host);
+              return _FixedRemoteConnection(host, const {});
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(relayAccountProvider.future);
+        await container.read(computersProvider.notifier).ready;
+        final watch = container.listen(hiveSourcesProvider, (_, _) {});
+        addTearDown(watch.close);
+        await pumpEventQueue();
+        final hosts = watch.read().map((source) => source.host);
+        expect(hosts, contains(selected));
+        expect(hosts.contains(paired), !sameKey);
+        expect(opened.contains(paired), !sameKey, reason: 'skip the second dial before gateway discovery');
+      });
+    }
+
     test('includes multiple online unmerged RelayHosts, skips merged & duplicate gatewayId hosts', () async {
       final carrierB = _StubRemoteCarrier(hostId: 'r-mac', stubHasDsh: true, stubGatewayId: 'gw-mac');
       final carrierC = _StubRemoteCarrier(hostId: 'r-linux', stubHasDsh: false, stubGatewayId: 'gw-linux');

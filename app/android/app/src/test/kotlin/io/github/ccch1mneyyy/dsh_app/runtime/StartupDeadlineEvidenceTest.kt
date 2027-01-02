@@ -9,7 +9,7 @@ class StartupDeadlineEvidenceTest {
 
     private fun outcome(f: RunFailure, timedOut: Boolean = true, state: SafeState = SafeState.OFF,
                         strikes: Int = 1, auto: Boolean = true): SafePolicy.Outcome? =
-        if (CrashClassifier.classifyAfterTokenTimeout(timedOut, f))
+        if (CrashClassifier.classifyAfterStartupTimeout(timedOut, f))
             SafePolicy.onFailure(state, strikes, f, auto) else null
 
     @Test fun realFatalRetainsExistingSecondStrikePolicyAtDeadline() {
@@ -44,7 +44,7 @@ class StartupDeadlineEvidenceTest {
 
     @Test fun knownDirectLaunchFailureStillUsesCompatibleLaunch() {
         val f = classified(listOf("[dsh-app-direct] launch failed: loader unavailable"), direct = true)
-        assertTrue(CrashClassifier.classifyAfterTokenTimeout(true, f))
+        assertTrue(CrashClassifier.classifyAfterStartupTimeout(true, f))
         assertTrue(SafePolicy.directLaunchFailed(f, true))
         assertFalse(f.kind.counts)
     }

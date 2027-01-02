@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //
 // dsh-app auth bridge: DSH plugin that exposes subscription sign-in (ChatGPT,
-// Claude) to the app as the `appAuth` Remote service:
+// Claude and Grok) to the app as the `appAuth` Remote service:
 //
-//   appAuth/list                  → {providers: [{id, signedIn, account?}]}
+//   appAuth/list                  → {providers: [{id, signedIn, displayName?, account?}]}
 //   appAuth/usage {provider}      → {provider, status, windows, plan?}
 //   appAuth/begin  {provider, newAccount?} → {attemptId}
 //   appAuth/poll   {attemptId}    → {phase, url?, userCode?, message?, placeholder?, error?}

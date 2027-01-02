@@ -84,6 +84,48 @@ class H264AnnexBPackerTest {
             packer.processFrame(concat(sc4, idr), true, 480, 1056)!!.bytes)
     }
 
+    @Test fun rotationDuringSafetyPauseKeepsOnlyParametersUntilFreshIdr() {
+        val packer = H264AnnexBPacker()
+        packer.processFrame(concat(sc4, sps, sc4, pps, sc4, idr), true, 480, 1056)
+        packer.requireNewIdr()
+
+        val newSps = byteArrayOf(0x67, 0x42, 0xE0.toByte(), 0x20)
+        val newPps = byteArrayOf(0x68, 0xCE.toByte(), 0x3C, 0x81.toByte())
+        val mixed = concat(sc3, newSps, sc4, newPps, sc3, sei, sc4, idr)
+        val cache = H264AnnexBPacker.CodecConfig()
+        val config = cache.update(mixed, 1056, 480)!!
+        assertArrayEquals(concat(sc4, newSps, sc4, newPps), config)
+        assertNull(cache.update(concat(sc4, idr), 1056, 480))
+        assertNull(packer.processFrame(config, false, 1056, 480))
+        assertNull(packer.lastIdrFrame())
+        assertNull(packer.processFrame(concat(sc4, pSlice), false, 1056, 480))
+
+        val freshIdr = byteArrayOf(0x65, 0x12, 0x34)
+        assertArrayEquals(concat(config, sc4, freshIdr),
+            packer.processFrame(concat(sc4, freshIdr), true, 1056, 480)!!.bytes)
+    }
+
+    @Test fun reconnectKeepsSplitParametersOfTheNewSizeAndNoPreviousPicture() {
+        val cache = H264AnnexBPacker.CodecConfig()
+        val peer = H264AnnexBPacker()
+        cache.update(concat(sc4, sps, sc4, pps, sc4, idr), 480, 1056)
+        cache.update(concat(sc4, pSlice), 1056, 480)
+        cache.publish({ _, _, _ -> fail("portrait parameters survived resize") }) {}
+        val rotatedSps = byteArrayOf(0x67, 0x42, 0x20)
+        assertArrayEquals(concat(sc4, rotatedSps), cache.update(concat(sc3, rotatedSps), 1056, 480))
+        cache.update(concat(sc4, pps, sc3, sei, sc3, idr), 1056, 480)
+        cache.publish({ bytes, w, h ->
+            assertEquals(1056, w)
+            assertEquals(480, h)
+            assertArrayEquals(concat(sc4, rotatedSps, sc4, pps), bytes)
+            assertNull(peer.processFrame(bytes, false, w, h))
+        }) {
+            assertNull(peer.lastIdrFrame())
+            assertArrayEquals(concat(sc4, rotatedSps, sc4, pps, sc4, idr),
+                peer.processFrame(concat(sc4, idr), true, 1056, 480)!!.bytes)
+        }
+    }
+
     @Test fun resolutionChangeResetsCacheAndWaitsForNewIdr() {
         val packer = H264AnnexBPacker()
         val idrPortrait = packer.processFrame(

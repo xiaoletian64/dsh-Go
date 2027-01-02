@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -20,6 +21,7 @@ import '../tools.dart';
 import '../worldinfo/world_info.dart';
 
 part 'tool_store.dart';
+part 'inspection_store.dart';
 part 'authoring_store.dart';
 part 'authoring_authority_store.dart';
 part 'authoring_run_store.dart';
@@ -1383,7 +1385,8 @@ class ChatStore {
 
   /// Detached physical extra, including inspection hidden by a stream view.
   /// Internal state transactions must preserve that raw carrier verbatim.
-  Map<String, Object?> rawNodeExtra(String chatId, String nodeId) => _map(_nodeRow(chatId, nodeId)['extra']);
+  Map<String, Object?> rawNodeExtra(String chatId, String nodeId) =>
+      _map(_nodeRow(chatId, nodeId, columns: 'n.extra')['extra']);
 
   /// A soft-deleted future is still a future: binding facts to a shared old
   /// source must not silently rewrite any retained descendant's provenance.
@@ -1394,9 +1397,11 @@ class ChatStore {
 
   List<StoredNode> allNodes(String chatId) {
     _chatRow(chatId);
-    return [
-      for (final row in _db.select(
-        '''
+    return [for (final row in _treeRows(_db, chatId, _nodeColumns)) _storedNode(row)];
+  }
+
+  static ResultSet _treeRows(Database db, String chatId, String columns) => db.select(
+    '''
 WITH siblings AS (
   SELECT seq,
     row_number() OVER (PARTITION BY parent_id ORDER BY seq) - 1 AS sibling_index,
@@ -1407,15 +1412,63 @@ WITH siblings AS (
   FROM nodes
   WHERE chat_id = ? AND deleted_by IS NULL
 )
-SELECT $_nodeColumns, s.sibling_index, s.sibling_count
+SELECT $columns, s.sibling_index, s.sibling_count
 FROM siblings s JOIN nodes n ON n.seq = s.seq
 ORDER BY n.seq
 ''',
-        [chatId],
-      ))
-        _storedNode(row),
-    ];
-  }
+    [chatId],
+  );
+
+  /// A branch picker needs a preview, never the turn inspection, reasoning
+  /// or original import. Read the leaf and branches in one WAL snapshot off
+  /// the UI isolate, since even extracting a label can scan a large JSON field.
+  static Future<List<TavernTreeNode>> readTree(String path, String chatId) => Isolate.run(() {
+    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    try {
+      db.execute('BEGIN');
+      final chat = db.select('SELECT current_leaf_id FROM chats WHERE id = ?', [chatId]);
+      if (chat.isEmpty) throw StateError('Chat not found: $chatId');
+      final rows = _treeRows(db, chatId, _treeColumns);
+      final parents = {for (final row in rows) row['id'] as String: row['parent_id'] as String?};
+      final current = <String>{};
+      var id = chat.single['current_leaf_id'] as String?;
+      while (id != null) {
+        if (!parents.containsKey(id) || !current.add(id)) {
+          throw StateError('The selected message path is disconnected or cyclic.');
+        }
+        id = parents[id];
+      }
+      return [
+        for (final row in rows)
+          TavernTreeNode(
+            nodeId: row['id'] as String,
+            parentId: row['parent_id'] as String?,
+            role: TavernRole.values.byName(row['role'] as String),
+            speaker: _unguardText(row['speaker'])!,
+            preview: String.fromCharCodes(_unguardText(row['preview'])!.runes.take(64)),
+            at: _date(row['at']),
+            isCurrentPath: current.contains(row['id']),
+            siblingIndex: row['sibling_index'] as int,
+            siblingCount: row['sibling_count'] as int,
+            hidden: row['hidden'] == 1,
+            branchName: _unguardText(row['branch_name']),
+            speakerCharacterId: _unguardText(row['speaker_character_id']),
+          ),
+      ];
+    } finally {
+      db.close();
+    }
+  });
+
+  // SQLite text substr stops at an embedded NUL. Keep that body intact
+  // until the Dart rune slice so JSONL text survives exactly.
+  static const _treeColumns = r'''
+    n.id, n.parent_id, n.role, n.at, n.hidden, char(1) || n.speaker AS speaker,
+    char(1) || n.speaker_character_id AS speaker_character_id,
+    char(1) || CASE WHEN instr(coalesce(n.stream_text, n.text), char(0)) > 0 THEN coalesce(n.stream_text, n.text)
+      ELSE substr(coalesce(n.stream_text, n.text), 1, 64) END AS preview,
+    CASE WHEN json_type(n.extra, '$.dshgo.branchName') = 'text'
+      THEN char(1) || json_extract(n.extra, '$.dshgo.branchName') END AS branch_name''';
 
   List<StoredNode> children(String chatId, String? parentId) {
     _chatRow(chatId);
@@ -1667,6 +1720,18 @@ ORDER BY n.seq
     return [for (final row in _ancestorRows(chatId, leafId)) _storedNode(row)];
   }
 
+  /// Input macros and speaker selection need the path, not every historical
+  /// inspection. Keep imported chat identity and, only for director selection,
+  /// the group receipts used to avoid replaying events.
+  List<StoredNode> inputHistoryTo(String chatId, String? leafId, {bool includeGroup = false}) {
+    chatCharacterId(chatId);
+    final columns = '''$_textNodeColumns, $_siblingColumns, ${_inputExtra(includeGroup)} AS extra,
+      CASE WHEN NOT json_valid(n.original) THEN n.original
+        WHEN json_type(n.original, '\$.is_system') = 'true' THEN '{"is_system":true}'
+        ELSE '{}' END AS original''';
+    return [for (final row in _ancestorRows(chatId, leafId, columns: columns)) _storedNode(row)];
+  }
+
   /// Read-only bridge message projection. It preserves every script-visible
   /// extra/state/swipe field, without inspection or duplicate imported bodies.
   /// Write plans and exporters must still read full [node]/[children] rows.
@@ -1758,22 +1823,24 @@ ORDER BY n.seq
     ];
   }
 
-  /// A bounded prompt-only page. Old inspection/usage and unknown import
-  /// fields are not materialized merely to assemble another request.
+  // display_context holds the imported source without the stored inspection.
+  static String _inputExtra(bool includeGroup) {
+    final group = includeGroup ? ", 'group', json_extract(n.extra, '\$.dshgo.group')" : '';
+    return "json_object('dshgo', json_object('chatJsonl', json_extract(n.display_context, '\$.dshgo.chatJsonl')$group))";
+  }
+
+  /// Prompt data only. A null limit preserves the complete path for script
+  /// macros without loading old inspections, usage or unknown import fields.
   List<StoredNode> promptHistoryTo(
     String chatId,
     String? leafId, {
-    required int limit,
+    required int? limit,
     bool includeSource = false,
     bool includeRuntime = false,
+    bool includeGroup = true,
   }) {
     _ensureOpen();
-    final extra = includeRuntime
-        ? "json_object('dshgo', json_object('chatJsonl', json_extract(n.extra, '\$.dshgo.chatJsonl'), "
-              "'group', json_extract(n.extra, '\$.dshgo.group')))"
-        : includeSource
-        ? "json_object('dshgo', json_object('chatJsonl', json_extract(n.extra, '\$.dshgo.chatJsonl')))"
-        : "'{}'";
+    final extra = includeRuntime || includeSource ? _inputExtra(includeRuntime && includeGroup) : "'{}'";
     return [
       for (final row in _ancestorRows(
         chatId,
@@ -2980,12 +3047,14 @@ ORDER BY n.seq
     CASE WHEN json_type(n.display_context, '\$.dshgo.chatJsonl') = 'object'
       THEN json_extract(n.display_context, '\$.dshgo.chatJsonl') END AS display_source''';
 
-  static const _scriptNodeColumns = '''
+  static const _textNodeColumns = '''
     n.id, n.parent_id, n.selected_child_id, n.depth, n.role,
     char(1) || n.speaker AS speaker, char(1) || n.text AS text,
     NULL AS reasoning, n.at, n.hidden,
     char(1) || n.stream_text AS stream_text, NULL AS stream_reasoning,
-    char(1) || n.speaker_character_id AS speaker_character_id, NULL AS usage, NULL AS reported_usage,
+    char(1) || n.speaker_character_id AS speaker_character_id, NULL AS usage, NULL AS reported_usage''';
+
+  static const _scriptNodeColumns = '''$_textNodeColumns,
     CASE WHEN json_type(n.display_context, '\$.scriptExtra') = 'object'
       THEN json_extract(n.display_context, '\$.scriptExtra')
       ELSE json_remove(n.extra, '\$.dshgo') END AS script_extra,

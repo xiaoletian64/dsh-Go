@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dsh_app/diagnostics/app_error_log.dart';
 import 'package:dsh_app/plugins/seams/seat_models.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/plugins/islands/islands.dart';
@@ -73,6 +74,18 @@ void _testIsland(String description, Future<void> Function(WidgetTester tester) 
   });
 }
 
+class _DelayedAssets extends TestIslandAssets {
+  final start = Completer<void>();
+  bool reading = false;
+
+  @override
+  Future<IslandRecipeBook> get recipes async {
+    reading = true;
+    await start.future;
+    return super.recipes;
+  }
+}
+
 void main() {
   setUp(() {
     _web = FakeWebViewPlatform();
@@ -92,6 +105,17 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     expect(hidden, allOf(greaterThan(0), lessThan(0.02)));
     expect(shown, 1);
+  });
+
+  _testIsland('#1222 visible plugin pages explain why the web microphone cannot start', (tester) async {
+    await tester.pumpWidget(_app(IslandView(spec: _models, fallback: _fallback)));
+    await _settle(tester);
+    expect(_page.requestMedia(WebViewPermissionResourceType.microphone), [false]);
+    await _ready(tester);
+    expect(find.textContaining('不能使用麦克风'), findsNothing);
+    expect(_page.requestMedia(WebViewPermissionResourceType.microphone), [false]);
+    await _settle(tester);
+    expect(find.textContaining('不能使用麦克风'), findsOneWidget);
   });
 
   _testIsland('page: hidden behind a skeleton until ready, then shown', (tester) async {
@@ -118,6 +142,24 @@ void main() {
     expect(_webOpacity(tester), 1);
     expect(_host.live.single.phase, IslandPhase.ready);
   });
+
+  for (final reason in ['none by its name', 'DO_NOT_LOG']) {
+    _testIsland('navigation diagnostics select only known reasons ($reason)', (tester) async {
+      await tester.pumpWidget(_app(IslandView(spec: _models, fallback: _fallback)));
+      await _settle(tester);
+      await _page.finish();
+      await _settle(tester);
+      _page.post(
+        jsonEncode({'t': 'empty', 'slot': 'DO_NOT_LOG', 'code': 'empty', 'detail': 'navigation', 'reason': reason}),
+      );
+      await _settle(tester);
+      expect(find.text('在网页版打开'), findsOneWidget);
+      final diagnostic = appErrorLog.snapshot().last.message;
+      expect(diagnostic, contains('settings.section empty'));
+      expect(diagnostic, contains(reason == 'DO_NOT_LOG' ? 'navigation' : reason));
+      expect(diagnostic, isNot(contains('DO_NOT_LOG')));
+    });
+  }
 
   _testIsland('a missing slot falls back and is remembered', (tester) async {
     await tester.pumpWidget(_app(IslandView(spec: _models, fallback: _fallback)));
@@ -223,6 +265,7 @@ void main() {
     await _page.finish();
     await tester.pump(IslandTiming.ready);
     await _settle(tester);
+    expect(appErrorLog.snapshot().last.message, contains('settings.section timeout stage=runtime'));
     expect(_host.snapshot(allowHost: (_) => true).canOpen(_models), isFalse);
     var notified = 0;
     _host.addListener(() => notified++);
@@ -308,6 +351,75 @@ void main() {
     expect(taps, 2, reason: 'elsewhere: falls through');
   });
 
+  _testIsland('overlay never exposes a reloading web home or its previous hit regions', (tester) async {
+    final spec = _spec('shell.overlay', form: IslandForm.overlay);
+    await tester.pumpWidget(_app(IslandView(spec: spec, fallback: _fallback)));
+    await _settle(tester);
+    await _ready(tester);
+    final handle = _host.live.single;
+    _page.post('{"t":"hit","rects":[[0,0,100,100]],"load":1}');
+    await tester.pump();
+    expect(handle.hitRects, isNotEmpty);
+    // A hash link does not start a new document.
+    expect(await _page.navigate(_url.replace(fragment: 'section').toString()), NavigationDecision.navigate);
+    await tester.pump();
+    expect(_webOpacity(tester), 1);
+
+    _page.start();
+    await tester.pump();
+    expect(_webOpacity(tester), 0);
+    expect(handle.ready, isNull);
+    expect(handle.hitRects, isEmpty);
+    _page.post('{"t":"ready","slot":"shell.overlay","found":1,"load":1}');
+    await tester.pump();
+    expect(handle.phase, IslandPhase.loading);
+    await _page.finish();
+    await _settle(tester);
+    _page.post('{"t":"ready","slot":"shell.overlay","found":1,"load":1}');
+    await tester.pump();
+    expect(_webOpacity(tester), 0);
+    _page.post('{"t":"ready","slot":"shell.overlay","found":1,"load":2}');
+    await tester.pump();
+    expect(_webOpacity(tester), 1);
+    expect(handle.hitRects, isEmpty);
+    expect(_page.loads, hasLength(1));
+  });
+
+  _testIsland('an overlay reload without a new ready falls back once', (tester) async {
+    final spec = _spec('shell.overlay', form: IslandForm.overlay);
+    await tester.pumpWidget(_app(IslandView(spec: spec, fallback: _fallback)));
+    await _settle(tester);
+    await _ready(tester);
+    _page.start();
+    await _page.finish();
+    await _settle(tester);
+    await tester.pump(IslandTiming.ready);
+    await _settle(tester);
+    expect(find.byKey(fakeWebViewKey), findsNothing);
+    expect(find.text('在网页版打开'), findsOneWidget);
+    expect(_web.controllers, hasLength(1));
+  });
+
+  _testIsland('a background renderer reclaim rebuilds an overlay only on return', (tester) async {
+    final spec = _spec('shell.overlay', form: IslandForm.overlay);
+    await tester.pumpWidget(_app(IslandView(spec: spec, fallback: _fallback)));
+    await _settle(tester);
+    await _ready(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    _platform.emit(const IslandRendererGone(webViewId: 1, crashed: false));
+    await _settle(tester);
+    expect(_host.live, isEmpty);
+    expect(_web.controllers, hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _settle(tester);
+    expect(_web.controllers, hasLength(2));
+    await _ready(tester);
+    expect(_host.live.single.phase, IslandPhase.ready);
+    expect(find.text('在网页版打开'), findsNothing);
+  });
+
   _testIsland('a dead renderer closes every island until reopened', (tester) async {
     await tester.pumpWidget(_app(IslandView(spec: _models, fallback: _fallback)));
     await _settle(tester);
@@ -322,6 +434,23 @@ void main() {
     await _settle(tester);
     expect(_web.controllers, hasLength(2), reason: 'a fresh island');
     expect(_host.rendererLost, isFalse);
+  });
+
+  _testIsland('a renderer crash in the background does not restart the overlay on return', (tester) async {
+    final spec = _spec('shell.overlay', form: IslandForm.overlay);
+    await tester.pumpWidget(_app(IslandView(spec: spec, fallback: _fallback)));
+    await _settle(tester);
+    await _ready(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    _platform.emit(const IslandRendererGone(webViewId: 1, crashed: true));
+    await _settle(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _settle(tester);
+    expect(_host.rendererLost, isTrue);
+    expect(_host.live, isEmpty);
+    expect(_web.controllers, hasLength(1));
   });
 
   _testIsland('budget: one island on a small phone; the one on screen wins', (tester) async {
@@ -391,6 +520,194 @@ void main() {
     await _settle(tester);
     expect(_web.controllers, hasLength(3));
     expect(_host.live.map((h) => h.spec), [_models]);
+  });
+
+  _testIsland('covered pages cannot mount one native WebView on two routes', (tester) async {
+    Widget seat() => IslandView(spec: _models, fallback: _fallback);
+    await tester.pumpWidget(_app(seat()));
+    await _settle(tester);
+    await _ready(tester);
+    final nav = Navigator.of(tester.element(find.byType(IslandView)));
+    unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => Scaffold(body: seat()))));
+    await tester.pumpAndSettle();
+    await _settle(tester);
+    expect(_host.live.single.views, 1);
+    expect(find.byKey(fakeWebViewKey, skipOffstage: false), findsOneWidget);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+
+    // Both routes remain mounted when Android reclaims the hidden renderer.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    _platform.emit(const IslandRendererGone(webViewId: 1, crashed: false));
+    await _settle(tester);
+    expect(_host.live, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _settle(tester);
+    expect(_host.live.single.views, 1);
+    expect(find.byKey(fakeWebViewKey, skipOffstage: false), findsOneWidget);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+
+    nav.pop();
+    await tester.pumpAndSettle();
+    await _settle(tester);
+    expect(_host.live.single.views, 1);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+  });
+
+  _testIsland('a simultaneous duplicate waits for the original view to leave before reusing it', (tester) async {
+    Widget seats({required bool both}) => _app(
+      Column(
+        children: [
+          if (both)
+            Expanded(
+              key: const ValueKey('first'),
+              child: IslandView(spec: _models, fallback: _fallback),
+            ),
+          Expanded(
+            key: const ValueKey('second'),
+            child: IslandView(spec: _models, fallback: _fallback),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpWidget(seats(both: true));
+    await _settle(tester);
+    await _ready(tester);
+    final handle = _host.live.single;
+    expect(handle.views, 1);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+    expect(find.text('在网页版打开'), findsOneWidget);
+
+    await tester.pumpWidget(seats(both: false));
+    await _settle(tester);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+    expect(find.text('在网页版打开'), findsNothing);
+    expect(_host.live.single, same(handle));
+    expect(_web.controllers, hasLength(1));
+  });
+
+  testWidgets('closing the island pool during recipe lookup cannot start a WebView', (tester) async {
+    final assets = _DelayedAssets();
+    _host.dispose();
+    _host = IslandHost(platform: _platform, assets: assets);
+    await tester.pump();
+    final pending = _host.acquire(_models, url: _url, theme: IslandTheme.fromTheme(ThemeData.light()));
+    expect(assets.reading, isTrue);
+    _host.dispose();
+    assets.start.complete();
+    expect(await pending, isNull);
+    expect(_web.controllers, isEmpty);
+  });
+
+  _testIsland('an SSH island covered while its recipe loads waits until visible to create a WebView', (tester) async {
+    final assets = _DelayedAssets();
+    _host.dispose();
+    _host = IslandHost(platform: _platform, assets: assets);
+    await tester.pump();
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    const spec = IslandSpec(host: HostRef.ssh('test'), form: IslandForm.page, slot: 'settings.section', cell: 'models');
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder(
+          valueListenable: visible,
+          builder: (_, enabled, child) => TickerMode(enabled: enabled, child: child!),
+          child: IslandView(spec: spec, fallback: _fallback),
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(assets.reading, isTrue);
+    visible.value = false;
+    await tester.pump();
+    assets.start.complete();
+    await _settle(tester);
+    expect(_web.controllers, isEmpty);
+    expect(_host.live, isEmpty);
+
+    visible.value = true;
+    await _settle(tester);
+    expect(_web.controllers, hasLength(1));
+    expect(_host.live.single.spec, spec);
+  });
+
+  testWidgets('disposing during multi-island eviction cannot notify a disposed host', (tester) async {
+    _host.maxOverride = 2;
+    await tester.pump();
+    final theme = IslandTheme.fromTheme(ThemeData.light());
+    await _host.acquire(_models, url: _url, theme: theme);
+    await _host.acquire(_schedules, url: _url, theme: theme);
+    expect(_host.live, hasLength(2));
+    final closing = _host.closeWhere((_) => true, IslandFailure.evicted);
+    _host.dispose();
+    await closing;
+    await tester.pump();
+    expect(_host.live, isEmpty);
+  });
+
+  _testIsland('changing sessions while acquiring still opens the new conversation panel', (tester) async {
+    final assets = _DelayedAssets();
+    _host.dispose();
+    _host = IslandHost(platform: _platform, assets: assets);
+    await tester.pump();
+    final session = ValueNotifier('first');
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder(
+          valueListenable: session,
+          builder: (_, id, _) => IslandView(
+            spec: _spec('conversation.input.dock', form: IslandForm.panel, session: id),
+            fallback: _fallback,
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(assets.reading, isTrue);
+    session.value = 'second';
+    await tester.pump();
+    assets.start.complete();
+    await _settle(tester);
+    expect(_host.live.where((h) => h.visible).map((h) => h.spec.sessionId), ['second']);
+    expect(_web.controllers, hasLength(1), reason: 'the stale session must not load after the switch');
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
+  });
+
+  _testIsland('losing the host detaches the island until the new endpoint is ready', (tester) async {
+    Uri? endpoint = _url;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          islandHostProvider.overrideWith((ref) => _host),
+          islandHostUrlProvider.overrideWith((ref, host) => endpoint),
+        ],
+        child: MaterialApp(
+          theme: buildLightTheme(),
+          home: Scaffold(
+            body: IslandView(spec: _models, fallback: _fallback),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    await _ready(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(IslandView)), listen: false);
+    final first = _host.live.single;
+    endpoint = null;
+    scope.invalidate(islandHostUrlProvider(HostRef.local));
+    await _settle(tester);
+    expect(find.text('在网页版打开'), findsOneWidget);
+    expect(first.views, 0);
+    expect(first.visible, isFalse);
+
+    endpoint = _url.replace(queryParameters: {'token': 'next'});
+    scope.invalidate(islandHostUrlProvider(HostRef.local));
+    await _settle(tester);
+    expect(first.phase, IslandPhase.closed);
+    expect(_page.loads.single, endpoint);
+    expect(find.byKey(fakeWebViewKey), findsOneWidget);
   });
 
   _testIsland('overlay is destroyed on removal without the page warm grace', (tester) async {

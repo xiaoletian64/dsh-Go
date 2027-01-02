@@ -73,6 +73,7 @@ class _DshUiCardState extends State<DshUiCard> {
 
   /// 已发出、记录里还没出现的回复：先按「已答」画。
   DshUiReply? _sent;
+  bool _sendFailed = false;
 
   Future<bool> _send(DshUiReply reply) async {
     final onReply = DshUiScope.maybeOf(context)?.onReply;
@@ -87,6 +88,7 @@ class _DshUiCardState extends State<DshUiCard> {
     if (!mounted) return ok;
     setState(() {
       _sending = null;
+      _sendFailed = !ok;
       if (ok) _sent = reply;
     });
     return ok;
@@ -104,7 +106,7 @@ class _DshUiCardState extends State<DshUiCard> {
     }
     if (_sent case final reply?) {
       final answer = dshUiAnswerFor(view, reply);
-      if (answer != null) return _Answering(_Mode.answered, answer: answer);
+      return answer == null ? const _Answering(_Mode.expired) : _Answering(_Mode.answered, answer: answer);
     }
     if (state == null) return const _Answering(_Mode.readOnly);
     return switch (state.interaction) {
@@ -134,6 +136,10 @@ class _DshUiCardState extends State<DshUiCard> {
             const SizedBox(height: 12),
           ],
           DshUiNodeView(node: shown.root),
+          if (_sendFailed && answering.enabled) ...[
+            const SizedBox(height: 8),
+            Semantics(liveRegion: true, child: DshUiNote(context.l10n.stateSendFailed)),
+          ],
           if (widget.trailing case final trailing?) ...[const SizedBox(height: DshUiMetrics.gap), trailing],
         ],
       ),
@@ -1169,6 +1175,9 @@ class _OptionsViewState extends State<_OptionsView> implements DshUiPictureSeed 
             alignment: Alignment.centerRight,
             child: _SendButton(
               busy: answering.mode == _Mode.sending,
+              label: enabled && !canSend
+                  ? (free ? l10n.viewUiSelectOrType : l10n.viewUiSelectFirst)
+                  : l10n.commonSend,
               onPressed: canSend ? () => send(chosen(), freetext: typed()) : null,
             ),
           ),
@@ -1373,14 +1382,15 @@ class DshUiOptionRow extends StatelessWidget {
 
 /// 多选的「发送」：视图里唯一的实心主色。
 class _SendButton extends StatelessWidget {
-  const _SendButton({required this.busy, required this.onPressed});
+  const _SendButton({required this.busy, required this.label, required this.onPressed});
+
+  final String label;
 
   final bool busy;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     return Pressable(
       enabled: onPressed != null && !busy,
@@ -1396,7 +1406,7 @@ class _SendButton extends StatelessWidget {
                 dimension: 16,
                 child: CircularProgressIndicator(strokeWidth: 2, color: colors.onSurfaceVariant),
               )
-            : Text(l10n.commonSend),
+            : Text(label),
       ),
     );
   }

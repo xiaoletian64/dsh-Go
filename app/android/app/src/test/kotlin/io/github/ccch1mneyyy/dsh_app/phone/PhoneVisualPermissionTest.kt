@@ -252,9 +252,11 @@ class PhoneVisualPermissionTest {
             assertEquals(1, f.asks.size)
             f.nativeNodes = listOf(UiNode(className = "android.widget.Button", text = "立即支付",
                 bounds = Box(20, 30, 100, 80), clickable = true, actionClick = true, rawChildCount = 0))
+            f.decision = { Decision.ALLOW_ONCE }
             for (scope in listOf(f.scope, null)) {
                 f.scope = scope
                 f.read(); assertFalse(f.tap().isError)
+                assertFalse(f.asks.last().allowRound)
             }
             assertEquals(3, f.actions)
             assertEquals(3, f.asks.size)

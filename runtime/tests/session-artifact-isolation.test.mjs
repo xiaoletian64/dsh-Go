@@ -205,6 +205,31 @@ for (const compression of ['none', 'zstd']) {
   });
 }
 
+test('single-frame rewrites leave a visible warning and never modify the original or backup', async t => {
+  const f = await fixture(t, 'zstd');
+  const { ctx: writer } = await f.reader();
+  const handle = await writer.sessionPersistence.open('bad', 'write');
+  try {
+    await handle.append([
+      { seq: 0, time: 1792700000001, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 1792700000002, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]);
+    await handle.flush();
+  } finally { await handle.close(); }
+  const original = await fs.readFile(f.paths.bad);
+  const records = zstdDecompressSync(original);
+  assert.match(records.toString('utf8'), /turn\/end/);
+  await fs.writeFile(f.paths.bad + '.bak', original);
+  await fs.writeFile(f.paths.bad, zstdCompressSync(records));
+  const before = await tree(f.store);
+  const { ctx, warnings } = await f.reader();
+  assert.deepEqual((await ctx.sessionPersistence.list()).map(row => row.header.id), ['good']);
+  assert.ok(warnings.some(line => line.includes('sessionPersistence: skipped unreadable session entry ') &&
+    line.includes('first frame is not exactly one header line')), warnings.join('\n'));
+  await assert.rejects(ctx.sessionPersistence.open('bad', 'read'), f.errors.SessionPersistenceCorruptionError);
+  assert.deepEqual(await tree(f.store), before);
+});
+
 test('root ENOTDIR propagates and preaborted list preserves cancellation', async t => {
   const [{ Context }, , jsonl] = await runtime();
   const root = await fs.mkdtemp(join(tmpdir(), 'session-artifact-root-'));

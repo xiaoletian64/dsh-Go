@@ -1,5 +1,6 @@
 # Refresh the requested checkpoint before cold reads; upstream exposes only the already loaded record (title-projection-refresh.test.mjs).
 # Session deletion: Forget checkpoints and fence stale reads/writes; upstream has no delete lifecycle (session-deletion-core, live).
+# Session deletion: Keep overlapping snapshots ordered across log flush and mutation lease waits (title-projection-refresh).
 --- a/node_modules/@deepseek-ai/dsh-session-projection-cache/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-session-projection-cache/lib/index.js
 @@ -159,6 +159,10 @@
@@ -29,11 +30,17 @@
  		const record = this.requireTable().get(header.id);
  		if (record === void 0) return void 0;
  		const expected = lifecycleIdentityOf(header);
-@@ -295,7 +301,20 @@
+@@ -239,2 +245 @@
+-		if (this.ctx.sessions.get(session.id) === session) await this.ctx.sessions.flush(session);
+-		await this.put(session.id, identityOf(session.header, session.inheritedEventCount), rows);
++		await this.put(session.id, identityOf(session.header, session.inheritedEventCount), rows, session);
+@@ -295,7 +300,36 @@
  		}
  	}
  	/** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
+-	async put(id, identity, rows) {
 +	dshGoDeletionVersion = 1;
++	dshGoCheckpoints = new Map();
 +	async dshGoForget(id) {
 +		for (const session of this.dirty.keys()) if (session.id === id) {
 +			this.markClean(session);
@@ -41,10 +48,25 @@
 +		}
 +		await this.requireTable().delete(id);
 +	}
- 	async put(id, identity, rows) {
-+		const seam = this.ctx.get("sessionPersistence")?.dshGoDeletion;
-+		if (seam !== void 0) return seam.cacheWrite(id, () => this.dshGoPut(id, identity, rows));
-+		return this.dshGoPut(id, identity, rows);
++	async put(id, identity, rows, session) {
++		// A flush or lease wait can let a newer snapshot reach the domain queue first.
++		// Compare only overlapping calls, never persisted seqs across log lifecycles.
++		const pending = this.dshGoCheckpoints.get(id) ?? { active: 0, issued: 0, queued: 0 };
++		this.dshGoCheckpoints.set(id, pending);
++		const order = ++pending.issued;
++		pending.active++;
++		try {
++			if (session !== void 0 && this.ctx.sessions.get(id) === session) await this.ctx.sessions.flush(session);
++			const commit = () => {
++				if (order < pending.queued) return pending.write;
++				pending.queued = order;
++				return pending.write = this.dshGoPut(id, identity, rows);
++			};
++			const seam = this.ctx.get("sessionPersistence")?.dshGoDeletion;
++			await (seam === void 0 ? commit() : seam.cacheWrite(id, commit));
++		} finally {
++			if (--pending.active === 0) this.dshGoCheckpoints.delete(id);
++		}
 +	}
 +	async dshGoPut(id, identity, rows) {
  		const detached = snapshotJsonValue(rows);

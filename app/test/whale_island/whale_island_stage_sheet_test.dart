@@ -102,188 +102,258 @@ void main() {
 
   tearDown(() => AppLocale.use(AppLocale.zhCN));
 
-  testWidgets(
-    '360° stage applies DNA config, switches moods and cameras, and disposes cleanly',
-    (tester) async {
-      final commands = <(String, Object?)>[];
-      final eventsReceived = <(String, int)>[];
-      late WhaleIslandStageEvents stageEvents;
-      final controller = WhaleIslandStageController(
-        onCommand: (m, a) => commands.add((m, a)),
-        captureOverride: (_, _) async => _validPngDataUrl,
-      );
+  testWidgets('without a WebView, show a static island and keep the poster and claim actions', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        whaleIslandPreviewCacheProvider.overrideWithValue(memoryCache),
+        starPromptStoreProvider.overrideWithValue(starStore),
+        starPromptGateProvider.overrideWithValue(false),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(buildDarkTheme()),
+          locale: AppLocale.zhCN,
+          supportedLocales: AppLocale.supported,
+          localizationsDelegates: L10n.localizationsDelegates,
+          home: const WhaleIslandStageSheet(totalClaimedHint: 41),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      final container = ProviderContainer(
+    expect(find.byKey(const ValueKey('whale-island-static-preview')), findsOneWidget);
+    expect(find.textContaining('静态预览'), findsOneWidget);
+    expect(find.byKey(const ValueKey('whale-island-cam-overview')), findsNothing);
+    expect(find.byKey(const ValueKey('whale-island-scarcity-hint')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('whale-island-poster-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('whale-island-poster-cover')), findsOneWidget);
+  });
+
+  testWidgets('stage failures distinguish missing WebView features, WebGL 2 and timeout without showing raw errors', (
+    tester,
+  ) async {
+    late WhaleIslandStageEvents stage;
+    await tester.pumpWidget(
+      ProviderScope(
         overrides: [
           whaleIslandPreviewCacheProvider.overrideWithValue(memoryCache),
-          starLinkOpenerProvider.overrideWithValue((uri) async {
-            openedUrls.add(uri);
-            return true;
-          }),
-          starPromptStoreProvider.overrideWithValue(starStore),
           starPromptGateProvider.overrideWithValue(false),
-          easterEggClockProvider.overrideWithValue(() => DateTime.utc(2026, 12, 7, 12)),
         ],
-      );
-      addTearDown(container.dispose);
-
-      await container.read(easterEggProvider.notifier).ready;
-      container
-          .read(easterEggProvider.notifier)
-          .recordWhaleIslandClaim(
-            const WhaleIslandClaimResult(
-              serialNo: 42,
-              githubId: 4242,
-              handle: 'flyingfish_dev',
-              dna: _claimedDna,
-              dnaHash: 'claimed_hash_42',
-              claimedAt: '2026-12-01T08:00:00Z',
-              totalClaimed: 99,
-            ),
-          );
-
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(390, 844);
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp(
-            theme: withTestFonts(buildDarkTheme()),
-            locale: AppLocale.zhCN,
-            supportedLocales: AppLocale.supported,
-            localizationsDelegates: L10n.localizationsDelegates,
-            home: WhaleIslandStageSheet(
-              controller: controller,
-              onBridgeEvent: (name, combo) => eventsReceived.add((name, combo)),
-              stageBuilder: (_, _, events) => _ReadyStage(events: events, onEvents: (e) => stageEvents = e),
-            ),
+        child: MaterialApp(
+          theme: withTestFonts(buildDarkTheme()),
+          locale: AppLocale.zhCN,
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: AppLocale.supported,
+          home: WhaleIslandStageSheet(
+            totalClaimedHint: 41,
+            stageBuilder: (_, _, events) {
+              stage = events;
+              return const SizedBox.expand();
+            },
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(commands.any((c) => c.$1 == 'setHudVisible' && c.$2 == false), isTrue);
-      final initialApply = commands.lastWhere((c) => c.$1 == 'applyConfig').$2! as Map<String, Object?>;
-      expect(initialApply['serialNo'], 42);
-      expect(initialApply['handle'], 'flyingfish_dev');
-      expect(initialApply['starLit'], isTrue);
-      expect(initialApply['daysTogether'], 7);
-      expect(initialApply['dna'], _claimedDna.toJson());
-      expect(initialApply['mood'], 'sunset');
-      expect(initialApply['quality'], 'auto');
-      expect(find.textContaining('第 42 号鲸屿'), findsOneWidget);
-      expect(find.byKey(const ValueKey('stargazer-certificate-plate')), findsOneWidget);
-
-      // Let capture timer fire -> static PNG/WebP cached in memory cache.
-      await tester.pump(const Duration(milliseconds: 700));
+      ),
+    );
+    final l10n = L10n.of(tester.element(find.byType(WhaleIslandStageSheet)));
+    for (final entry in {
+      'missing_js_features': l10n.whaleIslandStageWebView,
+      'missing_webgl2': l10n.whaleIslandStageWebGl,
+      'timeout': l10n.whaleIslandStageTimeout,
+      'raw failure': l10n.whaleIslandStageUnavailable,
+    }.entries) {
+      stage.onFailed(entry.key);
       await tester.pump();
-      final cached = await memoryCache.read(
-        const WhaleIslandPreviewKey(dnaHash: 'claimed_hash_42', serialNo: 42, starLit: true),
-      );
-      expect(cached, base64Decode(_validPngBase64));
-
-      // Switch mood to morning.
-      await tester.tap(find.byKey(const ValueKey('whale-island-mood-morning')));
+      expect(find.text(entry.value), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('whale-island-stage-retry')));
       await tester.pump();
-      expect(commands.last, ('setMood', 'morning'));
+      expect(find.text(entry.value), findsNothing);
+    }
+  });
 
-      // Switch camera to 3D embossed plaque close-up & whale close-up.
-      await tester.tap(find.byKey(const ValueKey('whale-island-cam-plaque')));
-      await tester.pump();
-      expect(commands.last, ('setCamera', 'plaque'));
+  testWidgets('360° stage applies DNA config, switches moods and cameras, and disposes cleanly', (tester) async {
+    final commands = <(String, Object?)>[];
+    final eventsReceived = <(String, int)>[];
+    late WhaleIslandStageEvents stageEvents;
+    final controller = WhaleIslandStageController(
+      onCommand: (m, a) => commands.add((m, a)),
+      captureOverride: (_, _) async => _validPngDataUrl,
+    );
 
-      await tester.tap(find.byKey(const ValueKey('whale-island-cam-whale')));
-      await tester.pump();
-      expect(commands.last, ('setCamera', 'whale'));
+    final container = ProviderContainer(
+      overrides: [
+        whaleIslandPreviewCacheProvider.overrideWithValue(memoryCache),
+        starLinkOpenerProvider.overrideWithValue((uri) async {
+          openedUrls.add(uri);
+          return true;
+        }),
+        starPromptStoreProvider.overrideWithValue(starStore),
+        starPromptGateProvider.overrideWithValue(false),
+        easterEggClockProvider.overrideWithValue(() => DateTime.utc(2026, 12, 7, 12)),
+      ],
+    );
+    addTearDown(container.dispose);
 
-      await tester.tap(find.byKey(const ValueKey('whale-island-cam-overview')));
-      await tester.pump();
-      expect(commands.last, ('setCamera', 'overview'));
+    await container.read(easterEggProvider.notifier).ready;
+    container
+        .read(easterEggProvider.notifier)
+        .recordWhaleIslandClaim(
+          const WhaleIslandClaimResult(
+            serialNo: 42,
+            githubId: 4242,
+            handle: 'flyingfish_dev',
+            dna: _claimedDna,
+            dnaHash: 'claimed_hash_42',
+            claimedAt: '2026-12-01T08:00:00Z',
+            totalClaimed: 99,
+          ),
+        );
 
-      // Disabling haptics must not swallow bridge events.
-      final prefs = Feel.prefs.value;
-      final vibrations = <Object?>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'HapticFeedback.vibrate') vibrations.add(call.arguments);
-        return null;
-      });
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
-        Feel.prefs.value = prefs;
-      });
-      Feel.prefs.value = prefs.copyWith(haptics: false);
-      stageEvents.onEvent('whale_pet', 1);
-      stageEvents.onEvent('whale_pet', 3);
-      stageEvents.onEvent('letter_open', 1);
-      stageEvents.onEvent('vinyl_toggle', 1);
-      stageEvents.onEvent('fireplace_stoke', 1);
-      stageEvents.onEvent('lamp_toggle', 1);
-      stageEvents.onEvent('star_unlocked', 1);
-      await tester.pump();
-      expect(eventsReceived, [
-        ('whale_pet', 1),
-        ('whale_pet', 3),
-        ('letter_open', 1),
-        ('vinyl_toggle', 1),
-        ('fireplace_stoke', 1),
-        ('lamp_toggle', 1),
-        ('star_unlocked', 1),
-      ]);
-      expect(vibrations, isEmpty);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
 
-      Feel.prefs.value = prefs.copyWith(haptics: true);
-      stageEvents.onEvent('whale_pet', 1);
-      stageEvents.onEvent('whale_pet', 3);
-      stageEvents.onEvent('letter_open', 1);
-      await tester.pump();
-      expect(
-        vibrations,
-        containsAllInOrder([
-          'HapticFeedbackType.lightImpact',
-          'HapticFeedbackType.mediumImpact',
-          'HapticFeedbackType.selectionClick',
-        ]),
-      );
-
-      // The caption under the room's name: number, handle, days together.
-      expect(find.byKey(const ValueKey('stargazer-certificate-plate')), findsOneWidget);
-      expect(find.textContaining('第 42 号鲸屿 · @'), findsOneWidget);
-      expect(find.byType(GlassSurface), findsWidgets);
-      expect(find.byType(BackdropGroup), findsWidgets);
-
-      // Tap the card button -> takes the transparent cut-out and opens the card sheet.
-      expect(find.byKey(const ValueKey('whale-island-poster-button')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('whale-island-poster-button')));
-      await tester.pumpAndSettle();
-      expect(
-        commands.any(
-          (c) =>
-              c.$1 == 'captureWebP' &&
-              c.$2 is Map &&
-              (c.$2! as Map)['width'] == 1080 &&
-              (c.$2! as Map)['height'] == 885 &&
-              (c.$2! as Map)['from'] == 'cutout',
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: withTestFonts(buildDarkTheme()),
+          locale: AppLocale.zhCN,
+          supportedLocales: AppLocale.supported,
+          localizationsDelegates: L10n.localizationsDelegates,
+          home: WhaleIslandStageSheet(
+            controller: controller,
+            onBridgeEvent: (name, combo) => eventsReceived.add((name, combo)),
+            stageBuilder: (_, _, events) => _ReadyStage(events: events, onEvents: (e) => stageEvents = e),
+          ),
         ),
-        isTrue,
-      );
-      expect(find.byKey(const ValueKey('whale-island-poster-sheet')), findsOneWidget);
-      expect(find.byKey(const ValueKey('whale-island-poster-snapshot')), findsOneWidget);
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      // Dismiss poster sheet before closing stage.
-      await tester.tap(find.byKey(const ValueKey('whale-island-poster-close')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('whale-island-poster-sheet')), findsNothing);
+    expect(commands.any((c) => c.$1 == 'setHudVisible' && c.$2 == false), isTrue);
+    final initialApply = commands.lastWhere((c) => c.$1 == 'applyConfig').$2! as Map<String, Object?>;
+    expect(initialApply['serialNo'], 42);
+    expect(initialApply['handle'], 'flyingfish_dev');
+    expect(initialApply['starLit'], isTrue);
+    expect(initialApply['daysTogether'], 7);
+    expect(initialApply['dna'], _claimedDna.toJson());
+    expect(initialApply['mood'], 'sunset');
+    expect(initialApply['quality'], 'auto');
+    expect(find.textContaining('第 42 号鲸屿'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stargazer-certificate-plate')), findsOneWidget);
 
-      // Close sheet -> disposes 3D scene cleanly.
-      await tester.tap(find.byKey(const ValueKey('whale-island-stage-close')));
-      await tester.pumpAndSettle();
-      expect(commands.any((c) => c.$1 == 'dispose'), isTrue);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    // Let capture timer fire -> static PNG/WebP cached in memory cache.
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    final cached = await memoryCache.read(
+      const WhaleIslandPreviewKey(dnaHash: 'claimed_hash_42', serialNo: 42, starLit: true),
+    );
+    expect(cached, base64Decode(_validPngBase64));
+
+    // Switch mood to morning.
+    await tester.tap(find.byKey(const ValueKey('whale-island-mood-morning')));
+    await tester.pump();
+    expect(commands.last, ('setMood', 'morning'));
+
+    // Switch camera to 3D embossed plaque close-up & whale close-up.
+    await tester.tap(find.byKey(const ValueKey('whale-island-cam-plaque')));
+    await tester.pump();
+    expect(commands.last, ('setCamera', 'plaque'));
+
+    await tester.tap(find.byKey(const ValueKey('whale-island-cam-whale')));
+    await tester.pump();
+    expect(commands.last, ('setCamera', 'whale'));
+
+    await tester.tap(find.byKey(const ValueKey('whale-island-cam-overview')));
+    await tester.pump();
+    expect(commands.last, ('setCamera', 'overview'));
+
+    // Disabling haptics must not swallow bridge events.
+    final prefs = Feel.prefs.value;
+    final vibrations = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') vibrations.add(call.arguments);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      Feel.prefs.value = prefs;
+    });
+    Feel.prefs.value = prefs.copyWith(haptics: false);
+    stageEvents.onEvent('whale_pet', 1);
+    stageEvents.onEvent('whale_pet', 3);
+    stageEvents.onEvent('letter_open', 1);
+    stageEvents.onEvent('vinyl_toggle', 1);
+    stageEvents.onEvent('fireplace_stoke', 1);
+    stageEvents.onEvent('lamp_toggle', 1);
+    stageEvents.onEvent('star_unlocked', 1);
+    await tester.pump();
+    expect(eventsReceived, [
+      ('whale_pet', 1),
+      ('whale_pet', 3),
+      ('letter_open', 1),
+      ('vinyl_toggle', 1),
+      ('fireplace_stoke', 1),
+      ('lamp_toggle', 1),
+      ('star_unlocked', 1),
+    ]);
+    expect(vibrations, isEmpty);
+
+    Feel.prefs.value = prefs.copyWith(haptics: true);
+    stageEvents.onEvent('whale_pet', 1);
+    stageEvents.onEvent('whale_pet', 3);
+    stageEvents.onEvent('letter_open', 1);
+    await tester.pump();
+    expect(
+      vibrations,
+      containsAllInOrder([
+        'HapticFeedbackType.lightImpact',
+        'HapticFeedbackType.mediumImpact',
+        'HapticFeedbackType.selectionClick',
+      ]),
+    );
+
+    // The caption under the room's name: number, handle, days together.
+    expect(find.byKey(const ValueKey('stargazer-certificate-plate')), findsOneWidget);
+    expect(find.textContaining('第 42 号鲸屿 · @'), findsOneWidget);
+    expect(find.byType(GlassSurface), findsWidgets);
+    expect(find.byType(BackdropGroup), findsWidgets);
+
+    // Tap the card button -> takes the transparent cut-out and opens the card sheet.
+    expect(find.byKey(const ValueKey('whale-island-poster-button')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('whale-island-poster-button')));
+    await tester.pumpAndSettle();
+    expect(
+      commands.any(
+        (c) =>
+            c.$1 == 'captureWebP' &&
+            c.$2 is Map &&
+            (c.$2! as Map)['width'] == 1080 &&
+            (c.$2! as Map)['height'] == 885 &&
+            (c.$2! as Map)['from'] == 'cutout',
+      ),
+      isTrue,
+    );
+    expect(find.byKey(const ValueKey('whale-island-poster-sheet')), findsOneWidget);
+    expect(find.byKey(const ValueKey('whale-island-poster-snapshot')), findsOneWidget);
+
+    // Dismiss poster sheet before closing stage.
+    await tester.tap(find.byKey(const ValueKey('whale-island-poster-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('whale-island-poster-sheet')), findsNothing);
+
+    // Close sheet -> disposes 3D scene cleanly.
+    await tester.tap(find.byKey(const ValueKey('whale-island-stage-close')));
+    await tester.pumpAndSettle();
+    expect(commands.any((c) => c.$1 == 'dispose'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('one-tap Star CTA opens GitHub, auto-verifies & claims on app resume, and fires playStarUnlockFx', (
     tester,
@@ -387,6 +457,9 @@ void main() {
       '{"token":"gho_valid_zero_scope_token","id":4242,"login":"flyingfish_dev"}',
     );
     var registryOnline = false;
+    var handle = 'flyingfish_dev';
+    final commands = <(String, Object?)>[];
+    final controller = WhaleIslandStageController(onCommand: (name, args) => commands.add((name, args)));
 
     final container = ProviderContainer(
       overrides: [
@@ -402,10 +475,10 @@ void main() {
           if (!registryOnline) {
             throw const WhaleIslandClaimException(WhaleIslandClaimError.networkError, statusCode: 502);
           }
-          return const WhaleIslandClaimResult(
+          return WhaleIslandClaimResult(
             serialNo: 88,
             githubId: 4242,
-            handle: 'flyingfish_dev',
+            handle: handle,
             dna: _claimedDna,
             dnaHash: 'claimed_hash_88',
             claimedAt: '2026-12-07T08:00:00Z',
@@ -428,7 +501,10 @@ void main() {
           locale: AppLocale.zhCN,
           supportedLocales: AppLocale.supported,
           localizationsDelegates: L10n.localizationsDelegates,
-          home: WhaleIslandStageSheet(stageBuilder: (_, _, events) => _ReadyStage(events: events)),
+          home: WhaleIslandStageSheet(
+            controller: controller,
+            stageBuilder: (_, _, events) => _ReadyStage(events: events),
+          ),
         ),
       ),
     );
@@ -451,16 +527,32 @@ void main() {
     expect(container.read(easterEggProvider).stargazer!.serialNo, 88);
     expect(container.read(easterEggProvider).stargazer!.islandDna, _claimedDna);
     expect(find.byKey(const ValueKey('stargazer-certificate-plate')), findsOneWidget);
-    expect(find.byKey(const ValueKey('whale-island-sync-claim')), findsNothing);
+    // Same GitHub ID after a rename. Updating the plaque must not replay the unlock.
+    handle = 'renamed_fish';
+    commands.clear();
+    final sync = find.byKey(const ValueKey('whale-island-sync-claim'));
+    expect(sync, findsOneWidget);
+    await tester.ensureVisible(sync);
+    await tester.tap(sync);
+    await tester.pumpAndSettle();
+    final owner = container.read(easterEggProvider).stargazer!;
+    expect(owner.login, handle);
+    expect(owner.serialNo, 88);
+    expect(owner.islandDna, _claimedDna);
+    expect((commands.lastWhere((c) => c.$1 == 'applyConfig').$2 as Map)['handle'], handle);
+    expect(commands.any((c) => c.$1 == 'playStarUnlockFx'), isFalse);
   });
 
   testWidgets('AboutPage row carries the island number with no image and zero WebView', (tester) async {
     const key = WhaleIslandPreviewKey(dnaHash: 'claimed_hash_42', serialNo: 42, starLit: true);
     expect(await memoryCache.writeFromDataUrl(key, _validPngDataUrl), isTrue);
 
+    final account = MemorySecretStore();
+    await account.write(workshopAccountKey, '{"token":"fixture","id":4242,"login":"renamed_fish"}');
     final container = ProviderContainer(
       overrides: [
         whaleIslandPreviewCacheProvider.overrideWithValue(memoryCache),
+        workshopAccountStoreProvider.overrideWithValue(account),
         easterEggClockProvider.overrideWithValue(() => DateTime.utc(2026, 12, 7, 12)),
       ],
     );
@@ -497,6 +589,7 @@ void main() {
     expect(find.text('鲸屿 · 专属 3D 小屋'), findsOneWidget);
     expect(find.text('第 42 号鲸屿 · 进入 360° 盒庭'), findsOneWidget);
     expect(find.byType(Image), findsNothing);
+    expect(find.byKey(const ValueKey('whale-island-card-sync-claim')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -619,7 +712,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('whale-island-card-verify-notice')), findsOneWidget);
-    expect(find.textContaining('还没在仓库看到你的星星'), findsOneWidget);
+    expect(find.textContaining('还没点 Star'), findsOneWidget);
     expect(find.byKey(const ValueKey('whale-island-card-verify-retry')), findsOneWidget);
 
     // 2) User stars, retries on card -> Star 204 succeeds while registry is 503 -> stage opens; closing returns to card
@@ -636,7 +729,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('whale-island-card-sync-claim')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('whale-island-card-sync-error')), findsOneWidget);
-    expect(find.textContaining('鲸屿发号服务暂时未连上'), findsOneWidget);
+    expect(find.textContaining('编号还没领到'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -878,9 +971,7 @@ void main() {
     expect(commands, [('setPaused', true), ('setPaused', false)]);
   });
 
-  testWidgets('pending preview capture awaits setPaused(false) and rapid pause/resume skips stale ops', (
-    tester,
-  ) async {
+  testWidgets('pending preview capture awaits setPaused(false) and rapid pause/resume skips stale ops', (tester) async {
     final commands = <(String, Object?)>[];
     final executedHooks = <bool>[];
     Completer<void>? pendingHook;

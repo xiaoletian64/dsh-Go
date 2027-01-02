@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -7,6 +7,7 @@ const exec = promisify(execFile);
 const nodeArgs = process.execArgv.filter(arg => arg.startsWith('--max-old-space-size=') || arg === '--expose-internals');
 assert.ok(process.env.DSH_PREFIX, 'DSH_PREFIX must name the patched runtime');
 assert.ok(process.env.PNPM_BIN, 'PNPM_BIN must name existing pnpm');
+describe('real HMR update selection', { concurrency: 2 }, () => {
 for (const scenario of ['disable-during-check', 'enable-during-check', 'enabled-control', 'disabled-control', 'restore-disabled']) {
   test(`real HMR update selection: ${scenario}`, async () => {
     let result;
@@ -23,3 +24,4 @@ for (const scenario of ['disable-during-check', 'enable-during-check', 'enabled-
     assert.equal(evidence.result.finalActive, evidence.result.final.enabled ? evidence.result.final.version : undefined);
   });
 }
+});

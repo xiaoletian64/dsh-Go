@@ -1,6 +1,7 @@
 # OHOS: preserve prepare/dispatch/finalize/outcome/ordered-commit lifecycle barriers.
 # The 0.3 public pipeline facade shares this scheduler chunk with the native tool registry.
-# Preserve Companion result validation before durable outcome snapshots and commit callbacks.
+# Validate Companion results once before the durable snapshot. Keep its session across the await.
+# Covered by tooling/ios/guest-tests/companion-lifecycle.test.mjs.
 --- a/node_modules/@deepseek-ai/dsh-tools/lib/shared-DQyaYz78.js
 +++ b/node_modules/@deepseek-ai/dsh-tools/lib/shared-DQyaYz78.js
 @@ -5,4 +5,8 @@
@@ -30,7 +31,7 @@
 +			let result = await (lifecycle ? lifecycle.withinCall(metaFor(committed), finish) : finish());
 +			if (lifecycle) result = settlement.companionResults?.beforeCommit(agent, session, call.block, result) ?? result;
 +			const durableSessionData = lifecycle ? await lifecycle.outcome(metaFor(committed), result) : void 0;
-+			settlement.commit(call.block, result, callSeqs[committed], durableSessionData);
++			settlement.commit(call.block, result, callSeqs[committed], durableSessionData, session);
  			concluded ||= result.concludesTurn === true;
 +			if (lifecycle) await lifecycle.committed(metaFor(committed));
  			committed++;
@@ -68,12 +69,14 @@
  		}).seq;
  	}
 -	commit(block, result, callSeq) {
-+	commit(block, result, callSeq, durableSessionData) {
++	commit(block, result, callSeq, durableSessionData, ownerSession) {
  		if (this.input.log !== void 0) {
  			const { agent, log: { turn, step } } = this.input;
- 			const session = agent.session;
- 			result = this.companionResults?.beforeCommit(agent, session, block, result) ?? result;
+-			const session = agent.session;
+-			result = this.companionResults?.beforeCommit(agent, session, block, result) ?? result;
 -			const event = session.append("tool/result", {
++			const session = ownerSession ?? agent.session;
++			if (durableSessionData === void 0) result = this.companionResults?.beforeCommit(agent, session, block, result) ?? result;
 +			const event = session.append("tool/result", durableSessionData !== void 0 ? durableSessionData : {
  				turn,
  				step,

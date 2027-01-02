@@ -25,6 +25,7 @@ import 'package:dsh_app/ui/theme/app_theme.dart';
 import 'package:dsh_app/ui/theme/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show timeDilation;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -38,21 +39,37 @@ const _settle = Duration(milliseconds: 1400);
 /// Everything goes through this file, which the driver reads from the app's container.
 final _log = File('${Directory.systemTemp.path}/dsh-ui-tour.log');
 var _shots = 0;
+late final _TourBinding _binding;
+
+/// Keep the requested frame on screen even when simctl takes minutes to capture it.
+class _TourBinding extends WidgetsFlutterBinding {
+  bool holding = false;
+
+  @override
+  bool get framesEnabled => !holding && super.framesEnabled;
+}
 
 void _say(String line) => _log.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
 
 /// The second pass, for the video: real time, no stops for screenshots.
 final _recording = File('${Directory.systemTemp.path}/dsh-ui-tour-mode').readAsStringSync().trim() == 'video';
 
-/// Asks the driver for a screenshot and waits until it has it. One can take a good while on a CI
-/// machine, and going on without it would put the next screen under this name.
+/// The driver owns the tour deadline. Only its acknowledgement advances the tour.
 Future<void> _shot(String name) async {
   if (_recording) return;
   final number = ++_shots;
-  _say('SHOT $number $name');
   final done = File('${Directory.systemTemp.path}/dsh-ui-tour-ack-$number');
-  for (var i = 0; i < 3600 && !done.existsSync(); i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+  final frame = _binding.endOfFrame;
+  _binding.holding = true;
+  try {
+    await frame;
+    _say('SHOT $number $name');
+    while (!done.existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  } finally {
+    _binding.holding = false;
+    _binding.scheduleFrame();
   }
 }
 
@@ -205,6 +222,11 @@ class _TourState extends State<_Tour> {
   }
 
   Future<void> _run() async {
+    // The tour mounts its own MaterialApp, bypassing RootGate. Wait for the
+    // native startup watch to remove its label before capturing either pass.
+    await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+    await const MethodChannel('dsh/startup').invokeMethod<void>('finished');
+    _say('READY');
     for (final brightness in _recording ? const [Brightness.light] : Brightness.values.reversed) {
       for (var i = 0; i < _stops.length; i++) {
         setState(() {
@@ -254,7 +276,7 @@ class _TourState extends State<_Tour> {
 
 void main() {
   runZonedGuarded(() {
-    WidgetsFlutterBinding.ensureInitialized();
+    _binding = _TourBinding();
     if (_log.existsSync()) _log.deleteSync();
     FlutterError.onError = (details) => _say('ERROR ${details.exceptionAsString().split('\n').first}');
     runApp(const _Tour());

@@ -85,16 +85,14 @@ object PerformanceRules {
     fun autoStart(tier: DeviceTier, mode: String?, explicit: Boolean?, thermal: Boolean = false): Boolean =
         explicit ?: !lightweight(tier, mode, thermal)
 
-    /** 7b can consume this recommendation without coupling its lifecycle to this feature. */
-    fun keepEngineInBackground(tier: DeviceTier): Boolean = when (tier) {
-        DeviceTier.LOW, DeviceTier.MEDIUM, DeviceTier.HIGH -> false
-    }
-
     /** Old-space budget, not RSS: reserve most physical RAM for Android, Flutter and tools. */
-    fun oldSpaceMiB(memoryBytes: Long?): Int {
+    fun oldSpaceMiB(memoryBytes: Long?, light: Boolean = false): Int {
         if (memoryBytes == null || memoryBytes <= 0) return 512
         val quarter = memoryBytes / MIB / 4
-        return (quarter / 128 * 128).coerceIn(512, 2048).toInt()
+        // Both bundled Node builds are 64-bit. Lift the ceiling for large histories
+        // without raising the initial heap or the budget on devices up to 8 GiB.
+        val ceiling = if (light) 2048L else 4096L
+        return (quarter / 128 * 128).coerceIn(512, ceiling).toInt()
     }
 
     /** Keep libuv's default ceiling of four; a light profile allows at most two workers. */
@@ -122,11 +120,33 @@ object PerformanceRules {
         light: Boolean,
         explicit: Map<String, String>,
         manifestDefaults: Map<String, String>,
+        slowConnect: Boolean = false,
+        proxy: String? = null,
+        safe: Boolean = false,
+        heapCap: String? = null,
     ): Map<String, String> = LinkedHashMap(explicit).apply {
+        if (slowConnect) putIfAbsent("DSH_GO_SLOW_CONNECT", "1")
+        // DSH resolves lowercase first, including .env values. Set both spellings
+        // for this launch, preserving explicit overrides and the user's NO_PROXY.
+        if (!safe && !proxy.isNullOrEmpty() && '@' !in proxy) {
+            for (key in listOf("http_proxy", "https_proxy")) {
+                val upper = key.uppercase()
+                if (key in this || upper in this) continue
+                put(key, proxy)
+                put(upper, proxy)
+            }
+        }
         if (!containsKey("NODE_OPTIONS")) {
             val original = manifestDefaults["NODE_OPTIONS"].orEmpty()
             put("NODE_OPTIONS", if (HEAP_LIMIT.containsMatchIn(original)) original else {
-                listOf(original.trim(), "--max-old-space-size=${oldSpaceMiB(p.totalMemoryBytes)}")
+                val automatic = oldSpaceMiB(p.totalMemoryBytes, light || p.tier == DeviceTier.LOW)
+                val heap = when (heapCap) {
+                    "mib512" -> 512
+                    "mib1024" -> minOf(automatic, 1024)
+                    "mib2048" -> minOf(automatic, 2048)
+                    else -> automatic
+                }
+                listOf(original.trim(), "--max-old-space-size=$heap")
                     .filter { it.isNotEmpty() }.joinToString(" ")
             })
         }

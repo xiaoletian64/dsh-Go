@@ -162,6 +162,67 @@ test("effects: overflow diagnostics survive unknown and unnegotiated entries", (
 
 // ------------------------------------------------------------------ manifest
 
+test("strip segments: localized values, legacy fallback, and the combined budget", () => {
+  const { dir, pkg } = pkgDir("usage-strip", {
+    v: 1,
+    contributes: { "composer.strip": [{ id: "usage", segments: [
+      { text: { zh: "余额", en: "Balance" } },
+      { text: "22:30", align: "right", tone: "warn" },
+    ] }] },
+  });
+  const parsed = parseManifest(pkg, dir);
+  assert.deepEqual(parsed.issues, []);
+  const strip = (locale) => renderPlugin(parsed, { ...CAPS, locale }, LIVE0).contributes["composer.strip"][0];
+  assert.equal(strip("zh").ready, true);
+  assert.equal(strip("zh").text, "余额 · 22:30");
+  assert.equal(strip("en").segments[0].text, "Balance");
+  assert.deepEqual(strip("en").segments[1], { text: "22:30", align: "right", tone: "warn" });
+});
+
+test("composer.strip: opt-in rings preserve plain text, tone, and progress including zero", async () => {
+  const { sanitizeStrip } = await import(new URL("util.js", LIB));
+  const { dir, pkg } = pkgDir("ring-plugin", {
+    v: 1,
+    title: "Budget",
+    contributes: { "composer.strip": [{ id: "cost", text: "¥0.66", shape: "ring", progress: 0.62, tone: "good" }] },
+  });
+  const parsed = parseManifest(pkg, dir);
+  assert.deepEqual(parsed.issues, []);
+  const row = renderPlugin(parsed, CAPS, LIVE0);
+  const [line] = row.contributes["composer.strip"];
+  assert.equal(line.shape, "ring");
+  assert.equal(line.text, "¥0.66");
+  assert.equal(line.progress, 0.62);
+  assert.equal(line.tone, "good");
+  assert.deepEqual(sanitizeStrip({ text: "¥0", progress: 0 }), { text: "¥0", progress: 0 });
+  assert.deepEqual(sanitizeStrip({ text: "¥1", progress: 1 }), { text: "¥1", progress: 1 });
+  assert.deepEqual(sanitizeStrip({ text: "ok", progress: -1 }), { text: "ok" });
+  assert.deepEqual(sanitizeStrip({ text: "ok", progress: "0.50" }), { text: "ok" });
+});
+
+test("composer.strip: a pending panel keeps its text without advertising a dead tap", () => {
+  const { dir, pkg } = pkgDir("strip-plugin", {
+    v: 1,
+    contributes: {
+      "composer.strip": [{ id: "status", text: "Tasks", panel: "task" }],
+      panels: [{ id: "task", title: "Tasks" }],
+    },
+  });
+  const parsed = parseManifest(pkg, dir);
+  const strip = (live) => renderPlugin(parsed, CAPS, live).contributes["composer.strip"][0];
+  const pending = strip(LIVE0);
+  assert.equal(pending.text, "Tasks");
+  assert.equal(pending.ready, true);
+  assert.equal(pending.tappable, false);
+  assert.equal(pending.panel, undefined);
+  const fallback = strip({ ...LIVE0, handlers: new Set(["status"]) });
+  assert.equal(fallback.tappable, true);
+  assert.equal(fallback.panel, undefined);
+  const registered = strip({ ...LIVE0, panels: new Map([["task", {}]]) });
+  assert.equal(registered.tappable, true);
+  assert.equal(registered.panel, "task");
+});
+
 test("manifest: valid manifest renders with locale and ready flags", () => {
   const { dir, pkg } = pkgDir("ok-plugin", {
     v: 1,
@@ -184,11 +245,14 @@ test("manifest: valid manifest renders with locale and ready flags", () => {
   assert.equal(row.contributes["composer.actions"][1].ready, false);
   assert.ok(codes(row.issues).includes("no-handler@/dshGo/contributes/composer.actions/1"));
   assert.deepEqual(row.contributes.panels[0], { id: "p", title: "面板", placement: ["session.tab"], ready: false, live: false });
-  assert.equal(row.contributes["composer.strip"][0].tappable, true);
+  assert.equal(row.contributes["composer.strip"][0].tappable, false);
+  assert.equal(row.contributes["composer.strip"][0].ready, false);
   const live = { ...LIVE0, panels: new Map([["p", { data: true }]]), handlers: new Set(["b"]) };
   const row2 = renderPlugin(parsed, { ...CAPS, locale: "en" }, live);
   assert.equal(row2.title, "Usage");
   assert.equal(row2.contributes.panels[0].live, true);
+  assert.equal(row2.contributes["composer.strip"][0].panel, "p");
+  assert.equal(row2.contributes["composer.strip"][0].tappable, true);
   assert.equal(row2.contributes["composer.actions"][1].ready, true);
   assert.equal(row2.contributes["composer.actions"][0].label, "Alpha");
 });

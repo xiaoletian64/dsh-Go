@@ -69,7 +69,11 @@ export class LinuxCommandBackend {
   async resolveExecutable(command, _env, signal) {
     signal?.throwIfAborted();
     // Whether the guest has it is known only by running it; whether Linux is on is known now.
-    if (!this.#control.status().enabled) throw new SubprocessExecutableNotFoundError(`${command} 在 App 内 Linux 环境中运行；Linux 环境未开启`);
+    const { enabled, lastErrorCode } = this.#control.status();
+    if (lastErrorCode === 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE') {
+      throw new SubprocessExecutableNotFoundError(`${command} 需要 App 内 Linux 环境，当前安装包缺少可用的 Linux 组件（${lastErrorCode}）`);
+    }
+    if (!enabled) throw new SubprocessExecutableNotFoundError(`${command} 在 App 内 Linux 环境中运行；Linux 环境未开启`);
     return command;
   }
 

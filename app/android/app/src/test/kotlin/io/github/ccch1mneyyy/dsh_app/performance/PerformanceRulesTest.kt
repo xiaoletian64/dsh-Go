@@ -46,7 +46,6 @@ class PerformanceRulesTest {
             assertFalse(PerformanceRules.autoStart(tier, "light", null))
             assertTrue(PerformanceRules.autoStart(tier, "full", null))
             assertFalse(PerformanceRules.autoStart(tier, "full", null, thermal = true))
-            assertFalse(PerformanceRules.keepEngineInBackground(tier))
         }
     }
 
@@ -62,8 +61,36 @@ class PerformanceRulesTest {
         assertEquals(512, PerformanceRules.oldSpaceMiB(1024L * PerformanceRules.MIB))
         assertEquals(896, PerformanceRules.oldSpaceMiB(3800L * PerformanceRules.MIB))
         assertEquals(1408, PerformanceRules.oldSpaceMiB(5800L * PerformanceRules.MIB))
-        assertEquals(2048, PerformanceRules.oldSpaceMiB(16L * 1024 * PerformanceRules.MIB))
-        assertEquals(2048, PerformanceRules.oldSpaceMiB(Long.MAX_VALUE))
+        assertEquals(2048, PerformanceRules.oldSpaceMiB(8192L * PerformanceRules.MIB))
+        assertEquals(3584, PerformanceRules.oldSpaceMiB(14690L * PerformanceRules.MIB))
+        assertEquals(4096, PerformanceRules.oldSpaceMiB(16L * 1024 * PerformanceRules.MIB))
+        assertEquals(4096, PerformanceRules.oldSpaceMiB(Long.MAX_VALUE))
+    }
+
+    @Test fun largeHistoriesCanUseTheQuarterBudgetWithoutChangingLightOrExplicitSettings() {
+        val large = high.copy(totalMemoryBytes = 14690L * PerformanceRules.MIB)
+        fun options(profile: DeviceProfile, light: Boolean, explicit: Map<String, String> = emptyMap()) =
+            PerformanceRules.engineEnvironment(profile, light, explicit, emptyMap())["NODE_OPTIONS"]
+        assertEquals("--max-old-space-size=3584", options(large, false))
+        assertEquals("--max-old-space-size=2048", options(large, true))
+        assertEquals("--max-old-space-size=2048", options(large.copy(lowRam = true), false))
+        assertEquals("--max-old-space-size=512", options(large.copy(totalMemoryBytes = null), false))
+        assertEquals("--max-old-space-size=1024", options(large, false, mapOf("NODE_OPTIONS" to "--max-old-space-size=1024")))
+    }
+
+    @Test fun heapCapOnlyLowersAutomaticBudgetAndNeverOverridesAnExplicitLimit() {
+        val large = high.copy(totalMemoryBytes = 16L * 1024 * PerformanceRules.MIB)
+        fun options(cap: String, device: DeviceProfile = large, flags: String = "--dns-result-order=ipv4first") =
+            PerformanceRules.engineEnvironment(device, false, emptyMap(), mapOf("NODE_OPTIONS" to flags), heapCap = cap)["NODE_OPTIONS"]
+        for ((name, limit) in mapOf("auto" to 4096, "unknown" to 4096, "mib512" to 512, "mib1024" to 1024, "mib2048" to 2048)) {
+            assertEquals("--dns-result-order=ipv4first --max-old-space-size=$limit", options(name))
+        }
+        assertEquals("--dns-result-order=ipv4first --max-old-space-size=896",
+            options("mib2048", high.copy(totalMemoryBytes = 3800L * PerformanceRules.MIB)))
+        assertEquals("--max-old-space-size=1536", options("mib512", flags = "--max-old-space-size=1536"))
+        assertEquals("--max-old-space-size=1536", PerformanceRules.engineEnvironment(
+            large, false, mapOf("NODE_OPTIONS" to "--max-old-space-size=1536"), emptyMap(), heapCap = "mib512",
+        )["NODE_OPTIONS"])
     }
 
     @Test fun poolDoesNotExceedAvailableCpusOrTheProfileBudget() {
@@ -85,6 +112,34 @@ class PerformanceRulesTest {
         assertEquals("Asia/Shanghai", env["TZ"])
         assertEquals("4", env["UV_THREADPOOL_SIZE"])
         assertFalse(env.containsKey("HOME"))
+    }
+
+    @Test fun slowConnectIsOptInAndDoesNotChangeNodeFlagsForChildProcesses() {
+        val normal = PerformanceRules.engineEnvironment(high, true, emptyMap(), emptyMap())
+        val slow = PerformanceRules.engineEnvironment(high, true, emptyMap(), emptyMap(), slowConnect = true)
+        assertFalse(normal.containsKey("DSH_GO_SLOW_CONNECT"))
+        assertEquals(normal + ("DSH_GO_SLOW_CONNECT" to "1"), slow)
+    }
+
+    @Test fun proxyOnlyAffectsTheRequestedNormalLaunchAndDoesNotChangeTheSavedStartArguments() {
+        val url = "http://127.0.0.1:7890"
+        val explicit = mutableMapOf("NO_PROXY" to "localhost,.example.test")
+        fun launch(proxy: String?, safe: Boolean = false) = PerformanceRules.engineEnvironment(
+            high, false, explicit, emptyMap(), proxy = proxy, safe = safe,
+        )
+        val original = launch(null)
+        val aliases = setOf("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+        assertEquals(original + aliases.associateWith { url }, launch(url))
+        assertEquals(setOf("NO_PROXY"), explicit.keys)
+        assertEquals(original, launch(url, safe = true))
+        assertEquals(original, launch(""))
+        assertEquals(original, launch("http://user@localhost"))
+        assertEquals(original, launch(null))
+        explicit["http_proxy"] = "http://localhost:8080"
+        val custom = launch(url)
+        assertEquals(explicit["http_proxy"], custom["http_proxy"])
+        assertFalse("HTTP_PROXY" in custom)
+        assertEquals(url, custom["https_proxy"])
     }
 
     @Test fun explicitEnvironmentIncludingEmptyOptionsIsNotOverwritten() {

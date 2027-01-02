@@ -15,7 +15,8 @@ import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/connection_state.dart' show activeConnectionProvider;
 import '../../../state/custom_mcp_state.dart';
-import '../../common/app_dialog.dart';
+import '../../../state/draft_store.dart' show chatDraftOwnerProvider;
+import '../../common/confirm_dialog.dart';
 import '../../common/discard_guard.dart';
 import '../../common/smooth_size.dart';
 import '../../providers/provider_widgets.dart' show FormBottomBar, FormFieldBlock, FormFieldGroup, FormSmallButton;
@@ -25,6 +26,7 @@ import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../connector_accounts.dart';
 import 'custom_mcp_errors.dart';
+import 'mcp_playwright.dart';
 import 'mcp_probe.dart';
 import 'mcp_server_advanced_page.dart';
 
@@ -32,7 +34,9 @@ import 'mcp_server_advanced_page.dart';
 final _secretName = RegExp('key|token|secret|passw|auth|credential|cookie', caseSensitive: false);
 
 class McpServerFormPage extends ConsumerStatefulWidget {
-  const McpServerFormPage({super.key, this.existing});
+  const McpServerFormPage({super.key, this.existing, this.initialDraft});
+
+  final McpServerDraft? initialDraft;
 
   /// Null to add one; an editable row (its [CustomMcpServer.draft] is set).
   final CustomMcpServer? existing;
@@ -70,7 +74,9 @@ class _Pair {
 enum _F { name, url, command, token }
 
 class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
-  late final McpServerDraft _initial = widget.existing?.draft ?? const McpServerDraft(name: '');
+  // A saved SSH entry can change targets without changing its ID.
+  late final _owner = ref.read(chatDraftOwnerProvider);
+  late final McpServerDraft _initial = widget.existing?.draft ?? widget.initialDraft ?? const McpServerDraft(name: '');
   late final _name = TextEditingController(text: _initial.name);
   late final _url = TextEditingController(text: _initial.url);
   late final _command = TextEditingController(text: _initial.command);
@@ -168,6 +174,7 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
 
   Future<void> _save() async {
     FocusManager.instance.primaryFocus?.unfocus();
+    if (ref.read(chatDraftOwnerProvider) != _owner) return;
     final draft = _draft();
     final errors = _check(draft);
     setState(() {
@@ -192,25 +199,14 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
   Future<void> _delete() async {
     final existing = widget.existing!;
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.mcpDeleteTitle(existing.name)),
-        content: Text(l10n.mcpDeleteBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.mcpDeleteTitle(existing.name),
+      body: l10n.mcpDeleteBody,
+      action: l10n.commonDelete,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted || ref.read(chatDraftOwnerProvider) != _owner) return;
     setState(() {
       _deleting = true;
       _formError = null;
@@ -252,7 +248,9 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final mono = AppType.mono(size: 15, color: theme.colorScheme.onSurface, height: 1.4);
-    final busy = _saving || _deleting;
+    final hostChanged = ref.watch(chatDraftOwnerProvider) != _owner;
+    final busy = _saving || _deleting || hostChanged;
+    final formError = hostChanged ? l10n.engineSettingsHostChanged : _formError;
     final http = _transport == McpTransport.streamableHttp;
     final existing = widget.existing;
 
@@ -362,11 +360,11 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
               duration: AppMotion.of(context, AppMotion.standard),
               curve: AppMotion.std,
               alignment: Alignment.topCenter,
-              child: _formError == null
+              child: formError == null
                   ? const SizedBox(width: double.infinity)
                   : Padding(
                       padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-                      child: Text(_formError!, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
+                      child: Text(formError, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
                     ),
             ),
             if (existing != null && !existing.inherited)
@@ -386,7 +384,7 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
 
     return DiscardGuard(
       listenable: _edits,
-      isDirty: () => !busy && _signature() != _clean,
+      isDirty: () => !_saving && !_deleting && _signature() != _clean,
       child: Stack(
         children: [
           page,
@@ -510,6 +508,26 @@ class _McpServerFormPageState extends ConsumerState<McpServerFormPage> {
     bool busy,
     InputDecoration Function(_F, {String? hint}) flagged,
   ) => [
+    if (!_editing && _args.isEmpty && _env.isEmpty && ref.watch(activeConnectionProvider).value?.isLocal == false)
+      ListenableBuilder(
+        listenable: _command,
+        builder: (_, _) => _command.text.isNotEmpty
+            ? const SizedBox.shrink()
+            : SettingsSection(
+                children: [
+                  PlaywrightTemplate(
+                    onFill: busy
+                        ? null
+                        : (args) => _editRows(() {
+                            if (_name.text.trim().isEmpty) _name.text = 'playwright';
+                            _command.text = 'playwright-mcp';
+                            _args.addAll(args.map((arg) => TextEditingController(text: arg)));
+                            _errors = const {};
+                          }),
+                  ),
+                ],
+              ),
+      ),
     SettingsSection(
       children: [
         FormFieldGroup(
@@ -775,8 +793,10 @@ class _SecretFieldState extends State<_SecretField> {
 }
 
 /// Opens the form; true once it saved or deleted.
-Future<bool> openMcpServerForm(BuildContext context, {CustomMcpServer? existing}) async =>
-    await Navigator.of(
-      context,
-    ).push<bool>(MaterialPageRoute<bool>(builder: (_) => McpServerFormPage(existing: existing))) ??
+Future<bool> openMcpServerForm(BuildContext context, {CustomMcpServer? existing, McpServerDraft? initialDraft}) async =>
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => McpServerFormPage(existing: existing, initialDraft: initialDraft),
+      ),
+    ) ??
     false;

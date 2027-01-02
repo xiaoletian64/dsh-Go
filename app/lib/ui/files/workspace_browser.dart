@@ -8,13 +8,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
-import '../../plugins/native/native_model.dart' show NativeSurface;
+import '../../plugins/native/native_model.dart' show NativeAction, NativeSurface;
 import '../../plugins/native/native_state.dart' show nativeFilesActionsProvider;
+import '../../state/agent_workspace.dart';
 import '../../state/artifact_files.dart';
 import '../../state/artifacts.dart';
 import '../../state/workspace_state.dart';
@@ -23,6 +25,7 @@ import '../chat/widgets/artifact_card.dart' show showArtifactMenu;
 import '../chat/widgets/change_card.dart' show copyPath;
 import '../common/app_sheet.dart';
 import '../common/breadcrumb_row.dart';
+import '../common/brief_notice.dart';
 import '../common/empty_view.dart';
 import '../common/expand_reveal.dart';
 import '../common/feature_tile.dart';
@@ -32,10 +35,14 @@ import '../features/feature_kit.dart' show QuietSpinner;
 import '../plugins/native/native_context_actions.dart'
     show NativeContextActionGroups, filterNativeActionsForPath, nativeRelativeWorkspacePath;
 import '../session/workspace_files.dart' show FilePreviewPage, formatBytes;
+import '../session/workspace_upload.dart';
 import '../settings/settings_widgets.dart' show SettingsTile;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../workspace/directory_picker.dart' show askFolderName;
+import '../workspace/workspace_format.dart' as directory;
 import 'file_glyph.dart';
+import 'recent_workspace_files.dart';
 
 /// `14:20` today, `昨天 14:20`, `10月3日` this year, else `2025/1/3`.
 String fileTimeLabel(DateTime at, DateTime now) {
@@ -116,12 +123,34 @@ class WorkspaceBrowser extends ConsumerStatefulWidget {
   ConsumerState<WorkspaceBrowser> createState() => _WorkspaceBrowserState();
 }
 
+enum _FileOrder {
+  byName,
+  recent,
+  largest;
+
+  List<DshWorkspaceEntry> entries(WorkspaceDir dir, bool showHidden) {
+    if (this == byName && showHidden) return dir.entries;
+    final rows = [
+      for (final e in dir.entries)
+        if (showHidden || !e.name.startsWith('.')) e,
+    ];
+    if (this == byName) return rows;
+    // Keep folders and ties in the Host list's natural order. Only use
+    // timestamps already read for the time labels; unknowns follow them.
+    int rank(DshWorkspaceEntry e) => this == recent ? dir.times[e.name]?.millisecondsSinceEpoch ?? -1 : e.size ?? -1;
+    mergeSort(rows, start: rows.takeWhile((e) => e.isDirectory).length, compare: (a, b) => rank(b).compareTo(rank(a)));
+    return rows;
+  }
+}
+
 class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with SingleTickerProviderStateMixin {
   late String _rel = widget.initialPath;
   final _search = TextEditingController();
   final _contentKey = GlobalKey();
   Timer? _debounce;
   String _query = '';
+  _FileOrder _order = _FileOrder.byName;
+  bool _showHidden = true;
 
   /// What each folder held when first shown, and what arrived later.
   final Map<String, FolderArrivals> _seen = {};
@@ -130,6 +159,10 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with Single
   late final AnimationController _swap = AnimationController(vsync: this, duration: AppMotion.quick, value: 1);
 
   bool get _searching => _query.isNotEmpty;
+
+  // The DSH uploader and recent list use the active DSH connection. They
+  // cannot consume an Agent workspace id, even on a dual-channel Host.
+  bool get _dsh => widget.backend == 'dsh' && !isAgentWorkspace(widget.sessionId);
 
   @override
   void dispose() {
@@ -196,8 +229,63 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with Single
     await ref.read(workspaceDirProvider((widget.sessionId, _rel)).notifier).refresh();
   }
 
+  Widget _displayOptions(BuildContext context) {
+    final l = context.l10n;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: l.fileDisplayOptions,
+      icon: const Icon(AppIcons.configure),
+      onSelected: (pick) => pick(),
+      itemBuilder: (_) => [
+        for (final (order, label) in [
+          (_FileOrder.byName, l.fileSortByName),
+          (_FileOrder.recent, l.fileSortRecent),
+          (_FileOrder.largest, l.fileSortLargest),
+        ])
+          CheckedPopupMenuItem(
+            checked: _order == order,
+            value: () => setState(() => _order = order),
+            child: Text(label),
+          ),
+        if (!isAgentWorkspace(widget.sessionId)) ...[
+          const PopupMenuDivider(),
+          CheckedPopupMenuItem(
+            checked: _showHidden,
+            value: () => setState(() => _showHidden = !_showHidden),
+            child: Text(l.fileShowHidden),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _newFolder(WorkspaceFolderTarget target) async {
+    final key = (widget.sessionId, _rel);
+    bool sameTarget() =>
+        key == (widget.sessionId, _rel) && ref.read(workspaceFolderTargetProvider(key)).asData?.value == target;
+    final name = await askFolderName(context, parentName: target.path);
+    if (name == null || !mounted || !sameTarget()) return;
+    try {
+      await target.client.createDirectory(target.path, name);
+    } catch (error) {
+      if (!mounted || !sameTarget()) return;
+      final l10n = context.l10n;
+      showBriefNotice(
+        context,
+        target.client.isOptionalEndpointAbsent(error, 'directoryPicker/createDirectory')
+            ? l10n.remoteWorkspaceErrUnsupported
+            : directory.workspaceErrorText(error, fallback: l10n.remoteDirectoryErrCreate),
+      );
+      return;
+    }
+    if (mounted && sameTarget()) await ref.read(workspaceDirProvider(key).notifier).refresh();
+  }
+
   void _openFile(String rel, int? bytes) {
     final root = ref.read(workspaceRootProvider(widget.sessionId));
+    if (_dsh) {
+      openWorkspaceVisit(context, ref, (sessionId: widget.sessionId, root: root, relative: rel), bytes: bytes);
+      return;
+    }
     Navigator.of(context)
         .push(FilePreviewPage.route(sessionId: widget.sessionId, path: workspaceHostPath(root, rel), bytes: bytes));
   }
@@ -235,8 +323,13 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with Single
     final sessionId = widget.sessionId;
     final connected = ref.watch(workspaceSourceProvider(sessionId)) != null;
     final root = ref.watch(workspaceRootProvider(sessionId));
+    final target = connected && !_searching
+        ? ref.watch(workspaceFolderTargetProvider((sessionId, _rel))).asData?.value
+        : null;
     final slivers = <Widget>[
       ...?widget.header?.call(_rel),
+      // The Remote upload protocol places files at the workspace root only.
+      if (_rel.isEmpty && _dsh) SliverToBoxAdapter(child: WorkspaceUploadRow(sessionId: sessionId)),
       SliverToBoxAdapter(
         key: _contentKey,
         child: Padding(
@@ -265,8 +358,29 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with Single
         )
       else ...[
         SliverToBoxAdapter(
-          child: WorkspaceCrumbs(path: _rel, onSelect: _go),
+          child: Row(
+            children: [
+              Expanded(
+                child: WorkspaceCrumbs(key: ValueKey(target != null), path: _rel, onSelect: _go),
+              ),
+              if (target != null)
+                IconButton(
+                  icon: const Icon(AppIcons.newFolder),
+                  tooltip: l10n.remoteDirectoryNewFolder,
+                  onPressed: () => _newFolder(target),
+                ),
+              Padding(padding: const EdgeInsets.only(right: 8), child: _displayOptions(context)),
+            ],
+          ),
         ),
+        if (_rel.isEmpty && _dsh)
+          SliverToBoxAdapter(
+            child: RecentWorkspaceFiles(
+              sessionId: sessionId,
+              showHidden: _showHidden,
+              onOpen: (visit) => openWorkspaceVisit(context, ref, visit),
+            ),
+          ),
         SliverFadeTransition(
           opacity: _swap,
           sliver: _FolderSliver(
@@ -276,6 +390,9 @@ class _WorkspaceBrowserState extends ConsumerState<WorkspaceBrowser> with Single
             rel: _rel,
             root: root,
             seen: _seen.putIfAbsent(_rel, FolderArrivals.new),
+            order: _order,
+            showHidden: _showHidden,
+            revealHidden: () => setState(() => _showHidden = true),
             now: widget.now ?? DateTime.now,
             onFolder: (name) => _go(workspaceChild(_rel, name)),
             onFile: (name, bytes) => _openFile(workspaceChild(_rel, name), bytes),
@@ -559,6 +676,9 @@ class _FolderSliver extends ConsumerWidget {
     required this.rel,
     required this.root,
     required this.seen,
+    required this.order,
+    required this.showHidden,
+    required this.revealHidden,
     required this.now,
     required this.onFolder,
     required this.onFile,
@@ -572,6 +692,9 @@ class _FolderSliver extends ConsumerWidget {
   final String rel;
   final String? root;
   final FolderArrivals seen;
+  final _FileOrder order;
+  final bool showHidden;
+  final VoidCallback revealHidden;
   final DateTime Function() now;
   final ValueChanged<String> onFolder;
   final void Function(String name, int? bytes) onFile;
@@ -600,22 +723,27 @@ class _FolderSliver extends ConsumerWidget {
       }
       return const SliverToBoxAdapter(child: QuietSpinner());
     }
-    final entries = dir.entries;
+    if (dir.entries.isNotEmpty) seen.note(dir.entries.map((e) => e.name));
+    final entries = order.entries(dir, showHidden);
     if (entries.isEmpty) {
+      final hidden = dir.entries.isNotEmpty;
       return SliverToBoxAdapter(
         child: EmptyView(
           art: FeatureTile(FeatureKind.files, size: FeatureTile.empty),
-          title: l10n.botsEmptyFolder,
+          title: hidden ? l10n.fileHiddenOnly : l10n.botsEmptyFolder,
+          actionLabel: hidden ? l10n.fileShowHidden : null,
+          onAction: hidden ? revealHidden : null,
           padding: EdgeInsets.fromLTRB(32, 36, 32, 24),
         ),
       );
     }
-    seen.note(entries.map((e) => e.name));
     final folders = entries.where((e) => e.isDirectory).length;
     final files = entries.length - folders;
     final clock = now();
-    final local = ref.watch(artifactFilesProvider.select((f) => f.isLocal));
-    final fileActions = ref.watch(nativeFilesActionsProvider(backend));
+    final local = ref.watch(artifactFilesFor(sessionId).select((f) => f.isLocal));
+    final fileActions = isAgentWorkspace(sessionId)
+        ? const <NativeAction>[]
+        : ref.watch(nativeFilesActionsProvider(backend));
     return SliverMainAxisGroup(
       slivers: [
         WorkspaceCardSliver(
@@ -861,7 +989,9 @@ class _SearchSliver extends ConsumerWidget {
       );
     }
     final dsh = DshColors.of(context);
-    final fileActions = ref.watch(nativeFilesActionsProvider(backend));
+    final fileActions = isAgentWorkspace(sessionId)
+        ? const <NativeAction>[]
+        : ref.watch(nativeFilesActionsProvider(backend));
     return SliverMainAxisGroup(
       slivers: [
         const SliverToBoxAdapter(child: SizedBox(height: 12)),
@@ -869,8 +999,11 @@ class _SearchSliver extends ConsumerWidget {
           count: list.length,
           itemBuilder: (context, i) {
             final hit = list[i];
-            final hasPluginActions =
-                filterNativeActionsForPath(fileActions, hit.path, isDirectory: hit.isDirectory).isNotEmpty;
+            final hasPluginActions = filterNativeActionsForPath(
+              fileActions,
+              hit.path,
+              isDirectory: hit.isDirectory,
+            ).isNotEmpty;
             void openMenu() => hit.isDirectory ? onFolderMenu(hit.path) : onFileMenu(hit.path, null);
             final row = ListPageRow(
               leading: FileGlyph(name: hit.name, directory: hit.isDirectory),
@@ -920,22 +1053,25 @@ Future<void> showWorkspaceFileMenu(
   int? bytes,
   String backend = 'dsh',
 }) async {
-  final files = ref.read(artifactFilesProvider);
+  final files = ref.read(artifactFilesFor(sessionId));
   final rel = relativePath ?? nativeRelativeWorkspacePath(ref.read(workspaceRootProvider(sessionId)), path);
   final artifact = Artifact(path: path, origin: ArtifactOrigin.linked, turn: 0, bytes: bytes);
   final action = await showArtifactMenu(
     context,
     artifact: artifact,
     canFetch: files.canFetch,
+    source: files,
     officeToPdf: files.canConvertOffice,
-    extraBuilder: (sheet) => NativeContextActionGroups(
-      surface: NativeSurface.filesActions,
-      scope: DshGoScope(sessionId: sessionId, path: rel, backend: backend),
-      pathForFilter: rel,
-      hostContext: context,
-      hostRef: ref,
-      onBeforeRun: () => Navigator.pop(sheet),
-    ),
+    extraBuilder: isAgentWorkspace(sessionId)
+        ? null
+        : (sheet) => NativeContextActionGroups(
+            surface: NativeSurface.filesActions,
+            scope: DshGoScope(sessionId: sessionId, path: rel, backend: backend),
+            pathForFilter: rel,
+            hostContext: context,
+            hostRef: ref,
+            onBeforeRun: () => Navigator.pop(sheet),
+          ),
   );
   if (action == null || !context.mounted) return;
   await runArtifactAction(context, ref, sessionId: sessionId, artifact: artifact, action: action);
@@ -1007,15 +1143,16 @@ Future<bool?> showWorkspaceFolderMenu(
                   ),
                 ],
               ),
-              NativeContextActionGroups(
-                surface: NativeSurface.filesActions,
-                scope: DshGoScope(sessionId: sessionId, path: rel, backend: backend),
-                pathForFilter: rel,
-                isDirectory: true,
-                hostContext: context,
-                hostRef: ref,
-                onBeforeRun: () => Navigator.pop(sheet),
-              ),
+              if (!isAgentWorkspace(sessionId))
+                NativeContextActionGroups(
+                  surface: NativeSurface.filesActions,
+                  scope: DshGoScope(sessionId: sessionId, path: rel, backend: backend),
+                  pathForFilter: rel,
+                  isDirectory: true,
+                  hostContext: context,
+                  hostRef: ref,
+                  onBeforeRun: () => Navigator.pop(sheet),
+                ),
               const SizedBox(height: 12),
             ],
           ),

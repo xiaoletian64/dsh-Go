@@ -5,6 +5,7 @@
 
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/models_state.dart';
+import 'package:dsh_app/state/provider_order_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
@@ -19,6 +20,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 
@@ -221,6 +223,279 @@ void main() {
   });
 
   group('behaviour', () {
+    testWidgets('one route split across groups has one tab and all distinct models remain selectable', (tester) async {
+      final catalog = ModelCatalog(
+        defaultSelection: testCatalog.defaultSelection,
+        routableProviders: testCatalog.routableProviders,
+        groups: [
+          ...testCatalog.groups,
+          ProviderGroup('deepseek-official', 'DeepSeek', [
+            testCatalog.groups.first.models.first,
+            const ModelInfo(provider: 'deepseek-official', id: 'extra', name: 'Extra'),
+          ]),
+        ],
+        failures: const [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog));
+      expect(find.text('DeepSeek'), findsOneWidget);
+      expect(find.text('V4 Pro'), findsOneWidget);
+      await tester.tap(find.text('Extra'));
+      await pumpFrames(tester, 4);
+      expect(_picked(tester, harness)?.model, 'extra');
+      expect(catalog.groups, hasLength(2));
+    });
+
+    testWidgets('equal channel names with different route ids are distinguishable', (tester) async {
+      final catalog = ModelCatalog(
+        defaultSelection: testCatalog.defaultSelection,
+        routableProviders: const ['a', 'b'],
+        groups: [
+          for (final route in ['a', 'b'])
+            ProviderGroup(route, 'Proxy', [ModelInfo(provider: route, id: 'demo', name: 'Demo')]),
+        ],
+        failures: const [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog));
+      expect(find.text('Proxy · a'), findsOneWidget);
+      await tester.tap(find.text('Proxy · b'));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.text('Demo'));
+      await pumpFrames(tester, 4);
+      expect(_picked(tester, harness)?.provider, 'b');
+    });
+
+    testWidgets('hide and restore a model from search without changing the chat selection', (tester) async {
+      final harness = await _openSheet(tester, _harness(multiCatalog));
+      final before = _picked(tester, harness);
+      Future<void> toggle(String action) async {
+        await tester.tap(find.byTooltip('搜索模型'));
+        await pumpFrames(tester, 4);
+        await tester.enterText(find.byKey(const ValueKey('model-search')), 'V41');
+        await tester.pump();
+        expect(find.text('V41 Flash'), findsOneWidget);
+        await tester.tap(find.byTooltip(action));
+        await tester.pump();
+        await tester.tap(find.byTooltip('返回'));
+        await pumpFrames(tester, 5);
+        expect(_picked(tester, harness), before);
+      }
+
+      await toggle('在模型列表中隐藏');
+      expect(find.text('V41 Flash'), findsNothing);
+      expect(find.text('V4 Pro'), findsOneWidget);
+      await toggle('在模型列表中显示');
+      expect(find.text('V41 Flash'), findsOneWidget);
+    });
+
+    testWidgets('model-first visibility is route-specific and the last hidden model can be restored', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      final catalog = ModelCatalog(
+        defaultSelection: testCatalog.defaultSelection,
+        routableProviders: const ['deepseek-official', 'mirror'],
+        groups: [
+          ...testCatalog.groups,
+          const ProviderGroup('mirror', 'Mirror', [
+            ModelInfo(provider: 'mirror', id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro'),
+          ]),
+        ],
+        failures: const [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog));
+      final original = _picked(tester, harness);
+      final app = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      await tester.tap(find.text('Mirror'));
+      await pumpFrames(tester, 5);
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.text('按模型'));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.text('DeepSeek-V4-Pro'));
+      await pumpFrames(tester, 6);
+      expect(find.byTooltip('在模型列表中隐藏'), findsNWidgets(2));
+      await tester.tap(find.byTooltip('在模型列表中隐藏').last);
+      await tester.pump();
+      expect(app.read(hiddenModelsProvider('mirror')), ['deepseek-v4-pro']);
+      expect(app.read(hiddenModelsProvider('deepseek-official')), isEmpty);
+      await tester.tap(find.byTooltip('返回'));
+      await pumpFrames(tester, 6);
+      await tester.tap(find.text('在搜索中找回已隐藏的模型'));
+      await pumpFrames(tester, 6);
+      await tester.enterText(find.byKey(const ValueKey('model-search')), 'mirror');
+      await tester.pump();
+      await tester.tap(find.byTooltip('在模型列表中显示'));
+      await tester.tap(find.byTooltip('返回'));
+      await pumpFrames(tester, 6);
+      expect(app.read(hiddenModelsProvider('mirror')), isEmpty);
+      expect(find.text('V4 Pro'), findsOneWidget);
+      expect(_picked(tester, harness), original);
+    });
+
+    testWidgets('search spans channels, clears and returns to the browsed channel without picking', (tester) async {
+      final harness = await _openSheet(tester, _harness(multiCatalog));
+      await tester.tap(find.text('OpenRouter'));
+      await pumpFrames(tester, 4);
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      final search = find.byKey(const ValueKey('model-search'));
+      expect(tester.testTextInput.isVisible, isTrue);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 620);
+      await tester.enterText(search, '  OFFICIAL   V41  ');
+      await tester.pump();
+      expect(find.text('V41 Flash'), findsOneWidget);
+      expect(find.text('V4 Pro'), findsNothing);
+      expect(find.text('Kimi K2'), findsNothing);
+      expect(tester.getBottomLeft(find.text('V41 Flash')).dy, lessThan(844 - 310));
+      await tester.enterText(search, 'not-a-model');
+      await tester.pump();
+      expect(find.text('没有匹配的模型'), findsOneWidget);
+      await tester.tap(find.byTooltip('清除'));
+      await tester.pump();
+      expect(find.text('V4 Pro'), findsOneWidget);
+      expect(find.text('Kimi K2'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await pumpFrames(tester, 4);
+      expect(search, findsNothing);
+      expect(find.text('Kimi K2'), findsOneWidget);
+      expect(find.text('V4 Pro'), findsNothing);
+      expect(_picked(tester, harness), isNull);
+    });
+
+    testWidgets('search by model id selects across channels and keeps the supported effort', (tester) async {
+      final harness = await _openSheet(tester, _harness(multiCatalog));
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      await tester.enterText(find.byKey(const ValueKey('model-search')), 'Z-AI/GLM');
+      await tester.pump();
+      expect(find.text('OpenRouter · z-ai/glm-4.6'), findsOneWidget);
+      expect(find.text('Kimi K2'), findsNothing);
+      await tester.tap(find.text('GLM 4.6'));
+      await pumpFrames(tester, 4);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(find.text('思考深度'), findsOneWidget);
+      expect(_picked(tester, harness)?.provider, 'openrouter');
+      expect(_picked(tester, harness)?.model, 'z-ai/glm-4.6');
+      expect(_picked(tester, harness)?.reasoningEffort, 'high');
+    });
+
+    testWidgets('search keeps same-name models distinct and matches localized channel names', (tester) async {
+      final harness = await _openSheet(tester, _harness(crowdedCatalog));
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      final search = find.byKey(const ValueKey('model-search'));
+      await tester.enterText(search, 'v4 pro');
+      await tester.pump();
+      expect(find.text('V4 Pro'), findsNWidgets(4));
+      await tester.enterText(search, '方舟 pro');
+      await tester.pump();
+      expect(find.text('V4 Pro'), findsOneWidget);
+      await tester.tap(find.text('V4 Pro'));
+      await pumpFrames(tester, 4);
+      expect(_picked(tester, harness)?.provider, 'volcengine');
+      expect(_picked(tester, harness)?.model, 'volcengine-ds');
+    });
+
+    testWidgets('model-first search fits a short phone above the keyboard and keeps the query after rotation', (
+      tester,
+    ) async {
+      await _openSheetAlone(tester, multiCatalog);
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      final search = find.byKey(const ValueKey('model-search'));
+      await tester.enterText(search, 'glm');
+      tester.view.physicalSize = const Size(1688, 780);
+      tester.view.padding = const FakeViewPadding(top: 48);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 530);
+      await pumpFrames(tester, 5);
+      expect(tester.takeException(), isNull);
+      expect(tester.getBottomLeft(search).dy, lessThanOrEqualTo(125));
+
+      tester.view.physicalSize = const Size(780, 1688);
+      tester.view.viewInsets = const FakeViewPadding();
+      await pumpFrames(tester, 5);
+      await tester.tap(find.text('按模型'));
+      await pumpFrames(tester, 5);
+      expect(tester.widget<TextField>(search).controller!.text, 'glm');
+      expect(find.byType(ExpansionTile), findsOneWidget);
+    });
+
+    testWidgets('model-first browsing groups names in natural order without merging provider routes', (tester) async {
+      const catalog = ModelCatalog(
+        defaultSelection: ModelSelection(provider: 'a', model: 'a-ten', reasoningEffort: 'high'),
+        routableProviders: ['a', 'b', 'c'],
+        groups: [
+          ProviderGroup('a', 'Proxy', [
+            ModelInfo(provider: 'a', id: 'a-ten', name: 'Atlas-10', efforts: [_high]),
+            ModelInfo(provider: 'a', id: 'a-two', name: 'Atlas-2', efforts: [_low, _high], defaultEffort: 'high'),
+          ]),
+          ProviderGroup('b', 'Proxy', [ModelInfo(provider: 'b', id: 'gateway/b-2', name: 'Atlas-2')]),
+          ProviderGroup('c', 'Other', [ModelInfo(provider: 'c', id: 'nova', name: 'Nova-1')]),
+        ],
+        failures: [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog));
+      Future<void> browse() async {
+        await tester.tap(find.byTooltip('搜索模型'));
+        await pumpFrames(tester, 4);
+        await tester.tap(find.text('按模型'));
+        await pumpFrames(tester, 5);
+        expect(find.text('Atlas-2'), findsOneWidget);
+        expect(tester.getTopLeft(find.text('Atlas-2')).dy, lessThan(tester.getTopLeft(find.text('Atlas-10')).dy));
+        expect(tester.getTopLeft(find.text('Atlas-10')).dy, lessThan(tester.getTopLeft(find.text('Nova-1')).dy));
+        await tester.tap(find.text('Atlas-2'));
+        await pumpFrames(tester, 7);
+        expect(find.text('a-two'), findsOneWidget);
+        expect(find.text('gateway/b-2'), findsOneWidget);
+        expect(find.text('a-ten'), findsNothing);
+        expect(find.text('nova'), findsNothing);
+      }
+
+      final before = _picked(tester, harness);
+      await browse();
+      expect(_picked(tester, harness), before);
+      await tester.tap(find.text('a-two'));
+      await pumpFrames(tester, 6);
+      final first = _picked(tester, harness)!;
+      expect((first.provider, first.model, first.reasoningEffort), ('a', 'a-two', 'high'));
+      expect(find.text('思考深度'), findsOneWidget);
+      await browse();
+      await tester.tap(find.text('gateway/b-2'));
+      await pumpFrames(tester, 8);
+      final second = _picked(tester, harness)!;
+      expect((second.provider, second.model, second.reasoningEffort), ('b', 'gateway/b-2', null));
+      expect(find.text('思考深度'), findsNothing);
+      expect(catalog.groups.first.models.first.id, 'a-ten');
+    });
+
+    testWidgets('model-first search keeps its filter and distinct raw ids on one channel', (tester) async {
+      const catalog = ModelCatalog(
+        defaultSelection: ModelSelection(provider: 'custom', model: 'v1'),
+        routableProviders: ['custom', 'backup'],
+        groups: [
+          ProviderGroup('custom', 'Relay', [
+            ModelInfo(provider: 'custom', id: 'v1', name: 'Shared'),
+            ModelInfo(provider: 'custom', id: 'v2', name: 'Shared'),
+          ]),
+          ProviderGroup('backup', 'Backup', [ModelInfo(provider: 'backup', id: 'v3', name: 'Shared')]),
+        ],
+        failures: [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog));
+      await tester.tap(find.byTooltip('搜索模型'));
+      await pumpFrames(tester, 4);
+      await tester.enterText(find.byKey(const ValueKey('model-search')), 'relay shared');
+      await tester.tap(find.text('按模型'));
+      await pumpFrames(tester, 5);
+      await tester.tap(find.descendant(of: find.byType(ExpansionTile), matching: find.text('Shared')));
+      await pumpFrames(tester, 7);
+      expect(find.text('v1'), findsOneWidget);
+      expect(find.text('v2'), findsOneWidget);
+      expect(find.text('v3'), findsNothing);
+      await tester.tap(find.text('v2'));
+      await pumpFrames(tester, 5);
+      expect(_picked(tester, harness)?.model, 'v2');
+    });
+
     testWidgets('one channel: a label, no filter; cards and efforts', (tester) async {
       await _openSheet(tester, _harness(testCatalog));
       expect(find.text('选择模型'), findsOneWidget);
@@ -229,10 +504,30 @@ void main() {
       expect(find.text('V41 Flash'), findsOneWidget);
       expect(find.text('思考深度'), findsOneWidget);
       // Only the effort selector is a segmented pill.
-      expect(find.byType(SegmentedPill<String>), findsOneWidget);
-      for (final label in ['不思考', '低', '高', '最高']) {
+      expect(find.byType(SegmentedPill<String?>), findsOneWidget);
+      for (final label in ['默认', '不思考', '低', '高', '最高']) {
         expect(find.text(label), findsOneWidget);
       }
+    });
+
+    testWidgets('the picker follows the local channel and model order without picking', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      final harness = await _openSheet(
+        tester,
+        _harness(
+          multiCatalog,
+          model: const ModelSelection(provider: 'openrouter', model: 'z-ai/glm-4.6', reasoningEffort: 'off'),
+        ),
+      );
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      await container.read(providerOrderProvider(null).notifier).save(['openrouter', 'deepseek-official']);
+      await container.read(providerOrderProvider('openrouter').notifier).save(['z-ai/glm-4.6', 'moonshotai/kimi-k2']);
+      await pumpFrames(tester, 5);
+      expect(tester.getCenter(find.text('OpenRouter')).dx, lessThan(tester.getCenter(find.text('DeepSeek')).dx));
+      expect(tester.getCenter(find.text('GLM 4.6')).dx, lessThan(tester.getCenter(find.text('Kimi K2')).dx));
+      expect(_picked(tester, harness), isNull);
+      expect(multiCatalog.groups.last.models.first.id, 'moonshotai/kimi-k2');
     });
 
     testWidgets('the filter opens on the current channel and only filters', (tester) async {
@@ -243,7 +538,8 @@ void main() {
           model: const ModelSelection(provider: 'openrouter', model: 'z-ai/glm-4.6', reasoningEffort: 'off'),
         ),
       );
-      expect(find.byType(SegmentedPill<String>), findsNWidgets(2));
+      expect(find.byType(SegmentedPill<String>), findsOneWidget);
+      expect(find.byType(SegmentedPill<String?>), findsOneWidget);
       expect(find.text('GLM 4.6'), findsOneWidget);
       expect(find.text('V4 Pro'), findsNothing);
 
@@ -275,11 +571,57 @@ void main() {
       expect(picked.reasoningEffort, isNull);
       expect(find.text('思考深度'), findsNothing);
 
-      // Back to a model with efforts: its default comes in.
+      // Let the model decide instead of pinning today's default to the chat.
       await tester.tap(find.text('GLM 4.6'));
       await pumpFrames(tester, 6);
       expect(find.text('思考深度'), findsOneWidget);
-      expect(_picked(tester, harness)!.reasoningEffort, 'high');
+      expect(_picked(tester, harness)!.reasoningEffort, isNull);
+    });
+
+    testWidgets('model default clears a pinned effort without sending a synthetic value', (tester) async {
+      final harness = await _openSheet(tester, _harness(testCatalog, model: testCatalog.defaultSelection));
+      await tester.tap(find.text('默认'));
+      await tester.pump();
+      final picked = _picked(tester, harness)!;
+      expect(picked.model, testCatalog.defaultSelection!.model);
+      expect(picked.toJson(), isNot(contains('reasoningEffort')));
+      await pumpFrames(tester, 8);
+      expect(find.text('思考深度'), findsNothing);
+    });
+
+    testWidgets('model default stays unpinned when switching to another model with efforts', (tester) async {
+      final harness = await _openSheet(
+        tester,
+        _harness(
+          testCatalog,
+          model: const ModelSelection(provider: 'deepseek-official', model: 'deepseek-v4-pro'),
+        ),
+      );
+      final pill = find.byType(SegmentedPill<String?>);
+      expect(tester.widget<SegmentedPill<String?>>(pill).selected, isNull);
+      await tester.tap(find.text('V41 Flash'));
+      await pumpFrames(tester, 5);
+      expect(tester.widget<SegmentedPill<String?>>(pill).selected, isNull);
+      expect(_picked(tester, harness)!.reasoningEffort, isNull);
+    });
+
+    testWidgets('even a model with one explicit effort can return to its default', (tester) async {
+      const selected = ModelSelection(provider: 'custom', model: 'solo', reasoningEffort: 'high');
+      const catalog = ModelCatalog(
+        defaultSelection: selected,
+        routableProviders: ['custom'],
+        groups: [
+          ProviderGroup('custom', 'Gateway', [
+            ModelInfo(provider: 'custom', id: 'solo', name: 'Solo', efforts: [_high]),
+          ]),
+        ],
+        failures: [],
+      );
+      final harness = await _openSheet(tester, _harness(catalog, model: selected));
+      await tester.tap(find.text('默认'));
+      await tester.pump();
+      expect(_picked(tester, harness)!.reasoningEffort, isNull);
+      await pumpFrames(tester, 8);
     });
 
     testWidgets('a custom model with no default starts at 中, else its lowest thinking level', (tester) async {
@@ -295,11 +637,50 @@ void main() {
       await tester.tap(find.text('Qwen3 Coder'));
       await pumpFrames(tester, 6);
       expect(_picked(tester, harness)!.reasoningEffort, 'medium', reason: 'not 不思考');
-      expect(tester.widget<SegmentedPill<String>>(find.byType(SegmentedPill<String>).last).selected, 'medium');
+      expect(tester.widget<SegmentedPill<String?>>(find.byType(SegmentedPill<String?>)).selected, 'medium');
 
       await tester.tap(find.text('GLM 4.6'));
       await pumpFrames(tester, 6);
       expect(_picked(tester, harness)!.reasoningEffort, 'high', reason: 'no 中: the lowest that thinks');
+    });
+
+    testWidgets('effort follows a drag anywhere on the track and commits the last move before a frame', (tester) async {
+      final harness = await _openSheet(tester, _harness(testCatalog, model: testCatalog.defaultSelection));
+      final gesture = await tester.startGesture(tester.getCenter(find.text('不思考')));
+      await gesture.moveBy(const Offset(24, 0));
+      await tester.pump();
+      expect(_picked(tester, harness), isNull);
+      await gesture.moveTo(tester.getCenter(find.text('低')));
+      await gesture.up();
+      await tester.pump();
+      expect(harness.controllers['s1']!.models.map((m) => m.reasoningEffort), ['low']);
+      await pumpFrames(tester, 8);
+      expect(find.text('思考深度'), findsNothing);
+    });
+
+    testWidgets('a cancelled effort drag leaves the current choice in place', (tester) async {
+      final harness = await _openSheet(tester, _harness(testCatalog, model: testCatalog.defaultSelection));
+      final gesture = await tester.startGesture(tester.getCenter(find.text('高')));
+      await gesture.moveTo(tester.getCenter(find.text('不思考')));
+      await tester.pump();
+      await gesture.cancel();
+      await pumpFrames(tester, 4);
+      expect(_picked(tester, harness), isNull);
+      expect(tester.widget<SegmentedPill<String?>>(find.byType(SegmentedPill<String?>)).selected, 'high');
+    });
+
+    testWidgets('a drag begun on one model cannot set the level of another', (tester) async {
+      final harness = await _openSheet(tester, _harness(testCatalog, model: testCatalog.defaultSelection));
+      final gesture = await tester.startGesture(tester.getCenter(find.text('高')));
+      await gesture.moveTo(tester.getCenter(find.text('不思考')));
+      await tester.pump();
+      await tester.tap(find.text('V41 Flash'));
+      await pumpFrames(tester, 3);
+      await gesture.up();
+      await pumpFrames(tester, 3);
+      final picked = harness.controllers['s1']!.models.single;
+      expect((picked.model, picked.reasoningEffort), ('deepseek-flash', 'high'));
+      expect(find.text('思考深度'), findsOneWidget);
     });
 
     testWidgets('an effort applies at once, then the sheet closes', (tester) async {
@@ -328,10 +709,29 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('opening a crowded picker reveals the active channel without picking', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      const model = ModelSelection(provider: 'aliyun', model: 'aliyun-ds');
+      final harness = await _openSheet(tester, _harness(crowdedCatalog, model: model));
+      expect(find.text('阿里云百炼').hitTestable(), findsOneWidget);
+      expect(_picked(tester, harness), isNull);
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      await container.read(providerOrderProvider(null).notifier).save(['aliyun', 'openrouter']);
+      await pumpFrames(tester, 4);
+      expect(find.text('阿里云百炼').hitTestable(), findsOneWidget);
+      expect(_picked(tester, harness), isNull);
+    });
+
     testWidgets('crowded channels scroll sideways instead of squeezing', (tester) async {
       await _openSheet(tester, _harness(crowdedCatalog));
-      expect(find.byType(SegmentedPill<String>), findsOneWidget);
-      expect(find.byType(ListView), findsOneWidget);
+      expect(find.byType(SegmentedPill<String?>), findsOneWidget);
+      expect(find.text('阿里云百炼').hitTestable(), findsNothing);
+      await tester.drag(find.text('DeepSeek'), const Offset(-500, 0));
+      await pumpFrames(tester, 8);
+      expect(find.text('阿里云百炼').hitTestable(), findsOneWidget);
+      await tester.drag(find.text('阿里云百炼'), const Offset(500, 0));
+      await pumpFrames(tester, 8);
       await tester.tap(find.text('OpenRouter'));
       await pumpFrames(tester, 4);
       expect(find.text('Kimi K2'), findsOneWidget);
@@ -418,6 +818,26 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a full-width model card also keeps names longer than two lines', (tester) async {
+      const label = 'Gateway Qwen 3 Coder Plus 480B A35B Instruct long context 256K · experimental · X1.20';
+      await tester.pumpWidget(
+        testApp(
+          const Scaffold(
+            body: SizedBox(
+              width: 222,
+              child: ModelCardGrid<String>(
+                entries: [(value: 'long', key: ValueKey('long'), name: label, description: null)],
+                selected: null,
+                onPick: null,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.renderObject<RenderParagraph>(find.text(label)).didExceedMaxLines, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a name with its price after it gets the whole row (#1627)', (tester) async {
       await _openSheetAlone(tester, priceTagCatalog, textScale: 1.3);
       for (final name in const ['GLM 5.3 · X0.79', 'Qwen3 Coder 480B A35B Instruct · X1.20']) {
@@ -452,19 +872,22 @@ void main() {
         expect(flash.left - pro.right, moreOrLessEquals(12, epsilon: 0.5));
 
         // Filter and effort pill span exactly the cards' width.
-        final pills = find.byType(SegmentedPill<String>);
+        final pills = find.bySubtype<SegmentedPill<String?>>();
+        expect(pills, findsNWidgets(2));
         for (var i = 0; i < pills.evaluate().length; i++) {
           final pill = tester.getRect(pills.at(i));
           expect(pill.left, moreOrLessEquals(pro.left, epsilon: 0.5));
           expect(pill.right, moreOrLessEquals(flash.right, epsilon: 0.5));
         }
 
-        // Removing the close key must also reclaim its column and gutter.
+        // The only title action is search; dismissal stays on the drag handle.
         final title = tester.getRect(find.text('选择模型'));
         expect(find.byType(SheetDragHandle), findsOneWidget);
         expect(find.byTooltip('关闭'), findsNothing);
         expect(title.left, moreOrLessEquals(SheetTitleBar.inset, epsilon: 0.5));
-        expect(width - title.right, moreOrLessEquals(SheetTitleBar.inset, epsilon: 0.5));
+        final search = tester.getRect(find.byTooltip('搜索模型'));
+        expect(title.right, lessThan(search.left));
+        expect(width - search.center.dx, moreOrLessEquals(SheetTitleBar.inset + SheetTitleBar.keySize / 2));
         expect(tester.takeException(), isNull);
       });
     }

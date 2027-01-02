@@ -471,12 +471,8 @@ Future<void> _closeBusySheet(WidgetTester tester) async {
     matching: find.byType(FilledButton),
   );
   expect(tester.widget<FilledButton>(submit).onPressed, isNull);
-  final close = find.descendant(
-    of: find.byType(SelfHostedLoginSheet),
-    matching: find.byTooltip(appL10n.commonClose),
-  );
-  expect(close, findsOneWidget);
-  await tester.runAsync(() => tester.tap(close));
+  // Beside the sheet: what was typed is on its way, so nothing asks about discarding it.
+  await tester.runAsync(() => tester.tapAt(const Offset(20, 20)));
   await _frames(tester);
   expect(find.byType(SelfHostedLoginSheet), findsNothing);
 }

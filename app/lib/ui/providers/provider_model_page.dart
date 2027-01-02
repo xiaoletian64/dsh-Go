@@ -29,7 +29,7 @@ import 'provider_widgets.dart';
 const contextPresets = [32768, 65536, 131072, 200000, 262144, 1000000];
 
 /// Quick picks under 「最大输出」.
-const maxOutputPresets = [8192, 16384, 32768, 65536, 131072];
+const maxOutputPresets = [8192, 16384, 32768, 64000, 65536, 131072];
 
 /// The levels a model offers when thinking is first switched on: the common
 /// OpenAI-style trio (what the web Models page starts with too, beside off).
@@ -61,17 +61,20 @@ class ProviderModelPage extends StatefulWidget {
 
 enum _F { context, maxOutput, effort }
 
+// The action bar overlays the scroll view above the keyboard.
+const _fieldScrollPadding = EdgeInsets.fromLTRB(20, 20, 20, FormBottomBar.height);
+
 class _ProviderModelPageState extends State<ProviderModelPage> {
   ProviderModelSpec get _model => widget.model;
 
   late final _name = TextEditingController(text: _model.name ?? '');
+  late final _offValue = TextEditingController(text: _model.reasoningEfforts?['off'] ?? '');
 
-  /// The counts as they will be written: exact until the text is edited (the
-  /// field shows 131072 as 「128K」), then whatever the text says.
+  /// Display and save the exact counts, including non-decimal presets.
   late int? _context = _model.contextWindow;
   late int? _maxOutput = _model.maxTokens;
   late final _contextText = TextEditingController(text: _format(_context));
-  late final _maxOutputText = TextEditingController(text: _format(_maxOutput));
+  late final _maxOutputText = TextEditingController(text: _maxOutput?.toString() ?? '');
 
   late final bool _initialImages = _model.acceptsImages(routeDefault: widget.defaults.input);
   late bool _images = _initialImages;
@@ -95,13 +98,14 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
   String? _formError;
   bool _saving = false;
 
-  late final Listenable _edits = Listenable.merge([_name, _contextText, _maxOutputText]);
+  late final Listenable _edits = Listenable.merge([_name, _contextText, _maxOutputText, _offValue]);
 
-  static String _format(int? value) => value == null ? '' : formatTokens(value);
+  static String _format(int? value) => value == null ? '' : editableTokenCount(value);
 
   @override
   void dispose() {
     _name.dispose();
+    _offValue.dispose();
     _contextText.dispose();
     _maxOutputText.dispose();
     super.dispose();
@@ -112,13 +116,21 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
   /// than the level names).
   ProviderModelSpec _result() {
     final name = _name.text.trim();
+    var extra = _model.extra;
+    if (_thinking && _offersOff && _offValue.text != (_model.reasoningEfforts?['off'] ?? '')) {
+      final value = _offValue.text.trim();
+      extra = {
+        ...extra,
+        'reasoningEfforts': {...?_model.reasoningEfforts, 'off': value.isEmpty ? null : value},
+      };
+    }
     var spec = ProviderModelSpec(
       id: _model.id,
       name: name.isEmpty ? null : name,
       contextWindow: _context,
       maxTokens: _maxOutput,
       input: _images == _initialImages ? _model.input : (_images ? const ['text', 'image'] : const ['text']),
-      extra: _model.extra,
+      extra: extra,
     );
     if (!setEquals(_declared, _initialLevels)) spec = spec.withReasoningEfforts(_declared);
     return spec;
@@ -148,16 +160,16 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
   /// A quick pick fills the field; picking the one already chosen empties it
   /// (back to the default).
   void _pickContext(int value) {
-    final again = _context != null && formatTokens(_context!) == formatTokens(value);
+    final again = _context == value;
     setState(() => _context = again ? null : value);
     _contextText.text = _format(_context);
     _clear(_F.context);
   }
 
   void _pickMaxOutput(int value) {
-    final again = _maxOutput != null && formatTokens(_maxOutput!) == formatTokens(value);
+    final again = _maxOutput == value;
     setState(() => _maxOutput = again ? null : value);
-    _maxOutputText.text = _format(_maxOutput);
+    _maxOutputText.text = _maxOutput?.toString() ?? '';
     _clear(_F.maxOutput);
   }
 
@@ -196,7 +208,7 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
     setState(() => _saving = true);
     try {
       await save(result);
-      if (mounted) Navigator.of(context).pop(result);
+      if (mounted) closeProviderPage(context, result);
     } catch (error) {
       if (mounted) setState(() => _formError = context.l10n.engineProviderSaveFailed(describeProviderError(error)));
     } finally {
@@ -227,7 +239,9 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
                     FormFieldBlock(
                       label: l10n.commonName,
                       child: TextField(
+                        scrollPadding: _fieldScrollPadding,
                         controller: _name,
+                        enabled: !_saving,
                         autocorrect: false,
                         textInputAction: TextInputAction.done,
                         inputFormatters: [LengthLimitingTextInputFormatter(64)],
@@ -243,9 +257,10 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
               children: [
                 FormFieldGroup(
                   children: [
-                    _CapacityField(
+                    CapacityField(
                       label: l10n.engineModelContextLength,
                       controller: _contextText,
+                      enabled: !_saving,
                       fallback: defaults.contextWindow,
                       presets: contextPresets,
                       value: _context,
@@ -253,11 +268,13 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
                       onChanged: _typedContext,
                       onPick: _pickContext,
                     ),
-                    _CapacityField(
+                    CapacityField(
                       label: l10n.engineModelMaxOutput,
                       controller: _maxOutputText,
+                      enabled: !_saving,
                       fallback: defaults.maxTokens,
                       presets: maxOutputPresets,
+                      exactPresets: true,
                       value: _maxOutput,
                       error: _errors[_F.maxOutput],
                       onChanged: _typedMaxOutput,
@@ -296,10 +313,30 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
                           ),
                           ExpandReveal(
                             open: _thinking,
-                            child: _LevelList(
-                              selected: _levels,
-                              error: _errors[_F.effort],
-                              onToggle: _saving ? null : _toggleLevel,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _LevelList(
+                                  selected: _levels,
+                                  error: _errors[_F.effort],
+                                  onToggle: _saving ? null : _toggleLevel,
+                                ),
+                                if (_offersOff) ...[
+                                  const SizedBox(height: 12),
+                                  FormFieldBlock(
+                                    label: l10n.engineModelOffValue,
+                                    helper: l10n.engineModelOffHint,
+                                    child: TextField(
+                                      scrollPadding: _fieldScrollPadding,
+                                      controller: _offValue,
+                                      enabled: !_saving,
+                                      autocorrect: false,
+                                      enableSuggestions: false,
+                                      decoration: InputDecoration(hintText: l10n.commonDefault),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                         ],
@@ -363,12 +400,15 @@ class _ProviderModelPageState extends State<ProviderModelPage> {
 
 /// A token count: the field (empty shows the route's default), its error, and
 /// a row of quick picks; the pick matching the value reads as chosen.
-class _CapacityField extends StatelessWidget {
-  const _CapacityField({
+class CapacityField extends StatelessWidget {
+  const CapacityField({
+    super.key,
+    this.enabled = true,
     required this.label,
     required this.controller,
     required this.fallback,
     required this.presets,
+    this.exactPresets = false,
     required this.value,
     required this.error,
     required this.onChanged,
@@ -379,6 +419,8 @@ class _CapacityField extends StatelessWidget {
   final TextEditingController controller;
   final int fallback;
   final List<int> presets;
+  final bool exactPresets;
+  final bool enabled;
   final int? value;
   final String? error;
   final ValueChanged<String> onChanged;
@@ -386,23 +428,24 @@ class _CapacityField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shown = value == null ? null : formatTokens(value!);
     return FormFieldBlock(
       label: label,
       error: error,
       below: CapsuleGrid(
-        columns: presets.length,
+        columns: exactPresets ? 3 : presets.length,
         children: [
           for (final preset in presets)
             ChoiceCapsule(
-              label: formatTokens(preset),
-              selected: shown == formatTokens(preset),
-              onTap: () => onPick(preset),
+              label: exactPresets ? preset.toString() : formatTokens(preset),
+              selected: value == preset,
+              onTap: enabled ? () => onPick(preset) : null,
             ),
         ],
       ),
       child: TextField(
+        scrollPadding: _fieldScrollPadding,
         controller: controller,
+        enabled: enabled,
         autocorrect: false,
         enableSuggestions: false,
         textInputAction: TextInputAction.done,
@@ -412,7 +455,7 @@ class _CapacityField extends StatelessWidget {
         ],
         onChanged: onChanged,
         decoration: InputDecoration(
-          hintText: context.l10n.engineModelDefaultSize(formatTokens(fallback)),
+          hintText: context.l10n.engineModelDefaultSize(exactPresets ? '$fallback' : editableTokenCount(fallback)),
           error: error == null ? null : const SizedBox.shrink(),
         ),
       ),

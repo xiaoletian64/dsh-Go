@@ -41,8 +41,8 @@ export async function fixture(t) {
   const controllerFile = join(root, 'actual-api-session-controller.mjs');
   await writeFile(controllerFile,
     await readFile(join(prefix, 'node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js'), 'utf8')
-    + '\nexport { SessionCommandController, ApiSessionAgentController };\n');
-  const { SessionCommandController, ApiSessionAgentController } = await import(pathToFileURL(controllerFile));
+    + '\nexport { SessionCommandController, ApiSessionAgentController, ArchivedSessionGate };\n');
+  const { SessionCommandController, ApiSessionAgentController, ArchivedSessionGate } = await import(pathToFileURL(controllerFile));
   async function open({ create = true } = {}) {
     const ctx = new Context();
     async function close() {
@@ -69,6 +69,7 @@ export async function fixture(t) {
     await mount('dsh-storage-domain', { backend: 'json' });
     await mount('dsh-workspace', { indexConcurrency: 1 });
     await mount('dsh-agent-loop', {});
+    await ctx.plugin(ArchivedSessionGate).await();
     const adapter = new LocalAdapter();
     ctx.llm.registerAdapter([selection.provider], adapter);
     const apiAgents = new ApiSessionAgentController(ctx);

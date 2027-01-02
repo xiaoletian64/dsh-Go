@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../feel/feel.dart';
 import '../common/expandable_toolbar.dart';
 import '../common/smooth_size.dart';
 import 'glass.dart';
@@ -213,7 +214,7 @@ Widget glassSelectionToolbar(
       for (var i = 0; i < items.length; i++)
         TextSelectionToolbarTextButton(
           padding: TextSelectionToolbarTextButton.getPadding(i, items.length),
-          onPressed: items[i].onPressed,
+          onPressed: feelTap(items[i].onPressed),
           alignment: AlignmentDirectional.centerStart,
           child: Text(AdaptiveTextSelectionToolbar.getButtonLabel(context, items[i])),
         ),

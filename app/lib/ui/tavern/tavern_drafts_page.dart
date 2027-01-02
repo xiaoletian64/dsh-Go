@@ -65,11 +65,13 @@ class _TavernDraftsPageState extends ConsumerState<TavernDraftsPage> {
     final picked = await pickTavernFiles(context, ref);
     if (picked.isEmpty || !mounted) return;
     final file = picked.first;
-    final kind = switch (tavernFileKindOf(file.fileName, file.bytes)) {
+    final prepared = await prepareTavernImport(file.fileName, file.bytes);
+    final kind = switch (prepared.kind) {
       TavernFileKind.card => TavernAuthoringTargetKind.character,
       TavernFileKind.lorebook => TavernAuthoringTargetKind.lorebook,
       _ => null,
     };
+    if (!mounted) return;
     if (kind == null) {
       showBriefNotice(context, l10n.tavernDraftSeedUnsupported(file.fileName));
       return;
@@ -78,7 +80,7 @@ class _TavernDraftsPageState extends ConsumerState<TavernDraftsPage> {
     try {
       final draft = await ref
           .read(tavernProvider)
-          .createAuthoringSeed(TavernAuthoringSeedInput(kind: kind, bytes: file.bytes, fileName: file.fileName));
+          .createAuthoringSeed(TavernAuthoringSeedInput(kind: kind, bytes: prepared.bytes, fileName: file.fileName));
       if (mounted) await _open(draft.id);
     } on TavernAuthoringException catch (e) {
       if (mounted) showBriefNotice(context, l10n.tavernImportFileFailed(file.fileName, e.message));

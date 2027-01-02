@@ -16,6 +16,7 @@ extension SlimFeatureText on SlimFeature {
   IconData get icon => switch (this) {
     SlimFeature.companion => AppIcons.companionRoom,
     SlimFeature.tavern => AppIcons.tavern,
+    SlimFeature.botMode => AppIcons.bot,
     SlimFeature.pets => AppIcons.pet,
     SlimFeature.whaleIsland => AppIcons.whaleIsland,
     SlimFeature.community => AppIcons.community,
@@ -24,6 +25,7 @@ extension SlimFeatureText on SlimFeature {
   String title(L10n l10n) => switch (this) {
     SlimFeature.companion => l10n.companionTitle,
     SlimFeature.tavern => l10n.tavernTitle,
+    SlimFeature.botMode => 'DS Bot',
     SlimFeature.pets => l10n.slimPets,
     SlimFeature.whaleIsland => l10n.slimWhaleIsland,
     SlimFeature.community => l10n.hubSettingsCommunity,
@@ -33,6 +35,7 @@ extension SlimFeatureText on SlimFeature {
   String detail(L10n l10n) => switch (this) {
     SlimFeature.companion => l10n.slimCompanionDetail,
     SlimFeature.tavern => l10n.slimTavernDetail,
+    SlimFeature.botMode => '${l10n.modeSheetTitle} · ${l10n.modeStartup}',
     SlimFeature.pets => l10n.slimPetsDetail,
     SlimFeature.whaleIsland => l10n.slimWhaleIslandDetail,
     SlimFeature.community => l10n.slimCommunityDetail,

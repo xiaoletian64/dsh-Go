@@ -53,7 +53,6 @@
   "accessRestrictedTitle": "Permite primero los ajustes restringidos",
   "accessRestrictedTap": "En Accesibilidad, toca \"DSH Control del teléfono\"; cuando aparezca \"Ajuste restringido\", toca Aceptar",
   "accessRestrictedMenu": "En Información de la app, toca los tres puntos arriba a la derecha y elige \"Permitir ajustes restringidos\"",
-  "accessRestrictedAdvanced": "En Información de la app, abre \"Ajustes avanzados\" y activa \"Permitir ajustes restringidos\"",
   "accessRestrictedBack": "Vuelve a Accesibilidad y activa \"DSH Control del teléfono\"",
   "accessRestrictedHelp": "Ver guía",
   "accessOpenA11y": "Ir a Accesibilidad",
@@ -66,7 +65,8 @@
   "accessSummaryLeft": "{count, plural, one{1 sin activar} other{{count} sin activar}}",
   "accessSummaryMessage": "Puedes activar el resto cuando quieras en Ajustes › General › Permisos del sistema",
   "accessFinishFailed": "No se pudo completar la configuración",
-  "accessVoiceDownload": "El modelo de voz (unos {size} MB) empezará a descargarse cuando el motor esté listo. Consulta el progreso en Ajustes › General › Entrada de voz.",
+  "accessVoiceDownload": "El modelo de voz (unos {size} MB) se descarga cuando el motor esté listo. Míralo en Ajustes › General › Entrada de voz",
   "accessPageTitle": "Permisos del sistema",
-  "accessPageSubtitle": "Permisos del sistema que necesita cada función"
+  "accessPageSubtitle": "Permisos del sistema que necesita cada función",
+  "accessRestrictedXiaomi": "HyperOS 4: ⋮ en Información de la app. HyperOS 3: ⋮ en Permisos. MIUI antiguo: consulta los diagramas."
 }

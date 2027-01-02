@@ -18,7 +18,9 @@ import '../../state/hive_state.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'hive_comb.dart' show hiveLevel;
+import 'hive_compose.dart' show hiveMostCells;
 import 'hive_doing.dart';
+import 'hive_front.dart';
 import 'hive_layout.dart';
 import 'hive_map_paint.dart';
 import 'hive_map_parts.dart';
@@ -65,7 +67,7 @@ class HiveMap extends StatefulWidget {
   State<HiveMap> createState() => _HiveMapState();
 }
 
-class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
+class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin, HiveVisibility<HiveMap> {
   final _motion = HiveMotion();
   late final Ticker _ticker = createTicker(_tick);
   var _seen = <String>{};
@@ -75,8 +77,8 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
   static const _beat = Duration(milliseconds: 55);
   Timer? _sway;
 
-  /// Whether the page is in view at all.
-  bool _shown = true;
+  @override
+  void onHiveVisibilityChanged() => _rest();
 
   /// Cells settle for a moment after anything changed.
   double _settled = 300;
@@ -94,7 +96,6 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _motion.still = AppMotion.reduced(context);
-    _shown = TickerMode.valuesOf(context).enabled;
     _rest();
   }
 
@@ -183,7 +184,7 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
   void _rest() {
     _sway?.cancel();
     _sway = null;
-    if (_ticker.isActive || _motion.still || !_shown) return;
+    if (_ticker.isActive || _motion.still || !hiveVisible) return;
     if (!widget.model.cells.values.any((cell) => (cell.busy && !cell.waiting) || cell.asked)) return;
     _sway = Timer.periodic(_beat, (_) {
       if (SchedulerBinding.instance.framesEnabled) _motion.drift(_beat.inMilliseconds.toDouble());
@@ -223,15 +224,35 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
   Offset _eye(HiveLayout layout) =>
       Offset(layout.size.width / 2, max(layout.radius * 1.3, (layout.size.height - widget.cover) * 0.47));
 
-  HiveLayout _layOut(Size size) {
-    final model = widget.model;
-    final devices = [
-      for (final index in Iterable<int>.generate(model.devices.length))
-        [
-          for (final cell in model.cells.values)
-            if (cell.device == index) cell.id,
-        ],
+  // Sessions are grouped by backend. Share the comb before restoring their
+  // display order so a busy first backend doesn't hide every other one.
+  List<String> _mapCells(List<HiveCell> cells) {
+    if (cells.length <= hiveMostCells) return [for (final cell in cells) cell.id];
+    final groups = <String, List<String>>{};
+    for (final cell in cells) {
+      (groups[cell.agent] ??= []).add(cell.id);
+    }
+    final shown = <String>{};
+    for (var round = 0; shown.length < hiveMostCells; round++) {
+      for (final group in groups.values) {
+        if (round < group.length) shown.add(group[round]);
+        if (shown.length == hiveMostCells) break;
+      }
+    }
+    // The device panel can select a session that wasn't on the map.
+    final picked = widget.model.cells[widget.picked];
+    if (picked != null && picked.device == cells.first.device && !shown.contains(picked.id)) {
+      shown.remove(groups[picked.agent]!.lastWhere(shown.contains, orElse: () => shown.last));
+      shown.add(picked.id);
+    }
+    return [
+      for (final cell in cells)
+        if (shown.contains(cell.id)) cell.id,
     ];
+  }
+
+  HiveLayout _layOut(Size size, List<List<HiveCell>> groups) {
+    final devices = groups.map(_mapCells).toList();
     final key = '$size ${widget.roomy} ${devices.join('|')}';
     if (_laidOut != key) {
       _laidOut = key;
@@ -261,7 +282,11 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
       height: widget.height,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final layout = _layOut(Size(constraints.maxWidth, widget.height)), radius = layout.radius;
+          final groups = List.generate(model.devices.length, (_) => <HiveCell>[]);
+          for (final cell in model.cells.values) {
+            groups[cell.device].add(cell);
+          }
+          final layout = _layOut(Size(constraints.maxWidth, widget.height), groups), radius = layout.radius;
           // Where each device's cells lie, and how far they reach: the light it stands in.
           final nests = <({Offset at, double reach})>[
             for (final index in Iterable<int>.generate(model.devices.length))
@@ -323,7 +348,8 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
                       motion: _motion,
                       child: Semantics(
                         button: true,
-                        label: '${model.devices[index].name}，${l10n.hiveConnected}',
+                        label:
+                            '${model.devices[index].name}，${model.devices[index].watch?.connectionLost == true ? l10n.chatDisconnected : l10n.hiveConnected}',
                         excludeSemantics: true,
                         onTap: () => widget.onPickDevice?.call(index),
                         child: GestureDetector(
@@ -382,6 +408,7 @@ class _HiveMapState extends State<HiveMap> with SingleTickerProviderStateMixin {
                       alignment: Alignment(-lean.toDouble(), 0),
                       child: HiveDeviceName(
                         device: model.devices[index],
+                        hidden: max(0, groups[index].length - hiveMostCells),
                         tint: tint,
                         onTap: () => widget.onPickDevice?.call(index),
                       ),

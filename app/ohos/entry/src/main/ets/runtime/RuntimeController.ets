@@ -27,6 +27,7 @@ import { agentReminderAccess, backgroundComputePermission, backgroundComputeStat
 
 type RuntimeSink = (event: Map<string, Object | null>) => void;
 const LIFECYCLE_NOTICE = '前后台状态尚未同步，本机任务可能仍在暂停或运行；正在重试。';
+const LINUX_STOP_NOTICE = 'Linux 任务或资源收尾未确认，停止操作未完成。请查看 Linux 状态后重试。';
 // Short of Android's two minutes: the system ending a suspended app is ordinary here,
 // and a phone app is often only on screen for a moment. Long enough to outlast a start
 // that crashes.
@@ -866,7 +867,13 @@ export class RuntimeController {
     if (this.pending === 'install') throw new RuntimeChannelError('reset_busy', '安装进行中，未提交重置。');
     // Stop admission synchronously, including a loader currently awaiting I/O.
     this.resetRequested = true;
-    await this.stop();
+    try { await this.stop(); }
+    catch (error) {
+      // No reset journal has been requested yet. Do not present this as a
+      // pending reset. Linux admission stays closed until stop is retried.
+      this.resetRequested = false;
+      throw error as Error;
+    }
     await this.recovery.requestReset(keep, util.generateRandomUUID(), reinstall);
     try { this.emitStatus(); }
     finally {
@@ -893,9 +900,10 @@ export class RuntimeController {
       if (state.baseUrl !== null && state.token !== null) {
         try { await this.linux.shutdown(state.baseUrl, state.token); }
         catch (error) {
-          this.lastError = 'Linux 任务或资源收尾未确认，停止操作未完成；请查看 Linux 状态后重试。';
+          this.lastError = LINUX_STOP_NOTICE;
           this.emitStatus(); throw error as Error;
         }
+        if (this.lastError === LINUX_STOP_NOTICE) this.lastError = null;
       } else if (state.phase === 'running') {
         throw new RuntimeChannelError('ohos_linux_shutdown_unconfirmed', '运行中的引擎缺少可信控制入口，未停止 Node。');
       }

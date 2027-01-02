@@ -21,7 +21,9 @@ class CompanionSessionPeer extends DshClient {
   final _bySession = <String, List<StreamController<DshEvent>>>{};
   final records = <String, List<Map<String, Object?>>>{};
   final prompts = <({String session, String text, String requestId})>[];
+  final promptImages = <List<PromptImage>>[];
   bool dropNext = false;
+  Object? promptFailure;
   Completer<void>? releaseEcho;
   Completer<void>? releaseCommit;
   final scriptedWords = <String, String>{};
@@ -80,10 +82,12 @@ class CompanionSessionPeer extends DshClient {
   }) async {
     final id = requestId!;
 
+    promptImages.add(images);
     prompts.add((session: sessionId, text: text, requestId: id));
     if (!firstPrompt.isCompleted) firstPrompt.complete();
     final gate = holdBeforeResponse;
     if (gate != null) await gate;
+    if (promptFailure case final failure?) throw failure;
     if (dropNext) {
       dropNext = false;
       throw const DshTransportException('Prompt result unknown');

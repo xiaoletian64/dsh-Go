@@ -77,6 +77,17 @@ Future<void> _tick() => Future<void>.delayed(Duration.zero);
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('a full twenty-item share retains native ownership and selection order', () async {
+    final input = await _input();
+    final files = [for (var i = 0; i < 20; i++) await _file(input, '$i.pdf')];
+    final share = await input.receive(files);
+    final request = await ComposeRequest.fromShare(share);
+    await share.consumption!.finish();
+    expect(request.attachments.map((a) => a.name), [for (var i = 0; i < 20; i++) '$i.pdf']);
+    expect(input.acks.single.arguments, {'shareId': input.id});
+    expect(files.every((file) => file.existsSync()), isTrue);
+  });
+
   test('OH files stay owned until the whole actual read completes; ACK is one ID only', () async {
     final input = await _input();
     final a = await _file(input, 'a.pdf'), b = await _file(input, 'b.pdf');

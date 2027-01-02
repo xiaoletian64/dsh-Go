@@ -75,6 +75,36 @@ class NeuralGateTest {
         }
     }
 
+    @Test fun repeatedPlaybackOffDoesNotRestartTheSpeechWindow() {
+        Capture().use { c ->
+            assertTrue(c.feed(0.9f, 5).isEmpty())
+            c.gate.setPlaying(false, c.now)
+            assertEquals(listOf(Edge.START), c.feed(0.9f, 1))
+        }
+        val volume = SpeechGate()
+        repeat(5) { assertEquals(Edge.NONE, volume.consume(-20.0, it * 20L)) }
+        volume.setPlaying(false, 100)
+        assertEquals(Edge.START, volume.consume(-20.0, 100))
+    }
+
+    @Test fun audibleFramesWithLowVadScoresOnlyOpenTheChosenVolumeGate() {
+        val voiced = ShortArray(320) { if (it % 80 < 40) 6000 else -6000 }
+        val quiet = ShortArray(320)
+        fun edges(gate: TurnGate): List<Edge> = buildList {
+            repeat(100) { index ->
+                val frame = if (index in 10..39) voiced else quiet
+                val edge = gate.consume(frame, SpeechGate.levelOf(frame, frame.size), index * 20L)
+                if (edge != Edge.NONE) add(edge)
+            }
+        }
+        Capture().use { c ->
+            c.vad.value = 0.1f
+            assertTrue(edges(callGate(false, true) { c.gate }).isEmpty())
+        }
+        val volume = callGate(true, true) { error("Volume mode should not initialize the neural models") }
+        assertEquals(listOf(Edge.START, Edge.END), edges(volume))
+    }
+
     @Test fun aFailedTurnModelEndsThePauseAfterTheHangoverAndIsReportedOnce() {
         Capture().use { c ->
             c.turn.fails = true

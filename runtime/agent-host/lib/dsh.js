@@ -2,11 +2,11 @@
 // when asked, installed when asked. Its settings and keys are never touched: it is only run as
 // `dsh web --host 127.0.0.1 --port 0 --no-open`, like the app does over SSH (remote_bootstrap.dart).
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmod, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CliEnvironmentManager, dedupePathEntries, dshCliEnv, injectNodeDir, pathKeyOf, resolveWindowsFnmDefaultDirs, splitPathEnv } from './agents/cli-env.js';
 import { installPackages } from './agents/package-install.js';
@@ -43,12 +43,31 @@ function withNodeOnPath(env) {
   return injectNodeDir(env);
 }
 
+// Match npm's global command directory even when a GUI launcher has a stale
+// PATH. Only the user's config counts here, never the open project's .npmrc.
+function npmBin(home, env) {
+  let prefix = envValue(env, 'NPM_CONFIG_PREFIX');
+  if (!prefix) {
+    try {
+      const config = readFileSync(join(home, '.npmrc'), 'utf8');
+      for (const line of config.split(/\r?\n/)) {
+        const match = /^\s*prefix\s*=\s*(.*?)\s*$/i.exec(line);
+        if (match) prefix = match[1].replace(/^["']|["']$/g, '');
+      }
+    } catch { return; }
+  }
+  if (!prefix) return;
+  if (/^~(?:[\\/]|$)/.test(prefix)) prefix = join(home, prefix.slice(2));
+  if (!isAbsolute(prefix)) return;
+  return WINDOWS ? dshCliEnv({ Path: prefix }).Path : join(prefix, 'bin');
+}
+
 /** Where npm, nvm, fnm, volta, bun, pnpm, scoop, winget, mise, yarn and Homebrew put commands. */
 function places(home, env) {
   const nested = (root, ...rest) => {
     try { return readdirSync(root).sort(semverDesc).map(name => join(root, name, ...rest)); } catch { return []; }
   };
-  const pathEntries = splitPathEnv(env[pathKeyOf(env)] ?? '')
+  const pathEntries = [...splitPathEnv(env[pathKeyOf(env)] ?? ''), npmBin(home, env)]
     .filter(dir => !(WINDOWS && /(?:^|[\\/])microsoft[\\/]windowsapps(?:[\\/]|$)/i.test(dir)));
   if (WINDOWS) {
     const appData = envValue(env, 'APPDATA') ?? join(home, 'AppData', 'Roaming');
@@ -128,8 +147,20 @@ function launcher(file) {
   if (!WINDOWS || !/\.(cmd|bat)$/i.test(file)) return { file, args: [] };
   const text = readFileSync(file, 'utf8');
   const script = /"(?:%~?dp0%?|%dp0%|\$\{?basedir\}?)[\\/]?([^"\r\n]+\.[cm]?js)"/i.exec(text)?.[1];
-  const entry = script && join(dirname(file), script);
-  return entry && existsSync(entry) ? { file: process.execPath, args: [entry] } : { file, args: [], shell: true };
+  const shim = { file, args: [], shell: true };
+  if (script) {
+    try {
+      // Resolve pnpm's global package junction before probing or launching the script.
+      const entry = realpathSync(join(dirname(file), script));
+      if (isFile(entry)) return { file: process.execPath, args: [entry] };
+    } catch (error) {
+      // A custom shim may still work. Preserve the resolution failure if it does not.
+      const reason = Math.abs(error.errno) === 448 || error.code === 'ERROR_UNTRUSTED_MOUNT_POINT'
+        ? 'ERROR_UNTRUSTED_MOUNT_POINT (448)' : error.code ?? error.errno;
+      shim.entryError = `Cannot resolve the DSH script (${reason}). Check the installation and Windows junctions.`;
+    }
+  }
+  return shim;
 }
 
 /** `dsh` on this computer: `{ file, args, shell? }`, or undefined. */
@@ -138,6 +169,22 @@ export function findDsh({ home = homedir(), env = process.env } = {}) {
     for (const name of WINDOWS ? ['dsh.cmd', 'dsh.exe', 'dsh.bat'] : ['dsh']) {
       const file = join(directory, name);
       if (isFile(file)) return launcher(file);
+    }
+  }
+  // Web only, after all standalone locations. Desktop's private shim sets up
+  // its own Electron runtime, so don't unwrap it as an npm-generated script.
+  if (WINDOWS) {
+    const local = envValue(env, 'LOCALAPPDATA') ?? join(home, 'AppData', 'Local');
+    const roots = [
+      envValue(env, 'DSH_GO_HARNESS_HOME'),
+      join(local, 'Programs', 'DeepSeek Harness'),
+      ...['PROGRAMFILES', 'PROGRAMFILES(X86)'].map(key => envValue(env, key)).filter(Boolean)
+        .map(dir => join(dir, 'DeepSeek Harness')),
+    ];
+    for (const root of roots) {
+      if (!root || !isAbsolute(root) || !isFile(join(root, 'DeepSeek Harness.exe'))) continue;
+      const file = join(root, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd');
+      if (isFile(file)) return { file, args: [], shell: true };
     }
   }
 }
@@ -325,10 +372,14 @@ export function createDsh({ dataRoot, home = homedir(), env, cliEnv: sharedCliEn
   }
 
   async function probeSlot(pidPath, logPath, managed) {
-    const pid = Number(await readFile(pidPath, 'utf8').catch(() => ''));
+    // The files are for handover. While our child lives, use its actual PID
+    // and verified endpoint even if the files have been rotated or removed.
+    const owned = managed && !ownedExited;
+    const pid = owned ? ownedPid : Number(await readFile(pidPath, 'utf8').catch(() => ''));
     if (!pid || !alive(pid)) return undefined;
-    const found = launchOf(await readFile(logPath, 'utf8').catch(() => ''));
-    if (found && await answers(found, pid, managed)) return { ...found, pid, managed };
+    const known = owned && probes.get(true);
+    const found = known?.pid === pid && known.cookie ? known : launchOf(await readFile(logPath, 'utf8').catch(() => ''));
+    if (found && await answers(found, pid, managed)) return { port: found.port, token: found.token, pid, managed };
   }
 
   /** Prefer our own healthy process, then an opted-in Web instance or the SSH launch. */
@@ -534,7 +585,14 @@ export function createDsh({ dataRoot, home = homedir(), env, cliEnv: sharedCliEn
     child.once('exit', () => { exited = true; if (ownedPid === child.pid) ownedExited = true; });
     child.once('error', failure => { exited = true; spawnError = failure; if (ownedPid === child.pid) ownedExited = true; });
     child.unref();
-    if (child.pid) await writeFile(pidFile, String(child.pid));
+    async function discardChild() {
+      if (child.pid && !exited) await stopProcess(child.pid);
+      if (ownedPid === child.pid) { ownedPid = undefined; ownedExited = true; }
+    }
+    if (child.pid) {
+      try { await writeFile(pidFile, String(child.pid)); }
+      catch (error) { await discardChild(); throw error; }
+    }
     // Warm version and Windows external-instance caches alongside `dsh web` boot so `start()` returns right after readiness.
     versionOf(command, effectiveEnv).catch(() => null);
     if (WINDOWS && env === undefined && !detectExternal) {
@@ -548,12 +606,11 @@ export function createDsh({ dataRoot, home = homedir(), env, cliEnv: sharedCliEn
       if (exited || epoch !== lifecycle) break;
       await delay(100);
     }
-    if (child.pid && !exited) await stopProcess(child.pid);
-    if (ownedPid === child.pid) { ownedPid = undefined; ownedExited = true; }
+    await discardChild();
     await rm(pidFile, { force: true });
     if (epoch !== lifecycle) throw Object.assign(new Error('DSH start was cancelled'), { code: 'stopped' });
     const tail = redactTokens(await readFile(logFile, 'utf8').catch(() => '')).trim().split(/\r?\n/).slice(-5).join('\n');
-    const detail = tail || spawnError?.message || '';
+    const detail = [command.entryError, tail || spawnError?.message].filter(Boolean).join('\n');
     throw Object.assign(new Error(`DSH did not start${detail ? `: ${detail}` : ''}`), { code: 'start-failed' });
   }
 
@@ -580,8 +637,7 @@ export function createDsh({ dataRoot, home = homedir(), env, cliEnv: sharedCliEn
       await inFlight.catch(() => {});
       if (hadOwned && !ownedPid) stopped = true;
     }
-    const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''));
-    const targetPid = pid || (ownedPid && !ownedExited ? ownedPid : 0);
+    const targetPid = !ownedExited ? ownedPid : Number(await readFile(pidFile, 'utf8').catch(() => ''));
     if (targetPid && targetPid !== process.pid) {
       // Only stop a process we spawned or whose web.log proves it is our managed `dsh web` (never kill a recycled PID or DSH Desktop).
       let verified = targetPid === ownedPid && !ownedExited;

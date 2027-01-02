@@ -21,6 +21,18 @@ test('real chunked GET owns 0600 file and hashes exact bytes, no auth or media c
  const f=await setup(t,async(_req,res)=>{for(const chunk of parts){res.write(chunk);await new Promise(r=>setTimeout(r,2))}res.end()});
  const r=await f.stage(f.url,{directory:f.directory,maxBytes:20000});assert.equal(r.kind,'private-download');assert.deepEqual(await readFile(r.path),Buffer.concat(parts));assert.equal(r.bytes,17165);assert.equal(r.sha256,createHash('sha256').update(Buffer.concat(parts)).digest('hex'));assert.equal((await stat(r.path)).mode&0o777,0o600);assert.equal(r.mime,undefined);assert.equal(f.requests[0].authorization,undefined);assert.equal(f.requests[0].method,'GET');assert.equal(f.requests[0].acceptEncoding,'identity');
 });
+test('missing staging directory reports storage before fetching the URL',async t=>{
+ const f=await setup(t,(_q,r)=>r.end('saved'));
+ await assert.rejects(f.stage(f.url,{directory:join(f.directory,'missing')}),{code:'storage'});
+ assert.equal(f.requests.length,0);
+});
+test('filesystem failure on download handoff reports storage and removes the private file',async t=>{
+ const f=await setup(t,(_q,r)=>r.end('saved'));
+ const ownDownload=async()=>{throw Object.assign(new Error('synthetic disk error'),{code:'EIO'})};
+ await assert.rejects(f.stage(f.url,{directory:f.directory,ownDownload}),{code:'storage'});
+ assert.equal(f.requests.length,1);
+ assert.deepEqual(await readdir(f.directory),[]);
+});
 test('download file creation failure reports storage and permits a later retry',async t=>{
  const f=await setup(t,(_q,r)=>r.end('saved'));
  const original=fs.open;let failures=0;

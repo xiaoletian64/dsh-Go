@@ -1,7 +1,7 @@
 {
-  "macAutoStartHint": "Launch at sign-in without opening a window so this host stays ready",
+  "macAutoStartHint": "Start in the background at login",
   "macCloseToMenuBar": "Keep running when the window is closed",
-  "macCloseToMenuBarHint": "The host stays in the background; reopen from the Dock or menu bar. Turn off to quit when closing the window",
+  "macCloseToMenuBarHint": "Closing the window keeps it in the menu bar; off quits",
   "macMenuAbout": "About DSH Go",
   "macMenuBringAllToFront": "Bring All to Front",
   "macMenuCloseWindow": "Close Window",

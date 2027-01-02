@@ -304,6 +304,45 @@ void main() {
     );
   });
 
+  test('a pending session list cannot become the next identity’s baseline', () async {
+    await host.client.mux.ready();
+    host.paused.add('sessions');
+    c.listen(sessionsProvider, (_, _) {});
+    await c.pump();
+    final reads = host.requests['sessions']!;
+    expect(reads, hasLength(1));
+    c.read(switchIdentityProvider.notifier).set(ReadListIdentity.of(['profile-b']));
+    final current = c.read(sessionsProvider.future);
+    await c.pump();
+    expect(reads, hasLength(2));
+    reads.last.complete(ListHost.sessions('B'));
+    await current;
+    reads.first.complete(ListHost.sessions('A'));
+    await c.pump();
+    expect(c.read(sessionsProvider).requireValue.single.sessionId, 'B-0');
+  });
+
+  test('matching session ids do not carry a cached title into another identity', () async {
+    host.carrier.handlers['session/list'] = (_) => {
+      'items': [
+        {'sessionId': 'shared', 'updatedAt': 1793000000000, 'blank': false},
+      ],
+    };
+    var title = 'A title';
+    host.carrier.handlers['session/projections'] = (_) => {
+      'values': {'title': title},
+    };
+    c.listen(sessionsProvider, (_, _) {});
+    await c.read(sessionsProvider.future);
+    await c.pump();
+    expect(c.read(sessionsProvider.notifier).allSessions.single.title, 'A title');
+    title = 'B title';
+    c.read(switchIdentityProvider.notifier).set(ReadListIdentity.of(['profile-b']));
+    await c.read(sessionsProvider.future);
+    await c.pump();
+    expect(c.read(sessionsProvider.notifier).allSessions.single.title, 'B title');
+  });
+
   test('session refresh reverse completion retains newer list', () async {
     await c.read(sessionsProvider.future);
     host.paused.add('sessions');

@@ -12,8 +12,10 @@ export 'package:dsh_client/companion.dart' show companionScreenLineWords;
 /// while the person types; [backsOff]: unanswered lines slow her down.
 typedef CompanionScreenTempo = ({int glance, int aside, double salience, bool mindsBusy, bool backsOff});
 
+const _quietTempo = (glance: 60000, aside: 180000, salience: .8, mindsBusy: true, backsOff: true);
 const companionScreenTempos = <String, CompanionScreenTempo>{
-  'quiet': (glance: 60000, aside: 180000, salience: .8, mindsBusy: true, backsOff: true),
+  'silent': _quietTempo,
+  'quiet': _quietTempo,
   'normal': (glance: 20000, aside: 60000, salience: .7, mindsBusy: true, backsOff: false),
   'chatty': (glance: 10000, aside: 30000, salience: .6, mindsBusy: false, backsOff: false),
   'live': (glance: 5000, aside: 12000, salience: .5, mindsBusy: false, backsOff: false),
@@ -64,6 +66,7 @@ class CompanionScreenPace {
   }
 
   bool quipDue(int now, CompanionScreenReading reading, {required bool userBusy}) {
+    if (frequency == 'silent') return false;
     if (frequency == 'chatty' || frequency == 'live') return true;
     if (reading.salience < _tempo.salience) return false;
     if (_userAt != null && (now < _userAt! || now - _userAt! < 3000)) return false;

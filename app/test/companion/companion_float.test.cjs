@@ -127,24 +127,29 @@ function stage(float = true, fetcher, devices = {}) {
     cancelAnimationFrame: id => frames.delete(id),
     fetch: fetcher ?? (() => { throw new Error('unexpected fetch'); }),
     createImageBitmap: devices.createImageBitmap ?? (() => { throw new Error('unexpected bitmap'); }),
-    setTimeout() { throw new Error('unexpected timer'); }, clearTimeout() {},
+    setTimeout: devices.setTimeout ?? (() => { throw new Error('unexpected timer'); }), clearTimeout() {},
     setInterval() { throw new Error('unexpected interval'); },
     TextDecoder, TextEncoder,
   });
   vm.runInContext(source.replace(entry, `
   globalThis.harness = { boot, render,
-    texture(url) { return loadTexture(gl, url, []); },
-    install(m, g) { model = m; gl = g; },
+    texture(url, sizes = []) { return loadTexture(gl, url, sizes); },
+    install(m, g, settled = 0) { model = m; gl = g; settleUntil = settled; },
     mappings(e, a) { emotions = e; actions = a; authored = { emotions: e, actions: a }; },
     character(c) { character = c; adapter = null; applyCharacter(); },
     actionStart(name) { return life.actions.get(name)?.start; },
     setMood(m) { life.mood = m; },
+    breath(dt) {
+      let value;
+      animate.before({ set(id, v) { if (id === 'ParamBreath') value = v; }, add() {} }, dt);
+      return value;
+    },
     relax(now) { relaxEmotion(now); },
-    state() { return { mood: life.mood, emotion: life.emotion, actions: [...life.actions.keys()], disposed: floatDisposed }; }
+    state() { return { mood: life.mood, emotion: life.emotion, actions: [...life.actions.keys()], disposed: stageDisposed }; }
   };
 })();`), context, { timeout: 1000 });
   return { api: context.harness, command: value => window.stage.command(value), debug: () => window.stage.debug(), canvas, elements, model,
-    install: () => context.harness.install(model, gl), document, documentEvents, canvasEvents, windowEvents, posts, frames,
+    install: settled => context.harness.install(model, gl, settled), document, documentEvents, canvasEvents, windowEvents, posts, frames,
     at(time) { now = time; },
     render(time) { now = time; context.harness.render(time); },
     next(time) { const [id, fn] = frames.entries().next().value; frames.delete(id); now = time; fn(time); },
@@ -213,6 +218,79 @@ test('a native tap plays the room reaction, then gives her face back to the pet 
   assert.equal(s.api.state().emotion, 'happy', 'the state face has no deadline');
 });
 
+test('long-running sleep and wake transitions never jump the breath phase', () => {
+  const s = stage(true); s.install();
+  const dt = 1 / 30;
+  for (let i = 0; i < 180 / dt; i++) s.api.breath(dt);
+  let last = s.api.breath(dt);
+  for (const mood of ['sleeping', 'idle']) {
+    s.api.setMood(mood);
+    const values = [];
+    for (let i = 0; i < 8 / dt; i++) {
+      const value = s.api.breath(dt);
+      assert.ok(Math.abs(value - last) <= dt * 1.75 / 2, mood + ' jumped from ' + last + ' to ' + value);
+      values.push(value);
+      last = value;
+    }
+    assert.ok(Math.max(...values) - Math.min(...values) > 0.9, 'she still breathes');
+  }
+});
+
+test('room taps select the action of the hit zone, keeping the public zone id for taps and hugs', () => {
+  const timers = [];
+  const s = stage(false, undefined, { setTimeout: fn => timers.push(fn) }); s.install();
+  s.canvas.setPointerCapture = () => {};
+  s.model.hit = () => true;
+  s.api.character({
+    actions: { Spin: { ms: 200, tracks: {} } },
+    zones: [
+      { id: 'body', from: 0, to: 1, xFrom: -1, xTo: 0, action: 'tilt' },
+      { id: 'body', from: 0, to: 1, xFrom: 0, xTo: 1, action: 'Spin' },
+    ],
+  });
+  const finger = { pointerId: 1, clientX: 2.5, clientY: 2, timeStamp: 0 };
+  s.api.setMood('sleeping');
+  s.canvasEvents.get('pointerdown')(finger);
+  assert.equal(s.api.state().mood, 'idle');
+  assert.equal(s.api.actionStart('stretch'), undefined);
+  s.canvasEvents.get('pointerup')({ ...finger, type: 'pointerup', timeStamp: 80 });
+  assert.deepEqual(copy(s.api.state().actions), ['Spin']);
+  assert.deepEqual(s.posts.at(-1), { type: 'touch', zone: 'body', kind: 'tap' });
+  s.canvasEvents.get('pointerdown')(finger);
+  timers.at(-1)();
+  assert.deepEqual(s.posts.at(-1), { type: 'touch', zone: 'body', kind: 'hug' });
+});
+
+test('float taps can play a model motion, fall back on a missing name and respect reduced motion', () => {
+  for (const reduced of [false, true]) {
+    const s = stage(true, undefined, { search: '?mode=float&reduceMotion=' + Number(reduced) }); s.install();
+    const played = [];
+    s.model.motions.set('Wave_2', {});
+    s.model.playMotion = name => s.model.motions.has(name) && played.push(name);
+    for (const action of ['Wave_2', 'constructor']) {
+      s.api.character({ zones: [{ id: 'body', from: 0, to: 1, action }] });
+      s.command({ type: 'tap', x: 0.5, y: 0.5 });
+      assert.deepEqual(s.posts.at(-1), { type: 'touch', zone: 'body', kind: 'tap' });
+      assert.deepEqual(played, reduced ? [] : ['Wave_2']);
+    }
+    assert.deepEqual(copy(s.api.state().actions), reduced ? [] : ['duck']);
+  }
+});
+
+test('a missing mapped motion keeps its own curve, a built-in curve, or the zone reaction', () => {
+  for (const [action, mapping, expected] of [
+    ['Spin', { motion: 'Absent', ms: 200, tracks: {} }, 'Spin'],
+    ['nod', { motion: 'Absent' }, 'nod'],
+    ['Spin', { motion: 'Absent' }, 'duck'],
+  ]) {
+    const s = stage(); s.install();
+    s.model.playMotion = () => false;
+    s.api.character({ actions: { [action]: mapping }, zones: [{ id: 'body', from: 0, to: 1, action }] });
+    s.command({ type: 'tap', x: 0.5, y: 0.5 });
+    assert.deepEqual(copy(s.api.state().actions), [expected]);
+  }
+});
+
 test('a character with nothing authored still reacts to a tap, and wears no state it was not given', () => {
   const s = stage(); s.install();
   s.api.character({});
@@ -273,6 +351,28 @@ test('dispose during character loading fences even a fetch that resolves after a
   assert.equal(s.posts.length, 0);
 });
 
+test('#1240 the room checks a settled frame once and reports only an empty canvas', () => {
+  for (const visible of [true, false]) {
+    const s = stage(false, undefined, { search: '?checkFrame=1' });
+    let samples = 0;
+    s.document.createElement = tag => {
+      assert.equal(tag, 'canvas');
+      return { getContext: () => ({
+        drawImage(source) { assert.equal(source, s.canvas); },
+        getImageData() { samples++; return { data: new Uint8Array([1, 2, 3, visible ? 1 : 0]) }; },
+      }) };
+    };
+    s.install(3000);
+    s.render(100);
+    assert.equal(samples, 0, 'shaders are still loading');
+    s.next(3200);
+    s.next(3300);
+    assert.equal(samples, 1);
+    assert.equal(s.posts.filter(m => m.type === 'emptyFrame').length, visible ? 0 : 1);
+    assert.equal(s.frames.size, 1, 'a warning never stops the stage');
+  }
+});
+
 test('room mode keeps its pointer handlers, pause/resume and context restore behavior', () => {
   const s = stage(false); s.install(); s.render(100);
   assert.equal(s.canvasEvents.has('pointerdown'), true);
@@ -280,6 +380,9 @@ test('room mode keeps its pointer handlers, pause/resume and context restore beh
   s.command({ type: 'pause' }); assert.equal(s.frames.size, 0);
   assert.equal(s.counts().releases, 0);
   s.command({ type: 'resume' }); assert.equal(s.frames.size, 1);
+  s.canvasEvents.get('webglcontextlost')({ preventDefault() {} });
+  assert.equal(s.frames.size, 0);
+  assert.deepEqual(s.posts.filter(p => p.type === 'contextLost'), [{ type: 'contextLost' }]);
   s.canvasEvents.get('webglcontextrestored')(); assert.equal(s.counts().reloads, 1);
 });
 
@@ -380,6 +483,85 @@ for (const phase of ['metadata', 'resize']) test(`dispose during texture ${phase
   assert.equal(s.counts().lost, 1);
 });
 
+test('#1240 WebGL 1 can sample a non-power-of-two model texture, including after resizing', async () => {
+  for (const [width, height, webgl2, mipmap] of [
+    [1024, 512, false, true],
+    [640, 512, false, false],
+    [2048, 768, false, false], // The 1024 limit produces 1024 × 384.
+    [640, 512, true, true],
+  ]) {
+    const params = {};
+    let generated = false;
+    const s = stage(true, async () => ({ blob: async () => ({}) }), {
+      createImageBitmap: async (_, opts) => ({
+        width: opts.resizeWidth ?? width, height: opts.resizeHeight ?? height, close() {},
+      }),
+      glExtra: {
+        TEXTURE_MIN_FILTER: 'min', TEXTURE_MAG_FILTER: 'mag', TEXTURE_WRAP_S: 's', TEXTURE_WRAP_T: 't',
+        LINEAR: 'linear', LINEAR_MIPMAP_LINEAR: 'mip', CLAMP_TO_EDGE: 'clamp',
+        texStorage2D: webgl2 ? () => {} : undefined,
+        texParameteri(_, parameter, value) { params[parameter] = value; },
+        generateMipmap() { generated = true; },
+      },
+    });
+    s.install();
+    await s.api.texture('http://127.0.0.1/model.png');
+    assert.equal(generated, mipmap, `${width} × ${height}, WebGL ${webgl2 ? 2 : 1}`);
+    assert.deepEqual(params, mipmap
+      ? { min: 'mip', mag: 'linear' }
+      : { min: 'linear', mag: 'linear', s: 'clamp', t: 'clamp' });
+  }
+});
+
+test('disposing a float while reading PNG dimensions skips decoding and upload', async () => {
+  let enter, finish, decodes = 0;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const delayed = new Promise(resolve => { finish = resolve; });
+  const blob = {
+    type: 'image/png', size: 24,
+    slice: () => ({ arrayBuffer() { enter(); return delayed; } }),
+  };
+  const s = stage(true, async () => ({ blob: async () => blob }), {
+    createImageBitmap() { decodes++; },
+  });
+  s.install();
+  const loading = s.api.texture('http://127.0.0.1/synthetic.png');
+  await entered;
+  s.command({ type: 'dispose' });
+  finish(new ArrayBuffer(24));
+  await assert.rejects(loading, /float_disposed/);
+  assert.equal(decodes, 0);
+  assert.equal(s.counts().textures, 0);
+});
+
+test('#2445 floating PNG atlases request one decode at the upload size, with a smaller retry', async () => {
+  for (const [width, height, budget, expected] of [
+    [4096, 2048, '', [2048, 1024]],
+    [4096, 2048, '&gpuBudget=low', [1024, 512]],
+    [512, 1024, '&gpuBudget=low', [512, 1024]],
+    [1, 4096, '&gpuBudget=low', [1, 1024]],
+  ]) {
+    const header = Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000', 'hex');
+    header.writeUInt32BE(width, 16);
+    header.writeUInt32BE(height, 20);
+    const blob = new Blob([header], { type: 'image/png' });
+    const decoded = [], sizes = [];
+    const s = stage(true, async () => ({ blob: async () => blob }), {
+      search: '?mode=float&maxTexture=2048' + budget,
+      glExtra: { getParameter: () => 4096 },
+      createImageBitmap: async (_, opts) => {
+        const size = [opts.resizeWidth ?? width, opts.resizeHeight ?? height];
+        decoded.push(size);
+        return { width: size[0], height: size[1], close() {} };
+      },
+    });
+    s.install();
+    await s.api.texture('http://127.0.0.1/model.png', sizes);
+    assert.deepEqual(decoded, [expected]);
+    assert.deepEqual([...sizes[0]], [width, height]);
+  }
+});
+
 test('a texture within the limit is decoded once; a larger one again, scaled from the source', async () => {
   const upload = { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' };
   for (const [width, decodes] of [
@@ -452,6 +634,25 @@ test('a release exception cannot suppress context loss or the native fallback no
     [{ type: 'floatError', code: 'companion_context_lost' }]);
 });
 
+test('float reports a vanished picture once and announces its return', () => {
+  let opaque = true;
+  const s = stage(true, undefined, {
+    readPixels(w, h, target) {
+      target.fill(0);
+      if (opaque) target[(w + 1) * 4 + 3] = 255;
+    },
+  });
+  s.install();
+  s.render(0);
+  opaque = false;
+  s.next(2000);
+  s.next(4000);
+  opaque = true;
+  s.next(6000);
+  assert.deepEqual(s.posts.filter(p => p.type === 'floatBounds').map(p => p.bounds !== null),
+    [true, false, true]);
+});
+
 test('float reads every frame until first non-null bounds, then reads immediately on state, tap, resize or edge', () => {
   let opaque = false;
   const s = stage(true, undefined, {
@@ -472,7 +673,7 @@ test('float reads every frame until first non-null bounds, then reads immediatel
   assert.equal(s.counts().reads, 3);
   assert.equal(s.posts.length, 2);
   assert.notEqual(s.posts[1].bounds, null);
-  // Next idle frame within 200 ms skips readPixels.
+  // Next idle frame within the idle interval skips readPixels.
   s.next(120);
   assert.equal(s.counts().reads, 3);
   // State change triggers immediate read on next frame.
@@ -500,7 +701,11 @@ test('float DPR cap stays at 4 normally and drops to 2 under gpuBudget=low', () 
   const full = stage(true, undefined, { dpr: 4, search: '?mode=float' });
   full.install(); full.render(0);
   assert.equal(full.canvas.width, 20);
-  const low = stage(true, undefined, { dpr: 4, search: '?mode=float&gpuBudget=low' });
+  const page = '?mode=float&dpr=3&floatZoom=0.9&floatY=0';
+  const first = stage(true, undefined, { dpr: 4, search: page });
+  first.install(); first.render(0);
+  assert.equal(first.canvas.width, 15);
+  const low = stage(true, undefined, { dpr: 4, search: page + '&gpuBudget=low' });
   low.install(); low.render(0);
   assert.equal(low.canvas.width, 10);
 });

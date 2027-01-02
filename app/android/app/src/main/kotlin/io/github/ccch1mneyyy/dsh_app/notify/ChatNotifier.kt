@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.notify
 
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
+import io.github.ccch1mneyyy.dsh_app.phone.NotificationGate
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -218,7 +219,9 @@ class ChatNotifier(private val app: Context) {
             io.github.ccch1mneyyy.dsh_app.pet.ResultSilence.apply(
                 builder = builder,
                 group = tag,
+                locked = locked,
                 attention = post.attention,
+                host = post.host,
                 sessionId = post.sessionId,
                 kind = post.kind,
                 context = app,
@@ -359,14 +362,10 @@ class ChatNotifier(private val app: Context) {
 
     /** The system page where the person turns DSH's notifications (or one channel) back on. */
     fun settingsIntent(channel: String?): Intent {
-        val id = when (channel) {
-            "done" -> CHANNEL_DONE
-            "failed" -> CHANNEL_FAILED
-            "attention" -> CHANNEL_ATTENTION
-            else -> null
-        }
-        val intent = if (id != null && nm.areNotificationsEnabled()) {
-            ensureChannels()
+        val id = settingsChannel(channel, nm.areNotificationsEnabled())
+        val intent = if (id != null) {
+            // PhoneControl.status() has already checked and created its own channel.
+            if (id != NotificationGate.CHANNEL_CONFIRM) ensureChannels()
             Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, id)
         } else {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -630,6 +629,14 @@ class ChatNotifier(private val app: Context) {
         const val CHANNEL_FAILED = "dsh-chat-failed"
         private const val LEGACY_CHANNEL_DONE = "dsh-chat-done"
         const val CHANNEL_ATTENTION = "dsh-chat-attention"
+        internal fun settingsChannel(channel: String?, enabled: Boolean): String? = if (!enabled) null else when (channel) {
+            "done" -> CHANNEL_DONE
+            "failed" -> CHANNEL_FAILED
+            "attention" -> CHANNEL_ATTENTION
+            "phoneConfirmation" -> NotificationGate.CHANNEL_CONFIRM
+            else -> null
+        }
+
         const val KIND_FAILED = "failed"
         const val FAILED_COLOR_ARGB = 0xFFD94848.toInt()
         const val MAX_SUMMARY_LINES = 5

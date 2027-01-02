@@ -69,7 +69,7 @@ Future<List<String>> healProviderKeys(ProviderBackend backend, ProviderKeyVault 
   final wanted = <String, String>{};
   for (final MapEntry(key: id, value: key) in keys.entries) {
     final ref = settings.byRoute(id)?.apiKeyEnv;
-    if (ref != null && ref.isNotEmpty) wanted[ref] = key;
+    if (ref != null && ref.trim().isNotEmpty) wanted[ref] = key;
   }
   if (wanted.isEmpty) return const [];
   final status = await backend.credentials(wanted.keys.toList());

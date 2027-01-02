@@ -13,7 +13,7 @@
   "performanceAnimations": "인터페이스 애니메이션",
   "performanceSystemMotion": "시스템의 '애니메이션 제거' 설정도 함께 따라요",
   "performanceFluid": "플루이드 모션",
-  "performanceFluidHint": "탄성 있는 움직임, 터치 글로우, 카드로 펼쳐지는 페이지 전환. 배터리 소모는 거의 없어요",
+  "performanceFluidHint": "튕김, 누름 효과, 카드 펼침",
   "performanceMotionDetails": "모션 세부 설정",
   "performanceMotionDetailsHint": "점진적 블러, 빛 스캔, 텍스트 등장 효과를 원하는 대로 조절해요",
   "performanceProgressiveBlur": "점진적 가장자리 블러",
@@ -29,9 +29,15 @@
   "performanceRefresh": "화면 주사율",
   "performanceRefreshMax": "최대",
   "performanceRefreshSystem": "시스템",
-  "performanceRefreshHint": "자동: 화면이 움직일 때 최대 주사율을 쓰고 멈추면 시스템에 맡겨요. 시스템: 전적으로 시스템이 결정해요.",
-  "performanceRefreshHintOhos": "자동: 애니메이션과 스크롤 시 최대 주사율을 쓰고 멈추면 시스템에 맡겨요. 최대: 항상 최대 주사율을 유지하며 배터리 소모와 발열이 늘어요. 시스템: 별도로 요청하지 않아요.",
+  "performanceRefreshHint": "자동: 움직일 때 최고, 멈추면 시스템에 맡겨요",
+  "performanceRefreshHintOhos": "자동: 움직일 때 최고, 멈추면 시스템에 맡겨요. 항상 최고는 배터리와 발열이 늘어요.",
   "performanceFrameCache": "프레임 캐시",
   "performanceFrameCacheHint": "화면은 더 부드럽지만 터치 반응이 살짝 느려질 수 있어요",
-  "searchKwRefreshRate": "주사율 고주사율 120Hz 90Hz 부드러움 refresh rate"
+  "searchKwRefreshRate": "주사율 고주사율 120Hz 90Hz 부드러움 refresh rate",
+  "performanceKeepScreenOn": "작업 중 화면 켜 두기",
+  "performanceKeepScreenOnHint": "실행 중인 대화나 백그라운드 화면을 보는 동안 켜 둬요",
+  "performanceSlowConnect": "로컬 엔진 연결 대기 시간 늘리기",
+  "performanceSlowConnectHint": "느린 네트워크에서 재시도가 잦을 때. 엔진을 다시 시작하면 적용돼요",
+  "performanceEngineHeapCap": "로컬 엔진 힙 상한 (MiB)",
+  "performanceEngineHeapHint": "다음 시작부터 적용돼요. 너무 낮으면 긴 대화가 끊길 수 있어요."
 }

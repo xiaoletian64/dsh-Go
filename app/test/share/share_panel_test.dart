@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/share_code/conversation_share.dart';
 import 'package:dsh_app/share_code/share_codec.dart';
@@ -18,10 +19,12 @@ import 'package:dsh_app/state/artifacts.dart' show FilesChannel;
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/common/segmented_pill.dart';
 import 'package:dsh_app/ui/replay/conversation_out.dart';
 import 'package:dsh_app/ui/replay/replay_page.dart';
+import 'package:dsh_app/ui/share/qr_code.dart';
 import 'package:dsh_app/ui/share/share_card.dart';
 import 'package:dsh_app/ui/share/share_content.dart';
 import 'package:dsh_app/ui/share/share_export.dart';
@@ -29,6 +32,7 @@ import 'package:dsh_app/ui/share/share_image_page.dart';
 import 'package:dsh_app/ui/share/share_panel.dart';
 import 'package:dsh_app/ui/share/share_panel_pages.dart';
 import 'package:dsh_app/ui/share/share_picker.dart';
+import 'package:dsh_app/ui/share/share_recap.dart';
 import 'package:dsh_app/ui/share_code/share_code_panel.dart' show ShareQrPage;
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -299,6 +303,8 @@ ChatState _undoFixture() {
   );
 }
 
+final _stopConfirm = find.descendant(of: find.byType(ConfirmDialog), matching: find.text('停止分享'));
+
 Future<void> _tapAndPump(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
@@ -374,10 +380,12 @@ void main() {
     expect(_card(tester).content.blocks, hasLength(2));
     expect(_summary(tester), '2 条消息 · 密钥已隐藏');
     expect(find.byKey(const ValueKey('share-adjust')), findsNothing);
+    expect(find.byKey(const ValueKey('share-recap')), findsNothing);
 
     await _tap(tester, find.text('整段对话'));
     expect(_card(tester).content.blocks, hasLength(4));
     expect(_summary(tester), '4 条消息 · 密钥已隐藏');
+    expect(find.byKey(const ValueKey('share-recap')), findsOneWidget);
 
     await _tap(tester, find.text('选中消息'));
     expect(find.byType(MessagePicker), findsOneWidget);
@@ -390,6 +398,7 @@ void main() {
     expect(find.byType(MessagePicker), findsNothing);
     final pill = tester.widget<SegmentedPill<ShareScope>>(find.byType(SegmentedPill<ShareScope>));
     expect(pill.selected, ShareScope.picked);
+    expect(find.byKey(const ValueKey('share-recap')), findsNothing);
     expect(_card(tester).content.blocks, hasLength(4));
 
     await _key(tester, 'share-adjust');
@@ -530,13 +539,17 @@ void main() {
 
     await _key(tester, 'share-link-qr');
     expect(find.byType(ShareQrPage), findsOneWidget);
+    final poster = find.byKey(const ValueKey('share-qr-card'));
+    expect(find.descendant(of: poster, matching: find.text('永久有效')), findsOneWidget);
+    expect(find.descendant(of: poster, matching: find.byKey(QrCodeView.logoKey)), findsNothing);
+    expect(tester.widget<QrCodeView>(find.descendant(of: poster, matching: find.byType(QrCodeView))).data, clipboard);
     expect(find.byTooltip('关闭'), findsNothing);
     await _back(tester);
 
     await _key(tester, 'share-link-stop');
     expect(find.text('停止分享？'), findsOneWidget);
     expect(find.text('「修复登录重复提交」的链接会立即失效'), findsOneWidget);
-    await _key(tester, 'share-link-stop-confirm');
+    await _tapAndPump(tester, _stopConfirm);
     expect(panel.links.revoked, ['a1B2c3D4e5']);
     expect(find.text('已停止分享'), findsOneWidget);
     expect(find.byKey(const ValueKey('share-link-make')), findsOneWidget);
@@ -546,11 +559,78 @@ void main() {
 
     // Stopped again, the undo goes once the window has passed.
     await _key(tester, 'share-link-stop');
-    await _key(tester, 'share-link-stop-confirm');
+    await _tapAndPump(tester, _stopConfirm);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(find.text('已停止分享'), findsNothing);
     expect(find.byKey(const ValueKey('share-link-make')), findsOneWidget);
+  });
+
+  testWidgets('a hosted QR saves and shares only the dated white card, never the raw link as text', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const media = MethodChannel('dsh/media');
+    const path = MethodChannel('plugins.flutter.io/path_provider');
+    const share = MethodChannel('dev.fluttercommunity.plus/share');
+    final dir = (await tester.runAsync(() => Directory.systemTemp.createTemp('share-qr')))!;
+    addTearDown(() {
+      for (final channel in [media, path, share]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+      dir.deleteSync(recursive: true);
+    });
+    final saves = <Map>[];
+    final shares = <Map>[];
+    messenger.setMockMethodCallHandler(path, (_) async => dir.path);
+    messenger.setMockMethodCallHandler(media, (call) async {
+      if (call.method == 'saveImage') saves.add(call.arguments as Map);
+      return 'Pictures/qr.png';
+    });
+    messenger.setMockMethodCallHandler(share, (call) async {
+      shares.add(call.arguments as Map);
+      return 'dev.fluttercommunity.plus/share/unavailable';
+    });
+    await _open(tester, state: _fixture(), reply: 'a6', brightness: Brightness.dark);
+    await _key(tester, 'share-to-link');
+    await _key(tester, 'share-link-make');
+    await _key(tester, 'share-link-qr');
+    final poster = find.byKey(const ValueKey('share-qr-card'));
+    final date = DateTime.utc(2026, 11, 24, 12).toLocal();
+    expect(find.descendant(of: poster, matching: find.text('修复登录重复提交')), findsOneWidget);
+    expect(
+      find.descendant(of: poster, matching: find.text('${date.year} 年 ${date.month} 月 ${date.day} 日到期')),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: poster, matching: find.text('DSH Go · 扫码打开')), findsOneWidget);
+    expect(find.descendant(of: poster, matching: find.byType(ShareActionBar)), findsNothing);
+    await _key(tester, 'share-qr-save');
+    expect(saves.single['mime'], 'image/png');
+    expect(saves.single['name'], isNot(contains('#k=')));
+    final bytes = saves.single['bytes'] as Uint8List;
+    final size = tester.getSize(poster);
+    final png = ByteData.sublistView(bytes);
+    expect(png.getUint32(16), (size.width * 3).ceil());
+    expect(png.getUint32(20), (size.height * 3).ceil());
+    await _key(tester, 'share-qr-share');
+    expect(shares.single['text'], isNull);
+    final file = File((shares.single['paths'] as List).single as String);
+    expect(file.readAsBytesSync(), bytes);
+  });
+
+  testWidgets('a short hosted QR keeps its logo and its preview in a narrow split window', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 420);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(
+          body: ShareQrPage(link: 'https://go.test/open', title: 'Notes', expiry: 'No expiry'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(QrCodeView.logoKey), findsOneWidget);
+    expect(tester.getRect(find.byType(QrCodeView)).width, ShareQrPage.size);
+    expect(find.byKey(const ValueKey('share-qr-save')).hitTestable(), findsOneWidget);
   });
 
   testWidgets('failed revoke remains an active link and reports an error without an unhandled future', (tester) async {
@@ -587,7 +667,7 @@ void main() {
     await _key(tester, 'share-to-link');
     await _key(tester, 'share-link-make');
     expect(find.byKey(const ValueKey('share-link-copy')), findsOneWidget);
-    expect(find.textContaining('链接已生成可用'), findsOneWidget);
+    expect(find.textContaining('链接已生成，但没存到本机'), findsOneWidget);
   });
   testWidgets('session-only undo restores the link and displays restart warning', (tester) async {
     final panel = await _open(tester, state: _fixture(), reply: 'a6', operatingSystem: 'ohos');
@@ -628,7 +708,7 @@ void main() {
       expect(panel.links.uploads, hasLength(1));
       expect(find.byKey(const ValueKey('share-link-copy')), findsOneWidget);
       await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop')));
-      await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop-confirm')));
+      await _tapAndPump(tester, _stopConfirm);
       expect(panel.links.revoked, ['a1B2c3D4e5']);
       await _tapAndPump(tester, find.byKey(const ValueKey('share-link-restore')));
       expect(panel.links.restored, ['a1B2c3D4e5']);
@@ -649,7 +729,7 @@ void main() {
       final uploaded = decodeConversationFile(utf8.decode(panel.links.uploads.single.$1));
       expect(uploaded.share.entries.where((entry) => entry.type == 'tool'), isNotEmpty);
       await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop')));
-      await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop-confirm')));
+      await _tapAndPump(tester, _stopConfirm);
       await _back(tester);
       await _tapAndPump(tester, find.byKey(const ValueKey('share-toggle-工具调用')));
       await _tapAndPump(tester, find.byKey(const ValueKey('share-to-link')));
@@ -684,7 +764,7 @@ void main() {
       await _tapAndPump(tester, find.byKey(const ValueKey('share-link-make')));
       expect(panel.links.uploads.single.$2, LinkExpiry.month);
       await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop')));
-      await _tapAndPump(tester, find.byKey(const ValueKey('share-link-stop-confirm')));
+      await _tapAndPump(tester, _stopConfirm);
       await _tapAndPump(tester, find.text(LinkExpiry.forever.label));
       expect(
         tester.widget<SegmentedPill<LinkExpiry>>(find.byType(SegmentedPill<LinkExpiry>)).selected,
@@ -723,6 +803,91 @@ void main() {
   });
 
   // ── 文件 ──────────────────────────────────────────────────────────────────
+
+  test('recap counts actual tool records and redacts before clipping excerpts', () {
+    final items = [
+      UserChatItem(
+        seq: 1,
+        time: at(1000),
+        text: '<dsh-note>hidden note</dsh-note>Check /home/Pat/project API_KEY=private12345',
+        images: const [],
+        files: const [],
+      ),
+      for (final (name, status) in [
+        ('bash', ToolStatus.failed),
+        ('pwsh', ToolStatus.succeeded),
+        ('write', ToolStatus.succeeded),
+        ('edit', ToolStatus.denied),
+        ('edit', ToolStatus.streaming),
+        ('mcp__custom__write', ToolStatus.succeeded),
+      ])
+        ToolChatItem(callId: 'reused', name: name, arguments: '{"path":"private.go"}', status: status),
+      AssistantChatItem(
+        id: 'a2',
+        seq: 2,
+        time: at(2000),
+        text: '![alt](https://images.example/private.png)\n${'甲' * 292} password=privatesuffix\nend of long message',
+        interrupted: true,
+        reasoning: 'hidden reasoning',
+      ),
+      const AssistantChatItem(id: 'live', text: 'unfinished', reasoning: '', streaming: true),
+    ];
+    final recap = ShareRecap(items, tools: true, l10n: appL10n);
+    expect(recap.facts, containsAll(['2 条消息', '5 次工具调用', '命令工具调用 · 2', '成功返回的写入和编辑调用 · 1', '报错的工具调用 · 1']));
+    expect(recap.markdown, contains('消息时间跨度'));
+    expect(recap.markdown, contains('    Check ~/project API_KEY='));
+    expect(recap.markdown, contains('最近回复摘录 · 已中断'));
+    expect(recap.markdown, endsWith('…'));
+    for (final secret in ['Pat', 'private', 'hidden', 'unfinished', 'images.example', 'end of long message']) {
+      expect(recap.markdown, isNot(contains(secret)));
+    }
+    expect(ShareRecap(items, tools: false, l10n: appL10n).facts, hasLength(2));
+  });
+
+  testWidgets('recap saves and shares only the reviewed snapshot, respecting the tools toggle', (tester) async {
+    final initial = _undoFixture();
+    final controller = _Chat('s1', initial, const []);
+    final panel = await _open(tester, state: initial, reply: null, controller: controller, size: const Size(340, 660));
+    final model = SharePanelScope.of(tester.element(find.byType(SharePanelHome)));
+    await _key(tester, 'share-toggle-工具调用');
+    await _key(tester, 'share-recap');
+    final recap = tester.widget<ShareFilePage>(find.byType(ShareFilePage)).recap!;
+    expect(find.text(recap.hint), findsOneWidget);
+    expect(find.text(recap.facts.join('\n')), findsOneWidget);
+    expect(recap.excerpts, hasLength(2));
+    expect(recap.markdown, isNot(contains('工具调用')));
+    expect(panel.out.saved, isEmpty);
+    expect(panel.out.shared, isEmpty);
+    expect(model.built, isNull);
+    controller.emit(
+      ChatState(
+        items: [
+          ...initial.items,
+          const AssistantChatItem(id: 'late', text: 'unreviewed reply', reasoning: ''),
+        ],
+        loading: false,
+      ),
+    );
+    await tester.pump();
+    await _key(tester, 'share-file-save');
+    expect(panel.out.saved.single.$2, ConversationFormat.markdown);
+    expect(await tester.runAsync(panel.out.saved.single.$1.readAsString), recap.markdown);
+    expect(model.fileSaved, isFalse);
+    expect(model.recapSaved(recap), isTrue);
+    await _key(tester, 'share-file-send');
+    expect(panel.out.shared.single.$2, ConversationFormat.markdown);
+    expect(await tester.runAsync(panel.out.shared.single.$1.readAsString), recap.markdown);
+    expect(panel.links.uploads, isEmpty);
+    expect(model.built, isNull);
+    expect(controller.loadOlderCalls, 0);
+    await _back(tester);
+    await _key(tester, 'share-toggle-工具调用');
+    await _key(tester, 'share-recap');
+    final updated = tester.widget<ShareFilePage>(find.byType(ShareFilePage)).recap!;
+    expect(updated.markdown, contains('工具调用'));
+    expect(updated.markdown, contains('unreviewed reply'));
+    expect(model.recapSaved(updated), isFalse);
+  });
 
   testWidgets('文件: backing out of the save window reads as neither saved nor failed', (tester) async {
     final panel = await _open(tester, state: _fixture(), reply: 'a6', scope: ShareScope.whole);
@@ -1047,6 +1212,14 @@ void main() {
       await _key(tester, 'share-to-image');
       expect(tester.takeException(), isNull);
       for (final label in ['浅色', '深色', '纸张', '玻璃', '卡片', '提问', '模型与过程', '保存图片', '分享']) {
+        _expectWhole(tester, label);
+      }
+      await _back(tester);
+      await _tap(tester, find.text('整段对话'));
+      _expectWhole(tester, '复盘');
+      await _key(tester, 'share-recap');
+      expect(tester.takeException(), isNull);
+      for (final label in ['首条提问摘录', '最近回复摘录', 'Markdown', '保存', '分享']) {
         _expectWhole(tester, label);
       }
     });

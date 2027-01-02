@@ -272,6 +272,20 @@ void main() {
       expect(fmt(base.copyWith(hour: 18).nextRuns(_now)), '今天 18:00 / 明天 18:00 / 10月26日 周一 18:00');
     });
 
+    test('monthly preview matches the saved minute even after switching from a rule with seconds', () {
+      final daily = base.copyWith(second: 30, monthDays: {31});
+      expect(daily.withKind(RepeatKind.weekly).second, 30);
+      for (final rule in [daily, daily.withKind(RepeatKind.cron).copyWith(expression: '*/15 * * * *')]) {
+        final monthly = rule.withKind(RepeatKind.monthly);
+        expect(monthly.clockLabel, '09:00');
+        expect(monthly.toTiming()!.toChange(), {
+          'kind': 'cron',
+          'cron': {'expression': '0 9 31 * *', 'time_zone': _sh},
+        });
+        expect(monthly.nextRuns(_now, count: 1), [DateTime.utc(2026, 10, 31, 1)]);
+      }
+    });
+
     test('monthly skips months without the day', () {
       final d = base.copyWith(kind: RepeatKind.monthly, monthDays: {31});
       expect(fmt(d.nextRuns(_now)), '10月31日 周六 09:00 / 12月31日 周四 09:00 / 2027年1月31日 周日 09:00');

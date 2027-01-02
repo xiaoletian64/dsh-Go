@@ -20,8 +20,8 @@ import '../shell/golden_harness.dart';
 const _noToken = 'start failed: no startup token received within 180s';
 const _noPort = 'start failed: token seen but port 3080 never accepted connections';
 const _waiting = '启动失败，正在停止';
-const _tokenReason = '启动超时（180 秒未收到启动标记），请查看日志。';
-const _portReason = '已收到启动标记，但本机端口未就绪，请查看日志。';
+const _tokenReason = '引擎 180 秒内没启动好，查看日志';
+const _portReason = '引擎已启动，但连不上，查看日志';
 const _private = 'synthetic-private-token';
 const _execError = '/bin/sh: 1: exec: /usr/local/bin/dsh: Bad address';
 
@@ -108,10 +108,15 @@ void main() {
 
   test('no-token startup failure has an exact safe explanation in both languages', () {
     expect(humanizeRuntimeError(_noToken), _tokenReason);
+    expect(humanizeRuntimeError(_noToken.replaceFirst('180', '300')), _tokenReason.replaceFirst('180', '300'));
     AppLocale.use(AppLocale.en);
     expect(
       humanizeRuntimeError(_noToken),
-      'Startup timed out (no startup token after 180 seconds). Check the logs.',
+      "The engine didn't start within 180 s. Check the log",
+    );
+    expect(
+      humanizeRuntimeError(_noToken.replaceFirst('180', '600')),
+      "The engine didn't start within 600 s. Check the log",
     );
   });
 
@@ -121,7 +126,7 @@ void main() {
     AppLocale.use(AppLocale.en);
     expect(
       humanizeRuntimeError(_noPort),
-      "Startup token received, but the local service port isn't ready. Check the logs.",
+      "The engine started but can't be reached. Check the log",
     );
   });
 
@@ -139,6 +144,19 @@ void main() {
       expect(detail, appL10n.phoneEngineErrorSeeLogs);
       expect(detail, isNot(contains(_private)));
       expect(detail, isNot(contains('old-plugin')));
+    }
+  });
+
+  test('#2493 the installer reports storage amounts independently of the device locale', () {
+    const error = 'install failed: runtime_storage_insufficient:641,640';
+    for (final locale in AppLocale.all) {
+      AppLocale.use(locale);
+      expect(humanizeRuntimeError(error), appL10n.phoneEngineStorageDetails('641', '640'));
+      expect(
+        engineDetail(_status(phase: RuntimePhase.error, error: error)),
+        appL10n.phoneEngineStorageDetails('641', '640'),
+      );
+      expect(humanizeRuntimeError('$error token=$_private'), isNull);
     }
   });
 
@@ -191,7 +209,7 @@ void main() {
     expect(status.phase.isBusy, true);
     expect(EngineStatusView.of(_state(status)).label, _waiting);
     expect(engineDetail(status), contains(_portReason));
-    expect(engineDetail(status), isNot(contains('未收到启动标记')));
+    expect(engineDetail(status), isNot(contains('没启动好')));
     expect(EngineFailureCard.visibleFor(status), false);
   });
 

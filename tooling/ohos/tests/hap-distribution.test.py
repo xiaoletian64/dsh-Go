@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -75,7 +76,6 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(Path(calls[0][1]['cwd']).exists())
 
     def test_build_failure_restores_module_and_keeps_secrets_from_build_children(self):
-        import shutil
         import zipfile
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -117,9 +117,69 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn('fake-secret-never-log', result.stdout + result.stderr)
         self.assertIn('DSH_OHOS_SIGN_', result.stderr)
 
+    def test_skeleton_uses_utf8_overrides_and_restores_developer_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app, helpers = root / 'app', root / 'tooling/ohos'
+            helpers.mkdir(parents=True)
+            for name in ('build-hap.sh', 'hap-distribution.py', 'vendor_platform_switches.py'):
+                shutil.copy2(ROOT / 'tooling/ohos' / name, helpers / name)
+            for name in ('patch_framework.py', 'prepare-forks.py'):
+                (helpers / name).touch()
+            package = root / 'package'
+            (package / 'lib').mkdir(parents=True)
+            (package / 'lib/ui.dart').write_text('// 页面\ncase TargetPlatform.android:\n', encoding='utf-8')
+            packages = [{'name': name, 'rootUri': package.as_uri()}
+                        for name in ('cupertino_ui', 'gpt_markdown', 'material_ui', 'xterm')]
+            profile = 'ohos/entry/build-profile.json5'
+            files = {
+                profile: (ROOT / 'app' / profile).read_bytes(),
+                'ohos/entry/src/main/module.json5': json.dumps(self.fixture()).encode(),
+                'ohos/build-profile.json5': b'{"app":{"signingConfigs":[]}}',
+                'ohos/pubspec_overrides.ohos.yaml': b'dependency_overrides:\n',
+                '.dart_tool/package_config.json': json.dumps({'packages': packages}).encode(),
+                'pubspec.lock': b'original lock\n',
+                'pubspec_overrides.yaml': b'local override\n',
+                'ohos/.vendor/custom': b'local vendor',
+                'ohos/entry/libs/arm64-v8a/libnode.so': b'local library',
+                'ohos/entry/src/main/resources/rawfile/dsh-runtime/runtime.zip': b'local runtime',
+            }
+            for path, data in files.items():
+                (app / path).parent.mkdir(parents=True, exist_ok=True)
+                (app / path).write_bytes(data)
+            flutter = root / 'bin/flutter'
+            flutter.parent.mkdir()
+            flutter.write_text("""#!/bin/bash
+set -eu
+if [[ "$1" == pub ]]; then echo resolved >pubspec.lock; exit 0; fi
+[[ "$*" == "build hap --debug --no-codesign "* ]]
+if grep -q externalNativeOptions ohos/entry/build-profile.json5; then exit 2; fi
+[[ ! -f ohos/entry/libs/arm64-v8a/libnode.so ]]
+[[ ! -f ohos/entry/src/main/resources/rawfile/dsh-runtime/runtime.zip ]]
+grep -q 'path: ohos/.vendor/xterm' pubspec_overrides.yaml
+grep -q '页面' ohos/.vendor/xterm/lib/ui.dart
+grep -q 'TargetPlatform.ohos' ohos/.vendor/xterm/lib/ui.dart
+if [[ "$FAIL" == 1 ]]; then exit 73; fi
+mkdir -p build/hap/outputs/default
+echo skeleton >build/hap/outputs/default/entry-default-unsigned.hap
+""", encoding='utf-8')
+            flutter.chmod(0o755)
+            env = dict(os.environ, FLUTTER_OHOS=str(flutter), LC_ALL='C', PYTHONUTF8='0')
+            for name in ('DSH_OHOS_NATIVE_LIBS', 'DSH_NODE_HEADERS', 'DSH_OHOS_RUNTIME'):
+                env.pop(name, None)
+            output = app / 'build/hap/dsh-go-skeleton-unsigned.hap'
+            for fail in (True, False):
+                result = subprocess.run(['bash', str(helpers / 'build-hap.sh'), '--skeleton'],
+                                        env=dict(env, FAIL=str(int(fail))), capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 73 if fail else 0, result.stderr)
+                self.assertEqual(output.exists(), not fail)
+                for path, data in files.items():
+                    self.assertEqual((app / path).read_bytes(), data, path)
+            self.assertIn(b'no local engine', result.stdout)
+            self.assertEqual(output.read_bytes(), b'skeleton\n')
+
     def test_optional_image_is_staged_exactly_and_cleaned_on_build_failure(self):
         """Run the real staging shell; stop explicitly before SDK/build work."""
-        import shutil
         import zipfile
         for enabled in (False, True):
             with self.subTest(image=enabled), tempfile.TemporaryDirectory() as d:
@@ -172,7 +232,6 @@ class DistributionTests(unittest.TestCase):
 class RunnerPackageTests(unittest.TestCase):
     def test_official_package_requires_image_before_dependency_install(self):
         """Run the runner entry point with npm stubbed out; no SDK or build needed."""
-        import shutil
         with tempfile.TemporaryDirectory(prefix='hap-runner-') as d:
             root = Path(d)
             path = 'tooling/ohos/ci/package-hap.sh'
@@ -191,6 +250,7 @@ class RunnerPackageTests(unittest.TestCase):
             env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'],
                        RUNNER_TEMP=d, OHOS_SDK=d, DSH_NODE_HEADERS=d,
                        DSH_OHOS_NATIVE_LIBS=str(native))
+            env.pop('DSH_OHOS_LINUX_ASSETS', None)
             image = native / 'libdsh_image_codec.so'
             for state, payload in [('missing', None), ('empty', b''), ('supplied', b'fixture')]:
                 with self.subTest(state=state):
@@ -206,6 +266,26 @@ class RunnerPackageTests(unittest.TestCase):
                         self.assertIn(str(image), result.stderr)
                         self.assertIn('DSH_OHOS_NATIVE_LIBS', result.stderr)
                         self.assertIn('runtime/ohos/image/BUILD.zh.md', result.stderr)
+                        self.assertNotIn('fixture npm reached', result.stderr)
+                    self.assertFalse(hap.exists())
+
+            assets = root / 'Linux assets'
+            assets.mkdir()
+            (assets / 'install-manifest.json').write_text('{}')
+            linux = native / 'libdsh_linux.so'
+            for library, directory in [(False, True), (True, False), (True, True)]:
+                with self.subTest(library=library, directory=directory):
+                    if library:
+                        linux.write_bytes(b'fixture')
+                    selected = dict(env, DSH_OHOS_LINUX_ASSETS=str(assets)) if directory else env
+                    result = subprocess.run(['bash', str(script), str(aot), str(hap)],
+                                            env=selected, capture_output=True, text=True, timeout=30)
+                    if library and directory:
+                        self.assertEqual(result.returncode, 73, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn('DSH_OHOS_LINUX_ASSETS', result.stderr)
+                        self.assertIn('libdsh_linux.so', result.stderr)
                         self.assertNotIn('fixture npm reached', result.stderr)
                     self.assertFalse(hap.exists())
 

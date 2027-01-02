@@ -4,6 +4,8 @@ import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/tavern/tavern_chat_page.dart';
 import 'package:dsh_app/ui/tavern/tavern_inspector_page.dart';
+import 'package:dsh_app/ui/tavern/tavern_preset_page.dart';
+import 'package:dsh_app/ui/tavern/tavern_settings_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter/material.dart';
@@ -16,10 +18,14 @@ import '../support/test_fonts.dart';
 
 /// The preview, with a recorded turn for one reply.
 class _Recorded extends PreviewTavern {
-  _Recorded({this.usage = const TavernUsage(promptTokens: 131, cacheHitTokens: 96, completionTokens: 54), this.at})
-    : super(tick: const Duration(milliseconds: 1));
+  _Recorded({
+    this.usage = const TavernUsage(promptTokens: 131, cacheHitTokens: 96, completionTokens: 54),
+    this.at,
+    this.trimmed = 0,
+  }) : super(tick: const Duration(milliseconds: 1));
 
   final TavernUsage usage;
+  final int trimmed;
 
   /// When the turn was asked, if not now.
   final DateTime? at;
@@ -37,10 +43,10 @@ class _Recorded extends PreviewTavern {
       startedAt: at ?? DateTime.now(),
       finishedAt: at ?? DateTime.now(),
       status: TavernInspectionStatus.completed,
-      prompt: const PromptAssembly(
-        body: {'model': 'deepseek-flash'},
-        beforePostProcessing: [],
-        afterPostProcessing: [
+      prompt: PromptAssembly(
+        body: const {'model': 'deepseek-flash'},
+        beforePostProcessing: const [],
+        afterPostProcessing: const [
           PromptSegment(
             id: 'main',
             message: {'role': 'system', 'content': '你是林晚，雨夜小镇旅店的老板娘。只说一半。'},
@@ -55,7 +61,9 @@ class _Recorded extends PreviewTavern {
           ),
         ],
         excluded: [
-          PromptExclusion('nsfw', 'disabled', [PromptSource('preset', 'nsfw', label: 'NSFW Prompt')]),
+          const PromptExclusion('nsfw', 'disabled', [PromptSource('preset', 'nsfw', label: 'NSFW Prompt')]),
+          for (var i = 0; i < trimmed; i++)
+            PromptExclusion('older-$i', 'history-budget', [PromptSource('history', 'old-$i')]),
         ],
         budget: 8000,
         remainingBudget: 7872,
@@ -94,6 +102,32 @@ Future<void> _open(WidgetTester tester, PreviewTavern tavern, Widget home) async
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('a long inspection only builds the exclusions around the viewport', (tester) async {
+    await _open(tester, _Recorded(trimmed: 666), const TavernInspectorPage(chatId: 'c', nodeId: 'r1'));
+    final last = find.byKey(const ValueKey('tavern-inspect-excluded-older-665'));
+    expect(last, findsNothing);
+    await tester.scrollUntilVisible(last, 5200, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(last, findsOneWidget);
+    expect(find.byKey(const ValueKey('tavern-inspect-excluded-older-0')), findsNothing);
+  });
+
+  for (final custom in [false, true]) {
+    testWidgets('history omitted by the budget links to this chat’s current preset, custom=$custom', (tester) async {
+      final tavern = _Recorded(trimmed: 1);
+      if (custom) {
+        final imported = await tester.runAsync(() => tavern.importPreset('{"temperature":1}', fileName: '故事.json'));
+        await tavern.bindPreset('c', imported!.preset.id);
+      }
+      await _open(tester, tavern, const TavernInspectorPage(chatId: 'c', nodeId: 'r1'));
+      final shortcut = find.byKey(const ValueKey('tavern-inspect-trimmed'));
+      expect(find.descendant(of: shortcut, matching: find.text('没发出去的 1 段')), findsOneWidget);
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(find.byType(custom ? TavernPresetPage : TavernSettingsPage), findsOneWidget);
+    });
+  }
+
   testWidgets('a recorded turn shows its parts, sources, lorebook hits and what was left out', (tester) async {
     await _open(tester, _Recorded(), const TavernInspectorPage(chatId: 'c', nodeId: 'r1'));
 
@@ -104,14 +138,18 @@ void main() {
     expect(find.text('对话 · 阿遥'), findsOneWidget);
     expect(find.text('世界书命中 1 条'), findsOneWidget);
     expect(find.textContaining('关键词「雨」'), findsOneWidget);
-    expect(find.text('没发出去的 1 段'), findsOneWidget);
-    expect(find.text('关着'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tavern-inspect-trimmed')), findsNothing);
 
     // Folded, a part shows one line; a tap opens the whole text.
     expect(find.byType(SelectableText), findsNothing);
     await tester.tap(find.byKey(const ValueKey('tavern-inspect-segment-main')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SelectableText, '你是林晚，雨夜小镇旅店的老板娘。只说一半。'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('关着'), 240, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('没发出去的 1 段'), findsOneWidget);
+    expect(find.text('关着'), findsOneWidget);
   });
 
   testWidgets('a DeepSeek turn shows what it cost, at the hour it was asked', (tester) async {

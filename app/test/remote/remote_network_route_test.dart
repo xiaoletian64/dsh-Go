@@ -10,10 +10,11 @@ void main() {
       expect(transportsForRemoteRoute(remoteNetworkRoute([type])), RemoteTransportMode.values);
     }
   });
-  test('confirmed cellular omits LAN, keeps P2P, TURN, Relay', () {
+  test('cellular keeps P2P first and allows the same ICE attempt to use a hotspot LAN (#4222)', () {
     expect(remoteNetworkRoute([ConnectivityResult.mobile, ConnectivityResult.vpn]), RemoteNetworkRoute.remote);
     expect(transportsForRemoteRoute(remoteNetworkRoute([ConnectivityResult.mobile])), [
       RemoteTransportMode.p2p,
+      RemoteTransportMode.lan,
       RemoteTransportMode.turn,
       RemoteTransportMode.relay,
     ]);

@@ -26,11 +26,11 @@
   "workshopInstalledNoteUntrusted": "安装记录不可信，没法从这里卸载它。",
   "workshopInstalledNoteOtherOrigin": "这是从别的工坊装的，这里查不到它的更新。",
   "workshopInstalledNoteNotListed": "工坊里现在找不到它，本机的这一份不受影响。",
-  "workshopInstalledNoteRewritten": "工坊里同一版本的内容和本机的不一样，本机的这一份没有改动。",
+  "workshopInstalledNoteRewritten": "工坊里的同一版本和本机的内容不一样",
   "workshopInstalledNoteMinApp": "工坊里现在的版本需要更新 App 才能安装。",
   "workshopInstalledNoteUnavailable": "工坊里现在的版本暂时不能安装。",
   "workshopInstalledNoteGone": "这一项已经不在本机了。",
-  "workshopInstalledNoteUnread": "暂时读不到本机的安装记录，下面是刚才看到的状态。",
+  "workshopInstalledNoteUnread": "读不到安装记录，显示的是上次的状态",
   "workshopInstalledRemoveFailed": "没能卸载。{reason}",
   "@workshopInstalledRemoveFailed": {
     "placeholders": {
@@ -51,10 +51,10 @@
       }
     }
   },
-  "workshopInstalledRemoveMessage": "会删掉这台手机上的这一份。想再用，要回工坊重新获取。",
+  "workshopInstalledRemoveMessage": "会从这台手机删除，再用要去工坊重新获取。",
   "workshopInstalledRemoveNoReinstall": "工坊里现在找不到它，卸载后可能装不回来。",
   "workshopInstalledRemovedRefreshIssue": "已卸载，但列表没能刷新，下拉刷新一下。",
-  "workshopInstalledRemovedLocalIssue": "已卸载，但有些地方没能跟着更新，重新打开 App 就好。",
+  "workshopInstalledRemovedLocalIssue": "已卸载，重新打开 App 后完全生效",
   "workshopInstalledDismissFailure": "知道了",
   "workshopInstalledShareSetup": "分享我的桌搭",
   "workshopInstalledShareSetupHint": "把已装工坊作品与插件打包成分享码"

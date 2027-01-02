@@ -15,6 +15,7 @@ import '../common/fade_in.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'chat_column.dart';
 import 'empty_actions.dart';
 import 'widgets/stream_row.dart' show StreamChevron;
 import 'widgets/whale_tail.dart';
@@ -200,7 +201,7 @@ class ChatEmptyState extends StatelessWidget {
     required this.onSuggestion,
     this.connecting = false,
     this.starting = false,
-    this.tidying = false,
+    this.startDetail,
     this.onReconnect,
     this.idle,
     this.now,
@@ -221,8 +222,7 @@ class ChatEmptyState extends StatelessWidget {
   /// The on-device engine is booting.
   final bool starting;
 
-  /// Booting includes the one-time tidy of plugin files (RuntimeStatus.tidyingFiles).
-  final bool tidying;
+  final String? startDetail;
 
   /// The engine could not be reached: the one primary pill, 「重新连接」,
   /// where the workspace chip goes; the suggestions fold away.
@@ -321,7 +321,7 @@ class ChatEmptyState extends StatelessWidget {
             : idle != null
             ? idle.message
             : starting
-            ? (tidying ? l10n.phoneEngineTidyingFilesEllipsis : l10n.viewEmptyStarting)
+            ? startDetail ?? l10n.viewEmptyStarting
             : connecting
             ? l10n.viewEmptyConnecting
             : l10n.viewEmptyDisconnected);
@@ -363,7 +363,7 @@ class ChatEmptyState extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: sideMargin),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: maxWidth),
+          constraints: BoxConstraints(maxWidth: ChatColumn.followsWindow(context) ? double.infinity : maxWidth),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { AuthBridge, BridgeError, COPY, ERRORS, accountOf, describeFailure, redact } from '../../assets/engine/auth/bridge.mjs'
+import { AuthBridge, BridgeError, COPY, ERRORS, accountOf, describeFailure } from '../../assets/engine/auth/bridge.mjs'
 
 // ── fakes ──────────────────────────────────────────────────────────────────
 
@@ -197,7 +197,7 @@ async function waitFor(bridge, attemptId, predicate, label = 'step') {
     if (predicate(step)) return step
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error(`timed out waiting for ${label}; last ${JSON.stringify(bridge.poll(attemptId))}`)
+  throw new Error(`timed out waiting for ${label}; last phase ${bridge.poll(attemptId).phase}`)
 }
 
 const phase = (name) => (step) => step.phase === name
@@ -295,7 +295,7 @@ test('a wrong paste fails with product copy, not the library message', async () 
   bridge.answer(attemptId, 'http://localhost:1455/auth/callback?code=c1&state=other')
   const failed = await waitFor(bridge, attemptId, phase('failed'))
   assert.deepEqual(failed, { phase: 'failed', error: ERRORS.badPaste })
-  assert.ok(logs.some((line) => line.includes('State mismatch')), 'details go to the log')
+  assert.ok(logs.some((line) => line.includes(ERRORS.badPaste)), 'the safe failure category goes to the log')
   assert.equal(settings.mutations.length, 0)
 })
 
@@ -387,14 +387,10 @@ test('failure texts: denied, network, unavailable, generic', async () => {
   assert.deepEqual(await waitFor(bridge, attemptId, phase('failed')), { phase: 'failed', error: ERRORS.unavailable })
 })
 
-test('describeFailure and redact', () => {
+test('describeFailure', () => {
   assert.equal(describeFailure(Object.assign(new Error('x'), { code: 'ALREADY_IN_FLIGHT' })), ERRORS.busy)
   assert.equal(describeFailure(new Error('Missing authorization code')), ERRORS.badPaste)
   assert.equal(describeFailure(Object.assign(new Error('x'), { name: 'TimeoutError' })), ERRORS.network)
-  const jwt = fakeCodexToken({ a: 1 })
-  assert.equal(redact(`token ${jwt}`).includes(jwt), false)
-  assert.equal(redact(`x sk-ant-oat01-${'a'.repeat(40)}`).includes('a'.repeat(40)), false)
-  assert.equal(redact('/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js'), '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js')
 })
 
 test('device code notices map to the device phase', async () => {
@@ -481,6 +477,7 @@ test('unknown provider and unknown attempt', async () => {
 
 test('official OpenAI is published only with its own adapter and preserves the old routes', async () => {
   const callback = deferred()
+  const exchanged = deferred()
   const revocation = deferred()
   let status = { signedIn: false }
   let invalidations = 0
@@ -493,9 +490,11 @@ test('official OpenAI is published only with its own adapter and preserves the o
     invalidate: () => invalidations++,
     oauth: {
       status: async () => status,
-      signIn: async ({ notify }) => {
+      signIn: async ({ notify, onCallback }) => {
         notify('https://auth.openai.com/authorize?state=private-test-state')
         await callback.promise
+        onCallback()
+        await exchanged.promise
         status = { signedIn: true, planEnabled: false, account: { email: 'openai@example.invalid', subject: 'private-subject' } }
       },
       signOut: async () => {
@@ -509,6 +508,8 @@ test('official OpenAI is published only with its own adapter and preserves the o
   const { attemptId } = await bridge.begin('openai-siwc')
   assert.equal(new URL((await waitFor(bridge, attemptId, phase('open'))).url).origin, 'https://auth.openai.com')
   callback.resolve()
+  assert.deepEqual(await waitFor(bridge, attemptId, phase('starting')), { phase: 'starting', message: COPY.finishing })
+  exchanged.resolve()
   await waitFor(bridge, attemptId, phase('done'))
   assert.deepEqual((await bridge.list()).providers.at(-1), {
     id: 'openai-siwc', signedIn: true, planEnabled: false, account: 'openai@example.invalid',
@@ -523,6 +524,20 @@ test('official OpenAI is published only with its own adapter and preserves the o
   revocation.resolve()
   await signedOut
   assert.doesNotMatch(logs.join(' '), /private-test-state|private-subject|private-upstream-error/)
+})
+
+test('OpenAI returns actionable failures without exposing provider details', async () => {
+  for (const [code, error] of [
+    ['siwc_challenge_expired', ERRORS.expired],
+    ['siwc_invalid_grant', ERRORS.expired],
+    ['siwc_timeout', ERRORS.timeout],
+  ]) {
+    const { bridge } = setup({ siwc: () => ({
+      oauth: { signIn: async () => { throw Object.assign(new Error('private-upstream-error'), { code }) } },
+    }) })
+    const { attemptId } = await bridge.begin('openai-siwc')
+    assert.deepEqual(await waitFor(bridge, attemptId, phase('failed')), { phase: 'failed', error })
+  }
 })
 
 test('an unreadable OpenAI vault exposes the existing explicit sign-out recovery', async () => {
@@ -620,4 +635,38 @@ test('index.mjs loads the host protocol package and exposes SRC-compatible Remot
     Object.fromEntries(['list', 'usage', 'begin', 'poll', 'answer', 'cancel', 'signOut'].map((m) => [m, wireNames(m)])),
     { list: [], usage: ['provider'], begin: ['provider', 'newAccount'], poll: ['attemptId'], answer: ['attemptId', 'value'], cancel: ['attemptId'], signOut: ['provider'] },
   )
+})
+
+test('#607 old and key-only hosts do not advertise a Grok login or replace an xAI API key', async () => {
+  const { bridge, authorization, credentials, settings } = setup()
+  const offered = async () => (await bridge.list()).providers.some(entry => entry.id === 'xai')
+  assert.equal(await offered(), false)
+  await assert.rejects(bridge.begin('xai'), { code: 'app-auth/unknown-provider' })
+  authorization.describe = () => ({ methods: [{ id: 'api-key' }] })
+  assert.equal(await offered(), false)
+  await assert.rejects(bridge.begin('xai'), { code: 'app-auth/unknown-provider' })
+  authorization.describe = () => ({ methods: [{ id: 'oauth' }] })
+  assert.equal(await offered(), true)
+  settings.user = { providers: { xai: { baseURL: 'https://example.invalid/v1' } } }
+  assert.equal(await offered(), false)
+  await assert.rejects(bridge.begin('xai'), { code: 'app-auth/credential-conflict' })
+  credentials.records.set('llm-pi-ai/xai', { kind: 'api-key' })
+  settings.user = { providers: { xai: { displayName: 'My API' } } }
+  assert.equal(await offered(), false)
+  await assert.rejects(bridge.begin('xai'), { code: 'app-auth/credential-conflict' })
+  await bridge.signOut('xai')
+  assert.equal(credentials.records.get('llm-pi-ai/xai').kind, 'api-key')
+  assert.equal(settings.user.providers.xai.displayName, 'My API')
+  assert.equal(authorization.requests.length, 0)
+})
+
+test('#461 device login failures never echo upstream grant details', async () => {
+  const { bridge, authorization, logs } = setup()
+  authorization.register('llm-pi-ai/xai', async ({ notify }) => {
+    notify({ url: 'https://example.invalid/authorize?code=private-url', code: 'private-display' })
+    throw new Error('access_denied private-display Cookie: private-cookie Bearer private-opaque')
+  })
+  const { attemptId } = await bridge.begin('xai')
+  const step = await waitFor(bridge, attemptId, phase('failed'))
+  assert.doesNotMatch(JSON.stringify([step, logs]), /private-/)
 })

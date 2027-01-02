@@ -6,7 +6,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../links/app_links.dart';
 import '../../share_code/conversation_share.dart';
+import '../../share_code/guest_fs.dart' show GuestFs;
 import '../../share_code/share_code_state.dart';
 import '../../share_code/share_codec.dart';
 import '../../share_code/share_link.dart';
@@ -51,6 +54,56 @@ Future<bool> openShareLink(BuildContext context, ShareLink link) async {
     if (context.mounted) messenger?.showSnackBar(SnackBar(content: Text(shareOpenError(e))));
   }
   return true;
+}
+
+Future<Stream<List<int>>?> _pickShareFile() async {
+  // Android providers may give .dshgo a generic MIME type or a content URI.
+  final picked = await FilePicker.pickFile();
+  return picked?.readAsByteStream();
+}
+
+/// Settings accepts a whole profile. Skills accepts a standalone SKILL.md
+/// or just the skills in a profile, leaving all other sections out.
+/// The existing confirmation sheet selects the target and reviews each change.
+Future<void> pickProfileShare(
+  BuildContext context, {
+  bool skillsOnly = false,
+  Future<Stream<List<int>>?> Function() pick = _pickShareFile,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    final input = await pick();
+    if (input == null || !context.mounted) return;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in input) {
+      if (bytes.length + chunk.length > maxConversationFileBytes * 2) {
+        throw const ShareDecodeException('file too large');
+      }
+      bytes.add(chunk);
+    }
+    if (!context.mounted) return;
+    final profile = await compute(_decodeProfile, (bytes.takeBytes(), skillsOnly));
+    if (context.mounted) await showShareImportSheet(context, profile, origin: ShareOrigin.file);
+  } catch (error) {
+    if (!context.mounted) return;
+    final message = skillsOnly && (error is ShareFormatException || error is FormatException)
+        ? context.l10n.featuresSkillImportHint
+        : shareOpenError(error);
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+ProfileShare _decodeProfile((Uint8List, bool) input) {
+  final (bytes, skillsOnly) = input;
+  final text = utf8.decode(bytes);
+  if (skillsOnly && text.startsWith('---')) {
+    return ProfileShare(skills: [GuestFs.skillFromMarkdown(text)]);
+  }
+  final payload = decodeShareFile(text);
+  if (payload is! ProfileShare) throw const ShareFormatException('not a profile');
+  if (!skillsOnly) return payload;
+  if (payload.skills.isEmpty) throw const ShareFormatException('no skills');
+  return ProfileShare(skills: payload.skills);
 }
 
 /// Opens a `.dshgo` file's confirm sheet.

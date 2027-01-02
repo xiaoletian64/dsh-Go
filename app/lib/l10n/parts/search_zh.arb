@@ -19,6 +19,9 @@
   "searchKwAppRules": "名单,黑名单,白名单,禁止,应用",
   "searchKwDnd": "免打扰,Shizuku,Sui,root,ADB,后台操作",
   "searchKwEngine": "引擎,运行环境,启动,停止,重启,DSH",
+  "searchKwEngineHeapCap": "低内存,堆大小,内存上限,限制内存,Node",
+  "searchKwReleaseEngine": "释放内存,清理内存,停止引擎,关闭本机引擎",
+  "searchKwSidebarBrowser": "侧栏浏览器,网页,打开网址,内置浏览器",
   "searchKwBackground": "后台保活,保活,后台,电池优化,自启动,被杀,杀后台,省电",
   "searchKwSystemAccess": "权限一览,授权,悬浮窗,无障碍,后台弹出界面,麦克风,文件访问,通知权限,受限制的设置,补开权限",
   "searchKwDiagnostics": "日志,排障,诊断包,问题反馈,报错",
@@ -54,6 +57,7 @@
   "searchKwHelp": "帮助,教程,问 AI,怎么用,说明",
   "searchKwCommunity": "交流群,QQ 群,论坛,反馈",
   "searchKwStar": "GitHub,星标,点赞",
+  "searchKwContributors": "作者,开发者,致谢,GitHub",
   "searchKwLicenses": "许可证,开源,License",
   "searchKwDarkMode": "深色,浅色,暗色,夜间,深色模式,跟随系统,外观",
   "searchKwAccent": "颜色,主题色,强调色,壁纸,取色",
@@ -109,6 +113,7 @@
   "searchSuggestPermission": "权限",
   "searchSuggestTextSize": "字号",
   "searchCommon": "常用",
+  "searchClearHistory": "清空搜索记录",
   "searchRecent": "最近",
   "searchFeatures": "功能",
   "searchNoResults": "没有找到相关设置",
@@ -134,5 +139,8 @@
   "searchNeedsSlimShown": "已在精简模式里收起",
   "searchKwSlimMode": "精简,简洁,收起,隐藏,功能太多,臃肿,伙伴,小屋,酒馆,桌宠,宠物,鲸屿,社区,论坛",
   "searchKwAgents": "Agent,Claude,Codex,Antigravity,agy,外部 Agent,登录 Agent,权限模式,跳过权限",
-  "searchKwAgentChannels": "自定义渠道,第三方渠道,第三方中转,中转站,聚合站,API Key,官方登录,OAuth,本地网关,切换渠道"
+  "searchKwAgentChannels": "自定义渠道,第三方渠道,第三方中转,中转站,聚合站,API Key,官方登录,OAuth,本地网关,切换渠道",
+  "searchKwMoveDevice": "换机,换手机,新手机,迁移设备",
+  "searchKwHideReplyFork": "隐藏分叉,分支对话,回复按钮,更多菜单,fork",
+  "searchKwHideReplyRegenerate": "隐藏重新回答,重新生成,重试,回复按钮,更多菜单"
 }

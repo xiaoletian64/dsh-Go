@@ -36,15 +36,7 @@ DetailPresentation openAdaptiveDetail(
   }
   final current = container.read(currentSessionProvider) == sessionId;
   final prefs = container.read(layoutPrefsProvider);
-  final layout =
-      AdaptiveChrome.layoutOf(context) ??
-      AdaptiveLayout.resolve(
-        window: MediaQuery.sizeOf(context),
-        padding: MediaQuery.paddingOf(context),
-        hasSession: true,
-        sidebarOpen: prefs.sidebarOpen,
-        panelOpen: prefs.panelOpen,
-      );
+  final layout = AdaptiveChrome.layoutOf(context) ?? AdaptiveChrome.resolve(context, prefs);
   final controller = container.read(layoutPrefsProvider.notifier);
   final navigator = Navigator.of(context);
   switch (layout.detail) {

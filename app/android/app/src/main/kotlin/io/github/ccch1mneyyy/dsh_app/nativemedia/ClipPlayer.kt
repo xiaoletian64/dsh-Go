@@ -5,11 +5,13 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.io.FileInputStream
 
 /**
- * One plugin clip at a time, on the main looper (MediaPlayer wants every call and callback on one
+ * One clip at a time, on the caller's looper (MediaPlayer wants every call and callback on one
  * thread). A generation number guards every callback: after [stop] / [release] nothing that was
  * already queued — a late onPrepared above all — can start sound again.
  *
@@ -30,9 +32,11 @@ class ClipPlayer(context: Context, private val listener: Listener) {
     }
 
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val handler = Handler(checkNotNull(Looper.myLooper()))
     private var player: MediaPlayer? = null
     private var generation = 0
     private var focus: AudioFocusRequest? = null
+    private var attributes = MEDIA
     private var prepared = false
     private var startWhenPrepared = true
 
@@ -42,13 +46,14 @@ class ClipPlayer(context: Context, private val listener: Listener) {
         private set
 
     /** Starts [file] (already checked by [ClipPath]); false when it could not even be opened. */
-    fun play(file: File): Boolean {
+    fun play(file: File, attributes: AudioAttributes = MEDIA): Boolean {
         release()
+        this.attributes = attributes
         val gen = ++generation
         val p = MediaPlayer()
         player = p
         return try {
-            p.setAudioAttributes(ATTRIBUTES)
+            p.setAudioAttributes(attributes)
             p.setOnPreparedListener {
                 if (gen != generation) return@setOnPreparedListener
                 prepared = true
@@ -130,12 +135,12 @@ class ClipPlayer(context: Context, private val listener: Listener) {
         // and its generation to this clip, rather than rebinding an old event to a new one.
         val gen = generation
         val request = focus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(ATTRIBUTES)
-            .setOnAudioFocusChangeListener { change ->
+            .setAudioAttributes(attributes)
+            .setOnAudioFocusChangeListener({ change ->
                 if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                     if (player != null) finish(gen) { listener.onStopped("interrupted") }
                 }
-            }
+            }, handler)
             .build()
             .also { focus = it }
         return am.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -147,10 +152,12 @@ class ClipPlayer(context: Context, private val listener: Listener) {
         runCatching { audio?.abandonAudioFocusRequest(request) }
     }
 
-    private companion object {
-        val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
+    companion object {
+        internal fun speechAttributes(usage: Int): AudioAttributes = AudioAttributes.Builder()
+            .setUsage(usage)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
+
+        private val MEDIA = speechAttributes(AudioAttributes.USAGE_MEDIA)
     }
 }

@@ -13,7 +13,17 @@ import 'support.dart';
 // assertions. No assertion below treats pump's fake time as Stopwatch time.
 const frameTime = Duration(minutes: 1);
 
-PetAnimation animation(String name, {bool loop = true}) {
+class _Background extends CustomPainter {
+  int paints = 0;
+
+  @override
+  void paint(Canvas canvas, Size size) => paints++;
+
+  @override
+  bool shouldRepaint(_Background oldDelegate) => false;
+}
+
+PetAnimation animation(String name, {bool loop = true, List<int> cells = const [0, 1, 2]}) {
   final source = deepy.animFor(PetStateName.idle);
   return PetAnimation(
     name: name,
@@ -22,7 +32,7 @@ PetAnimation animation(String name, {bool loop = true}) {
     frameHeight: source.frameHeight,
     cols: source.cols,
     box: source.box,
-    frames: [for (final frame in source.frames.take(3)) PetFrame(frame.i, frameTime.inMilliseconds)],
+    frames: [for (final cell in cells) PetFrame(cell, frameTime.inMilliseconds)],
     loop: loop,
   );
 }
@@ -76,6 +86,61 @@ void showApp(WidgetTester tester) {
 
 void main() {
   tearDown(PetSheets.instance.clear);
+
+  testWidgets('sprite previews animate without repainting the surrounding page', (tester) async {
+    final anim = animation('preview');
+    await warmSheets(tester, deepy, [anim]);
+    final background = _Background();
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(),
+        child: CustomPaint(
+          painter: background,
+          child: Center(child: PetSprite(pack: deepy, anim: anim, scale: 0.1)),
+        ),
+      ),
+    );
+    await tester.pump();
+    final paints = background.paints;
+    expect(paints, greaterThan(0));
+    await tester.pump(frameTime);
+    expect(sprite(tester).frame, 1);
+    expect(background.paints, paints);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an idle loop sleeps until its picture changes, including across the loop seam', (tester) async {
+    final anim = animation('hold-loop', cells: [0, 0, 1, 0]);
+    await warmSheets(tester, deepy, [anim]);
+    await showSprite(tester, anim);
+    await tester.pump(frameTime);
+    expect(sprite(tester).frame, 0);
+    await tester.pump(frameTime);
+    expect(sprite(tester).frame, 2);
+    await tester.pump(frameTime * 3);
+    expect(sprite(tester).frame, 3);
+    await tester.pump(frameTime);
+    expect(sprite(tester).frame, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a held picture sleeps indefinitely only when it loops', (tester) async {
+    final still = animation('static-loop', cells: [0, 0]);
+    final once = animation('static-reaction', loop: false, cells: [0, 0]);
+    await warmSheets(tester, deepy, [still, once]);
+    await showSprite(tester, still);
+    await tester.pump(frameTime * 5);
+    expect(sprite(tester).frame, 0);
+    var ends = 0;
+    await showSprite(tester, once, onEnd: () => ends++);
+    await tester.pump(frameTime);
+    expect(ends, 0);
+    await tester.pump(frameTime);
+    expect(ends, 1);
+    await tester.pump(frameTime);
+    expect(ends, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   for (final background in [AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.detached]) {
     testWidgets('$background holds the frame until a visible view returns', (tester) async {

@@ -14,10 +14,15 @@ import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/session_backup_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
+import 'package:dsh_app/ui/common/list_page_row.dart';
+import 'package:dsh_app/ui/remote/offline_chat_page.dart';
 import 'package:dsh_app/ui/remote/session_backup_page.dart';
+import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:dsh_remote/dsh_remote.dart' as remote;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show AsyncData, AsyncLoading, ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../shell/golden_harness.dart' show goldenApp, loadGoldenFonts;
@@ -43,7 +48,7 @@ const _workspace = Workspace(
   workspaceId: 'target-workspace',
   path: '/workspace',
   title: 'Target workspace',
-  sessionIds: [],
+  sessionIds: ['selected-chat'],
 );
 
 class _Active extends ActiveHostController {
@@ -74,11 +79,16 @@ class _RelayAccount extends RelayAccountController {
 }
 
 class _Workspaces extends WorkspacesController {
+  void publish(List<Workspace> workspaces) => state = state.copyWith(workspaces: workspaces);
+
   @override
   WorkspacesState build() => const WorkspacesState(status: WorkspacesStatus.ready, workspaces: [_workspace]);
 }
 
 class _Sessions extends SessionsController {
+  void publish(List<SessionSummary> sessions) => state = AsyncData(sessions);
+  void loading() => state = const AsyncLoading();
+
   @override
   Future<List<SessionSummary>> build() async => const [];
 
@@ -86,10 +96,29 @@ class _Sessions extends SessionsController {
   Future<void> refresh() async {}
 }
 
+class _CheckingStore extends Fake implements SessionBackupStore {
+  _CheckingStore(this.backups);
+
+  @override
+  final List<SessionBackup> backups;
+
+  @override
+  List<BackupRestore> get restores => const [];
+
+  @override
+  List<OfflineChat> get offlineChats => const [];
+
+  final verdict = Completer<bool>();
+
+  @override
+  Future<bool> hasVerifiedData(SessionBackup backup) => verdict.future;
+}
+
 class _Rpc implements remote.RemoteRpcClient {
   final calls = <(String, Map<String, Object?>)>[];
   Future<void> Function()? beforeResult;
   bool statusUnknown = false;
+  int? throughSeq;
   bool _closed = false;
 
   List<String> get methods => calls.map((entry) => entry.$1).toList();
@@ -102,6 +131,24 @@ class _Rpc implements remote.RemoteRpcClient {
     final args = Map<String, Object?>.from(params! as Map);
     calls.add((method, args));
     switch (method) {
+      case 'session.transfer.export.open':
+        return {
+          'handle': 'export-handle',
+          'chunkBytes': 256 * 1024,
+          'sessions': [
+            if (throughSeq != null) {'sessionId': 'selected-chat', 'throughSeq': throughSeq},
+          ],
+        };
+      case 'session.transfer.export.read':
+        final bytes = gzip.encode(utf8.encode('messages through $throughSeq'));
+        return {
+          'offset': 0,
+          'data': base64Encode(bytes),
+          'totalBytes': bytes.length,
+          'sha256': crypto.sha256.convert(bytes).toString(),
+        };
+      case 'session.transfer.export.close':
+        return {};
       case 'session.transfer.import.open':
         return {'handle': 'import-handle', 'chunkBytes': 256 * 1024, 'maxBytes': 8 * 1024 * 1024};
       case 'session.transfer.import.chunk':
@@ -132,6 +179,51 @@ class _Rpc implements remote.RemoteRpcClient {
 class _Carrier implements remote.RemoteTunnelCarrier {
   _Carrier(this.session);
 
+  final reads = <String>[];
+  int through = 1;
+  Completer<void>? holdPage;
+
+  @override
+  String get hostVersion => '0.3.0-rc.2';
+
+  @override
+  bool allowsEndpoint(String endpoint) => true;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    reads.add(endpoint);
+    final request = args['request'] as Map;
+    if (endpoint == 'session/projections') {
+      expect(request['sessionId'], 'selected-chat');
+      return RpcOk({'asOfSeq': through, 'values': {'title': 'Offline lesson'}});
+    }
+    expect(endpoint, 'session/page');
+    expect(request['address'], {'kind': 'session', 'sessionId': 'selected-chat'});
+    expect(request['throughSeq'], through);
+    await holdPage?.future;
+    return RpcOk({
+      'records': [
+        for (var i = 0; i <= through; i++)
+          {
+            'event': {
+              'seq': i,
+              'time': 1792700000000 + i,
+              'type': i == 0 ? 'user/message' : 'assistant/message',
+              'data': {
+                if (i == 0) ...{
+                  'source': {'kind': 'user'},
+                  'content': [{'type': 'text', 'text': 'Question about arithmetic'}],
+                } else
+                  'message': {
+                    'content': [{'type': 'text', 'text': 'Worked example $i'}],
+                  },
+              },
+            },
+          },
+      ],
+    });
+  }
+
   @override
   remote.RemoteHostSession? session;
 
@@ -148,6 +240,22 @@ class _Carrier implements remote.RemoteTunnelCarrier {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final _workspacePicker = find.byKey(const ValueKey('backup-workspace'));
+final _chatPicker = find.byKey(const ValueKey('backup-chat'));
+final _options = find.descendant(of: find.byType(ListView), matching: find.byType(ListPageRow));
+Finder _option(String label) => find.descendant(of: _options, matching: find.text(label));
+
+/// What a picker row says is chosen.
+String _chosen(WidgetTester tester, Finder picker) =>
+    tester.widget<ListPageRow>(find.descendant(of: picker, matching: find.byType(ListPageRow))).value!;
+
+Future<void> _choose(WidgetTester tester, Finder picker, String label) async {
+  await tester.tap(picker);
+  await tester.pumpAndSettle();
+  await tester.tap(_option(label));
+  await tester.pumpAndSettle();
 }
 
 Finder _messageContaining(String text) =>
@@ -174,6 +282,7 @@ void main() {
   late _Rpc rpc;
   late _Carrier carrier;
   late DshClient client;
+  late String owner;
   late Locale previousLocale;
 
   setUp(() async {
@@ -211,6 +320,7 @@ void main() {
     rpc = _Rpc();
     carrier = _Carrier(remote.RemoteHostSession(rpc: rpc, capabilities: const ['session.transfer.import.v1']));
     client = DshClient.withCarrier(carrier);
+    owner = 'verified-host';
   });
 
   tearDown(() async {
@@ -221,7 +331,7 @@ void main() {
     AppLocale.use(previousLocale);
   });
 
-  Future<void> pump(WidgetTester tester, {String deviceId = _deviceId}) async {
+  Future<void> pump(WidgetTester tester, {String deviceId = _deviceId, bool offline = false}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1000, 1800);
     addTearDown(tester.view.reset);
@@ -233,7 +343,8 @@ void main() {
         brightness: Brightness.light,
         overrides: [
           activeHostProvider.overrideWith(_Active.new),
-          readListLiveConnectionProvider.overrideWithValue(connection),
+          readListLiveConnectionProvider.overrideWithValue(offline ? null : connection),
+          readListIdentityProvider.overrideWith((ref) => ReadListIdentity(owner)),
           relayBackendProvider.overrideWithValue(DshRemoteRelayBackend(secrets: secrets, account: account)),
           relayAccountProvider.overrideWith(() => _RelayAccount(deviceId)),
           sessionsProvider.overrideWith(_Sessions.new),
@@ -243,25 +354,239 @@ void main() {
       ),
     );
     await _until(tester, () {
-      final row = find.widgetWithText(ListTile, _backupTitle);
-      return row.evaluate().isNotEmpty && tester.widget<ListTile>(row).onTap != null;
+      final row = find.widgetWithText(BackupRow, _backupTitle);
+      return row.evaluate().isNotEmpty && (offline || tester.widget<BackupRow>(row).onTap != null);
     }, 'live import session and local backup');
   }
 
   Future<void> openRestore(WidgetTester tester) async {
     await tester.tap(find.text(_backupTitle));
-    await _until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty, 'restore confirmation');
+    await _until(tester, () => find.byType(ConfirmDialog).evaluate().isNotEmpty, 'restore confirmation');
   }
 
   Future<void> submit(WidgetTester tester) async {
     await openRestore(tester);
-    await tester.tap(find.widgetWithText(TextButton, appL10n.commonConfirm));
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.backupRestoreAction));
   }
 
   Future<void> check(WidgetTester tester) => tester.tap(find.widgetWithText(TextButton, appL10n.backupCheck));
 
   Future<SessionBackupStore> reopen(WidgetTester tester) async =>
       (await tester.runAsync(() => SessionBackupStore.open(root, secrets)))!;
+
+  testWidgets('save one chat without export support, refresh it and search after an offline restart', (tester) async {
+    await pump(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(SessionBackupPage)));
+    (scope.read(sessionsProvider.notifier) as _Sessions).publish([
+      SessionSummary.fromJson({'sessionId': 'selected-chat', 'updatedAt': 1}),
+    ]);
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(SettingsTile, appL10n.backupOfflineSave);
+    expect(tester.widget<SettingsTile>(save).onTap, isNull);
+    expect(carrier.reads, isEmpty);
+    await tester.tap(_chatPicker);
+    await tester.pumpAndSettle();
+    expect(_options, findsOneWidget, reason: 'the whole workspace needs export support');
+    await tester.tap(_option('selected-chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await _until(tester, () => find.byType(OfflineChatRow).evaluate().isNotEmpty, 'one local copy');
+    expect(store.offlineChats.single.count, 2);
+    carrier.through = 2;
+    await tester.tap(find.byTooltip(appL10n.commonUpdate));
+    await _until(tester, () => store.offlineChats.single.count == 3, 'manual update');
+    expect(store.backups.single.id, backup.id);
+    expect(rpc.calls, isEmpty);
+    expect(carrier.reads, ['session/projections', 'session/page', 'session/projections', 'session/page']);
+
+    await tester.pumpWidget(const SizedBox());
+    store = await reopen(tester);
+    carrier.reads.clear();
+    await pump(tester, offline: true);
+    expect(find.byTooltip(appL10n.commonUpdate), findsNothing);
+    await tester.tap(find.text('Offline lesson'));
+    await _until(tester, () => find.text('Worked example 2').evaluate().isNotEmpty, 'read without connection');
+    await tester.pumpAndSettle();
+    expect(find.text('Question about arithmetic'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'EXAMPLE');
+    await tester.pumpAndSettle();
+    expect(find.text('Question about arithmetic'), findsNothing);
+    expect(find.text('Worked example 1'), findsOneWidget);
+    expect(find.text('Worked example 2'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'unrelated');
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.backupOfflineNoMatch), findsOneWidget);
+    Navigator.of(tester.element(find.byType(TextField))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(appL10n.commonDelete));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.backupOfflineDelete), findsOneWidget);
+    expect(store.offlineChats, hasLength(1));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.commonDelete));
+    await _until(tester, () => find.byType(OfflineChatRow).evaluate().isEmpty, 'local removal');
+    expect((await reopen(tester)).backups.single.id, backup.id);
+    expect(carrier.reads, isEmpty);
+    expect(rpc.calls, isEmpty);
+  });
+
+  testWidgets('changing accounts during a refresh keeps the copy and drops the stale selection', (tester) async {
+    await pump(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(SessionBackupPage)));
+    (scope.read(sessionsProvider.notifier) as _Sessions).publish([
+      SessionSummary.fromJson({'sessionId': 'selected-chat', 'updatedAt': 1}),
+    ]);
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(SettingsTile, appL10n.backupOfflineSave);
+    await _choose(tester, _chatPicker, 'selected-chat');
+    await tester.tap(save);
+    await _until(tester, () => find.byType(OfflineChatRow).evaluate().isNotEmpty, 'first copy');
+    final first = store.offlineChats.single;
+    carrier.through = 2;
+    carrier.holdPage = Completer<void>();
+    await tester.tap(find.byTooltip(appL10n.commonUpdate));
+    await _until(tester, () => carrier.reads.length == 4, 'waiting for the next page');
+    owner = 'another-account';
+    scope.invalidate(readListIdentityProvider);
+    await tester.pump();
+    carrier.holdPage!.complete();
+    await _until(tester, () => find.text(appL10n.backupCancelled).evaluate().isNotEmpty, 'outdated source');
+    expect(find.byTooltip(appL10n.commonUpdate), findsNothing);
+    expect(tester.widget<SettingsTile>(save).onTap, isNull);
+    expect((await reopen(tester)).offlineChats.single.id, first.id);
+    await tester.tap(find.text('Offline lesson'));
+    await _until(tester, () => find.text('Worked example 1').evaluate().isNotEmpty, 'intact previous copy');
+    expect(find.text('Worked example 2'), findsNothing);
+    expect(carrier.reads, hasLength(4));
+  });
+
+  testWidgets('#4473 manual sync skips unchanged chats and downloads a new snapshot after a message', (tester) async {
+    carrier.session = remote.RemoteHostSession(
+      rpc: rpc,
+      capabilities: const ['session.transfer.import.v1', 'session.transfer.export.v1'],
+    );
+    await pump(tester);
+    final save = find.widgetWithText(SettingsTile, appL10n.backupToPhone);
+    Future<void> sync(int throughSeq) async {
+      rpc.calls.clear();
+      rpc.throughSeq = throughSeq;
+      await tester.tap(save);
+      await _until(tester, () => rpc.methods.contains('session.transfer.export.close'), 'export closed');
+      await tester.pumpAndSettle();
+    }
+
+    await sync(42);
+    expect(rpc.methods, contains('session.transfer.export.read'));
+    expect(store.backups.length, 2);
+    await tester.tap(find.text(appL10n.backupOnlyNew));
+    await tester.pumpAndSettle();
+    await sync(42);
+    expect(rpc.methods, ['session.transfer.export.open', 'session.transfer.export.close']);
+    expect(store.backups.length, 2);
+    expect(_messageContaining(appL10n.backupNoNewMessages), findsOneWidget);
+    await sync(43);
+    expect(rpc.methods, contains('session.transfer.export.read'));
+    expect(store.backups.first.throughSeq, 43);
+    expect(store.backups.length, 3);
+  });
+
+  testWidgets('#4473 cancelling while checking the last backup still reports cancellation', (tester) async {
+    carrier.session = remote.RemoteHostSession(
+      rpc: rpc,
+      capabilities: const ['session.transfer.import.v1', 'session.transfer.export.v1'],
+    );
+    final checking = _CheckingStore([
+      SessionBackup.fromJson({...backup.toJson(), 'workspaceId': _workspace.workspaceId, 'sessionId': 'selected-chat'}),
+    ]);
+    store = checking;
+    rpc.throughSeq = backup.throughSeq;
+    await pump(tester);
+    await tester.tap(find.text(appL10n.backupOnlyNew));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SettingsTile, appL10n.backupToPhone));
+    await tester.pump();
+    expect(rpc.methods, ['session.transfer.export.open']);
+    await tester.tap(find.widgetWithText(TextButton, appL10n.commonCancel));
+    checking.verdict.complete(true);
+    await tester.pumpAndSettle();
+    expect(rpc.methods, ['session.transfer.export.open', 'session.transfer.export.close']);
+    expect(_messageContaining(appL10n.backupCancelled), findsOneWidget);
+    expect(_messageContaining(appL10n.backupNoNewMessages), findsNothing);
+  });
+
+  testWidgets('#1143 a workspace refresh cannot retarget an export or a restore', (tester) async {
+    carrier.session = remote.RemoteHostSession(
+      rpc: rpc,
+      capabilities: const ['session.transfer.import.v1', 'session.transfer.export.v1'],
+    );
+    await pump(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(SessionBackupPage)));
+    final workspaces = scope.read(workspacesProvider.notifier) as _Workspaces;
+    const other = Workspace(workspaceId: 'other', path: '/other', title: 'Other', sessionIds: []);
+    final restore = find.widgetWithText(BackupRow, _backupTitle);
+    final save = find.widgetWithText(SettingsTile, appL10n.backupToPhone);
+    expect(_chosen(tester, _workspacePicker), _workspace.title);
+
+    workspaces.publish([other, _workspace]);
+    await tester.pumpAndSettle();
+    expect(_chosen(tester, _workspacePicker), _workspace.title);
+    workspaces.publish([other]);
+    await tester.pumpAndSettle();
+    expect(_chosen(tester, _workspacePicker), appL10n.commonNotSet);
+    expect(save, findsNothing);
+    expect(tester.widget<BackupRow>(restore).onTap, isNull);
+    expect(rpc.calls, isEmpty);
+
+    await _choose(tester, _workspacePicker, other.title);
+    expect(tester.widget<BackupRow>(restore).onTap, isNotNull);
+    await tester.tap(save);
+    await _until(tester, () => rpc.calls.length == 2, 'replacement workspace explicitly selected');
+    expect(rpc.calls.first.$2['scope'], {'kind': 'workspace', 'workspaceId': other.workspaceId});
+  });
+
+  testWidgets('#1143 a temporarily missing selection never expands into a workspace export', (tester) async {
+    carrier.session = remote.RemoteHostSession(
+      rpc: rpc,
+      capabilities: const ['session.transfer.import.v1', 'session.transfer.export.v1'],
+    );
+    await pump(tester);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(SessionBackupPage)));
+    final sessions = scope.read(sessionsProvider.notifier) as _Sessions;
+    final chat = SessionSummary.fromJson({'sessionId': 'selected-chat', 'updatedAt': 1});
+    final save = find.widgetWithText(SettingsTile, appL10n.backupToPhone);
+
+    sessions.publish([chat]);
+    await tester.pumpAndSettle();
+    await _choose(tester, _chatPicker, chat.sessionId);
+    expect(_chosen(tester, _chatPicker), chat.sessionId);
+    sessions.loading();
+    await tester.pumpAndSettle();
+    expect(scope.read(sessionsProvider).value?.single, chat);
+    expect(_chosen(tester, _chatPicker), appL10n.commonNotSet);
+    expect(tester.widget<SettingsTile>(find.widgetWithText(SettingsTile, appL10n.backupOfflineSave)).onTap, isNull);
+    expect(tester.widget<SettingsTile>(save).onTap, isNull);
+    sessions.publish([]);
+    await tester.pumpAndSettle();
+    expect(_chosen(tester, _chatPicker), appL10n.commonNotSet);
+    expect(tester.widget<SettingsTile>(save).onTap, isNull);
+    expect(rpc.calls, isEmpty);
+
+    sessions.publish([chat]);
+    await tester.pumpAndSettle();
+    await _choose(tester, _workspacePicker, _workspace.title);
+    expect(_chosen(tester, _chatPicker), chat.sessionId);
+    await tester.tap(save);
+    await _until(tester, () => rpc.calls.length == 2, 'single session exported');
+    expect(rpc.calls.first.$2['scope'], {'kind': 'session', 'sessionId': chat.sessionId});
+    await tester.pumpAndSettle();
+
+    sessions.publish([]);
+    await tester.pumpAndSettle();
+    await _choose(tester, _chatPicker, appL10n.backupWorkspace);
+    await tester.tap(save);
+    await _until(tester, () => rpc.calls.length == 4, 'workspace explicitly selected');
+    expect(rpc.calls[2].$2['scope'], {'kind': 'workspace', 'workspaceId': _workspace.workspaceId});
+  });
 
   for (final operation in ['commit', 'status']) {
     Future<void> invoke(WidgetTester tester) async {
@@ -303,7 +628,7 @@ void main() {
       rpc.calls.clear();
       await tester.tap(find.text(_backupTitle));
       await tester.pump();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(rpc.calls, isEmpty);
 
       rpc.beforeResult = null;
@@ -316,8 +641,8 @@ void main() {
       expect(_messageContaining(appL10n.backupUnknown), findsOneWidget);
       expect(partial, findsOneWidget);
       await tester.tap(find.byTooltip(appL10n.backupAcknowledge));
-      await _until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty, 'acknowledgement confirmation');
-      await tester.tap(find.widgetWithText(TextButton, appL10n.commonConfirm));
+      await _until(tester, () => find.byType(ConfirmDialog).evaluate().isNotEmpty, 'acknowledgement confirmation');
+      await tester.tap(find.widgetWithText(FilledButton, appL10n.commonClear));
       await _until(tester, () => store.restores.isEmpty, 'manual acknowledgement');
       expect((await reopen(tester)).restores, isEmpty);
       expect(rpc.methods, ['session.transfer.import.status']);
@@ -383,7 +708,7 @@ void main() {
     final unknown = _messageContaining(appL10n.backupUnknown);
     await _until(
       tester,
-      () => find.byType(AlertDialog).evaluate().isEmpty && unknown.evaluate().isNotEmpty,
+      () => find.byType(ConfirmDialog).evaluate().isEmpty && unknown.evaluate().isNotEmpty,
       'missing reply after confirmation closes',
     );
     final saved = (await reopen(tester)).restores.single;
@@ -437,7 +762,7 @@ void main() {
       'pending restore still blocks the same Host',
     );
 
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
     expect(rpc.calls, isEmpty);
     expect(store.restores.single.toJson(), pending.toJson());
     final disk = (await tester.runAsync(() => SessionBackupStore.open(root, secrets)))!;
@@ -451,7 +776,7 @@ void main() {
     await openRestore(tester);
     // Deliberately emit no stream event: _stopped must sample the carrier.
     carrier.session = null;
-    await tester.tap(find.widgetWithText(TextButton, appL10n.commonConfirm));
+    await tester.tap(find.widgetWithText(FilledButton, appL10n.backupRestoreAction));
     await _until(
       tester,
       () => _messageContaining(appL10n.backupCancelled).evaluate().isNotEmpty,

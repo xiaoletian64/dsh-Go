@@ -78,6 +78,20 @@ void main() {
     expect(reader.reads, [url, url]);
   });
 
+  testWidgets('a file API image uses the session and reports authentication separately from missing', (tester) async {
+    const url = '/api/file?path=%2Froot%2Fworkspace%2Fchart.jpg';
+    reader.fails = true;
+    await tester.pumpWidget(scene(url));
+    await tester.pump();
+    expect(reader.reads, [url]);
+    expect(find.textContaining('没能通过引擎的验证'), findsOneWidget);
+    expect(find.textContaining('重试'), findsOneWidget);
+    const expired = DshRemoteException('workspace-file/http-401', 'expired');
+    expect(imageErrorText(expired), artifactErrorText(expired));
+    expect(artifactErrorText(expired), '没能通过引擎的验证');
+    expect(imageErrorText(const DshHttpException(404, 'missing')), '找不到图片');
+  });
+
   testWidgets('an absolute workspace image keeps its file reader', (tester) async {
     final workspace = _Reader();
     await tester.pumpWidget(

@@ -146,7 +146,7 @@ void main() {
         } else {
           expect(page, findsOneWidget);
           if (mode.contains('host') || mode == 'late-reconnect') {
-            expect(find.text('连接已变化，请重新打开创建页面后再操作。'), findsOneWidget);
+            expect(find.text('连接变了，重新打开这个页面。'), findsOneWidget);
             expect(find.byType(CircularProgressIndicator), findsNothing);
           }
           expect(next.endpoints, isNot(contains(endpoint)));

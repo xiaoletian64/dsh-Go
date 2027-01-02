@@ -29,7 +29,88 @@ class _StatefulRelay extends FakeRelayBackend {
   }
 }
 
+class _DirectoryAccount extends Fake implements remote.RemoteAccount {
+  @override
+  remote.RemotePeerConnector? peerConnector;
+  final reads = <Completer<List<remote.RemoteHost>>>[];
+  final targets = <Completer<remote.RemoteHost?>>[];
+
+  @override
+  Future<remote.RemoteHost?> resolveHost(String hostId) {
+    final target = Completer<remote.RemoteHost?>();
+    targets.add(target);
+    return target.future;
+  }
+
+  @override
+  Future<List<remote.RemoteHost>> listHosts() {
+    final read = Completer<List<remote.RemoteHost>>();
+    reads.add(read);
+    return read.future;
+  }
+
+  @override
+  Future<void> removeHost(String hostId) async {}
+
+  @override
+  Future<void> logout({bool revokeDevice = true}) async {}
+}
+
 void main() {
+  test('late presence reads cannot roll the directory back after a refresh or removal', () async {
+    final account = _DirectoryAccount();
+    final backend = DshRemoteRelayBackend(secrets: MemorySecretStore(), account: account);
+    remote.RemoteHost host(bool online) => remote.RemoteHost(
+      id: 'pc',
+      name: 'PC',
+      platform: 'linux',
+      online: online,
+      trust: remote.RemoteHostTrust.unknown,
+    );
+    final slow = backend.listHosts();
+    final manual = backend.listHosts(refresh: true);
+    account.reads.last.complete([host(true)]);
+    final current = (await manual).single;
+    account.reads.first.complete([host(false)]);
+    expect((await slow).single.online, isTrue);
+
+    final beforeRemoval = backend.listHosts();
+    await backend.removeHost(current);
+    account.reads.last.complete([host(true)]);
+    expect(await beforeRemoval, isEmpty);
+
+    final beforeLogout = backend.listHosts();
+    await backend.logout();
+    account.reads.last.complete([host(true)]);
+    expect(await beforeLogout, isEmpty);
+  });
+
+  test('selected Hosts do not supersede one another or revive removed memberships', () async {
+    final account = _DirectoryAccount();
+    final backend = DshRemoteRelayBackend(secrets: MemorySecretStore(), account: account);
+    remote.RemoteHost host(String id, bool online) =>
+        remote.RemoteHost(id: id, name: id, platform: 'linux', online: online, trust: remote.RemoteHostTrust.unknown);
+
+    final directory = backend.listHosts();
+    final a = backend.resolveHost('a');
+    final b = backend.resolveHost('b');
+    account.targets.last.complete(host('b', true));
+    final currentB = (await b)!;
+    account.targets.first.complete(host('a', true));
+    expect((await a)?.online, isTrue);
+    final staleB = backend.resolveHost('b');
+    await backend.removeHost(currentB);
+    account.targets.last.complete(host('b', true));
+    expect(await staleB, isNull);
+
+    account.reads.single.complete([host('a', false), host('b', true), host('c', false)]);
+    expect({for (final h in await directory) h.id: h.online}, {'a': true, 'c': false});
+    final staleA = backend.resolveHost('a');
+    await backend.logout();
+    account.targets.last.complete(host('a', true));
+    expect(await staleA, isNull);
+  });
+
   group('failure mapping', () {
     HostLinkError map(String code, {bool retryable = false}) =>
         DshRemoteRelayBackend.describe(remote.RemoteFailure(code, 'x', retryable: retryable), '家里的 Mac');
@@ -45,6 +126,26 @@ void main() {
       final e = map('PEER_IDENTITY_MISMATCH');
       expect(e.kind, HostLinkErrorKind.hostKeyMismatch);
       expect(e.retryable, isFalse);
+    });
+
+    test('TLS handshake diagnostics distinguish API or socket handshakes from ordinary connection failures', () {
+      HostLinkError describe(String code, String reason, {bool retryable = true}) =>
+          DshRemoteRelayBackend.describe(remote.RemoteFailure(code, reason, retryable: retryable));
+      const handshake = 'TLS handshake failed: private diagnostic';
+      final error = describe('CONNECTION_FAILED', handshake);
+      expect(error.message, contains('TLS 握手失败'));
+      expect(error.toString(), isNot(contains('private diagnostic')));
+      expect(error.diagnosticCode?.name, 'remoteTlsHandshake');
+      expect(error.retryable, isTrue);
+      final terminal = describe('CONNECTION_FAILED', handshake, retryable: false);
+      expect(terminal.retryable, isFalse);
+      expect(terminal.kind, HostLinkErrorKind.other);
+      for (final reason in ['Server request failed: Connection reset', 'Relay control handshake timed out.']) {
+        final other = describe('CONNECTION_FAILED', reason);
+        expect(other.message, '没能连上远程主机');
+        expect(other.diagnosticCode, HostLinkDiagnosticCode.remoteConnectionFailed);
+      }
+      expect(describe('PEER_IDENTITY_MISMATCH', handshake).kind, HostLinkErrorKind.hostKeyMismatch);
     });
 
     test('expired sign-in asks to log in again', () {
@@ -135,6 +236,42 @@ void main() {
     });
 
     tearDown(() => link.close());
+
+    test('a listener opening during the first connection shares its host request', () async {
+      Future<DshClient>? joined;
+      link.statuses.listen((status) {
+        if (status.phase == HostLinkPhase.connecting) joined ??= link.open();
+      });
+      final opening = link.open();
+      expect(joined, same(opening));
+      await opening;
+      expect(relay.connects, 1);
+    });
+
+    test('reselecting a host during a reconnect keeps its client and observers', () async {
+      final client = await link.open();
+      final published = <DshClient>[];
+      link.clients.listen(published.add);
+      relay.onState!(RelayConnectionState.reconnecting, null);
+      expect(await link.open(), same(client));
+      expect(relay.connects, 1);
+      expect(relay.closedClients, isEmpty);
+      expect(link.status.phase, HostLinkPhase.reconnecting);
+      relay.onState!(RelayConnectionState.connected, null);
+      await pumpEventQueue();
+      expect(link.currentClient, same(client));
+      expect(published, isEmpty);
+    });
+
+    test('a retired client cannot block opening a replacement during relay recovery', () async {
+      final retired = await link.open();
+      relay.onState!(RelayConnectionState.reconnecting, null);
+      await retired.close();
+      final replacement = await link.open();
+      expect(replacement, isNot(same(retired)));
+      expect(link.currentClient, same(replacement));
+      expect(relay.connects, 2);
+    });
 
     test('connects, then mirrors the client\'s own reconnects', () async {
       final steps = <HostLinkStep>{};

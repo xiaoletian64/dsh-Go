@@ -41,6 +41,7 @@ class AgentHostLink {
   int? _port;
   DshConnection? _connection;
   bool _closed = false;
+  bool _login = true;
 
   /// The host last connected to; null once its port refused a connection.
   DshConnection? get connection => _connection;
@@ -146,9 +147,22 @@ OUT=\$(cd "\$H" && "\$NODE" "\$H/host/versions/$hash/bin/dsh-go-agents.js" unins
   Future<RemoteExecResult> _run(String script, Duration timeout) async {
     final transport = await _transport();
     final full = '$_prelude$script';
-    final result = transport is RemoteBootstrapShell
-        ? await (transport as RemoteBootstrapShell).runBootstrap(full, timeout: timeout)
-        : await transport.run(full, timeout: timeout);
+    RemoteExecResult result;
+    if (transport is RemoteBootstrapShell) {
+      final runner = transport as RemoteBootstrapShell;
+      result = await runner.runBootstrap(full, timeout: timeout, login: _login);
+      // A bash-only expansion in ~/.profile can abort sh -l before it even
+      // enters our prelude. Never replay a script once it reached "ready".
+      if (_login &&
+          !result.stdout.contains('DSHAPP ready') &&
+          result.stderr.toLowerCase().contains('bad substitution') &&
+          !(transport is RemotePlatformShell && (transport as RemotePlatformShell).windowsHost)) {
+        _login = false;
+        result = await runner.runBootstrap(full, timeout: timeout, login: false);
+      }
+    } else {
+      result = await transport.run(full, timeout: timeout);
+    }
     if (!result.stdout.contains('DSHAPP ready')) {
       throw AgentHostException(AgentHostFailure.noShell, result.stderr.trim());
     }
@@ -177,7 +191,7 @@ OUT=\$(cd "\$H" && "\$NODE" "\$H/host/versions/$hash/bin/dsh-go-agents.js" unins
     final channel = await (transport as SshExecTransport).execute(
       windows
           ? windowsReceiveCommand('.dsh-go', name)
-          : loginShell('umask 077; mkdir -p "\$HOME/.dsh-go" && cat > "\$HOME/.dsh-go/$name"'),
+          : shellCommand('umask 077; mkdir -p "\$HOME/.dsh-go" && cat > "\$HOME/.dsh-go/$name"', login: _login),
     );
     final drained = Future.wait([channel.stdout.drain<void>(), channel.stderr.drain<void>()]);
     try {

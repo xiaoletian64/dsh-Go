@@ -5,6 +5,7 @@
 
 import 'dart:async';
 
+import 'package:dsh_tavern/dsh_tavern.dart' show TavernReasoningEffort;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -71,6 +72,7 @@ class TavernSettings {
     this.showUsage = true,
     this.cardTheme = true,
     this.novelIndent = true,
+    this.vnHoldPage = false,
     this.islands = true,
     this.islandNoScripts = false,
     this.islandOffline = false,
@@ -110,6 +112,9 @@ class TavernSettings {
 
   /// 小说: each paragraph opens with two ideographic spaces, as fiction is set.
   final bool novelIndent;
+
+  /// Keep the reader's place in 视觉小说 when sending a line.
+  final bool vnHoldPage;
 
   /// A message carrying HTML (an ```html block, <style>, <div>…) shows that
   /// part in a sandboxed web view of its own, as tall as it is (岛屿).
@@ -171,6 +176,7 @@ class TavernSettings {
     bool? showUsage,
     bool? cardTheme,
     bool? novelIndent,
+    bool? vnHoldPage,
     bool? islands,
     bool? islandNoScripts,
     bool? islandOffline,
@@ -191,6 +197,7 @@ class TavernSettings {
     showUsage: showUsage ?? this.showUsage,
     cardTheme: cardTheme ?? this.cardTheme,
     novelIndent: novelIndent ?? this.novelIndent,
+    vnHoldPage: vnHoldPage ?? this.vnHoldPage,
     islands: islands ?? this.islands,
     islandNoScripts: islandNoScripts ?? this.islandNoScripts,
     islandOffline: islandOffline ?? this.islandOffline,
@@ -217,6 +224,7 @@ class TavernSettingsController extends Notifier<TavernSettings> {
   static const showUsageKey = 'tavern.showUsage';
   static const cardThemeKey = 'tavern.cardTheme';
   static const novelIndentKey = 'tavern.novelIndent';
+  static const vnHoldPageKey = 'tavern.vnHoldPage';
   static const islandsKey = 'tavern.islands';
   static const islandNoScriptsKey = 'tavern.islandNoScripts';
   static const islandOfflineKey = 'tavern.islandOffline';
@@ -256,6 +264,7 @@ class TavernSettingsController extends Notifier<TavernSettings> {
         showUsage: prefs.getBool(showUsageKey) ?? true,
         cardTheme: prefs.getBool(cardThemeKey) ?? true,
         novelIndent: prefs.getBool(novelIndentKey) ?? true,
+        vnHoldPage: prefs.getBool(vnHoldPageKey) ?? false,
         islands: prefs.getBool(islandsKey) ?? true,
         islandNoScripts: prefs.getBool(islandNoScriptsKey) ?? false,
         islandOffline: prefs.getBool(islandOfflineKey) ?? false,
@@ -300,6 +309,15 @@ class TavernSettingsController extends Notifier<TavernSettings> {
     final channels = [...state.channels];
     final at = channels.indexWhere((c) => c.id == channel.id);
     at < 0 ? channels.add(channel) : channels[at] = channel;
+    await _storeChannels(channels);
+  }
+
+  /// A quick adjustment from the stage leaves keys and headers untouched.
+  Future<void> setReasoningEffort(String id, TavernReasoningEffort effort) => _storeChannels([
+    for (final channel in state.channels) channel.id == id ? channel.copyWith(reasoningEffort: effort) : channel,
+  ]);
+
+  Future<void> _storeChannels(List<TavernChannel> channels) async {
     state = state.copyWith(channels: channels);
     await _save((prefs) => prefs.setString(channelsKey, TavernChannel.listToJson(channels)));
   }
@@ -309,8 +327,7 @@ class TavernSettingsController extends Notifier<TavernSettings> {
     final channels = [...state.channels]..removeWhere((c) => c.id == id);
     if (state.channel == id) await setChannel(null);
     if (state.auxiliary == id) await setAuxiliary(null);
-    state = state.copyWith(channels: channels);
-    await _save((prefs) => prefs.setString(channelsKey, TavernChannel.listToJson(channels)));
+    await _storeChannels(channels);
     await ref.read(tavernChannelKeysProvider).delete(id);
   }
 
@@ -357,6 +374,11 @@ class TavernSettingsController extends Notifier<TavernSettings> {
   Future<void> setNovelIndent(bool indent) async {
     state = state.copyWith(novelIndent: indent);
     await _save((prefs) => prefs.setBool(novelIndentKey, indent));
+  }
+
+  Future<void> setVnHoldPage(bool hold) async {
+    state = state.copyWith(vnHoldPage: hold);
+    await _save((prefs) => prefs.setBool(vnHoldPageKey, hold));
   }
 
   Future<void> setIslands(bool on) async {

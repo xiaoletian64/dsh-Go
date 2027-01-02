@@ -38,7 +38,10 @@ object SecureSettingsGrant {
         else -> SETUP
     }
 
-    fun command(packageName: String): String = "adb shell pm grant $packageName $PERMISSION"
+    fun command(packageName: String, userId: Int = 0): String {
+        val user = if (userId > 0) " --user $userId" else ""
+        return "adb shell pm grant$user $packageName $PERMISSION"
+    }
 
     /** One grant attempt, retained before a temporary channel is normally closed. */
     enum class Attempt { UNAVAILABLE, DENIED, EXECUTED, FAILED, CANCELLED }

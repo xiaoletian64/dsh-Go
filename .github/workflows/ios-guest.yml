@@ -11,17 +11,23 @@ on:
     paths:
       - 'runtime/ios/guest/**'
       - 'runtime/ios/host/**'
+      - 'runtime/ios/web/**'
       - 'tooling/ios/ish/**'
       - 'tooling/ios/build-ish.sh'
       - 'tooling/ios/build-guest-addon.sh'
       - 'tooling/ios/engine-smoke/**'
       - 'tooling/ios/guest-specialization.py'
       - 'tooling/ios/specialize-runtime.py'
+      - 'tooling/ios/web-specialization.mjs'
       - 'tooling/ios/guest-tests/**'
       - 'tooling/ios/tests/guest-*'
+      - 'tooling/ios/tests/web-specialization.test.mjs'
       - 'runtime/tests/ios-guest-policy.test.mjs'
+      - 'runtime/tests/fixtures/companion-recall-engine.mjs'
+      - 'runtime/tests/fixtures/companion-signals-engine.mjs'
       - 'runtime/tests/fixtures/ios-guest-runtime.mjs'
       - 'runtime/tests/fixtures/ios-root-grants-channel.mjs'
+      - 'runtime/ohos/node/build-tools/package*.json'
       - 'runtime/ohos/package/composition.json'
       - 'runtime/locks/**'
       - 'runtime/patches/**'
@@ -82,6 +88,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --prefix "$prefix"
           python3 -I -B runtime/lib/rtbuild.py patch-dsh --prefix "$prefix" --dsh-version "$DSH_GUEST_ENGINE_VERSION" --target ohos --out "$prefix/patch-results.json" --target-report "$prefix/target-report.json"
           echo "IOS_GUEST_TEST_PREFIX=$prefix" >> "$GITHUB_ENV"
+      - name: Check companion lifecycle and the pinned iOS web payload
+        run: |
+          DSH_PREFIX="${IOS_GUEST_TEST_PREFIX:?}" ESBUILD_PREFIX="$GITHUB_WORKSPACE/runtime/ohos/node/build-tools" \
+            node --test tooling/ios/guest-tests/companion-lifecycle.test.mjs tooling/ios/tests/web-specialization.test.mjs
       - name: Check routing, approval tickets and descriptor admission without Apple code
         run: |
           node --test tooling/ios/guest-tests/route.test.mjs tooling/ios/guest-tests/runtime.test.mjs tooling/ios/guest-tests/root-grants.test.mjs tooling/ios/guest-tests/attachment-home.test.mjs runtime/tests/ios-guest-policy.test.mjs tooling/ios/engine-smoke/guest-harness.test.mjs
@@ -89,6 +99,7 @@ jobs:
 
   guest:
     needs: routing
+    # Runs directly on GitHub's macos-26 so it never queues behind iOS compile/engine on the local Mac.
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -101,6 +112,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/app/test/**/goldens/*.png
 
       - name: Prepare the engine
         id: prepare
@@ -209,7 +224,7 @@ jobs:
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
           "$node" tooling/ios/guest-tests/suspended-routing.mjs "$RUNNER_TEMP/tree/files/runtime/ohos/process/build/just-bash/index.js"
           udid="$(python3 tooling/ios/engine-smoke/pick-simulator.py)"
-          xcrun simctl boot "$udid"
+          xcrun simctl boot "$udid" 2>/dev/null || true
           xcrun simctl bootstatus "$udid"
           echo "DSH_SIMULATOR=$udid" >> "$GITHUB_ENV"
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"

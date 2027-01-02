@@ -85,10 +85,16 @@ final class PhoneLinkStatus {
   final Map<String, bool> lastCheckCapabilities;
   final String? lastCheckCode;
 
+  /// A settings probe tests services, not an actual screen read or launch.
+  /// Connection setup also reports OK while starting and after a clean stop.
+  bool? get lastCheckPassed => lastCheck == null
+      ? null
+      : lastCheckCode == 'OK' && (lastCheckPhase == null || lastCheckPhase == PhoneLinkPhase.ready);
+
   /// A downloaded disk image passed its hash check in this run. Not that it is mounted.
   final bool ddiVerified;
 
-  /// The expected disk image files are cached locally and ready to personalize/mount over LocalDevVPN.
+  /// The expected disk image files are cached locally and ready to personalize/mount over the loopback VPN.
   final bool ddiCached;
   final bool ddiDownloading;
 

@@ -6,31 +6,24 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
+import '../widgets/action_dialog.dart';
 
 /// alert(): one button.
 Future<void> dshAppAlert(BuildContext context, String title, String message) => showAppDialog<void>(
   context: context,
-  builder: (dialog) => AlertDialog(
-    title: Text(title),
-    content: SingleChildScrollView(child: Text(message)),
-    actions: [FilledButton(onPressed: () => Navigator.pop(dialog), child: Text(dialog.l10n.viewAppOk))],
+  builder: (dialog) => ActionDialog(
+    title: title,
+    body: message,
+    action: dialog.l10n.viewAppOk,
+    onAction: () => Navigator.pop(dialog),
+    cancel: false,
   ),
 );
 
 /// confirm(): true only on OK.
-Future<bool> dshAppConfirm(BuildContext context, String title, String message) async =>
-    await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(title),
-        content: SingleChildScrollView(child: Text(message)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(dialog.l10n.viewAppOk)),
-        ],
-      ),
-    ) ==
-    true;
+Future<bool> dshAppConfirm(BuildContext context, String title, String message) =>
+    showConfirm(context, title: title, body: message, action: context.l10n.viewAppOk);
 
 /// prompt(): the text, or null when cancelled.
 Future<String?> dshAppPrompt(BuildContext context, String title, String message, String? initial) =>
@@ -58,38 +51,20 @@ class _PromptDialogState extends State<_PromptDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(widget.title),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.message.isNotEmpty) ...[Text(widget.message), const SizedBox(height: 12)],
-          TextField(controller: _text, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
-        ],
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(context, _text.text), child: Text(l10n.viewAppOk)),
-      ],
+    return ActionDialog(
+      title: widget.title,
+      body: widget.message,
+      content: TextField(controller: _text, autofocus: true, onSubmitted: (v) => Navigator.pop(context, v)),
+      action: context.l10n.viewAppOk,
+      onAction: () => Navigator.pop(context, _text.text),
     );
   }
 }
 
 /// 「在浏览器打开 example.com？」, then the browser. False when they declined.
 Future<bool> dshAppOpenLink(BuildContext context, Uri url) async {
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(dialog.l10n.viewAppOpenLink(url.host)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(dialog.l10n.commonOpen)),
-      ],
-    ),
-  );
-  if (ok != true) return false;
+  final ok = await showConfirm(context, title: context.l10n.viewAppOpenLink(url.host), action: context.l10n.commonOpen);
+  if (!ok) return false;
   await launchUrl(url, mode: LaunchMode.externalApplication).catchError((_) => false);
   return true;
 }

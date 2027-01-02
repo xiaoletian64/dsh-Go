@@ -120,6 +120,18 @@ class RuntimeLogsTest {
         f.flush(); assertEquals(10L to 10L, f.logs.dropped())
     }
 
+    @Test fun failureTailEvictsBySizeAndResetsBeforeTheNextRun() {
+        val tail = RuntimeLogs.Tail<String>(CrashClassifier.TAIL_LINES) { it.length * 2L }
+        val body = "界".repeat(64 * 1024 - 4)
+        repeat(96) { tail.add(it.toString().padStart(4, '0') + body) }
+        assertEquals(64, tail.takeLast().size)
+        assertTrue(tail.takeLast().first().startsWith("0032"))
+        tail.clear()
+        repeat(301) { tail.add("line-$it") }
+        assertEquals(CrashClassifier.TAIL_LINES, tail.takeLast().size)
+        assertEquals("line-1", tail.takeLast().first())
+    }
+
     @Test fun fullDiskLimitDoesNotChangeTheLiveQueueByteLimit() = Fixture().use { f ->
         val hold = f.hold()
         f.logs.accept("x".repeat(8 * 1024 * 1024), "stdout")
@@ -129,7 +141,11 @@ class RuntimeLogsTest {
         assertEquals("x".repeat(2000) + "…", f.saved()[0])
         assertEquals("tail", f.saved()[1]); assertEquals(3, f.saved().size)
         assertTrue(f.saved()[2].contains("disk=0 delivery=1"))
-        assertEquals(f.saved().drop(1), f.delivered.map { it.line })
+        // Keep the existing redacted preview of a single oversized line in both live views.
+        val snapshot = f.logs.snapshot(2000)
+        assertEquals(2001, snapshot.entries.first().line.length)
+        assertEquals(f.saved(), snapshot.entries.map { it.line })
+        assertEquals(snapshot.entries, f.delivered)
     }
 
     @Test fun utf8ByteBudgetEvictsOldestEvenBelowLineLimit() = Fixture().use { f ->
@@ -138,6 +154,10 @@ class RuntimeLogsTest {
         assertEquals(0L to 4L, f.logs.dropped()); hold.countDown(); f.flush(); f.drainMain()
         assertEquals((5L..9L).toList(), f.delivered.filter { it.stream == "stdout" }.map { it.seq })
         assertTrue(f.delivered.last().line.contains("disk=0 delivery=4"))
+        val snapshot = f.logs.snapshot(2000)
+        assertEquals((5L..10L).toList(), snapshot.entries.map { it.seq })
+        assertEquals(10L, snapshot.throughSeq)
+        assertEquals(f.delivered, snapshot.entries)
         assertEquals((0..8).map { "$it:" + "界".repeat(1998) + "…" }, f.saved().dropLast(1))
     }
 

@@ -9,12 +9,14 @@
 
 import 'dart:convert';
 
+import 'package:dsh_app/diagnostics/app_error_log.dart';
 import 'package:dsh_app/ui/chat/render/mermaid_preview.dart';
 import 'package:dsh_app/ui/common/side_insets.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
 import 'package:dsh_app/ui/web/web_handle.dart';
 import 'package:dsh_app/ui/web/web_view_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
@@ -78,6 +80,7 @@ Future<void> _pump(
   WidgetTester tester,
   _Window window, {
   bool dshWeb = true,
+  bool finish = true,
   bool phoneLayout = true,
   Brightness brightness = Brightness.light,
 }) async {
@@ -95,13 +98,17 @@ Future<void> _pump(
       brightness: brightness,
     ),
   );
-  // The WebView loads once it is set up and guarded.
-  for (var i = 0; i < 20 && _platform.controller.loads.isEmpty; i++) {
+  await _waitForLoad(tester, _platform.controller);
+  if (finish) _platform.controller.finish();
+  await tester.pump();
+}
+
+// The WebView loads once it is set up and guarded.
+Future<void> _waitForLoad(WidgetTester tester, FakeWebViewController controller) async {
+  for (var i = 0; i < 20 && controller.loads.isEmpty; i++) {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump();
   }
-  _platform.controller.finish();
-  await tester.pump();
 }
 
 void main() {
@@ -223,11 +230,24 @@ void main() {
       expect((typing.keyboard, typing.layerBottom, typing.frameBottom), (380, 380, 0));
     });
 
-    test('other sites: no layout attribute, body padding only', () {
-      final i = _resolve(_phoneLandscape, dshWeb: false, adapt: false);
-      expect((i.left, i.right), (0, 0));
-      expect(i.script, contains("removeAttribute('data-dsh-app-layout')"));
-      expect(i.script, contains('padding-bottom:24.0px'));
+    testWidgets('remote console keeps fixed controls inside the viewport without modifying page CSS', (tester) async {
+      const window = (size: Size(393, 851), padding: EdgeInsets.fromLTRB(0, 28, 0, 26));
+      await _pump(tester, window, dshWeb: false);
+      Rect viewport() => tester.getRect(find.byKey(fakeWebViewKey));
+      final rest = viewport();
+      expect(rest.top, greaterThanOrEqualTo(tester.getRect(_button('返回')).bottom));
+      expect(rest.bottom, window.size.height - window.padding.bottom);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+      await tester.pump();
+      await tester.pump(WebKeyboard.rest);
+      await tester.pump();
+      expect(viewport().bottom, window.size.height - 300);
+      tester.view.resetViewInsets();
+      await tester.pump();
+      await tester.pump(WebKeyboard.rest);
+      await tester.pump();
+      expect(viewport(), rest);
+      expect(_platform.controller.insetsScript, isEmpty);
     });
   });
 
@@ -312,6 +332,191 @@ void main() {
       expect(_platform.controller.scripts.any((s) => s.contains('__dshAppSidebar')), isTrue);
     });
 
+    testWidgets('#1222 WebKit retains the platform media prompt', (tester) async {
+      await _pump(tester, _phonePortrait);
+      expect(_platform.controller.requestMedia(WebViewPermissionResourceType.microphone), isEmpty);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('#1222 DSH Web explains microphone access without exposing its URL', (tester) async {
+      await _pump(tester, _phonePortrait);
+      final web = _platform.controller;
+      expect(web.requestMedia(WebViewPermissionResourceType.camera), [false]);
+      await tester.pump();
+      expect(find.textContaining('不能使用麦克风'), findsNothing);
+      expect(web.requestMedia(WebViewPermissionResourceType.microphone), [false]);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不能使用麦克风'), findsOneWidget);
+      expect(find.textContaining(_url.toString()), findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('a silent first navigation offers a manual restart and accepts late progress', (tester) async {
+      await _pump(tester, _phonePortrait, finish: false);
+      final web = _platform.controller;
+      await tester.pump(const Duration(seconds: 13));
+      expect(find.textContaining('网页仍未显示内容'), findsOneWidget);
+      expect(find.textContaining(_url.toString()), findsNothing);
+      expect(web.loads, [_url]);
+      web.start();
+      await tester.pump();
+      expect(find.text('重试'), findsNothing);
+      web.finish();
+      await tester.pumpAndSettle();
+      expect(_platform.controller, same(web));
+    });
+
+    testWidgets('a started load can stall, resume, and finish in the same view', (tester) async {
+      await _pump(tester, _phonePortrait, finish: false);
+      final web = _platform.controller;
+      web.start();
+      await tester.pump(const Duration(seconds: 10));
+      web.delegate!.onProgress!(30);
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.text('重试'), findsNothing);
+      web.delegate!.onProgress!(30); // A repeated value is not progress.
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.textContaining('网页仍未显示内容'), findsOneWidget);
+      expect(find.textContaining(_url.toString()), findsNothing);
+      web.delegate!.onProgress!(50);
+      await tester.pump();
+      expect(find.text('重试'), findsNothing);
+      web.finish();
+      await tester.pump(const Duration(seconds: 15));
+      expect(find.text('重试'), findsNothing);
+      expect(web.loads, [_url]);
+      expect(_platform.controllers, [web]);
+    });
+
+    testWidgets('a manual retry can stall before the page starts', (tester) async {
+      await _pump(tester, _phonePortrait, finish: false);
+      final web = _platform.controller;
+      web.fail();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await tester.pump(const Duration(seconds: 13));
+      expect(web.loads, [_url, _url]);
+      expect(find.textContaining('网页仍未显示内容'), findsOneWidget);
+      web.start();
+      web.finish();
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsNothing);
+      expect(find.text('页面没有打开'), findsNothing);
+    });
+
+    testWidgets('retrying a silent DSH Web start replaces only the unresponsive view', (tester) async {
+      await _pump(tester, _phonePortrait, finish: false);
+      final old = _platform.controller;
+      await tester.pump(const Duration(seconds: 13));
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(_platform.controllers, hasLength(2));
+      final next = _platform.controllers.last;
+      expect(next, isNot(same(old)));
+      await _waitForLoad(tester, next);
+      expect(next.loads, [_url]);
+      next.finish();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('网页仍未显示内容'), findsNothing);
+    });
+
+    testWidgets('post-load failures report fixed categories only, once per navigation (#4583)', (tester) async {
+      await _pump(tester, _phonePortrait);
+      final web = _platform.controller;
+      void report(String text) => web.post('DshAppSidebar', text);
+      report('scriptError');
+      report('scriptError');
+      report('scriptError: token=secret');
+      report('promiseRejected');
+      web.start();
+      report('scriptError');
+      await tester.pump();
+      final events = appErrorLog.snapshot();
+      expect(events[events.length - 2].message, 'DSH Web scriptError');
+      expect(events[events.length - 2].count, 1);
+      expect(events.last.message, 'DSH Web promiseRejected');
+      web.finish();
+      report('scriptError');
+      await tester.pumpAndSettle();
+      expect(appErrorLog.snapshot().last.message, 'DSH Web scriptError');
+      expect(find.text('页面没有打开'), findsNothing);
+      expect(web.loads, [_url]);
+    });
+
+    for (final (signal, notice) in const [
+      ('emptyRoot', '网页仍未显示内容'),
+      ('pluginImportFailed', '网页插件加载失败'),
+      ('pluginBootSlow', '网页插件加载得有点久'),
+    ]) {
+      testWidgets('$signal offers an explicit retry without showing the URL', (tester) async {
+        await _pump(tester, _phonePortrait);
+        final web = _platform.controller;
+        web.post('DshAppSidebar', signal);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.textContaining(notice), findsOneWidget);
+        expect(find.textContaining('WebView'), findsNothing);
+        expect(find.textContaining(_url.toString()), findsNothing);
+        expect(web.loads, [_url]);
+        await tester.tap(find.text('重试'));
+        web.finish();
+        await tester.pumpAndSettle();
+        expect(web.loads, [_url, _url]);
+      }, variant: TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS, TargetPlatform.android}));
+    }
+
+    testWidgets('a slow plugin keeps retry available until progress resumes without reloading', (tester) async {
+      await _pump(tester, _phonePortrait);
+      final web = _platform.controller;
+      web.post('DshAppSidebar', 'pluginBootSlow');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text('重试').hitTestable(), findsOneWidget);
+      web.post('DshAppSidebar', 'pluginBootClear');
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsNothing);
+      expect(web.loads, [_url]);
+    });
+
+    testWidgets('a slow plugin notice can be closed without interrupting the page', (tester) async {
+      await _pump(tester, _phonePortrait);
+      final web = _platform.controller;
+      web.post('DshAppSidebar', 'pluginBootSlow');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsNothing);
+      expect(web.loads, [_url]);
+    });
+
+    testWidgets('Android explains an old WebView without navigating or sharing the launch URL', (tester) async {
+      await _pump(tester, _phonePortrait);
+      final web = _platform.controller;
+      web.post('DshAppSidebar', 'legacyWebView');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('切回原生界面'), findsOneWidget);
+      expect(find.textContaining(_url.toString()), findsNothing);
+      expect(web.loads, [_url]);
+      expect(web.reloads, 0);
+      await tester.tap(find.text('重试'));
+      web.finish();
+      await tester.pumpAndSettle();
+      expect(web.loads, [_url, _url]);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('Android explains a missing structuredClone at plugin boot without reopening the page', (tester) async {
+      await _pump(tester, _phonePortrait, phoneLayout: false);
+      final web = _platform.controller;
+      web.post('DshAppSidebar', 'missingStructuredClone');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('Android 系统 WebView'), findsOneWidget);
+      expect(web.loads, [_url]);
+      expect(web.reloads, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets('tablet: back sits in the band above the sidebar, on the rail column', (tester) async {
       await _pump(tester, _tablet1280);
       expect(_button('对话与工作区'), findsNothing);
@@ -391,6 +596,35 @@ void main() {
 
   group('the keyboard', () {
     setUp(WebKeyboard.forgetHeights);
+
+    testWidgets('tablet arrows reach the Android WebView on key down, repeat and Shift', (tester) async {
+      await _pump(tester, _tablet1280);
+      await tester.tapAt(tester.getCenter(find.byKey(fakeWebViewKey)));
+      await tester.pump();
+      final focus = FocusManager.instance.primaryFocus;
+      expect(focus, isNotNull);
+      for (final extend in [false, true]) {
+        if (extend) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        for (final arrow in [
+          LogicalKeyboardKey.arrowLeft,
+          LogicalKeyboardKey.arrowRight,
+          LogicalKeyboardKey.arrowUp,
+          LogicalKeyboardKey.arrowDown,
+        ]) {
+          final down = await tester.sendKeyDownEvent(arrow);
+          final repeated = await tester.sendKeyRepeatEvent(arrow);
+          final up = await tester.sendKeyUpEvent(arrow);
+          await tester.pump();
+          expect([down, repeated, up], [false, false, false], reason: arrow.debugName);
+          expect(FocusManager.instance.primaryFocus, same(focus));
+        }
+        if (extend) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      }
+      // Traversal out of the WebView must remain available.
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.tab), isTrue);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isNot(same(focus)));
+    });
 
     test('the page moves once per slide: at rest, or up front when the end is known', () {
       final k = WebKeyboard();
@@ -486,7 +720,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
         heights.add(tester.getRect(find.byKey(fakeWebViewKey)).height);
       }
-      expect(heights, {_phonePortrait.size.height});
+      final rest = _resolve(_phonePortrait, dshWeb: false, adapt: false);
+      expect(heights.single, closeTo(_phonePortrait.size.height - rest.rootTop - rest.bottom, 0.001));
       await tester.pump(WebKeyboard.rest);
       await tester.pump();
       expect(tester.getRect(find.byKey(fakeWebViewKey)).bottom, _phonePortrait.size.height - 320);

@@ -658,12 +658,12 @@ test('runtime/agent-host and runtime/bridge/dsh-go-bridge stay in byte-level par
   const hostRoot = new URL('../agent-host/lib/', import.meta.url);
   const bridgeRoot = new URL('../bridge/dsh-go-bridge/lib/', import.meta.url);
   const hostOnly = new Set(['dsh-ask-mcp.js']);
-  const bridgeOnly = new Set(['link.js', 'remote.js', 'phone-mcp.js', 'phone-mcp-shim.js']);
+  const bridgeOnly = new Set(['remote.js', 'phone-mcp.js', 'phone-mcp-shim.js']);
   const allowedDiff = new Set(['dsh-ask.js', 'routes.js']);
 
   for (const subdir of ['agents', 'hive']) {
-    const hostFiles = new Set(readdirSync(new URL(subdir, hostRoot)).filter(f => f.endsWith('.js')));
-    const bridgeFiles = new Set(readdirSync(new URL(subdir, bridgeRoot)).filter(f => f.endsWith('.js')));
+    const hostFiles = new Set(readdirSync(new URL(subdir, hostRoot)));
+    const bridgeFiles = new Set(readdirSync(new URL(subdir, bridgeRoot)));
     for (const file of hostFiles) {
       if (subdir === 'agents' && hostOnly.has(file)) continue;
       assert.ok(bridgeFiles.has(file), `missing in bridge/lib/${subdir}: ${file}`);

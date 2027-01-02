@@ -47,9 +47,9 @@ void main() {
   test('overlay preferences persist separately by host and package', () async {
     final c = _container();
     final preferences = c.read(seatPreferencesProvider.notifier);
-    await preferences.setOverlay(HostRef.local, _plugin, true);
-    await preferences.setOverlay(HostRef.local, _other, false);
-    await preferences.setOverlay(_ssh, _plugin, false);
+    await preferences.setVisible(HostRef.local, _plugin, true);
+    await preferences.setVisible(HostRef.local, _other, false);
+    await preferences.setVisible(_ssh, _plugin, false);
     final restarted = _container();
     await restarted.read(seatPreferencesProvider.notifier).ready;
     await restarted.pump();
@@ -66,13 +66,28 @@ void main() {
     expect(jsonDecode(prefs.getString(SeatPreferencesController.prefsKey)!), hasLength(2));
   });
 
+  test('#1683 hiding chat web entries survives restart without changing other hosts or overlays', () async {
+    final c = _container();
+    await c.read(chatPluginPreferencesProvider.notifier).setVisible(HostRef.local, _plugin, false);
+    await c.read(seatPreferencesProvider.notifier).setVisible(HostRef.local, _plugin, true);
+    final restarted = _container();
+    await restarted.read(chatPluginPreferencesProvider.notifier).ready;
+    await restarted.read(seatPreferencesProvider.notifier).ready;
+    await restarted.pump();
+    expect(restarted.read(hiddenChatWebPluginsProvider), {_plugin});
+    expect(restarted.read(seatOverridesProvider).lookup(Slots.shellOverlay, _plugin), SeatOverride.island);
+    restarted.read(activeHostProvider.notifier).select(_ssh);
+    await restarted.pump();
+    expect(restarted.read(hiddenChatWebPluginsProvider), isEmpty);
+  });
+
   test('simultaneous writes preserve both plugin choices and a later close', () async {
     final c = _container();
     final preferences = c.read(seatPreferencesProvider.notifier);
     await Future.wait([
-      preferences.setOverlay(HostRef.local, _plugin, true),
-      preferences.setOverlay(HostRef.local, _other, true),
-      preferences.setOverlay(HostRef.local, _plugin, false),
+      preferences.setVisible(HostRef.local, _plugin, true),
+      preferences.setVisible(HostRef.local, _other, true),
+      preferences.setVisible(HostRef.local, _plugin, false),
     ]);
     expect(c.read(seatPreferencesProvider)[seatPreferenceHostKey(HostRef.local)], {_plugin: false, _other: true});
   });
@@ -82,7 +97,7 @@ void main() {
     final c = _container();
     await c.read(seatPreferencesProvider.notifier).ready;
     expect(c.read(seatPreferencesProvider), isEmpty);
-    await c.read(seatPreferencesProvider.notifier).setOverlay(HostRef.local, _plugin, true);
+    await c.read(seatPreferencesProvider.notifier).setVisible(HostRef.local, _plugin, true);
     expect(c.read(seatPreferencesProvider)[seatPreferenceHostKey(HostRef.local)]![_plugin], isTrue);
   });
 
@@ -93,10 +108,10 @@ void main() {
     addTearDown(() => SharedPreferencesStorePlatform.instance = previous);
     final c = _container();
     final preferences = c.read(seatPreferencesProvider.notifier);
-    await expectLater(preferences.setOverlay(HostRef.local, _plugin, true), throwsStateError);
+    await expectLater(preferences.setVisible(HostRef.local, _plugin, true), throwsStateError);
     expect(c.read(seatPreferencesProvider), isEmpty);
     store.fail = false;
-    await preferences.setOverlay(HostRef.local, _plugin, true);
+    await preferences.setVisible(HostRef.local, _plugin, true);
     expect(c.read(seatPreferencesProvider)[seatPreferenceHostKey(HostRef.local)]![_plugin], isTrue);
   });
 
@@ -105,7 +120,7 @@ void main() {
     final c = ProviderContainer(overrides: sourceOverrides({HostRef.local: source}));
     addTearDown(c.dispose);
     c.listen(seatOverridesProvider, (_, _) {});
-    await c.read(seatPreferencesProvider.notifier).setOverlay(HostRef.local, _plugin, true);
+    await c.read(seatPreferencesProvider.notifier).setVisible(HostRef.local, _plugin, true);
     source.text(
       jsonEncode({
         'version': 1,

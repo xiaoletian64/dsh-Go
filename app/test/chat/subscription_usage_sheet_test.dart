@@ -1,12 +1,16 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/balance_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/subscriptions_state.dart';
 import 'package:dsh_app/state/usage_state.dart';
 import 'package:dsh_app/ui/chat/balance_widgets.dart';
 import 'package:dsh_app/ui/chat/usage_sheet.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
@@ -31,6 +35,48 @@ class _FakeBalanceController extends BalanceController {
 }
 
 void main() {
+  for (final provider in ['deepseek-official', 'deepseek-account']) {
+    testWidgets('$provider keeps its own balance card', (tester) async {
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: UsageSheet(
+              sessionId: 's',
+              model: ModelSelection(provider: provider, model: 'test-model'),
+            ),
+          ),
+          overrides: [
+            activeConnectionProvider.overrideWith((_) => AsyncData(fakeConnection)),
+            sessionUsageProvider.overrideWith2((id) => FakeUsage(id, SessionUsage.empty)),
+            balanceProvider.overrideWith(_FakeBalanceController.new),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(BalanceCard), findsOneWidget);
+    });
+  }
+
+  testWidgets('a remote DeepSeek route never borrows the local balance', (tester) async {
+    final remote = HostConnection(client: fakeConnection.client, isLocal: false, kind: HostKind.ssh);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: UsageSheet(sessionId: 's', model: testCatalog.defaultSelection),
+        ),
+        overrides: [
+          activeConnectionProvider.overrideWith((_) => AsyncData(remote)),
+          currentModelCatalogProvider.overrideWithValue(testCatalog),
+          sessionUsageProvider.overrideWith2((id) => FakeUsage(id, SessionUsage.empty)),
+          balanceProvider.overrideWith(_FakeBalanceController.new),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BalanceCard), findsNothing);
+    expect(find.text('此渠道暂不支持查询余额'), findsOneWidget);
+  });
+
   testWidgets('OAuth usage replaces DeepSeek balance and labels reported windows', (tester) async {
     await tester.pumpWidget(
       testApp(
@@ -85,7 +131,7 @@ void main() {
     expect(quotaReads, 0);
   });
 
-  testWidgets('same-named API key route uses DeepSeek balance, not OAuth quota', (tester) async {
+  testWidgets('a same-named API key route never borrows DeepSeek or OAuth quota', (tester) async {
     var requests = 0;
     await tester.pumpWidget(
       testApp(
@@ -106,7 +152,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(BalanceCard), findsOneWidget);
+    expect(find.byType(BalanceCard), findsNothing);
+    expect(find.text('Key'), findsOneWidget);
+    expect(find.text('此渠道暂不支持查询余额'), findsOneWidget);
     expect(find.text('Codex · 订阅额度'), findsNothing);
     expect(requests, 0);
   });

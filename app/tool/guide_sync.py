@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the user guide against the app, then build the dsh-go-guide skill.
+"""Check the guide and sync dsh-go-guide and the dsh-go-ui instructions.
 
     python3 app/tool/guide_sync.py           # check, then write app/assets/skills/dsh-go-guide/
     python3 app/tool/guide_sync.py --check   # check only, write nothing; exit 1 on any problem
@@ -26,6 +26,9 @@ README.md, zh/*.md, en/*.md) takes the place of the file of that name on Harmony
 so Android's files stay as they are and the two install the same paths. The rules
 above apply to it too; its relative links read as they will from where it installs.
 A change to a page may need the same change to its HarmonyOS page.
+
+docs/ui-skill/SKILL.md documents the supported ui.json keys. Only the
+instructions are generated in dsh-go-ui, leaving the checker and schema intact.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SKILL = 'dsh-go-guide'
+UI_SKILL = 'dsh-go-ui'
 LOCALES = ('zh', 'en')
 HARMONY = 'harmony'
 NAV = re.compile(r'^<!-- nav: ([A-Za-z][A-Za-z0-9_]*(?:,[A-Za-z][A-Za-z0-9_]*)*) -->$')
@@ -166,7 +170,7 @@ def check_links(path: Path, guide: Path, ids: set[str]) -> list[str]:
     return errors
 
 
-def check_skill(text: str) -> list[str]:
+def check_skill(text: str, name: str = SKILL) -> list[str]:
     front = re.match(r'---\n([\s\S]*?)\n---\n', text)
     if not front:
         return ['SKILL.md: must start with --- front matter']
@@ -177,8 +181,8 @@ def check_skill(text: str) -> list[str]:
     for key in ('name', 'description', 'whenToUse'):
         if not any(line.startswith(f'{key}: ') for line in lines):
             errors.append(f'SKILL.md: front matter needs {key}')
-    if f'name: {SKILL}' not in lines:
-        errors.append(f'SKILL.md: name must be {SKILL}')
+    if f'name: {name}' not in lines:
+        errors.append(f'SKILL.md: name must be {name}')
     for line in lines:
         # Plain YAML scalars: one more `: ` or ` #` and DSH can't read the skill.
         key, _, value = line.partition(': ')
@@ -269,9 +273,9 @@ def assets(guide: Path) -> dict[str, bytes]:
     return out
 
 
-def sync(directory: Path, files: dict[str, bytes], write: bool) -> list[str]:
+def sync(directory: Path, files: dict[str, bytes], write: bool, *, prune: bool = True) -> list[str]:
     current = {p.name for p in source_files(directory, '*') if p.is_file()} if directory.is_dir() else set()
-    stale = sorted(current - files.keys())
+    stale = sorted(current - files.keys()) if prune else []
     changed = sorted(n for n, data in files.items()
                      if not (directory / n).is_file() or (directory / n).read_bytes() != data)
     if not write:
@@ -290,7 +294,13 @@ def run(repo: Path, write: bool) -> list[str]:
     errors = check(repo, guide)
     if errors:
         return errors
-    return sync(repo / 'app/assets/skills' / SKILL, assets(guide), write)
+    ui = (repo / 'docs/ui-skill/SKILL.md').read_bytes()
+    errors = [f'{UI_SKILL}/{error}' for error in check_skill(ui.decode('utf-8'), UI_SKILL)]
+    if errors:
+        return errors
+    skills = repo / 'app/assets/skills'
+    return (sync(skills / SKILL, assets(guide), write) +
+            sync(skills / UI_SKILL, {'SKILL.md': ui}, write, prune=False))
 
 
 def main() -> int:

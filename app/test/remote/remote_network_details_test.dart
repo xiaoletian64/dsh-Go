@@ -7,10 +7,14 @@ import 'package:dsh_app/remote/secret_store.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/notify_state.dart' show appForegroundProvider;
+import 'package:dsh_app/state/remote_transport.dart';
+import 'package:dsh_app/state/ssh_retention.dart';
 import 'package:dsh_app/ui/remote/network_details_sheet.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteDirectTiming;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,6 +42,7 @@ class _InspectableLink extends HostLink implements NetworkInspectableHostLink {
 
   final changes = StreamController<HostLinkStatus>.broadcast(sync: true);
   int inspections = 0;
+  int retries = 0;
   Future<RemoteNetworkStatus?> Function()? inspect;
 
   void emit(HostLinkStatus next) {
@@ -58,7 +63,7 @@ class _InspectableLink extends HostLink implements NetworkInspectableHostLink {
   @override
   Stream<HostLinkStatus> get statuses => changes.stream;
   @override
-  DshClient? get currentClient => null;
+  DshClient? currentClient;
   @override
   Stream<DshClient> get clients => const Stream.empty();
   @override
@@ -66,7 +71,7 @@ class _InspectableLink extends HostLink implements NetworkInspectableHostLink {
   @override
   void kick() {}
   @override
-  void retry() {}
+  void retry() => retries++;
   @override
   Future<void> close() async {}
 }
@@ -75,6 +80,95 @@ void main() {
   setUp(() {
     AppLocale.use(AppLocale.zhCN);
     SharedPreferences.setMockInitialValues({ActiveHostController.prefsKey: _host.encode()});
+  });
+
+  testWidgets('foreground reuse expires in the background without closing an active consumer', (tester) async {
+    SharedPreferences.setMockInitialValues({RetainSshPreference.prefsKey: true});
+    final c = ProviderContainer.test();
+    await c.read(retainSshProvider.future);
+    final link = _InspectableLink(HostLinkStatus.idle);
+    addTearDown(link.changes.close);
+    final foreground = c.read(appForegroundProvider.notifier);
+    final owner = Provider.autoDispose<void>((ref) => observeSshSession(ref, 'lab', link));
+    final active = c.listen(owner, (_, _) {});
+    link.emit(const HostLinkStatus(HostLinkPhase.connected));
+    foreground.set(false);
+    await tester.pump(const Duration(minutes: 6));
+    expect(c.exists(owner), isTrue);
+    foreground.set(true);
+    active.close();
+    await tester.pump();
+    expect(c.exists(owner), isTrue);
+    foreground.set(false);
+    await tester.pump(const Duration(minutes: 4));
+    foreground.set(true);
+    await tester.pump(const Duration(minutes: 2));
+    expect(c.exists(owner), isTrue);
+    foreground.set(false);
+    await tester.pump(const Duration(minutes: 5));
+    await tester.pump();
+    expect(c.exists(owner), isFalse);
+    expect(c.read(sshPresenceProvider('lab')), HostLinkPhase.idle);
+    await tester.pump(Duration.zero);
+  });
+
+  testWidgets('background expiry waits for all transfers including an unsuccessful upload', (tester) async {
+    SharedPreferences.setMockInitialValues({RetainSshPreference.prefsKey: true});
+    final c = ProviderContainer.test();
+    await c.read(retainSshProvider.future);
+    final client = DshClient(DshConnection(Uri.parse('http://127.0.0.1:0')));
+    addTearDown(client.close);
+    final link = _InspectableLink(const HostLinkStatus(HostLinkPhase.connected))..currentClient = client;
+    addTearDown(link.changes.close);
+    final owner = Provider.autoDispose<void>((ref) => observeSshSession(ref, 'lab', link));
+    final active = c.listen(owner, (_, _) {});
+    final first = Completer<void>();
+    final second = Completer<int>();
+    final failure = expectLater(client.trackFileTransfer(first.future), throwsStateError);
+    final success = client.trackFileTransfer(second.future);
+    c.read(appForegroundProvider.notifier).set(false);
+    active.close();
+    await tester.pump(const Duration(minutes: 5));
+    final heldAtExpiry = c.exists(owner);
+    first.completeError(StateError('transfer cancelled'));
+    await failure;
+    await tester.pump(Duration.zero);
+    final heldAfterFailure = c.exists(owner);
+    second.complete(42);
+    expect(await success, 42);
+    await tester.pump(Duration.zero);
+    expect(heldAtExpiry, isTrue);
+    expect(heldAfterFailure, isTrue);
+    expect(c.exists(owner), isFalse);
+    expect(client.pendingFileTransfers, isNull);
+  });
+
+  testWidgets('a transfer started after background expiry survives the last consumer leaving', (tester) async {
+    SharedPreferences.setMockInitialValues({RetainSshPreference.prefsKey: true});
+    final c = ProviderContainer.test();
+    await c.read(retainSshProvider.future);
+    final client = DshClient(DshConnection(Uri.parse('http://127.0.0.1:0')));
+    addTearDown(client.close);
+    final link = _InspectableLink(const HostLinkStatus(HostLinkPhase.connected))..currentClient = client;
+    addTearDown(link.changes.close);
+    final owner = Provider.autoDispose<void>((ref) => observeSshSession(ref, 'lab', link));
+    final active = c.listen(owner, (_, _) {});
+    final foreground = c.read(appForegroundProvider.notifier);
+    foreground.set(false);
+    await tester.pump(const Duration(minutes: 6));
+    final pending = Completer<void>();
+    final transfer = client.trackFileTransfer(pending.future);
+    active.close();
+    await tester.pump(Duration.zero);
+    expect(c.exists(owner), isTrue);
+    foreground.set(true);
+    pending.complete();
+    await transfer;
+    await tester.pump(Duration.zero);
+    expect(c.exists(owner), isTrue);
+    await c.read(retainSshProvider.notifier).set(false);
+    await tester.pump(Duration.zero);
+    expect(c.exists(owner), isFalse);
   });
 
   test('the host link subscription sees a broadcast scheduled during the initial snapshot', () async {
@@ -146,6 +240,42 @@ void main() {
     expect(startup, findsOneWidget);
   });
 
+  testWidgets('transport preference is searchable and explains its effect on reconnect', (tester) async {
+    await pump(tester, _InspectableLink(HostLinkStatus.idle), page: true);
+    final tile = find.byKey(const ValueKey('remote-transport'));
+    expect(SettingsIndex.spot('remote-transport'), isNotNull);
+    await tester.scrollUntilVisible(tile, 300);
+    await tester.pump();
+    final cellular = find.byKey(const ValueKey('remote-cellular-relay'));
+    await tester.ensureVisible(cellular);
+    await tester.tap(find.text('蜂窝网络仅用 Relay'));
+    await frames(tester);
+    expect(find.textContaining('蜂窝网络下跳过直连'), findsOneWidget);
+    await tester.tap(find.text('跳过 TURN'));
+    await frames(tester);
+    bool cellularEnabled() => tester.widget<Switch>(find.descendant(of: cellular, matching: find.byType(Switch))).value;
+    expect(cellularEnabled(), isTrue);
+    expect(find.textContaining('失败直接使用 Relay'), findsOneWidget);
+    await tester.tap(find.text('TURN 优先'));
+    await frames(tester);
+    expect(find.textContaining('TURN → Relay'), findsOneWidget);
+    expect(cellularEnabled(), isTrue);
+    await tester.tap(find.text('蜂窝网络仅用 Relay'));
+    await frames(tester);
+    expect(cellularEnabled(), isFalse);
+    expect(find.textContaining('TURN → Relay'), findsOneWidget);
+    await tester.tap(find.text('仅 Relay'));
+    await frames(tester);
+    expect(find.textContaining('只使用 Relay'), findsOneWidget);
+  });
+
+  testWidgets('HarmonyOS has no unavailable WebRTC choices', (tester) async {
+    await pump(tester, _InspectableLink(HostLinkStatus.idle), page: true, os: 'ohos');
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('remote-compact-history')), 300);
+    expect(find.byKey(const ValueKey('remote-transport')), findsNothing);
+    expect(find.byKey(const ValueKey('remote-cellular-relay')), findsNothing);
+  });
+
   testWidgets('compact history is an opt-in searchable preference with delayed application explained', (tester) async {
     await pump(tester, _InspectableLink(HostLinkStatus.idle), page: true);
     final compact = find.byKey(const ValueKey('remote-compact-history'));
@@ -160,6 +290,79 @@ void main() {
     expect((await SharedPreferences.getInstance()).getBool(RemoteCompactHistoryController.prefsKey), isTrue);
   });
 
+  testWidgets('a reconnecting relay exposes the retry time and public reason, never the raw failure', (tester) async {
+    final link = _InspectableLink(
+      HostLinkStatus(
+        HostLinkPhase.reconnecting,
+        attempt: 2,
+        error: const HostLinkError(
+          HostLinkErrorKind.hostOffline,
+          '主机已离线',
+          diagnosticCode: HostLinkDiagnosticCode.remoteHostOffline,
+          detail: 'PRIVATE_DETAIL',
+          retryable: true,
+        ),
+        nextRetryAt: DateTime(2026, 10, 30, 7, 5, 9),
+      ),
+    );
+    await pump(tester, link, page: true);
+    await tester.tap(find.textContaining('主机已离线').first);
+    await frames(tester);
+    final sheet = find.byType(RemoteNetworkDetailsSheet);
+    expect(sheet, findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('主机已离线 · remoteHostOffline')), findsOneWidget);
+    expect(find.text('07:05:09'), findsOneWidget);
+    link.emit(
+      const HostLinkStatus(
+        HostLinkPhase.reconnecting,
+        error: HostLinkError(
+          HostLinkErrorKind.unreachable,
+          '连接已断开',
+          closeCode: 4009,
+          detail: 'PRIVATE_DETAIL',
+          retryable: true,
+        ),
+      ),
+    );
+    await frames(tester);
+    expect(find.descendant(of: sheet, matching: find.text('连接已断开 · WS 4009')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.textContaining('PRIVATE_DETAIL')), findsNothing);
+    expect(link.inspections, 0);
+    link.emit(const HostLinkStatus(HostLinkPhase.connected, path: RelayPath.lan));
+    await frames(tester);
+    expect(find.text('07:05:09'), findsNothing);
+    expect(find.textContaining('remoteHostOffline'), findsNothing);
+    expect(find.textContaining('WS 4009'), findsNothing);
+  });
+
+  testWidgets('SSH reuse is searchable and off by default', (tester) async {
+    await pump(tester, _InspectableLink(HostLinkStatus.idle), page: true);
+    final tile = find.byKey(const ValueKey('remote-retain-ssh'));
+    await tester.scrollUntilVisible(tile, 300);
+    await frames(tester);
+    expect(SettingsIndex.spot('remote-retain-ssh'), isNotNull);
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isFalse);
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await frames(tester);
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isTrue);
+    expect((await SharedPreferences.getInstance()).getBool(RetainSshPreference.prefsKey), isTrue);
+  });
+
+  for (final mode in RemoteTransportPreference.values) {
+    testWidgets('Wi-Fi reconnect advice follows the selected transport: ${mode.name}', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        ActiveHostController.prefsKey: _host.encode(),
+        RemoteTransportController.prefsKey: mode.name,
+      });
+      final link = _InspectableLink(const HostLinkStatus(HostLinkPhase.connected, path: RelayPath.relay));
+      await pump(tester, link, os: 'android');
+      final direct = mode == RemoteTransportPreference.automatic || mode == RemoteTransportPreference.skipTurn;
+      expect(find.textContaining('回到与主机相同的 Wi-Fi'), direct ? findsOneWidget : findsNothing);
+      expect(link.retries, 0);
+    });
+  }
+
   for (final path in [RelayPath.lan, RelayPath.p2p, RelayPath.turn, RelayPath.relay]) {
     testWidgets('connected host shows ${path.name} and opens network details', (tester) async {
       final link = _InspectableLink(HostLinkStatus(HostLinkPhase.connected, path: path));
@@ -173,9 +376,16 @@ void main() {
       expect(sheet, findsOneWidget);
       expect(find.descendant(of: sheet, matching: find.text('Workstation')), findsOneWidget);
       expect(find.descendant(of: sheet, matching: find.text('DSH Remote')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.textContaining('聊天里看不到插件按钮')), findsOneWidget);
       expect(find.text(path.label), findsWidgets);
       expect(find.text('未测量'), findsNWidgets(2));
       expect(link.inspections, 0, reason: 'opening details does not continuously probe the connection');
+      expect(link.retries, 0);
+      final reconnect = find.descendant(of: sheet, matching: find.text('重新连接'));
+      await tester.ensureVisible(reconnect);
+      await tester.tap(reconnect);
+      await frames(tester);
+      expect(link.retries, 1);
     });
   }
 
@@ -192,7 +402,7 @@ void main() {
     await pump(tester, link);
     expect(find.text('315 毫秒'), findsOneWidget);
     expect(find.text('未测量'), findsOneWidget);
-    await tester.tap(find.text('刷新网络信息 / 测量延迟'));
+    await tester.tap(find.text('测量延迟'));
     await frames(tester);
     expect(find.text('正在测量…'), findsOneWidget);
     expect(link.inspections, 1);
@@ -234,6 +444,44 @@ void main() {
     expect(find.text('UDP'), findsNothing);
   });
 
+  testWidgets('direct fallback details distinguish missing signals and disappear on reconnect', (tester) async {
+    final link = _InspectableLink(
+      const HostLinkStatus(
+        HostLinkPhase.connected,
+        path: RelayPath.relay,
+        network: RemoteNetworkStatus(
+          path: RelayPath.relay,
+          fallbackReason: 'directTimeout',
+          directTiming: RemoteDirectTiming(
+            requestAtEpochMs: 1800000000000,
+            acceptedAtEpochMs: 1800000000030,
+            offerAtEpochMs: 1800000000960,
+            localHostCandidateAtEpochMs: 1800000000968,
+            iceLookupMs: 910,
+            budgetMs: 8000,
+          ),
+        ),
+      ),
+    );
+    await pump(tester, link);
+    final details = find.text('直连协商详情');
+    expect(details, findsOneWidget);
+    expect(find.text('发出本机 host 候选'), findsNothing);
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await frames(tester);
+    for (final ms in [30, 960, 968, 910, 8000]) {
+      expect(find.text(appL10n.remoteNetworkMilliseconds(ms)), findsOneWidget);
+    }
+    expect(find.text('未观测到'), findsNWidgets(2));
+    expect(find.textContaining('1800000'), findsNothing);
+    expect(link.inspections, 0);
+    link.emit(const HostLinkStatus(HostLinkPhase.reconnecting));
+    await frames(tester);
+    expect(details, findsNothing);
+    expect(find.text('未观测到'), findsNothing);
+  });
+
   testWidgets('Relay never borrows IP metadata from a previous ICE path', (tester) async {
     final link = _InspectableLink(
       const HostLinkStatus(
@@ -264,9 +512,9 @@ void main() {
     await pump(tester, link);
     expect(find.text('回落原因'), findsOneWidget);
     expect(find.textContaining('token='), findsNothing);
-    await tester.tap(find.text('刷新网络信息 / 测量延迟'));
+    await tester.tap(find.text('测量延迟'));
     await frames(tester);
-    expect(find.text('暂时无法测量，可以稍后重试'), findsOneWidget);
+    expect(find.text('没能测量，稍后再试'), findsOneWidget);
     expect(find.textContaining('192.168'), findsNothing);
     expect(find.textContaining('SDP'), findsNothing);
     expect(link.status.isConnected, isTrue);
@@ -287,6 +535,7 @@ void main() {
       expect(find.textContaining(zh.harmonyNetworkRelayOnly), findsOneWidget);
       expect(find.text(zh.harmonyNetworkFallbackRelayOnly), findsOneWidget);
       expect(find.textContaining('LAN → P2P'), findsNothing);
+      expect(find.textContaining('回到与主机相同的 Wi-Fi'), findsNothing);
       expect(find.text(zh.remoteNetworkFallbackWebrtcUnavailable), findsNothing);
     });
 
@@ -294,6 +543,7 @@ void main() {
       await pump(tester, relayOnly(), os: 'android');
       expect(find.textContaining(zh.remoteNetworkAutomatic), findsOneWidget);
       expect(find.text(zh.remoteNetworkFallbackWebrtcUnavailable), findsOneWidget);
+      expect(find.textContaining('回到与主机相同的 Wi-Fi'), findsNothing);
     });
   });
 
@@ -330,7 +580,7 @@ void main() {
     final link = _InspectableLink(const HostLinkStatus(HostLinkPhase.connected, path: RelayPath.lan));
     link.inspect = () => pending.future;
     await pump(tester, link);
-    await tester.tap(find.text('刷新网络信息 / 测量延迟'));
+    await tester.tap(find.text('测量延迟'));
     await frames(tester);
     link.emit(const HostLinkStatus(HostLinkPhase.reconnecting));
     await frames(tester);

@@ -14,11 +14,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_book_entry.dart';
 import '../../tavern/tavern_provider.dart';
-import '../features/feature_kit.dart';
-import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
-import '../theme/theme.dart';
 import 'tavern_lorebook_page.dart';
 import 'tavern_lorebooks_page.dart';
 
@@ -140,7 +137,7 @@ class TavernLibraryBookPage extends ConsumerWidget {
       home.refresh(ref);
     }
 
-    return AppPage.list(
+    return AppPage(
       title: book?.name ?? l10n.tavernLorebook,
       actions: [
         GlassIconButton(
@@ -150,34 +147,13 @@ class TavernLibraryBookPage extends ConsumerWidget {
           onPressed: () => open(null),
         ),
       ],
-      children: [
-        if (book == null)
-          const QuietSpinner()
-        else if (book.entries.isEmpty)
-          Padding(
-            key: const ValueKey('tavern-library-book-empty'),
-            padding: const EdgeInsets.fromLTRB(28, 8, 28, 16),
-            child: Text(
-              l10n.tavernLorebookStart,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: DshColors.of(context).textTertiary, height: 1.5),
-            ),
-          )
-        else
-          SettingsSection(
-            key: const ValueKey('tavern-library-book'),
-            title: l10n.tavernLorebookEntries(book.entries.length),
-            footer: Text(l10n.tavernLibraryBookNote),
-            children: [
-              for (final (i, e) in book.entries.indexed)
-                TavernBookEntryRow(
-                  key: ValueKey('tavern-library-entry-$i'),
-                  entry: e.entry,
-                  onOpen: () => open(e),
-                  onEnabled: (on) => unawaited(setEnabled(e.index, on)),
-                ),
-            ],
-          ),
+      slivers: [
+        TavernBookEntries(
+          entries: book?.entries,
+          library: true,
+          onOpen: open,
+          onEnabled: (index, on) => unawaited(setEnabled(index, on)),
+        ),
       ],
     );
   }

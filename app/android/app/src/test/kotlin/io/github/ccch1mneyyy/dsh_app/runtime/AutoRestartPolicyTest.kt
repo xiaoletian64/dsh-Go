@@ -37,6 +37,21 @@ class AutoRestartPolicyTest {
         assertEquals(5_000L, SafePolicy.autoRestartDelay(failure.kind, 0, 90_000L, listOf(now - 600_000L), now, expected = false))
     }
 
+    @Test fun exit130WithAnUnrelatedToolErrorRespectsUptimeAndIntent() {
+        val now = 1_000_000L
+        for (up in listOf(13_000L, 29_000L, 90_000L)) {
+            val failure = CrashClassifier.classify(
+                exitCode = 130, readyAt = now - up, now = now, wallClock = 2_000_000L,
+                tail = listOf("cp: write failed: Transport endpoint is not connected"), safeMode = false,
+            )
+            assertEquals(FailureKind.KILLED, failure.kind)
+            assertNull(failure.summary)
+            val delay = SafePolicy.autoRestartDelay(failure.kind, failure.exitCode, up, emptyList(), now)
+            if (up == 90_000L) assertEquals(5_000L, delay) else assertNull(delay)
+            assertNull(SafePolicy.autoRestartDelay(failure.kind, failure.exitCode, up, emptyList(), now, expected = true))
+        }
+    }
+
     @Test fun intentionalStopNeverAutoRestarts() {
         val now = 1_000_000L
         for (code in listOf(0, 137, 143)) {

@@ -80,11 +80,11 @@ class _ObservedServer extends RelayServerController {
 }
 
 class _ObservedAccount extends RelayAccountController {
-  Future<void>? loginResult;
+  Future<bool>? loginResult;
   bool loginFinished = false;
 
   @override
-  Future<void> login({String? providerId}) {
+  Future<bool> login({String? providerId}) {
     final result = super.login(providerId: providerId);
     loginResult = result;
     result.then<void>(
@@ -123,12 +123,14 @@ Future<void> _emailLogin(
 }
 
 Future<void> _closeSheet(WidgetTester tester) async {
-  final close = find.descendant(
-    of: find.byType(SelfHostedLoginSheet),
-    matching: find.byTooltip(appL10n.commonClose),
-  );
-  await tester.runAsync(() => tester.tap(close));
+  await tester.runAsync(() => tester.tapAt(const Offset(20, 20)));
   await _frames(tester);
+  // Nothing under way any more: what was typed is asked about first.
+  final discard = find.text(appL10n.botsDiscard);
+  if (discard.evaluate().isNotEmpty) {
+    await tester.runAsync(() => tester.tap(discard));
+    await _frames(tester);
+  }
   expect(find.byType(SelfHostedLoginSheet), findsNothing);
 }
 

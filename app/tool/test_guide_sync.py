@@ -57,10 +57,21 @@ class GuideSyncTest(unittest.TestCase):
         self.write('app/lib/links/page_links.dart', PAGE_LINKS)
         self.write('app/lib/ui/settings/index/spots.dart', SPOTS)
         self.write('docs/guide/SKILL.md', SKILL)
+        self.write('docs/ui-skill/SKILL.md', SKILL.replace('dsh-go-guide', 'dsh-go-ui'))
         self.write('docs/guide/README.md', '# Guide\n\n> dsh-go 0.9.2\n\n- [引擎](zh/01-engine.md)\n- [Engine](en/01-engine.md)\n')
         for locale, text in PAGE.items():
             self.write(f'docs/guide/{locale}/01-engine.md', text)
             self.write(f'docs/guide/{locale}/02-settings.md', '# Settings\n')
+
+    def test_ui_instructions_leave_other_assets_alone(self):
+        directory = 'app/assets/skills/dsh-go-ui'
+        self.write(f'{directory}/schema.json', '{}')
+        self.assertEqual(guide_sync.run(self.repo, write=True), [])
+        self.assertEqual((self.repo / directory / 'schema.json').read_text(), '{}')
+        self.write(f'{directory}/SKILL.md', 'old')
+        self.assertIn('dsh-go-ui: out of date', '\n'.join(guide_sync.run(self.repo, write=False)))
+        self.assertEqual(guide_sync.run(self.repo, write=True), [])
+        self.assertEqual(guide_sync.run(self.repo, write=False), [])
 
     def write(self, rel, text):
         path = self.repo / rel

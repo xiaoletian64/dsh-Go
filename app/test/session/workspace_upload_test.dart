@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/ui/files/files_page.dart';
 import 'package:dsh_app/ui/session/workspace_upload.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
+import '../files/support/files_harness.dart';
 
 /// A Remote connection: workspace uploads on or off, each upload recorded and
 /// held until [release] completes when set.
@@ -20,12 +22,19 @@ class _RemoteClient extends DshClient {
   final sent = <(String sessionId, String name, int bytes)>[];
   Completer<void>? release;
   Object? error;
+  void Function(int)? report;
 
   @override
   bool get supportsWorkspaceUpload => uploads;
 
   @override
-  Future<WorkspaceUploadedFile> uploadWorkspaceFile(String sessionId, List<int> bytes, {required String name}) async {
+  Future<WorkspaceUploadedFile> uploadWorkspaceFile(
+    String sessionId,
+    List<int> bytes, {
+    required String name,
+    void Function(int receivedBytes)? onProgress,
+  }) async {
+    report = onProgress;
     sent.add((sessionId, name, bytes.length));
     await release?.future;
     if (error case final e?) throw e;
@@ -43,6 +52,13 @@ class _Active extends Notifier<AsyncValue<HostConnection?>> {
   AsyncValue<HostConnection?> build() => AsyncData(initial);
 
   void use(HostConnection connection) => state = AsyncData(connection);
+}
+
+class _HeldPicker extends FakePicker {
+  final pending = Completer<PickedAttachments>();
+
+  @override
+  Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) => pending.future;
 }
 
 final _active = NotifierProvider<_Active, AsyncValue<HostConnection?>>(_Active.new);
@@ -63,6 +79,43 @@ void main() {
     expect(find.text('传文件到电脑'), findsNothing);
   });
 
+  testWidgets('the standalone files page offers workspace uploads at the root only', (tester) async {
+    usePhoneView(tester);
+    final host = HostConnection(client: _RemoteClient(), isLocal: false);
+    await tester.pumpWidget(filesApp(const WorkspaceFilesPage(sessionId: 's1'), sampleWorkspace(), connection: host));
+    await pumpFrames(tester, 8);
+    expect(find.text('传文件到电脑'), findsOneWidget);
+    await tester.tap(find.text('lib'));
+    await pumpFrames(tester, 8);
+    expect(find.text('传文件到电脑'), findsNothing);
+  });
+
+  testWidgets('switching Hosts while the system picker is open never sends the selection elsewhere', (tester) async {
+    usePhoneView(tester);
+    final first = _RemoteClient();
+    final second = _RemoteClient();
+    _Active.initial = HostConnection(client: first, isLocal: false);
+    final picker = _HeldPicker();
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(body: WorkspaceUploadRow(sessionId: 's1')),
+        overrides: [
+          activeConnectionProvider.overrideWith((ref) => ref.watch(_active)),
+          attachmentPickerProvider.overrideWithValue(picker),
+        ],
+      ),
+    );
+    await tester.tap(find.text('传文件到电脑'));
+    await tester.pump();
+    final container = ProviderScope.containerOf(tester.element(find.byType(WorkspaceUploadRow)));
+    container.read(_active.notifier).use(HostConnection(client: second, isLocal: false));
+    await tester.pump();
+    picker.pending.complete(PickedAttachments([_file('invoice.pdf', 2)]));
+    await pumpFrames(tester, 6);
+    expect(first.sent, isEmpty);
+    expect(second.sent, isEmpty);
+  });
+
   testWidgets('picked files go to the conversation workspace one by one, original bytes', (tester) async {
     usePhoneView(tester);
     final client = _RemoteClient()..release = Completer<void>();
@@ -74,7 +127,14 @@ void main() {
     await tester.pump();
     expect(picker.calls, ['files'], reason: 'the file picker keeps originals; the gallery downscales');
     expect(find.text('正在传 1/2：a.txt'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(tester.widget<CircularProgressIndicator>(find.byType(CircularProgressIndicator)).value, isNull);
+    client.report!(2);
+    await tester.pump();
+    expect(find.text('正在传 1/2：66% · a.txt'), findsOneWidget);
+    expect(tester.widget<CircularProgressIndicator>(find.byType(CircularProgressIndicator)).value, 0.66);
+    client.report!(3);
+    await tester.pump();
+    expect(find.textContaining('已传到电脑'), findsNothing, reason: 'the host has not committed the file');
 
     client.release!.complete();
     await tester.pumpAndSettle();
@@ -103,6 +163,10 @@ void main() {
     await tester.pump();
     final container = ProviderScope.containerOf(tester.element(find.byType(WorkspaceUploadRow)));
     container.read(_active.notifier).use(HostConnection(client: second, isLocal: false));
+    await tester.pump();
+    first.report!(1);
+    await tester.pump();
+    expect(find.textContaining('one.txt'), findsNothing);
     first.release!.complete();
     await tester.pumpAndSettle();
     expect(first.sent.map((s) => s.$2), ['one.txt']);

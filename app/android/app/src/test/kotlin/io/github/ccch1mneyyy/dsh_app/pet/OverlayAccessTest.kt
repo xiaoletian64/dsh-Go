@@ -56,6 +56,36 @@ class OverlayAccessTest {
         assertFalse(OverlayAccess.retry(AddResult.FAILED, failedAt, failedAt + 10 * OverlayAccess.RETRY_MS, canDraw = false, canDrawChanged = false))
     }
 
+    @Test fun applicationWindowFailureGetsOneWakeInsteadOfWaitingForAnotherPush() {
+        val wake = ApplicationOverlayRetry()
+        val start = 1_000L
+        val retryAt = start + OverlayAccess.RETRY_MS
+        val failed = AddResult.FAILED
+        assertEquals(OverlayHost.NONE, OverlayAccess.host(false, failed))
+        assertEquals(OverlayAccess.RETRY_MS, wake.remaining(failed, start, start, canDraw = true, background = true))
+        // Re-evaluation before the deadline doesn't postpone it or add another attempt.
+        assertEquals(1L, wake.remaining(failed, start, retryAt - 1, canDraw = true, background = true))
+        assertTrue(OverlayAccess.retry(failed, start, retryAt, canDraw = true, canDrawChanged = false))
+        assertEquals(OverlayHost.APPLICATION, OverlayAccess.host(false, null))
+        // Even if the retry failed, no further wake is scheduled during this outage.
+        assertEquals(null, wake.remaining(failed, retryAt, retryAt, canDraw = true, background = true))
+        assertEquals(null, wake.remaining(failed, retryAt, retryAt + 1, canDraw = true, background = true))
+        assertEquals(null, wake.remaining(AddResult.OK, retryAt, retryAt + 2, canDraw = true, background = true))
+        assertEquals(OverlayAccess.RETRY_MS, wake.remaining(failed, retryAt + 3, retryAt + 3, true, true))
+    }
+
+    @Test fun noApplicationWakeAfterThePetIsTurnedOffOrPermissionIsRevoked() {
+        val wake = ApplicationOverlayRetry()
+        val failed = AddResult.FAILED
+        assertEquals(OverlayAccess.RETRY_MS, wake.remaining(failed, 100, 100, true, true))
+        assertEquals(null, wake.remaining(failed, 100, 101, canDraw = true, background = false))
+        // The permission can also be revoked while the scheduled wake is asleep.
+        assertEquals(OverlayAccess.RETRY_MS, wake.remaining(failed, 102, 102, canDraw = true, background = true))
+        assertFalse(OverlayAccess.retry(failed, 102, 102 + OverlayAccess.RETRY_MS, canDraw = false, canDrawChanged = true))
+        assertEquals(null, wake.remaining(failed, 102, 102 + OverlayAccess.RETRY_MS, canDraw = false, background = true))
+        assertEquals(null, wake.remaining(null, 102, 103 + OverlayAccess.RETRY_MS, canDraw = true, background = true))
+    }
+
     @Test fun wireNamesMatchDart() {
         assertEquals(listOf("accessibility", "granted", "blocked", "denied"), OverlayPermission.values().map { it.wire })
     }

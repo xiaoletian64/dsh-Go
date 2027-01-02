@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:dsh_app/state/account_appearance_state.dart';
 import 'package:dsh_app/state/account_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
@@ -218,10 +219,21 @@ class FixedAccount extends AccountController {
   AccountState build() => fixed;
 }
 
+class _LocalAppearance extends AccountAppearanceController {
+  _LocalAppearance(super.id);
+
+  @override
+  Future<AccountAppearance> build() async => const AccountAppearance();
+
+  @override
+  Future<void> save(AccountAppearance appearance) async => state = AsyncData(appearance);
+}
+
 /// Overrides shared by every account test: the engine connection is [api]
 /// (switchable through [apiSwitchProvider]), nothing touches the runtime.
 List<Override> accountOverrides({AccountApi? api, AccountBrowser? browser, int? engineStarts}) => [
   apiSwitchProvider.overrideWith(() => ApiSwitch(api)),
+  accountAppearanceProvider.overrideWith2(_LocalAppearance.new),
   accountApiProvider.overrideWith((ref) => ref.watch(apiSwitchProvider)),
   accountBrowserProvider.overrideWithValue(browser ?? FakeBrowser()),
   accountEngineStarterProvider.overrideWithValue(() async {}),

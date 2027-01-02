@@ -13,7 +13,9 @@
 // list from before it — no title — until some later event.
 
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -35,6 +37,8 @@ class _Host extends ActiveHostController {
 }
 
 class _Workspaces extends WorkspacesController {
+  void archive(String id) => state = state.copyWith(archivedSessionIds: [id]);
+
   @override
   WorkspacesState build() => const WorkspacesState(status: WorkspacesStatus.ready);
 }
@@ -165,6 +169,38 @@ void main() {
     return c = _container(host);
   }
 
+  test('a stale binding cannot hide a work session, even when its preset arrives with a cold title', () async {
+    SharedPreferences.setMockInitialValues({
+      'companion_sessions': jsonEncode({
+        'ssh:studio': {'id': 'work', 'full': true},
+      }),
+    });
+    host.rows = [_row('work', cold: true)];
+    host.folded['work'] = {
+      ..._folded(),
+      'values': {'title': '修复硬盘', 'agentPreset': 'miles-pm'},
+    };
+    start();
+    await c.read(companionSessionsProvider.notifier).ready;
+    await c.read(sessionsProvider.future);
+    await _settle();
+    expect(_titles(c), {'work': '修复硬盘'});
+    for (final preset in ['standard', companionPresetId, null]) {
+      host.rows = [
+        {
+          ..._row('work'),
+          'projections': {
+            'kind': 'sequenced',
+            'values': {'title': '新标题', 'agentPreset': preset},
+          },
+        },
+      ];
+      await c.read(sessionsProvider.notifier).refresh();
+      expect(_titles(c).containsKey('work'), preset == 'standard');
+    }
+    expect(host.opened, isEmpty);
+  });
+
   test('a conversation another DSH process wrote gets its title read, without being opened', () async {
     host.rows = [_row('own', title: 'Release notes'), _row('desktop', cold: true)];
     host.folded['desktop'] = _folded(title: 'Plan the garden party');
@@ -177,6 +213,27 @@ void main() {
     expect(host.opened, isEmpty);
     // The lineage (agents_state) reads the same rows.
     expect(c.read(sessionsProvider.notifier).allSessions.map((s) => s.title), contains('Plan the garden party'));
+  });
+
+  test('an updated cold row replaces a slow pending title, even if the old reply arrives last', () async {
+    host.rows = [_row('desktop', cold: true)];
+    host.holdReads = true;
+    start();
+    await c.read(sessionsProvider.future);
+    await _settle();
+    final stale = host.heldReads.single.$2;
+    host.rows = [_row('desktop', cold: true, updatedAt: 1793000050000)];
+    await c.read(sessionsProvider.notifier).refresh();
+    await _settle();
+    expect(host.reads, ['desktop', 'desktop']);
+    host.heldReads.last.$2.complete(_folded(title: 'Current title'));
+    await _settle();
+    stale.complete(_folded(title: 'Obsolete title'));
+    await _settle();
+    expect(_titles(c), {'desktop': 'Current title'});
+    await c.read(sessionsProvider.notifier).refresh();
+    await _settle();
+    expect(host.reads, hasLength(2), reason: 'the current title is already cached');
   });
 
   test('each row is read once, again only when it changed', () async {
@@ -274,6 +331,52 @@ void main() {
         expect(_titles(c), {'desktop': 'Plan the garden party'});
       });
     }
+  });
+
+  test('a row archived while waiting in the queue no longer needs a title read', () async {
+    host.rows = [for (var i = 0; i < 3; i++) _row('s$i', cold: true, updatedAt: 1793000000000 - i)];
+    host.holdReads = true;
+    start();
+    await c.read(sessionsProvider.future);
+    expect(host.reads, ['s0', 's1']);
+    (c.read(workspacesProvider.notifier) as _Workspaces).archive('s2');
+    host.holdReads = false;
+    for (final (id, reply) in host.heldReads) {
+      reply.complete(_folded(title: 'Title $id'));
+    }
+    await _settle();
+    expect(host.reads, ['s0', 's1']);
+  });
+
+  for (final failure in const [
+    DshTransportException('read queue is full'),
+    DshHttpException(503, 'temporarily unavailable'),
+    DshHttpException(401, 'unauthorized'),
+  ]) {
+    test('$failure stops queued title reads until the next list', () async {
+      host.rows = [for (var i = 0; i < 20; i++) _row('s$i', cold: true, updatedAt: 1793000000000 - i)];
+      host.failReads.addAll(List.filled(2, failure));
+      start();
+      await c.read(sessionsProvider.future);
+      await _settle();
+      expect(host.reads, ['s0', 's1']);
+      final titles = {for (var i = 0; i < host.rows.length; i++) 's$i': 'Title $i'};
+      titles.forEach((id, title) => host.folded[id] = _folded(title: title));
+      await c.read(sessionsProvider.notifier).refresh();
+      await _settle();
+      expect(_titles(c), titles);
+      expect(host.opened, isEmpty);
+    });
+  }
+
+  test('a single unreadable log does not interrupt the rest of the title queue', () async {
+    host.rows = [for (var i = 0; i < 3; i++) _row('s$i', cold: true, updatedAt: 1793000000000 - i)];
+    host.failReads.add(const DshRemoteException('gateway/internal', 'unreadable log'));
+    host.folded['s2'] = _folded(title: 'Queued');
+    start();
+    await c.read(sessionsProvider.future);
+    await _settle();
+    expect(_titles(c)['s2'], 'Queued');
   });
 
   test('a row that keeps failing is asked less and less often, at once when it changed', () async {
@@ -442,6 +545,47 @@ void main() {
     expect(host.listCalls, 2);
   });
 
+  test('duplicate SSH running events keep the list, newer rows and turn completion still refresh it', () async {
+    host.rows = [_row('work', title: 'Plan')];
+    start();
+    await c.read(sessionsProvider.future);
+    await _settle();
+    Future<void> status(bool running) async {
+      host.carrier.link!.push({
+        'type': 'emit',
+        'event': 'api-session/status',
+        'args': ['work', running],
+      });
+      await _settle();
+    }
+
+    await status(true);
+    final started = c.read(sessionsProvider).value!;
+    expect(started.single.running, isTrue);
+    await status(true);
+    expect(c.read(sessionsProvider).value, same(started));
+
+    final newer = _row('work', title: 'Revised', updatedAt: 1793000060000);
+    host.carrier.link!.push({
+      'type': 'emit',
+      'event': 'api-session/added',
+      'args': [
+        {...newer, 'running': true},
+      ],
+    });
+    await _settle();
+    final row = c.read(sessionsProvider).value!.single;
+    expect(row.title, 'Revised');
+    expect(row.updatedAt.millisecondsSinceEpoch, 1793000060000);
+    expect(host.listCalls, 1);
+
+    host.rows = [newer];
+    await status(false);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(host.listCalls, 2);
+    expect(c.read(sessionsProvider).value!.single.running, isFalse);
+  });
+
   group('host events while the first list is read', () {
     /// Waits out the list's 400 ms debounce of host events.
     Future<void> debounce() => Future<void>.delayed(const Duration(milliseconds: 500));
@@ -483,6 +627,32 @@ void main() {
       await _settle();
       expect(_titles(c), {'new': 'Plan the garden party', 'old': 'Release notes'});
     });
+
+    for (final changed in [false, true]) {
+      test('a pending ${changed ? 'change' : 'ready'} recovers a failed first list once', () async {
+        final first = await connect();
+        final failed = expectLater(first, throwsA(anything));
+        if (changed) {
+          host.carrier.link!.push({
+            'type': 'emit',
+            'event': 'api-session/status',
+            'args': ['new', true],
+          });
+        }
+        await debounce();
+        host.lists.single.completeError(StateError('unavailable at startup'));
+        await failed;
+        await _settle();
+        expect(host.lists, hasLength(2));
+        host.lists.last.complete({
+          'items': [_row('new', title: 'Recovered')],
+        });
+        await _settle();
+        expect(_titles(c), {'new': 'Recovered'});
+        await debounce();
+        expect(host.lists, hasLength(2));
+      });
+    }
 
     test('ready alone changes no conversation: no second read', () async {
       final first = await connect();

@@ -3,11 +3,15 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dsh_app/companion/companion_adapt.dart';
+import 'package:dsh_app/companion/companion_host_memory_transport.dart';
 import 'package:dsh_app/companion/companion_light.dart';
+import 'package:dsh_client/dsh_client.dart' show CompanionAuxiliaryApi;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/companion_notes_peer.dart';
 
 /// A model as the stage reports it: a few parameters named like a real one.
 Map<String, Object?> probeJson({
@@ -272,6 +276,42 @@ void main() {
       if (!legacy) 'ruleAliasVersion': 1,
       if (!legacy) 'ruleAliases': rules,
     };
+
+    for (final (code, dispatched, fallback) in [
+      ('companion/auxiliary-busy', false, true),
+      ('companion/auxiliary-instance-changed', null, false),
+      ('companion/auxiliary-selection-changed', false, false),
+    ]) {
+      test('fitting falls back to the phone only before dispatch on the same selection: $code', () async {
+        final peer = await NotesPeer.open();
+        addTearDown(peer.close);
+        peer.respond = (request, _) => request.method == 'GET'
+            ? NotesPeer.json(request, peer.hostModel.capability)
+            : NotesPeer.json(request, {
+                'error': {'code': code},
+                'dispatched': dispatched,
+              }, status: 409);
+        final capability = (await peer.client.readCompanionAuxiliaryCapability('room'))!;
+        var phoneCalls = 0;
+        final client = MockClient.streaming((_, _) async {
+          phoneCalls++;
+          return http.StreamedResponse(Stream.value(utf8.encode(sse(jsonEncode(face)))), 200);
+        });
+        final result = companionAdaptAsk(
+          host: CompanionHostMemoryTransport(client: peer.client, capability: capability),
+          client: client,
+          mind: const CompanionMind.deepseek(apiKey: 'test'),
+          probe: probe(),
+        );
+        if (fallback) {
+          expect((await result)['emotions'], face['emotions']);
+        } else {
+          await expectLater(result, throwsA(isA<CompanionHostError>()));
+        }
+        expect(peer.calls.where((c) => c.method == 'POST'), hasLength(1));
+        expect(phoneCalls, fallback ? 1 : 0);
+      });
+    }
 
     test('one request, the answer checked', () async {
       final asked = <Map<String, Object?>>[];

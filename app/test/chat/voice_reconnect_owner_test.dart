@@ -1,10 +1,14 @@
 import 'dart:async';
 
 import 'package:dsh_app/remote/relay/relay_backend.dart';
+import 'package:dsh_app/state/attachments.dart' show maxAttachments;
+import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_app/state/voice_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -86,6 +90,7 @@ class _Scene {
     WidgetTester tester, {
     VoiceMode mode = VoiceMode.system,
     String? session = 'first-chat',
+    bool sendVoiceOnRelease = false,
   }) async {
     SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: mode.name});
     usePhoneView(tester);
@@ -101,7 +106,10 @@ class _Scene {
       await subscription.cancel();
       await link.close();
     });
-    final harness = ChatHarness(session: session);
+    final harness = ChatHarness(
+      session: session,
+      settings: AppSettings(loaded: true, apiKey: testKey, sendVoiceOnRelease: sendVoiceOnRelease),
+    );
     await tester.pumpWidget(
       testApp(
         const ChatScreen(),
@@ -153,6 +161,38 @@ class _Scene {
 void main() {
   setUpAll(loadTestFonts);
 
+  for (final (draft, images) in [('empty', 0), ('quoted', 0), ('image', 1), ('full tray', maxAttachments)]) {
+    testWidgets('only a blank draft sends when the voice result arrives: $draft', (tester) async {
+      final empty = draft == 'empty';
+      final scene = await _Scene.mount(tester, sendVoiceOnRelease: true);
+      final chat = scene.container.read(chatProvider('first-chat').notifier) as FakeChatController;
+      if (draft == 'quoted') {
+        scene.container.read(composerQuoteProvider.notifier).set(chatDraftKey(_host, 'first-chat'), 'quote');
+        await tester.pump();
+      }
+      final hold = await tester.startGesture(tester.getCenter(find.byType(TextField)));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(scene.voice(tester).holding, isTrue);
+      await hold.up();
+      await tester.pump();
+      expect(scene.voice(tester).phase, VoicePhase.transcribing);
+      // The keyboard insertion and the recognizer result precede the next frame.
+      for (var i = 0; i < images; i++) {
+        tester
+            .state<EditableTextState>(find.byType(EditableText))
+            .insertContent(KeyboardInsertedContent(mimeType: 'image/png', uri: 'content://test/image', data: tinyPng));
+      }
+      scene.bridge.emit(const VoiceFinal('spoken words'));
+      await pumpFrames(tester);
+      expect(chat.sent, empty ? ['spoken words'] : isEmpty);
+      expect(chat.sentAttachments.expand((drafts) => drafts), isEmpty);
+      expect(scene.composer(tester).controller.text, empty ? '' : 'spoken words');
+      expect(scene.composer(tester).hasAttachments, images > 0);
+      final saved = scene.container.read(draftStoreProvider).drafts[chatDraftKey(_host, 'first-chat')];
+      if (images > 0) expect(saved?.attachments, hasLength(images));
+    });
+  }
+
   testWidgets('a held dictation still stops on release after the same host reconnects', (tester) async {
     final scene = await _Scene.mount(tester);
     final hold = await tester.startGesture(tester.getCenter(find.byType(TextField)));
@@ -190,7 +230,10 @@ void main() {
       await tester.pump();
       expect(scene.voice(tester).phase, VoicePhase.idle);
       expect(scene.composer(tester).controller.text, 'completed words');
-      expect(scene.container.read(draftStoreProvider).drafts['first-chat']?.text, 'completed words');
+      expect(
+        scene.container.read(draftStoreProvider).drafts[chatDraftKey(_host, 'first-chat')]?.text,
+        'completed words',
+      );
       expect(scene.bridge.calls.where((call) => call == 'recognizer'), hasLength(1));
       expect(
         scene.backend.wires.values.expand((wire) => wire.calls).where((call) => call.$1.startsWith('speech/')),
@@ -247,7 +290,7 @@ void main() {
     scene.bridge.emit(const VoiceFinal('must not enter the new host'));
     await tester.pump();
     expect(scene.composer(tester).controller.text, isEmpty);
-    expect(scene.container.read(draftStoreProvider).drafts['first-chat'], isNull);
+    expect(scene.container.read(draftStoreProvider).drafts[chatDraftKey(_host, 'first-chat')], isNull);
   });
 
   testWidgets('switching host from a new conversation cancels without a session change', (tester) async {
@@ -279,7 +322,7 @@ void main() {
     expect(scene.voice(tester).phase, VoicePhase.idle);
     expect(scene.composer(tester).controller.text, isEmpty);
     expect(scene.bridge.calls, contains('cancel'));
-    expect(scene.container.read(draftStoreProvider).drafts['first-chat'], isNull);
+    expect(scene.container.read(draftStoreProvider).drafts[chatDraftKey(_host, 'first-chat')], isNull);
   });
 
   testWidgets('engine recording remains attached to its original client after the same-host reconnect', (tester) async {

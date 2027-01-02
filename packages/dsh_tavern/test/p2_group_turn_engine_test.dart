@@ -253,6 +253,28 @@ void main() {
     expect(second.sends, 1);
   });
 
+  test('#4092 speaker selection and manual messages skip archived inspection payloads', () async {
+    final h = await _Harness.open();
+    final a = await h.card('Alpha');
+    final chat = await h.engine.createGroupChat([a], activation: TavernGroupActivation.manual, addGreetings: false);
+    final old = await h.engine.sendOnly(chat, 'first');
+    await h.engine.narrate(chat, 'later');
+    final db = sqlite3.open('${h.root.path}/tavern.sqlite3');
+    addTearDown(db.close);
+    // A truncated old inspection makes accidental materialization observable
+    // without depending on timings or allocating a 200 MB fixture.
+    final archived = '{"dshgo":{"inspection":{"trace":"${'a' * 1000000}';
+    db.execute('UPDATE nodes SET extra = ? WHERE id = ?', [archived, old.nodeId]);
+
+    final result = await h.engine.sendGroup(chat, '{{lastUserMessage}} / {{lastMessage}}').toList();
+    expect(result.whereType<TavernGroupFinished>().single.reason, TavernGroupEndReason.noSpeakers);
+    expect((await h.engine.path(chat)).last.text, 'first / later');
+    expect((await h.engine.narrate(chat, '{{lastUserMessage}}')).text, 'first / later');
+    expect((await h.engine.sendOnly(chat, '{{lastMessage}}')).text, 'first / later');
+    expect(db.select('SELECT extra FROM nodes WHERE id = ?', [old.nodeId]).single['extra'], archived);
+    expect(h.requests, isEmpty);
+  });
+
   test('new group input observes an ancestor changed while selecting its speaker', () async {
     void Function()? beforeDraw;
     final h = await _Harness.open(

@@ -43,15 +43,19 @@ function expectedDigests(integrity) {
 function entryPath(header) {
   const name = header.name;
   if (name.includes('\0') || name.includes('\\') || !name.startsWith('package/')) throw invalid('插件归档路径越界。');
-  const relative = name.slice(8).replace(/\/$/, '');
+  const relative = name.slice(8);
   if (relative === '' && header.type === 'directory') return '';
-  const parts = relative.split('/');
-  if (parts.some(part => part === '' || part === '.' || part === '..')) throw invalid('插件归档路径无效。');
+  // npm may store package/./dist/index.js. Validate before removing single
+  // dots so a parent or empty segment can never disappear during cleanup.
+  const parts = (header.type === 'directory' ? relative.replace(/\/$/, '') : relative).split('/');
+  if (parts.some(part => part === '' || part === '..') || (header.type === 'file' && parts.at(-1) === '.')) {
+    throw invalid('插件归档路径无效。');
+  }
   if (parts.includes('node_modules')) throw unsupported('插件归档内置 node_modules，无法核对锁定依赖；请发布不含内置依赖的纯 JS 包。');
   if (parts.some(part => part.endsWith('.node') || part.endsWith('.wasm') || part === 'binding.gyp')) {
     throw unsupported('插件包含原生 addon、binding.gyp 或 WebAssembly；鸿蒙本机仅支持纯 JS 包。');
   }
-  return relative;
+  return parts.filter(part => part !== '.').join('/');
 }
 
 const binaryMagic = new Set([
@@ -119,7 +123,7 @@ export async function extractPackage({ archivePath, integrity, stagingRoot, name
     const source = input.pipe(gunzip).pipe(counter);
     pipe = Readable.toWeb(source).pipeTo(decoder.writable, { signal: controller.signal })
       .catch(error => { pipeError = error; });
-    const entries = new Set();
+    const entries = new Map();
     let count = 0;
     for await (const { header, body } of decoder.readable) {
       signal?.throwIfAborted();
@@ -135,20 +139,32 @@ export async function extractPackage({ archivePath, integrity, stagingRoot, name
         await mkdir(destination, { recursive: true, mode: 0o700 });
         continue;
       }
-      if (entries.has(relative)) throw invalid('插件归档包含重复文件。');
-      entries.add(relative);
-      await mkdir(join(destination, '..'), { recursive: true, mode: 0o700 });
-      const output = await open(destination, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      // Some npm archives contain both spellings. Never overwrite the first
+      // file. Compare later entries as they stream, under the same limits.
+      const duplicate = entries.has(relative);
+      if (duplicate && entries.get(relative) !== header.size) throw invalid('插件归档包含冲突文件。');
+      if (!duplicate) await mkdir(join(destination, '..'), { recursive: true, mode: 0o700 });
+      const flags = duplicate ? constants.O_RDONLY : constants.O_RDWR | constants.O_CREAT | constants.O_EXCL;
+      const output = await open(destination, flags | constants.O_NOFOLLOW, 0o600);
       try {
         let written = 0;
         for await (const chunk of body) {
           signal?.throwIfAborted();
           written += chunk.length;
           if (written > header.size) throw invalid('插件文件长度与归档不符。');
-          await output.writeFile(chunk);
+          if (duplicate) {
+            const prior = Buffer.allocUnsafe(chunk.length);
+            const { bytesRead } = await output.read(prior);
+            if (bytesRead !== chunk.length || !prior.equals(chunk)) throw invalid('插件归档包含冲突文件。');
+          } else {
+            await output.writeFile(chunk);
+          }
         }
         if (written !== header.size) throw invalid('插件文件已截断。');
-        await rejectBinary(output, written);
+        if (!duplicate) {
+          await rejectBinary(output, written);
+          entries.set(relative, written);
+        }
       } finally { await output.close(); }
     }
     await pipe;

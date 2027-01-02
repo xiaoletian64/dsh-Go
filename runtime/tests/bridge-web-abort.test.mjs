@@ -119,6 +119,11 @@ test('fallback methods preserve WebIDL conversion and receiver boundaries', () =
   assert.throws(() => controller.signal.throwIfAborted(), error => error.name === 'AbortError');
 });
 
+test('the whole head shim avoids operators that fail before ES2020 feature checks can run', () => {
+  const html = injectPromiseWithResolvers('<head></head>');
+  assert.doesNotMatch(html, /\?\.|\?\?/u);
+});
+
 test('signals without native reasons do not interrupt the existing page bootstrap', () => {
   // Chromium 97 has aborted but no reason attribute; 98 added reason.
   const p = page({ reason: false });
@@ -130,6 +135,7 @@ test('signals without native reasons do not interrupt the existing page bootstra
   assert.equal(combined.aborted, false);
   owner.abort();
   assert.equal(combined.aborted, true);
+  assert.throws(() => combined.throwIfAborted(), { name: 'AbortError' });
 });
 
 test('existing browser methods and repeated injections retain their identity', () => {

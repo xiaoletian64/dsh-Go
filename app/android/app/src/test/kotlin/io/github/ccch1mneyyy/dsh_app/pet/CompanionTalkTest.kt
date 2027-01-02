@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.pet
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,29 @@ class CompanionTalkTest {
         assertEquals(0, right.lift)
         val left = place(ScreenRect(7, 1500, 330, 2180), Side.LEFT, null)
         assertEquals(330 + gap, left.left)
+    }
+
+    @Test fun losingOverlapAfterTheLiftDoesNotDropThePetOntoTheVisibleKeyboard() {
+        val pet = ScreenRect(930, 1500, 1253, 2180)
+        val top = overlayKeyboardTop(true, 380, pet.bottom, null)
+        val up = place(pet, Side.RIGHT, top)
+        assertEquals(1800, top)
+        assertTrue(up.lift > 0)
+        val next = overlayKeyboardTop(true, 0, up.bottom, top)
+        assertEquals(up, place(pet, Side.RIGHT, next))
+        assertEquals(0, place(pet, Side.RIGHT, overlayKeyboardTop(false, 0, up.bottom, next)).lift)
+    }
+
+    @Test fun displayInsetsKeepThePetSteadyWhenTheSmallWindowLosesImeVisibility() {
+        val pet = ScreenRect(930, 1500, 1253, 2180)
+        val top = overlayKeyboardTop(true, 192, pet.bottom, null, displayTop = 1800)
+        val up = place(pet, Side.RIGHT, top)
+        assertEquals(1800 - gap, up.bottom)
+        val next = overlayKeyboardTop(false, 0, up.bottom, top, displayTop = 1800)
+        assertEquals(up, place(pet, Side.RIGHT, next))
+        val lower = overlayKeyboardTop(true, 0, up.bottom, next, displayTop = 2100)
+        assertEquals(2100 - gap, place(pet, Side.RIGHT, lower).bottom)
+        assertNull(overlayKeyboardTop(false, 0, up.bottom, lower))
     }
 
     @Test fun theKeyboardTakesBothUpAndNothingElseMovesThem() {
@@ -48,6 +72,14 @@ class CompanionTalkTest {
         val low = place(ScreenRect(930, 300, 1253, 980), Side.RIGHT, 700)
         assertEquals(700 - gap, low.bottom)
         assertEquals(300 - area.top - margin, low.lift)
+    }
+
+    @Test fun historyIsClippedEvenWhenItArrivesDuringTheOpeningAnimation() {
+        assertTrue(allowTalkOverflow(opening = true, historyRows = 0, rowCount = 1))
+        assertFalse(allowTalkOverflow(opening = true, historyRows = 5, rowCount = 7))
+        assertFalse(allowTalkOverflow(opening = true, historyRows = 0, rowCount = 2))
+        assertFalse(allowTalkOverflow(opening = true, historyRows = 1, rowCount = 1))
+        assertFalse(allowTalkOverflow(opening = false, historyRows = 0, rowCount = 1))
     }
 
     @Test fun anEarlierScreenLineSaysWhereAndWhen() {

@@ -92,7 +92,8 @@ List<Map<String, Object?>> _recentScreenInput(CompanionMemoryOwner owner, String
 const companionScreenRepeatRule = '同一件事说过就别再提，除非屏幕上有了新进展。';
 
 /// Told to her on every look at the screen, said anything yet or not.
-const companionScreenStaticRule = '界面上一直都在的按钮、计数和菜单（点赞、收藏、Star、关注数这类）不算新鲜事。';
+const companionScreenStaticRule = '界面上一直都在的按钮、计数和菜单（点赞、收藏、Star、关注数这类）不算新鲜事。'
+    '用自己的话简短说感受，不复述、引用或逐行解说屏幕上的文字与代码，别凭标题猜测或开玩笑。';
 
 /// A real presentation endpoint. Notification delivery is not a visible frame.
 abstract interface class CompanionAgentAmbientUi {

@@ -10,6 +10,7 @@ import type { PackSummary } from './workshop-pack';
 
 export const STATE_KEY = 'workshop/state-v1.json';
 export const STATE_CAP = 8 * 1024 * 1024;
+const limits = { submissions: 10000, releases: 10000, current: 1000, withdrawn: 4000, reports: 10000, audit: 20000 };
 export const AUDIT_RETENTION_MS = 186 * 24 * 60 * 60 * 1000;
 export const STATUSES = ['draft', 'pending', 'approved', 'rejected', 'withdrawn'] as const;
 export type Status = typeof STATUSES[number];
@@ -36,7 +37,7 @@ export interface State {
   schema: 1; revision: number; updatedAt: string; submissions: Submission[]; releases: Release[];
   current: string[]; withdrawn: Withdrawal[]; reports: Report[]; audit: Audit[];
 }
-export interface Snapshot { etag: string | null; state: State }
+export interface Snapshot { etag: string | null; size: number; state: State }
 const timestamp = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 const token = (v: unknown): v is string => typeof v === 'string' && v.length === 32 && /^[a-f0-9]{32}$/.test(v);
 export const sameOwner = (a: Owner, b: Owner) => a.accountOrigin === b.accountOrigin && a.accountId === b.accountId;
@@ -67,9 +68,9 @@ function validSubmission(v: unknown): v is Submission {
 }
 function validateState(v: unknown): asserts v is State {
   need(record(v) && v.schema === 1 && whole(v.revision, 0, Number.MAX_SAFE_INTEGER) && timestamp(v.updatedAt) &&
-    Array.isArray(v.submissions) && v.submissions.length <= 10000 && Array.isArray(v.releases) && v.releases.length <= 10000 &&
-    Array.isArray(v.current) && v.current.length <= 1000 && Array.isArray(v.withdrawn) && v.withdrawn.length <= 4000 &&
-    Array.isArray(v.reports) && v.reports.length <= 10000 && Array.isArray(v.audit) && v.audit.length <= 20000, 'state_invalid', 503);
+    Array.isArray(v.submissions) && v.submissions.length <= limits.submissions && Array.isArray(v.releases) && v.releases.length <= limits.releases &&
+    Array.isArray(v.current) && v.current.length <= limits.current && Array.isArray(v.withdrawn) && v.withdrawn.length <= limits.withdrawn &&
+    Array.isArray(v.reports) && v.reports.length <= limits.reports && Array.isArray(v.audit) && v.audit.length <= limits.audit, 'state_invalid', 503);
   const submissions = new Map<string, Submission>(), releases = new Map<string, Release>(), owners = new Map<string, Owner>(), withdrawn = new Set<string>();
   for (const s of v.submissions) { need(validSubmission(s) && !submissions.has(s.submissionId), 'state_invalid', 503); submissions.set(s.submissionId, s); }
   for (const r of v.releases) {
@@ -114,41 +115,69 @@ function validateState(v: unknown): asserts v is State {
   }
 }
 function empty(): State { return { schema: 1, revision: 0, updatedAt: '1970-01-01T00:00:00.000Z', submissions: [], releases: [], current: [], withdrawn: [], reports: [], audit: [] }; }
-export async function loadState(env: Env): Promise<Snapshot> {
+export function loadState(env: Env): Promise<Snapshot>;
+export function loadState(env: Env, known: Pick<Snapshot, 'etag' | 'size'> | undefined): Promise<Snapshot | null>;
+export async function loadState(env: Env, known?: Pick<Snapshot, 'etag' | 'size'>): Promise<Snapshot | null> {
   try {
-    const object = await env.BUCKET.get(STATE_KEY);
-    if (!object) return { etag: null, state: empty() };
-    if (object.size > STATE_CAP || !object.body) { void object.body?.cancel().catch(() => {}); throw new WorkshopError('state_invalid', 503); }
-    const bytes = await readBounded(object.body, STATE_CAP); need(bytes.length === object.size && !!object.httpEtag, 'state_invalid', 503);
+    const object = known?.etag
+      ? await env.BUCKET.get(STATE_KEY, { onlyIf: new Headers({ 'If-None-Match': known.etag }) })
+      : await env.BUCKET.get(STATE_KEY);
+    if (!object) return { etag: null, size: 0, state: empty() };
+    const body = (object as R2ObjectBody).body;
+    if (!body) {
+      need(known?.etag && object.httpEtag === known.etag && object.size === known.size, 'state_invalid', 503);
+      return null;
+    }
+    if (object.size > STATE_CAP) { void body.cancel().catch(() => {}); throw new WorkshopError('state_invalid', 503); }
+    const bytes = await readBounded(body, STATE_CAP); need(bytes.length === object.size && !!object.httpEtag, 'state_invalid', 503);
     let value: unknown;
     try { value = strictJson(bytes, STATE_CAP, 64); validateState(value); } catch { throw new WorkshopError('state_invalid', 503); }
-    return { etag: object.httpEtag, state: value as State };
+    return { etag: object.httpEtag, size: object.size, state: value as State };
   } catch (error) { if (error instanceof WorkshopError) throw error; throw new WorkshopError('storage_unavailable', 503); }
 }
-export async function commitState(env: Env, previous: Snapshot, state: State, now: string): Promise<void> {
-  state.revision = previous.state.revision + 1; state.updatedAt = now;
-  // Only old audit events expire. Version bindings/owners/withdrawals and
-  // metadata records are never pruned by this writer, even after six months.
-  state.audit = state.audit.filter(e => Date.parse(e.at) >= Date.parse(now) - AUDIT_RETENTION_MS);
-  need(state.submissions.length <= 10000 && state.releases.length <= 10000 && state.current.length <= 1000 && state.withdrawn.length <= 4000 && state.reports.length <= 10000 && state.audit.length <= 20000, 'capacity', 503);
-  validateState(state);
-  const bytes = encoder.encode(JSON.stringify(state));
+// Shared by the writer and private audit view. A legacy snapshot can already
+// be over its reservation budget. Keep negative headroom visible in that case.
+export function workshopCapacity(state: State, stateBytes: number) {
   // Reserve the worst-case UTF-8 reason + per-record withdrawal + audit bytes
   // before admitting work. Filling the envelope with reports/drafts must not
   // make an already-admitted owner's/admin's withdrawal impossible. Records
   // are bounded; 24/12 KiB include a 2,000-code-point reason and owner fields.
-  const liveRecords = state.submissions.filter(s => s.status !== 'withdrawn').length;
+  const liveSubmissions = state.submissions.filter(s => s.status !== 'withdrawn').length;
   const activeReleases = state.releases.length - state.withdrawn.length;
-  const withdrawalReserve = liveRecords * 24 * 1024 + activeReleases * 12 * 1024;
+  const submissionBytes = liveSubmissions * 24 * 1024, releaseBytes = activeReleases * 12 * 1024;
   // Each open report reserves its one resolution and audit event. Two reasons
   // of 2000 code points occupy at most 16000 UTF-8 bytes under text(); 20KiB also
   // covers the fixed fields. This is additional to every withdrawal reserve.
   // Legacy records without resolution read as open; an existing authority
   // must meet this budget before upgrading. Do not mix old/new writers.
   const openReports = state.reports.filter(r => r.resolution === undefined).length;
-  need(bytes.length + withdrawalReserve + openReports * 20 * 1024 <= STATE_CAP &&
-    state.audit.length + liveRecords + activeReleases + openReports <= 20000 &&
-    state.withdrawn.length + activeReleases <= 4000, 'capacity', 503);
+  const reportBytes = openReports * 20 * 1024;
+  return {
+    stateBytes, byteLimit: STATE_CAP, liveSubmissions, activeReleases, openReports,
+    submissionBytes, releaseBytes, reportBytes,
+    remainingBytes: STATE_CAP - stateBytes - submissionBytes - releaseBytes - reportBytes,
+    remainingAuditSlots: limits.audit - state.audit.length - liveSubmissions - activeReleases - openReports,
+    remainingWithdrawalSlots: limits.withdrawn - state.withdrawn.length - activeReleases,
+    remainingSubmissionSlots: limits.submissions - state.submissions.length,
+    remainingReleaseSlots: limits.releases - state.releases.length,
+    remainingCurrentSlots: limits.current - state.current.length,
+    remainingReportSlots: limits.reports - state.reports.length,
+  };
+}
+
+export async function commitState(env: Env, previous: Snapshot, state: State, now: string): Promise<void> {
+  state.revision = previous.state.revision + 1; state.updatedAt = now;
+  // Only old audit events expire. Version bindings/owners/withdrawals and
+  // metadata records are never pruned by this writer, even after six months.
+  state.audit = state.audit.filter(e => Date.parse(e.at) >= Date.parse(now) - AUDIT_RETENTION_MS);
+  need(state.submissions.length <= limits.submissions && state.releases.length <= limits.releases &&
+    state.current.length <= limits.current && state.withdrawn.length <= limits.withdrawn &&
+    state.reports.length <= limits.reports && state.audit.length <= limits.audit, 'capacity', 503);
+  validateState(state);
+  const bytes = encoder.encode(JSON.stringify(state));
+  const capacity = workshopCapacity(state, bytes.length);
+  need(capacity.remainingBytes >= 0 && capacity.remainingAuditSlots >= 0 &&
+    capacity.remainingWithdrawalSlots >= 0, 'capacity', 503);
   try {
     const result = await env.BUCKET.put(STATE_KEY, bytes, {
       onlyIf: new Headers(previous.etag ? { 'If-Match': previous.etag } : { 'If-None-Match': '*' }),

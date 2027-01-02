@@ -3,8 +3,20 @@
   "fileSharedText": "Texto compartido.txt",
   "fileChatFallback": "chat",
   "fileUploadToHost": "Enviar archivos a la computadora",
-  "fileUploadToHostHint": "Al espacio de trabajo de este chat en la computadora, sin comprimir",
+  "fileUploadToHostHint": "El original va al espacio de trabajo del chat",
   "fileUploadProgress": "Enviando {done}/{total}: {name}",
   "fileUploadDone": "Enviado a la computadora: {names}",
-  "fileUploadFailed": "No se pudo enviar a la computadora"
+  "fileUploadFailed": "No se pudo enviar a la computadora",
+  "fileUploadPercent": "{percent}% · {name}",
+  "fileDisplayOptions": "Orden y visualización",
+  "fileSortByName": "Por nombre",
+  "fileSortRecent": "Modificados recientemente primero",
+  "fileSortLargest": "Más grandes primero",
+  "fileShowHidden": "Mostrar archivos y carpetas ocultos",
+  "fileHiddenOnly": "Esta carpeta solo contiene elementos ocultos",
+  "fileWordText": "Vista de texto",
+  "fileWordLayout": "Ver diseño en PDF",
+  "fileWordTextNote": "La vista de texto omite las imágenes y el diseño original.",
+  "fileRecentlyViewed": "Vistos recientemente",
+  "fileClearRecentlyViewed": "Borrar el historial de archivos de este chat"
 }

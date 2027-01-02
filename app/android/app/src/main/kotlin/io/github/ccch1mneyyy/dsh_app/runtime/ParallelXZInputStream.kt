@@ -5,6 +5,7 @@ import org.tukaani.xz.MemoryLimitException
 import org.tukaani.xz.SeekableInputStream
 import org.tukaani.xz.SeekableXZInputStream
 import org.tukaani.xz.XZInputStream
+import java.io.EOFException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -47,7 +48,7 @@ internal class ParallelXZInputStream private constructor(
             while (at < bytes.size) {
                 if (closed) throw InterruptedIOException("xz decoding cancelled")
                 val read = decoder.read(bytes, at, minOf(64 * 1024, bytes.size - at))
-                if (read < 0) throw IOException("truncated xz block")
+                if (read < 0) throw EOFException("truncated xz block")
                 at += read
             }
             // XZ verifies the block check when the declared final byte is read.

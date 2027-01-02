@@ -84,7 +84,10 @@ class _McpImportSheetState extends ConsumerState<McpImportSheet> {
   }
 
   Future<void> _import() async {
-    final picks = [for (final item in _all) if (_picked.contains(item.id)) item];
+    final picks = [
+      for (final item in _all)
+        if (_picked.contains(item.id)) item,
+    ];
     if (picks.isEmpty) return;
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -120,86 +123,88 @@ class _McpImportSheetState extends ConsumerState<McpImportSheet> {
     final sources = _sources;
     final results = _results;
     final source = sources?.where((s) => s.kind == _shown).firstOrNull;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SheetTitleBar(
-          l10n.mcpImportTitle,
-          // Null would be the bar's own close: an import that runs on keeps the sheet.
-          onClose: _importing ? () {} : () => Navigator.of(context).pop(results?.values.any((r) => r.imported) ?? false),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-          child: Text(l10n.mcpImportNote, style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary)),
-        ),
-        if (sources != null && results == null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: SegmentedPill<McpImportSourceKind>(
-              segments: const [
-                PillSegment(McpImportSourceKind.codex, 'Codex'),
-                PillSegment(McpImportSourceKind.claudeCode, 'Claude Code'),
-              ],
-              selected: _shown,
-              onChanged: (kind) => setState(() => _shown = kind),
-            ),
+    // An import that runs on keeps the sheet.
+    return PopScope(
+      canPop: !_importing,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetTitleBar(
+            l10n.mcpImportTitle,
+            onClose: _importing
+                ? () {}
+                : () => Navigator.of(context).pop(results?.values.any((r) => r.imported) ?? false),
           ),
-        Expanded(
-          child: switch ((sources, _scanError)) {
-            (_, final error?) => _Message(
-              text: customMcpErrorText(l10n, error),
-              action: (l10n.commonRetry, _scan),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+            child: Text(l10n.mcpImportNote, style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary)),
+          ),
+          if (sources != null && results == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: SegmentedPill<McpImportSourceKind>(
+                segments: const [
+                  PillSegment(McpImportSourceKind.codex, 'Codex'),
+                  PillSegment(McpImportSourceKind.claudeCode, 'Claude Code'),
+                ],
+                selected: _shown,
+                onChanged: (kind) => setState(() => _shown = kind),
+              ),
             ),
-            (null, _) => const Center(
-              child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
-            ),
-            _ when results != null => ListView(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              children: [
-                for (final item in _all)
-                  if (results[item.id] case final result?) _ResultRow(item: item, result: result),
-              ],
-            ),
-            _ => switch (source) {
-              null => const SizedBox.shrink(),
-              McpImportSource(state: 'missing', :final path) => _Message(text: l10n.mcpImportMissing(path)),
-              McpImportSource(state: 'unreadable', :final path) => _Message(text: l10n.mcpImportUnreadable(path)),
-              McpImportSource(:final servers) when servers.isEmpty => _Message(text: l10n.mcpImportEmpty),
-              McpImportSource(:final servers) => ListView(
+          Expanded(
+            child: switch ((sources, _scanError)) {
+              (_, final error?) => _Message(text: customMcpErrorText(l10n, error), action: (l10n.commonRetry, _scan)),
+              (null, _) => const Center(
+                child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+              _ when results != null => ListView(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 children: [
-                  for (final item in servers)
-                    _ItemRow(
-                      item: item,
-                      picked: _picked.contains(item.id),
-                      onTap: item.blocked != null || _importing ? null : () => _toggle(item),
-                    ),
+                  for (final item in _all)
+                    if (results[item.id] case final result?) _ResultRow(item: item, result: result),
                 ],
               ),
+              _ => switch (source) {
+                null => const SizedBox.shrink(),
+                McpImportSource(state: 'missing', :final path) => _Message(text: l10n.mcpImportMissing(path)),
+                McpImportSource(state: 'unreadable', :final path) => _Message(text: l10n.mcpImportUnreadable(path)),
+                McpImportSource(:final servers) when servers.isEmpty => _Message(text: l10n.mcpImportEmpty),
+                McpImportSource(:final servers) => ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  children: [
+                    for (final item in servers)
+                      _ItemRow(
+                        item: item,
+                        picked: _picked.contains(item.id),
+                        onTap: item.blocked != null || _importing ? null : () => _toggle(item),
+                      ),
+                  ],
+                ),
+              },
             },
-          },
-        ),
-        SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: results != null
-                ? FilledButton.tonal(
-                    onPressed: () => Navigator.of(context).pop(results.values.any((r) => r.imported)),
-                    child: Text(l10n.commonDone),
-                  )
-                : FilledButton(
-                    onPressed: _importing || _picked.isEmpty ? null : _import,
-                    child: _importing
-                        ? SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onPrimary),
-                          )
-                        : Text(l10n.mcpImportAction(_picked.length)),
-                  ),
           ),
-        ),
-      ],
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: results != null
+                  ? FilledButton.tonal(
+                      onPressed: () => Navigator.of(context).pop(results.values.any((r) => r.imported)),
+                      child: Text(l10n.commonDone),
+                    )
+                  : FilledButton(
+                      onPressed: _importing || _picked.isEmpty ? null : _import,
+                      child: _importing
+                          ? SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onPrimary),
+                            )
+                          : Text(l10n.mcpImportAction(_picked.length)),
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -331,7 +336,10 @@ class _ResultRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(padding: const EdgeInsets.only(top: 2), child: Icon(icon, size: 18, color: color)),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(icon, size: 18, color: color),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

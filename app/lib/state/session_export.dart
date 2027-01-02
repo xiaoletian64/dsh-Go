@@ -37,13 +37,25 @@ class SessionLogExporter {
   /// False over the relay tunnel: the download is an HTTP route.
   bool get supported => connection?.client.canExportSessionLog ?? false;
 
-  /// The system share sheet with this export's own archive. share_plus gives
-  /// data-backed files unique temporary paths; its result is not a receipt
-  /// that the native worker has finished reading the source.
-  Future<void> share(String sessionId) async {
+  // A ZIP may take minutes. Do not present a picker or share sheet on
+  // another page if the originating web page or connection has gone away.
+  Future<Uint8List> _download(String sessionId, bool Function()? canPresent) async {
     final conn = connection;
     if (conn == null) throw const DshTransportException('offline');
     final bytes = await conn.client.exportSessionLog(sessionId);
+    _checkPresentation(canPresent);
+    return bytes;
+  }
+
+  static void _checkPresentation(bool Function()? canPresent) {
+    if (canPresent?.call() == false) throw PlatformException(code: 'cancelled');
+  }
+
+  /// The system share sheet with this export's own archive. share_plus gives
+  /// data-backed files unique temporary paths; its result is not a receipt
+  /// that the native worker has finished reading the source.
+  Future<void> share(String sessionId, {bool Function()? canPresent}) async {
+    final bytes = await _download(sessionId, canPresent);
     final name = sessionLogZipName(sessionId);
     await _share(
       ShareParams(
@@ -53,11 +65,15 @@ class SessionLogExporter {
     );
   }
 
+  /// A browser download asks the user to choose a destination.
+  Future<String> saveAs(String sessionId, {bool Function()? canPresent}) =>
+      _save(sessionId, chooseLocation: true, canPresent: canPresent);
+
   /// Copies the archive into the phone's Downloads; returns where.
-  Future<String> saveToDownloads(String sessionId) async {
-    final conn = connection;
-    if (conn == null) throw const DshTransportException('offline');
-    final bytes = await conn.client.exportSessionLog(sessionId);
+  Future<String> saveToDownloads(String sessionId) => _save(sessionId, chooseLocation: false);
+
+  Future<String> _save(String sessionId, {required bool chooseLocation, bool Function()? canPresent}) async {
+    final bytes = await _download(sessionId, canPresent);
     final root = await _cacheRoot();
     final exports = await Directory('${root.path}/exports').create(recursive: true);
     // The page can be closed and reopened while the native worker still reads
@@ -67,7 +83,9 @@ class SessionLogExporter {
       final name = sessionLogZipName(sessionId);
       final file = File('${operation.path}/$name');
       await file.writeAsBytes(bytes, flush: true);
-      return await channel.saveToDownloads(file.path, name: name, mime: mime);
+      _checkPresentation(canPresent);
+      final save = chooseLocation ? channel.saveToFile : channel.saveToDownloads;
+      return await save(file.path, name: name, mime: mime);
     } finally {
       // FilesPlugin replies after copying (or reporting failure). Cleanup must
       // neither turn a completed save into failure nor mask its original error.

@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MainVisualStateTest {
+    @Test fun onlyAWindowEventOnAnUnverifiableCanvasReportsTheSpecificExpiry() {
+        val state = MainVisualState(Any())
+        state.observed(1, "example.app")
+        state.publish("s1")
+        assertTrue(state.candidate("s1", state.transitions(), readableTree = false))
+        state.accept("s1")
+        state.windowChanged()
+        state.windowChanged()
+        assertTrue(state.expiredOnWindowChange("s1"))
+        assertFalse(state.consume("s1"))
+        state.publish("s2")
+        assertFalse(state.expiredOnWindowChange("s1"))
+        assertTrue(state.candidate("s2", state.transitions(), readableTree = false))
+        state.reject("s2")
+        state.windowChanged()
+        assertFalse(state.expiredOnWindowChange("s2"))
+        state.publish("s3")
+        assertTrue(state.candidate("s3", state.transitions(), readableTree = true))
+        state.accept("s3")
+        state.windowChanged()
+        assertFalse(state.expiredOnWindowChange("s3"))
+        assertTrue(state.consume("s3"))
+    }
+
     @Test fun windowEventAfterScreenshotKeepsItsCandidateForLocalVerification() {
         val state = MainVisualState(Any())
         val scope = state.observed(1, "example.app")

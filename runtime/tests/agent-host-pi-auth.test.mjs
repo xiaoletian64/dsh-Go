@@ -243,6 +243,15 @@ test('pi endpoints live in models.json under hub-owned ids, beside what the user
     apiKey: 'dsh-test-$$HOME$!-wxyz', models: [{ id: 'm1' }, { id: 'm2' }] });
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
 
+  const model = { id: 'm2', reasoning: false, contextWindow: 64000, cost: { input: 1, output: 2 } };
+  data.providers['dsh-go-my-relay'].models[1] = model;
+  writeFileSync(file, JSON.stringify(data));
+  await run({ ...save, api: 'anthropic-messages', model: 'm2' });
+  const savedModels = () => JSON.parse(readFileSync(file, 'utf8')).providers['dsh-go-my-relay'].models;
+  assert.deepEqual(savedModels(), [model]);
+  await run({ ...save, api: 'anthropic-messages', baseUrl: 'https://next.example.com/v1', model: 'm2' });
+  assert.deepEqual(savedModels(), [{ id: 'm2' }]);
+
   assert.equal((await run({ ...save, api: 'bedrock-converse-stream' })).error.code, 'bad-request');
   assert.equal((await run({ ...save, model: ' , ' })).error.code, 'bad-request');
   assert.equal((await run({ op: 'api-key-use', keyId: 'my-relay' })).error.code, 'unsupported');

@@ -29,6 +29,33 @@ test('an external atomic checkpoint replacement refreshes an already loaded titl
   assert.equal(observe.mock.callCount(), 0);
 });
 
+for (const boundary of ['flush', 'cacheWrite']) {
+  test(`a delayed creation checkpoint cannot roll back a newer title after ${boundary}`, async t => {
+    const f = await fixture(t), writer = await f.open(), { ctx } = writer;
+    const writes = t.mock.method(ctx.sessionProjectionCache, 'write');
+    const service = boundary === 'flush' ? ctx.sessions : ctx.sessionPersistence.dshGoDeletion;
+    const original = service[boundary].bind(service), entered = gate(), proceed = gate();
+    t.mock.method(service, boundary, async (...args) => {
+      entered.release();
+      await proceed.promise;
+      return original(...args);
+    }, { times: 1 });
+
+    // Pause the automatic empty snapshot before it can enter the domain's write queue.
+    const { agent } = await writer.create();
+    try {
+      await entered.promise;
+      await writer.title(agent.session, 'new title');
+    } finally {
+      proceed.release();
+      await writes.mock.calls[0].result;
+    }
+    const reader = await f.open(), observe = t.mock.method(reader.ctx.sessionQuery, 'observeSession');
+    assert.equal(titleOf((await reader.list.list())[0]), 'new title');
+    assert.equal(observe.mock.callCount(), 0, 'the latest checkpoint itself must survive');
+  });
+}
+
 test('missing or malformed cache uses read-only log observations and revision reuse', async t => {
   const f = await fixture(t), writer = await f.open();
   const { agent } = await writer.create();

@@ -4,14 +4,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
+import '../../state/agent_backend_state.dart';
+import '../../state/agent_workspace.dart';
 import '../../state/artifacts.dart';
+import '../chat/turn_summary.dart' show agentReplyArtifacts;
 import '../chat/widgets/artifact_card.dart';
 import '../common/empty_view.dart';
 import '../common/list_page_row.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+
+List<TurnArtifacts> _groups(WidgetRef ref, String sessionId) {
+  if (!isAgentWorkspace(sessionId)) return ref.watch(sessionArtifactsProvider(sessionId));
+  final workspace = ref.watch(agentWorkspaceProvider(sessionId));
+  if (workspace == null) return const [];
+  final agent = ref.watch(agentChatProvider);
+  return agentReplyArtifacts(agent.items, agent.turns, workspace.root);
+}
 
 /// Newest first, each path once (its latest turn).
 List<Artifact> latestArtifacts(List<TurnArtifacts> groups) {
@@ -25,7 +37,7 @@ List<Artifact> latestArtifacts(List<TurnArtifacts> groups) {
 
 /// The block atop the 「文件」 tab: the latest few delivered files, and the way
 /// to the full list. Takes no room while the conversation has delivered none.
-class SessionArtifactsSection extends ConsumerWidget {
+class SessionArtifactsSection extends ConsumerStatefulWidget {
   const SessionArtifactsSection({super.key, required this.sessionId});
 
   final String sessionId;
@@ -33,15 +45,35 @@ class SessionArtifactsSection extends ConsumerWidget {
   static const shownCount = 3;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SessionArtifactsSection> createState() => _SessionArtifactsSectionState();
+}
+
+class _SessionArtifactsSectionState extends ConsumerState<SessionArtifactsSection> {
+  bool _mediaOnly = false;
+
+  @override
+  void didUpdateWidget(SessionArtifactsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) _mediaOnly = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sessionId = widget.sessionId;
     final l10n = context.l10n;
-    final groups = ref.watch(sessionArtifactsProvider(sessionId));
+    final groups = _groups(ref, sessionId);
     final files = latestArtifacts(groups);
     if (files.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
-    final shown = files.take(shownCount).toList();
+    const shownCount = SessionArtifactsSection.shownCount;
+    bool media(Artifact file) => switch (file.kind) {
+      ArtifactKind.image || ArtifactKind.video || ArtifactKind.audio => true,
+      _ => false,
+    };
+    final showFilter = isDesktop && files.any(media) && files.any((file) => !media(file));
+    final shown = (showFilter && _mediaOnly ? files.where(media) : files).take(shownCount);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -86,6 +118,18 @@ class SessionArtifactsSection extends ConsumerWidget {
                   ),
                 ),
               ),
+              if (showFilter)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: FilterChip(
+                      label: Text(l10n.chatMediaOnly, overflow: TextOverflow.ellipsis),
+                      selected: _mediaOnly,
+                      onSelected: (selected) => setState(() => _mediaOnly = selected),
+                    ),
+                  ),
+                ),
               for (final file in shown) ArtifactTile(key: ValueKey(file.path), sessionId: sessionId, artifact: file),
               const SizedBox(height: 4),
             ],
@@ -135,7 +179,7 @@ class _SessionArtifactsPageState extends ConsumerState<SessionArtifactsPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final groups = ref.watch(sessionArtifactsProvider(widget.sessionId));
+    final groups = _groups(ref, widget.sessionId);
     final total = latestArtifacts(groups).length;
     final theme = Theme.of(context);
     var focusAssigned = false;

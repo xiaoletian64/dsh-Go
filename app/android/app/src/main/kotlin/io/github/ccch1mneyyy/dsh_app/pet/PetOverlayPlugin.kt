@@ -29,8 +29,8 @@ import io.github.ccch1mneyyy.dsh_app.notify.LiveActivity
  *
  * Here → Dart: `status {…}` when it changes; `openSettings` after 「宠物设置」 in the pet's menu; and
  * what the bar, the bubble and the menu ask, each answered by Dart (`lib/pets/pet_overlay_actions.dart`):
- * - `askTarget {fresh}` → `{offer, current?: {sessionId, host, line}, fresh: {host, line}, problem?, voice}`;
- * - `ask {offer, text, fresh, sessionId?, host?}` → `{sent: true}` | `{problem}`;
+ * - `askTarget {fresh} | {sessionId, host} | {screenshot: true}` → `{offer, current?: {sessionId, host, line}, fresh?: {host, line}, problem?, voice, screenshot?, preferFresh?}`;
+ * - `ask {offer, text, fresh, sessionId?, host?, screenshot?: bytes}` → `{sent: true}` | `{problem}`;
  * - `answer {host, sessionId, eventId, token, kind, decision?: allow|reject, choice?}` → `{result: handled|gone|failed}`;
  * - `transcribe {wav}` → `{text}` | `{problem}`; `stop {host, sessionId}`; `switchHost {host}`.
  * - `voiceFallback {text}` → `{text}` after foreground offline recording, then return to the overlay.
@@ -143,6 +143,8 @@ class PetOverlayPlugin : FlutterPlugin, ActivityAware {
                 result.success(null)
             }
             "setEnabled" -> result.success(PetOverlay.setEnabled(call.argument<Boolean>("enabled") == true))
+            "setTapAsk" -> result.success(PetOverlay.setTapAsk(call.argument<Boolean>("on") == true))
+            "setAppShortcuts" -> result.success(PetOverlay.setAppShortcuts(call.argument<List<String>>("packages").orEmpty()))
             "setAlwaysShow" -> result.success(PetOverlay.setAlwaysShow(call.argument<Boolean>("on") == true))
             "unsnooze" -> result.success(PetOverlay.unsnooze())
             "status" -> result.success(PetOverlay.status())

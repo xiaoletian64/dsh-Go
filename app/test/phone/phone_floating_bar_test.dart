@@ -11,6 +11,7 @@ import 'package:dsh_app/state/phone_overlay_prefs.dart';
 import 'package:dsh_app/state/phone_turn_end.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/phone/phone_control_screen.dart';
+import 'package:dsh_app/ui/settings/notification_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,7 @@ const _group = '悬浮条';
 const _opacity = '闲置时不透明度';
 const _auto = '闲置时自动收起';
 const _glow = '屏幕边缘光效';
+const _duringAction = '仅在执行手机操作时亮起';
 const _island = '用系统灵动岛显示';
 const _return = '完成后返回 DSH Go';
 
@@ -50,7 +52,8 @@ void main() {
       await openPhoneFold(tester, 'phone-more-options');
       expect(find.text(_group), findsOneWidget);
       final ys = [
-        for (final t in [_group, _opacity, _auto, _glow, _island, _return]) tester.getTopLeft(find.text(t)).dy,
+        for (final t in [_group, _opacity, _auto, _glow, _duringAction, _island, _return])
+          tester.getTopLeft(find.text(t)).dy,
       ];
       expect(ys, orderedEquals([...ys]..sort()));
       expect(find.text('70%'), findsOneWidget);
@@ -132,7 +135,45 @@ void main() {
       await _reveal(tester);
       expect(_switch(tester, _island).value, isFalse);
       expect(_switch(tester, _island).onChanged, isNull);
+      expect(find.text('检查实时活动设置'), findsNothing);
       expect(find.descendant(of: _row(_island), matching: find.text('这台手机没有可用的系统灵动岛，用悬浮条')), findsOneWidget);
+    });
+
+    testWidgets('#2086 recheck a changed focus grant immediately on resume without changing the preference', (
+      tester,
+    ) async {
+      final native = FakePhoneNative(status: phoneStatus())..systemIsland = {'vendor': true, 'shows': true};
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await openPhoneFold(tester, 'phone-more-options');
+      await _reveal(tester);
+      expect(find.text('检查实时活动设置'), findsNothing);
+      for (final allowed in [false, true]) {
+        native.systemIsland = {'vendor': true, 'shows': allowed};
+        await leaveAndResume(tester);
+        expect(_switch(tester, _island).value, isTrue);
+        expect(find.text('检查实时活动设置'), allowed ? findsNothing : findsOneWidget);
+      }
+    });
+
+    testWidgets('Android 16+ can check live settings and retry island detection on return', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus(device: const {'manufacturer': 'vivo', 'sdkInt': 37}));
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await openPhoneFold(tester, 'phone-more-options');
+      await _reveal(tester);
+      expect(_switch(tester, _island).onChanged, isNull);
+      await tester.tap(find.text('检查实时活动设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await settlePhone(tester);
+      expect(find.byType(NotificationSettingsPage), findsOneWidget);
+
+      native.systemIsland = {'vendor': true, 'shows': true};
+      Navigator.of(tester.element(find.byType(NotificationSettingsPage))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await settlePhone(tester);
+      expect(_switch(tester, _island).value, isTrue);
+      expect(find.text('检查实时活动设置'), findsNothing);
     });
 
     testWidgets('用系统灵动岛显示: on by default where there is one, the row turns it off natively', (tester) async {
@@ -154,6 +195,7 @@ void main() {
       await openPhoneFold(tester, 'phone-more-options');
       await _reveal(tester);
       expect(find.descendant(of: _row(_island), matching: find.textContaining('实时活动')), findsOneWidget);
+      expect(find.text('检查实时活动设置'), findsOneWidget);
     });
 
     testWidgets('屏幕边缘光效: on by default, the row turns it off on the native side', (tester) async {
@@ -166,6 +208,39 @@ void main() {
       expect(_switch(tester, _glow).value, isFalse);
       expect(h.native!.overlay['edgeGlow'], isFalse);
       expect(_container(tester).read(phoneOverlayPrefsProvider).edgeGlow, isFalse);
+    });
+
+    testWidgets('操作光标 is opt-in and works with the edge light off', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus())..overlay['edgeGlow'] = false;
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await openPhoneFold(tester, 'phone-more-options');
+      await _reveal(tester);
+      const cursor = '操作光标';
+      expect(_switch(tester, cursor).value, isFalse);
+      await tester.ensureVisible(find.text(cursor));
+      await tester.tap(find.text(cursor));
+      await settlePhone(tester);
+      expect(native.overlay['actionCursor'], isTrue);
+      expect(_container(tester).read(phoneOverlayPrefsProvider).actionCursor, isTrue);
+      expect(native.overlay['edgeGlow'], isFalse);
+    });
+
+    testWidgets('#4061 the action-only choice survives turning the edge light off and on', (tester) async {
+      final h = await pumpPhone(tester, const PhoneControlScreen(), native: FakePhoneNative(status: phoneStatus()));
+      await openPhoneFold(tester, 'phone-more-options');
+      await _reveal(tester);
+      expect(_switch(tester, _duringAction).value, isFalse);
+      await tester.tap(find.text(_duringAction));
+      await settlePhone(tester);
+      expect(h.native!.overlay['glowOnActionOnly'], isTrue);
+      expect(_switch(tester, _glow).value, isTrue);
+      await tester.tap(find.text(_glow));
+      await settlePhone(tester);
+      expect(_switch(tester, _duringAction).onChanged, isNull);
+      await tester.tap(find.text(_glow));
+      await settlePhone(tester);
+      expect(_switch(tester, _duringAction).value, isTrue);
+      expect(PhoneOverlayPrefs.fromMap(h.native!.overlay), _container(tester).read(phoneOverlayPrefsProvider));
     });
 
     testWidgets('完成后返回 DSH Go: toggled and kept in the app', (tester) async {
@@ -199,7 +274,7 @@ void main() {
       expect(slider.label, contains(_opacity));
       expect(slider.value, '70%');
       final auto = tester.getSemantics(find.text(_auto)).getSemanticsData();
-      expect(auto.label, contains('仅手动点击才收起'));
+      expect(auto.label, contains('自动缩成小球'));
       expect(auto.flagsCollection.isToggled, Tristate.isFalse);
       final back = tester.getSemantics(find.text(_return)).getSemanticsData();
       expect(back.flagsCollection.isToggled, Tristate.isTrue);

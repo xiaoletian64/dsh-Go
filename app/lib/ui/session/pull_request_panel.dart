@@ -18,6 +18,7 @@ import '../../state/pull_request/pull_request_state.dart';
 import '../../state/workshop_account_state.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/app_icons.dart';
@@ -423,21 +424,31 @@ class _PullChecksState extends State<_PullChecks> {
     final checks = widget.pull.checks;
     final failed = checks.where((check) => check.outcome == CheckOutcome.failed).toList();
     final rest = checks.length - failed.length;
+    Widget row(PullCheck check) => ListPageRow(
+      icon: _outcomeIcon(check.outcome),
+      iconColor: _outcomeColor(context, check.outcome),
+      title: check.name,
+      onTap: switch (check.url) {
+        final url? => () => widget.open(url),
+        null => null,
+      },
+    );
     return SheetGroup(
       title: widget.title,
       children: [
         if (checks.isEmpty) ListPageRow(icon: AppIcons.pending, title: l10n.pullRequestChecksNone),
-        for (final check in _all ? checks : failed)
-          ListPageRow(
-            icon: _outcomeIcon(check.outcome),
-            iconColor: _outcomeColor(context, check.outcome),
-            title: check.name,
-            onTap: switch (check.url) {
-              final url? => () => widget.open(url),
-              null => null,
-            },
+        for (final check in failed) row(check),
+        if (rest > 0) ...[
+          ExpandReveal(
+            open: _all,
+            child: Column(
+              spacing: 2,
+              children: [
+                for (final check in checks)
+                  if (check.outcome != CheckOutcome.failed) row(check),
+              ],
+            ),
           ),
-        if (rest > 0)
           ListPageRow(
             key: const ValueKey('pull-request-checks-more'),
             leading: AnimatedRotation(
@@ -450,6 +461,7 @@ class _PullChecksState extends State<_PullChecks> {
             chevron: false,
             onTap: () => setState(() => _all = !_all),
           ),
+        ],
         if (widget.pull.checksTruncated && (_all || rest == 0))
           ListPageRow(icon: AppIcons.info, title: l10n.pullRequestChecksTruncated),
       ],

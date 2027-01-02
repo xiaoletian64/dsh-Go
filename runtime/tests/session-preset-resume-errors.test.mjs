@@ -28,7 +28,7 @@ before(async () => {
   try {
     await ctx.plugin(SessionData).await();
     await ctx.plugin(Jsonl, { root: sessions, compression: 'none' }).await();
-    for (const [id, preset] of [['missing', 'synthetic-removed'], ['invalid', 'synthetic-invalid'], ['valid', undefined]]) {
+    for (const [id, preset] of [['missing', 'synthetic-removed'], ['invalid', 'synthetic-invalid'], ['valid', undefined], ['headless', undefined], ['owned', undefined]]) {
       const data = await ctx.sessionData.create(`synthetic-${id}`, { cwd: workspace });
       const session = Session.fromData(data, { mode: 'create' });
       if (preset) session.append('agent-preset/selected', { agentPreset: preset });
@@ -136,6 +136,53 @@ test('rejected resumes keep both histories listed and readable without changing 
     assert.equal(projected.value.values.agentPreset, id === 'missing' ? 'synthetic-removed' : 'synthetic-invalid');
   }
 });
+async function externalWriter(t, sessionId) {
+  const { Context } = await load('cordis');
+  const { default: SessionData } = await load('dsh-session-data-persisted');
+  const Jsonl = await load('dsh-session-persistence-jsonl');
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(SessionData).await();
+  await ctx.plugin(Jsonl, { root: join(root, 'sessions'), compression: 'none' }).await();
+  const data = await ctx.sessionData.open(sessionId, { mode: 'write' });
+  t.after(() => data.close());
+  return data;
+}
+
+test('#4406 renaming a cold one-shot history releases its writer and leaves it without an agent preset', async t => {
+  const sessionId = 'synthetic-headless';
+  const before = await rpc('session/projections', { request: { sessionId } });
+  assert.equal(before.value.values.agentPreset, null);
+  const result = await rename(sessionId);
+  assert.equal(result.ok, true);
+  assert.equal(result.value.title, 'Synthetic rename');
+  const projected = await rpc('session/projections', { request: { sessionId } });
+  assert.equal(projected.value.values.agentPreset, null);
+  assert.equal(projected.value.values.title, 'Synthetic rename');
+  const list = await rpc('session/list', { _request: {} });
+  const row = list.value.items.find(item => item.sessionId === sessionId);
+  assert.equal(row.projections.values.title, 'Synthetic rename');
+  assert.equal(row.agentAvailable, false);
+  const data = await externalWriter(t, sessionId);
+  const events = data.snapshotEvents();
+  assert.equal(events[result.value.seq].type, 'session/title');
+  assert.equal(events.some(e => e.type === 'agent-preset/selected'), false);
+  assert.equal(events.filter(e => e.type === 'user/message').length, 1);
+});
+
+test('#4406 renaming observes another writer and cannot mutate the title on refusal', async t => {
+  const sessionId = 'synthetic-owned';
+  const handle = await externalWriter(t, sessionId);
+  const result = await rename(sessionId);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'session/writer-held');
+  assert.equal(handle.snapshotEvents().some(e => e.type === 'session/title'), false);
+  await handle.close();
+  const invalid = await rpc('session/rename', { request: { sessionId, title: '   ' } });
+  assert.equal(invalid.error.code, 'session/title-invalid');
+  assert.equal((await rename(sessionId)).ok, true);
+});
+
 test('a valid cold session still resumes, while a missing session stays not-found', async () => {
   assert.equal((await rename('synthetic-valid')).ok, true);
   const absent = await rename('synthetic-absent');

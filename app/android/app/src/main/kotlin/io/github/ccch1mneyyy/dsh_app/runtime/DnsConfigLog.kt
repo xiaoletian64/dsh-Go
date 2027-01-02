@@ -3,8 +3,8 @@ package io.github.ccch1mneyyy.dsh_app.runtime
 enum class DnsConfigOutcome(val wire: String) { WRITTEN("written"), UNCHANGED("unchanged"), FAILED("failed") }
 enum class DnsConfigStage(val wire: String) { NONE("none"), PREPARE("prepare"), READ("read"), WRITE("write"), REPLACE("replace") }
 enum class DnsConfigError(val wire: String) { NONE("none"), IO("io"), SECURITY("security"), NATIVE("native"), OTHER("other") }
-enum class DnsNetworkRead(val wire: String) { PROVIDED("provided"), READ("read"), EMPTY("empty"), FAILED("failed") }
-enum class DnsConfigSource(val wire: String) { START("start"), NETWORK("network") }
+enum class DnsNetworkRead(val wire: String) { PROVIDED("provided"), CUSTOM("custom"), READ("read"), EMPTY("empty"), FAILED("failed") }
+enum class DnsConfigSource(val wire: String) { START("start"), NETWORK("network"), SETTINGS("settings") }
 
 /** An attempted configuration. A failed write says nothing about the file still in use. */
 data class DnsConfigReport(
@@ -27,7 +27,11 @@ class DnsConfigLog {
     fun line(report: DnsConfigReport, source: DnsConfigSource, wallClockMs: Long, elapsedMs: Long): String? {
         val detail = buildString {
             append("result=${report.outcome.wire} requested=")
-            append(report.requestedServers.take(3).mapIndexed { i, value -> "ns${i + 1}=${address(value)}" }.joinToString(","))
+            if (report.networkRead == DnsNetworkRead.CUSTOM) {
+                append("custom(${report.requestedServers.size})")
+            } else {
+                append(report.requestedServers.take(3).mapIndexed { i, value -> "ns${i + 1}=${address(value)}" }.joinToString(","))
+            }
             append(" options=\"${DnsConfigReport.OPTIONS}\" networkRead=${report.networkRead.wire}")
             if (report.outcome == DnsConfigOutcome.FAILED) {
                 append(" stage=${report.stage.wire} error=${report.error.wire}")

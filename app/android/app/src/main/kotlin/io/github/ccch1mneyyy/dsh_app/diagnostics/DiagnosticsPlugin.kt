@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.diagnostics
 
 import android.app.ActivityManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.Handler
@@ -8,8 +9,11 @@ import android.os.Looper
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.github.ccch1mneyyy.dsh_app.MainActivity
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import io.github.ccch1mneyyy.dsh_app.voice.VoiceDiagnostics
 import io.github.ccch1mneyyy.dsh_app.runtime.RuntimeManifest
+import io.github.ccch1mneyyy.dsh_app.runtime.RuntimeController
 import io.github.ccch1mneyyy.dsh_app.update.ApkInstaller
 import org.json.JSONObject
 import java.io.File
@@ -21,7 +25,8 @@ import kotlin.concurrent.thread
  *
  * - `info` → `{app: {versionName, versionCode, abi}, device: {manufacturer, brand, model,
  *   android, sdkInt, abis, memoryMb, freeStorageMb, display: {widthPx, heightPx, density,
- *   densityDpi, fontScale}}, manifest: {runtimeVersion, abi,
+ *   densityDpi, fontScale, refreshMode?, reportedHz?, maxHz?, requestedHz?, beforeReleaseHz?}},
+ *   manifest: {runtimeVersion, abi,
  *   dshVersion, nodeVersion, pnpmVersion, ubuntuVersion, prootVersion, rootfsBytes,
  *   uncompressedBytes, files}}` (the bundled runtime's `assets/runtime/manifest.json`).
  * - `engineLog {maxBytes}` → the last lines of the engine's log file (`dsh.log`, and the
@@ -30,6 +35,9 @@ import kotlin.concurrent.thread
  *
  * - `info.evidence` contains bounded persisted app errors/voice stages and this app's
  *   system exit metadata, with per-source availability. No exception bodies or exit traces.
+ * - `appProcessMemory` → current app and optional local runtime RSS samples in KiB. Separate from automatic `info`.
+ * - `appStorage` → this app's storage in bytes, on demand only. Data already includes cache.
+ *   Optional `openDeletedBytes` estimates blocks retained by visible open descriptors.
  * - `recordAppError` / `recordVoiceStage` validate fixed fields and acknowledge after
  *   background durable storage; invalid_evidence / evidence_unavailable do not affect app handlers.
  *
@@ -62,10 +70,22 @@ class DiagnosticsPlugin : FlutterPlugin, io.flutter.embedding.engine.plugins.act
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "info" -> background(result) { mapOf("app" to app(), "device" to device(), "manifest" to manifest(), "voice" to VoiceDiagnostics.snapshot(context), "evidence" to DiagnosticsEvidence.snapshot(context)) }
+            "appProcessMemory" -> background(result) {
+                AppProcessMemory.read() + RuntimeController.peek()?.processMemoryKb().orEmpty()
+            }
+            "appStorage" -> background(result) { appStorage(context) }
+            "info" -> {
+                val refresh = MainActivity.current?.get()?.refreshRateFacts().orEmpty()
+                background(result) {
+                    mapOf(
+                        "app" to app(), "device" to device(refresh), "manifest" to manifest(),
+                        "voice" to VoiceDiagnostics.snapshot(context), "evidence" to DiagnosticsEvidence.snapshot(context),
+                    )
+                }
+            }
             "recordAppError" -> DiagnosticsEvidence.record(context, "appErrors", call.arguments, result)
             "recordVoiceStage" -> DiagnosticsEvidence.record(context, "voiceStages", call.arguments, result)
-            "collectSystemIme" -> systemIme.collect(result)
+            "collectSystemIme" -> if (BuildConfig.DSH_REMOTE_CHAT) result.notImplemented() else systemIme.collect(result)
             "cancelSystemIme" -> { systemIme.cancel(); result.success(null) }
             "engineLog" -> {
                 val maxBytes = (call.argument<Int>("maxBytes") ?: DEFAULT_LOG_BYTES).coerceIn(1024, MAX_LOG_BYTES)
@@ -97,7 +117,7 @@ class DiagnosticsPlugin : FlutterPlugin, io.flutter.embedding.engine.plugins.act
         )
     }
 
-    private fun device(): Map<String, Any?> {
+    private fun device(refresh: Map<String, Any?>): Map<String, Any?> {
         val memory = ActivityManager.MemoryInfo()
         runCatching { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory) }
         return mapOf(
@@ -111,7 +131,7 @@ class DiagnosticsPlugin : FlutterPlugin, io.flutter.embedding.engine.plugins.act
             "freeStorageMb" to context.filesDir.usableSpace / MB,
             // What dp and the pet's k are computed from (pet/PetPack.kt): a size that looks wrong
             // in the overlay or the app is read against these.
-            "display" to display(),
+            "display" to display() + refresh,
         )
     }
 
@@ -142,6 +162,18 @@ class DiagnosticsPlugin : FlutterPlugin, io.flutter.embedding.engine.plugins.act
     }
 
     companion object {
+        internal fun appStorage(context: Context): Map<String, Long> {
+            val app = context.applicationInfo
+            val service = context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+            val storage = service.queryStatsForUid(app.storageUuid, app.uid)
+            return buildMap {
+                put("appBytes", storage.appBytes)
+                put("dataBytes", storage.dataBytes)
+                put("cacheBytes", storage.cacheBytes)
+                openDeletedBytes(context.filesDir, app.uid)?.let { put("openDeletedBytes", it) }
+            }
+        }
+
         const val CHANNEL = "dsh/diagnostics"
         private const val MB = 1024L * 1024L
         private const val DEFAULT_LOG_BYTES = 512 * 1024

@@ -5,6 +5,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RuntimeManifestTest {
+    @Test fun spaceChecksCompareExactBytesAndReportDistinctRoundedMegabytes() {
+        val mib = 1024L * 1024
+        checkRuntimeInstallSpace(640 * mib, 640 * mib)
+        checkRuntimeInstallSpace(640 * mib + 1, 640 * mib + 1)
+        val short = assertThrows(IllegalStateException::class.java) {
+            checkRuntimeInstallSpace(640 * mib + 1, 640 * mib)
+        }
+        assertEquals("runtime_storage_insufficient:641,640", short.message)
+        val full = assertThrows(IllegalStateException::class.java) {
+            checkRuntimeInstallSpace(640 * mib, 0)
+        }
+        assertEquals("runtime_storage_insufficient:640,0", full.message)
+    }
+
+    @Test fun checksumFailureIdentifiesOnlyTheLayerAndReadSize() {
+        val bytes = ByteArray(131_077) { it.toByte() }
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val engine = RuntimeArchive("engine-arm64-v8a.tar.xz", bytes.size.toLong(), hash, 0)
+        assertNull(engine.checksumFailure(bytes.inputStream()))
+        assertEquals("archive_checksum,layer=engine,read=17,expected=131077",
+            engine.checksumFailure(bytes.inputStream(0, 17)))
+        bytes[0] = 1
+        assertEquals("archive_checksum,layer=base,read=131077,expected=131077",
+            engine.copy(asset = "base-arm64-v8a.tar.xz").checksumFailure(bytes.inputStream()))
+        assertEquals("archive_checksum,layer=rootfs,read=131077,expected=131077",
+            engine.copy(asset = "legacy-name.tar.gz").checksumFailure(bytes.inputStream()))
+        assertEquals("archive_checksum,layer=rootfs,read=131077",
+            engine.copy(asset = "rootfs.tar.gz", bytes = -1).checksumFailure(bytes.inputStream()))
+    }
+
     private fun metadata() = JSONObject().put("runtimeVersion", "new").put("abi", "arm64-v8a")
         .put("launch", JSONObject().put("argv", org.json.JSONArray(listOf("proot", "-r", "{rootfs}")))
             .put("env", JSONObject().put("HOME", "/root")))
@@ -21,10 +51,18 @@ class RuntimeManifestTest {
         val manifest = RuntimeManifest.fromJson(metadata().put("rootfs", "rootfs.tar.gz"))
         assertEquals(listOf("rootfs.tar.gz"), manifest.archives.map { it.asset })
         assertNull(manifest.archives.single().sha256)
+        assertNull(manifest.shimSha256)
         assertEquals(-1L, manifest.archives.single().bytes)
         assertEquals(manifest.archives, manifest.archivesForInstall(true))
         assertEquals(listOf("proot", "-r", "{rootfs}"), manifest.launchArgv)
         assertEquals(mapOf("HOME" to "/root"), manifest.launchEnv)
+    }
+
+    @Test fun launcherDigestComesFromLaunchNotArchive() {
+        val json = layered()
+        val expected = "c".repeat(64)
+        json.getJSONObject("launch").put("shimSha256", expected)
+        assertEquals(expected, RuntimeManifest.fromJson(json).shimSha256)
     }
 
     @Test fun layeredManifestSelectsBaseAndEngineForFirstInstallButOnlyEngineForUpgrade() {

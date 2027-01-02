@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/themes/theme_library.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/render/code_block.dart';
@@ -11,16 +12,19 @@ import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_colors.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_controller.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_controls.dart';
+import 'package:dsh_app/ui/settings/appearance/theme_studio_groups.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_json.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_preview.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_problems.dart';
 import 'package:dsh_app/ui/settings/appearance/theme_studio_sheet.dart';
+import 'package:dsh_app/ui/tavern/tavern_reading.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../chat/support/harness.dart' show tinyPng;
+import '../chat/support/harness.dart' show TestSettings, tinyPng;
 import '../wallpaper/support.dart' show pngFixture;
 
 Widget _app(Widget body) => MaterialApp(
@@ -179,6 +183,132 @@ void main() {
     expect(Directory(staged.folderPath!).existsSync(), isFalse);
   });
 
+  testWidgets('the device slider resizes only the assistant in preview and leaves the theme unchanged', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final c = ThemeStudioController(initial: ThemePack.paper);
+    addTearDown(c.dispose);
+    c.useImage(ThemeImageSlot.assistantAvatar, tinyPng);
+    c.useImage(ThemeImageSlot.userAvatar, tinyPng);
+    final staged = c.previewPack;
+    final before = jsonEncode(c.pack.toJson());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsProvider.overrideWith(TestSettings.new)],
+        child: _app(
+          Column(
+            children: [
+              ThemeStudioPreview(
+                theme: buildLightTheme(accent: AppAccent.fromThemePack(staged), themePack: staged),
+                page: StudioPreviewPage.chat,
+              ),
+              const AssistantAvatarSizePicker(),
+            ],
+          ),
+        ),
+      ),
+    );
+    List<double?> widths() => tester.widgetList<Image>(find.byType(Image)).map((i) => i.width).toList();
+    expect(widths(), [24, 24]);
+    await tester.tap(find.byType(Slider));
+    await tester.pump();
+    expect((await SharedPreferences.getInstance()).getDouble('assistant_avatar_size'), 40);
+    expect(widths(), [40, 24]);
+    expect(jsonEncode(c.pack.toJson()), before);
+    await tester.tap(find.text('恢复默认'));
+    await tester.pump();
+    expect(widths(), [24, 24]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a picked reply font can also reach the interface and Tavern in one undoable edit', (tester) async {
+    final c = ThemeStudioController(initial: ThemePack.paper);
+    addTearDown(c.dispose);
+    final original = c.pack.typography;
+    final bytes = File('assets/fonts/JetBrainsMono-Regular.ttf').readAsBytesSync();
+    await tester.runAsync(() => c.useFont(ThemeFontRole.reading, 'Story.ttf', bytes));
+    final family = c.fontFamilies['Story.ttf'];
+    expect(family, isNotNull);
+    await tester.pumpWidget(
+      _app(
+        ListenableBuilder(
+          listenable: c,
+          builder: (_, _) => StudioTypographyGroup(c: c, open: false, onToggle: () {}),
+        ),
+      ),
+    );
+    final apply = find.byKey(const ValueKey('theme-studio-apply-font'));
+    expect(c.pack.typography.uiFont, original.uiFont);
+    await tester.tap(apply);
+    await tester.pump();
+    expect(apply, findsNothing);
+    expect(c.pack.typography.codeFont, original.codeFont);
+    final theme = buildLightTheme(themePack: c.pack, loadedFonts: c.fontFamilies);
+    expect(theme.textTheme.labelLarge!.fontFamily, family);
+    expect(theme.textTheme.headlineMedium!.fontFamily, family);
+    final story = tavernReadingTheme(theme, size: 15, height: 1.5);
+    expect(story.textTheme.bodyLarge!.fontFamily, family);
+    final own = tavernReadingTheme(theme, size: 15, height: 1.5, font: 'Card');
+    expect(own.textTheme.bodyLarge!.fontFamily, 'Card');
+    c.undo();
+    await tester.pump();
+    expect(c.pack.typography.uiFont, original.uiFont);
+    expect(c.pack.typography.readingFont, 'Story.ttf');
+    expect(apply, findsOneWidget);
+  });
+
+  testWidgets('reusing a local font keeps its loaded family and undo releases the draft file', (tester) async {
+    final c = ThemeStudioController(initial: ThemePack.paper);
+    addTearDown(c.dispose);
+    final bytes = File('assets/fonts/JetBrainsMono-Regular.ttf').readAsBytesSync();
+    await tester.runAsync(() async {
+      await c.useFont(ThemeFontRole.reading, 'Book.ttf', bytes);
+      final preview = c.fontFamilies['Book.ttf'];
+      expect(preview, isNotNull);
+      await c.useFont(ThemeFontRole.ui, '书体.ttf', Uint8List.fromList(bytes));
+      expect(c.pack.typography.uiFont, 'Book.ttf');
+      expect(c.assets, hasLength(1));
+      expect(c.fontFamilies['Book.ttf'], preview);
+      expect(c.assets['Book.ttf'], same(bytes));
+    });
+    c.undo();
+    expect(c.pack.typography.readingFont, 'Book.ttf');
+    c.undo();
+    expect(c.assets, isEmpty);
+    expect(c.fontFamilies, isEmpty);
+    expect(c.isDirty, isFalse);
+  });
+
+  testWidgets('a saved font reuses its preview only for this revision of the theme', (tester) async {
+    final c = ThemeStudioController(initial: ThemePack.paper);
+    addTearDown(c.dispose);
+    final bytes = File('assets/fonts/JetBrainsMono-Regular.ttf').readAsBytesSync();
+    await tester.runAsync(() async {
+      await c.useFont(ThemeFontRole.reading, 'Book.ttf', bytes);
+      final temp = await Directory.systemTemp.createTemp('studio-font-');
+      final fonts = ThemeFonts.instance;
+      final library = ThemeLibrary(() async => temp);
+      try {
+        final saved = await library.saveCustom(c.forSave, assets: c.assets);
+        fonts.keepPreviewFonts(saved, c.fontFamilies);
+        expect(await fonts.loadFor(await library.load(saved.id)), c.fontFamilies);
+        final edited = ThemeStudioController(initial: saved, editing: true);
+        try {
+          await edited.useFont(ThemeFontRole.ui, 'another-name.ttf', Uint8List.fromList(bytes));
+          expect(edited.assets, isEmpty);
+          expect(edited.pack.typography.uiFont, 'Book.ttf');
+        } finally {
+          edited.dispose();
+        }
+        final replaced = await fonts.loadFor(saved.copyWith(assetRevision: saved.assetRevision + 1));
+        expect(replaced['Book.ttf'], isNotNull);
+        expect(replaced['Book.ttf'], isNot(c.fontFamilies['Book.ttf']));
+        fonts.forget(saved.id);
+      } finally {
+        await temp.delete(recursive: true);
+      }
+    });
+  });
+
   test('two different fonts picked under one file name stay two files', () async {
     Uint8List font(int mark) => Uint8List.fromList([0x4F, 0x54, 0x54, 0x4F, 0, 0, 0, 0, 0, 0, 0, mark]);
     final c = ThemeStudioController(initial: ThemePack.paper);
@@ -322,6 +452,9 @@ void main() {
     expect(c.pack.shapes.cornerScale, ThemePack.terminalNoir.shapes.cornerScale);
     expect(c.pack.surfaces.preset, ThemeSurfacePreset.outlined);
 
+    // Applying closed it; open it again.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(_app(ThemeStudioJsonSheet(controller: c)));
     await tester.enterText(
       field,
       jsonEncode({

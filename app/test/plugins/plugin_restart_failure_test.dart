@@ -111,7 +111,7 @@ Future<RestartBridge> installAndOfferRestart(
   await tester.tap(find.widgetWithText(FilledButton, '安装到本机').last);
   await tester.pumpAndSettle();
   expect(carrier.argsOf('pluginManager/installBundle'), hasLength(1));
-  expect(find.text('需要重启引擎'), findsOneWidget);
+  expect(find.text('现在重启引擎？'), findsOneWidget);
   expect(bridge.calls, isEmpty, reason: 'installation cannot restart without confirmation');
   return bridge;
 }
@@ -121,7 +121,7 @@ Future<void> confirmRestart(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-const restartFailureText = '未能重启内核，请查看引擎日志';
+const restartFailureText = '引擎没能重启，请查看引擎日志';
 
 void main() {
   setUpAll(loadTestFonts);

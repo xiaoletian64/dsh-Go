@@ -84,13 +84,17 @@ class PhoneCore(
 
     // An abandoned body may overlap a later execution of the same Owner. Keep its display
     // serial with that body, not a mutable Core-wide field or a fresh lookup when say runs.
-    private val executionStatus = ThreadLocal<((() -> Unit) -> Boolean)>()
+    private class ExecutionStatus(val guard: (() -> Unit) -> Boolean) {
+        var stepPrefix = ""
+    }
+    private val executionStatus = ThreadLocal<ExecutionStatus>()
 
     /** The overlay's status line; 免确认 stays visible the whole time nothing is asked. */
     private fun say(owner: PhoneTasks.Owner, text: String) {
         if (!current(owner)) return
-        val guard = executionStatus.get() ?: return
-        env.gate()?.status(if (safety.waived()) ui.get("phone_waived_status", "免确认 · %1\$s", text) else text, guard) // l10n:keep test default
+        val status = executionStatus.get() ?: return
+        val line = status.stepPrefix + text
+        env.gate()?.status(if (safety.waived()) ui.get("phone_waived_status", "免确认 · %1\$s", line) else line, status.guard) // l10n:keep test default
     }
 
     /** The screen of the last screen-based call, for `handoff`. */
@@ -334,7 +338,7 @@ class PhoneCore(
         val result = try { ownedPlanPreparation(name, owner) {
             prepare(name, Args(args.toMap()), owner, completion = completion, exactOpenPackage = exactOpenPackage)
         } }
-        catch (_: InterruptedException) { Thread.currentThread().interrupt(); Either.Left(stoppedOut(name)) }
+        catch (_: InterruptedException) { Thread.currentThread().interrupt(); Either.Left(interruptedOut(name, owner)) }
         catch (e: Exception) { Either.Left(failedOut(name, e)) }
         return when (result) {
             is Either.Left -> {
@@ -495,8 +499,7 @@ class PhoneCore(
                 }
                 Out(text, error = true, summary = name, decision = "timeout")
             }
-            SerialWorker.Outcome.Interrupted -> if (Thread.currentThread().isInterrupted) callerInterruptedOut(name, owner)
-                else stoppedOut(name)
+            SerialWorker.Outcome.Interrupted -> interruptedOut(name, owner)
             is SerialWorker.Outcome.Failed -> failedOut(name, outcome.error)
         }
         // A later owner check can reject delivery after the system already returned a receipt.
@@ -677,7 +680,7 @@ class PhoneCore(
         }
         if (!current(owner)) return stoppedOut(name)
         val displayGuard = onExecution(owner) ?: return stoppedOut(name)
-        executionStatus.set(displayGuard)
+        executionStatus.set(ExecutionStatus(displayGuard))
         try {
             if (tasks.isPaused && prepared?.userTakeover == null) {
                 if (admitted != null) return Out("用户已暂停本任务，没有执行。请等待用户恢复。", error = true, summary = name, decision = "paused") // l10n:keep agent pause result
@@ -865,6 +868,8 @@ class PhoneCore(
         }
         fun updateProgress(state: RuntimeProgress) {
             latestProgress = state
+            // Only the plan's own counts. Keep the existing redacted action text.
+            if (plan.steps.size > 1) executionStatus.get()?.stepPrefix = "${state.currentStep}/${plan.steps.size} · "
             val receipt = inputReceipt?.takeIf { it.step == state.currentStep }?.message()
             // The caller can return while the worker is still alive. Publish acknowledgement and
             // completed-row status together, and retire this receipt when the interpreter advances.
@@ -1697,8 +1702,10 @@ class PhoneCore(
     }
 
     private fun androidShell(a: Args, scope: SerialWorker.Scope, owner: PhoneTasks.Owner): Out {
-        val request = PhoneAndroidShell.parse(a) ?: return Out(
-            Json.write(PhoneAndroidShell.failure("invalidArguments")), error = true)
+        val request = when (val parsed = PhoneAndroidShell.parse(a)) {
+            is Either.Left -> return Out(Json.write(parsed.value), error = true)
+            is Either.Right -> parsed.value
+        }
         // Arbitrary system effects cannot become an implicitly verified UI replay route.
         skillTrace.markIncomplete(owner, PhoneTaskTrace.Gap.UNCERTAIN_RESULT)
         val result = PhoneAndroidShell.run(request, owner, tasks, scope, env.androidShell(),
@@ -1721,7 +1728,7 @@ class PhoneCore(
         val q = a.str("query")
         val listed = env.system().apps()
         if (!current(owner)) return stoppedOut("apps")
-        val all = listed.filter { it.packageName != SafetyRules.OWN_PACKAGE }.sortedBy { it.label }
+        val all = listed.filterNot { SafetyRules.isOwnCollectPackage(it.packageName, env.installedPackage) }.sortedBy { it.label }
         val hits = AppMatch.filter(all, q)
         if (hits.isEmpty()) return Out(if (q == null) "没读到应用列表。" else "没有找到名称或包名含「$q」的应用。", summary = ui.get("phone_log_apps", "列出应用")) // l10n:keep test default
         val shown = hits.take(MAX_APPS)
@@ -1782,8 +1789,8 @@ class PhoneCore(
         var requestedApp = selectedApp
         when (name) {
             PhoneToolCatalog.ANDROID_SHELL -> {
-                if (PhoneAndroidShell.parse(a) == null) return Either.Left(Out(
-                    Json.write(PhoneAndroidShell.failure("invalidArguments")), error = true))
+                val parsed = PhoneAndroidShell.parse(a)
+                if (parsed is Either.Left) return Either.Left(Out(Json.write(parsed.value), error = true))
                 if (env.isLocked()) return Either.Left(Out(
                     Json.write(PhoneAndroidShell.failure("locked")), error = true))
             }
@@ -2161,19 +2168,19 @@ class PhoneCore(
 
     // ── Screens ─────────────────────────────────────────────────────────────────────
 
-    private fun unavailable(screen: PhoneScreen): String = when (screen) {
-        PhoneScreen.BACKGROUND -> env.backgroundUnavailable()
-        PhoneScreen.MAIN -> when (env.a11yState()) {
-            A11yState.ENABLED_NOT_CONNECTED -> {
-                env.notifyFix("a11y")
-                // l10n:keep agent tool result
-                "无障碍服务没连上（被系统关了或还在启动）：已通知用户到系统设置重新打开。仍可调用 apps / open / intent / notify / clipboard / calendar_list。"
-            }
-            else -> {
-                env.notifyFix("a11y")
-                // l10n:keep agent tool result
-                "无障碍没开，暂时看不了屏幕：已请用户在 系统设置 → 无障碍 里打开「DSH 手机操控」，打开后再读屏就行。仍可调用 apps / open / intent / notify / clipboard / calendar_list。"
-            }
+    private fun unavailable(screen: PhoneScreen, reason: String? = null): String {
+        if (screen == PhoneScreen.BACKGROUND) return reason ?: env.backgroundUnavailable()
+        val state = env.a11yState()
+        if (state != A11yState.CONNECTED) env.notifyFix("a11y")
+        return reason ?: when (state) {
+            // l10n:keep agent tool result
+            A11yState.CONNECTED -> "主屏暂时不可用，请稍后重新读屏。"
+            // l10n:keep agent tool result
+            A11yState.ENABLED_NOT_CONNECTED ->
+                "无障碍服务没连上（被系统关了或还在启动），请用户到系统设置重新打开。仍可调用 apps / open / intent / notify / clipboard / calendar_list。"
+            // l10n:keep agent tool result
+            A11yState.DISABLED ->
+                "无障碍没开，暂时看不了屏幕。请用户在 系统设置 → 无障碍 里打开「DSH 手机操控」，打开后再读屏就行。仍可调用 apps / open / intent / notify / clipboard / calendar_list。"
         }
     }
 
@@ -2186,10 +2193,7 @@ class PhoneCore(
         } catch (e: Exception) {
             Availability(false, null)
         }
-        if (!av.ok) {
-            if (screen == PhoneScreen.MAIN) env.notifyFix("a11y")
-            return Either.Left(av.reason ?: unavailable(screen))
-        }
+        if (!av.ok) return Either.Left(unavailable(screen, av.reason))
         return Either.Right(d)
     }
 
@@ -3143,16 +3147,15 @@ class PhoneCore(
         }
     }
 
-    private fun callerInterruptedOut(summary: String, owner: PhoneTasks.Owner?): Out {
-        // The caller stopped receiving this result. Only a stop of this exact lifetime identifies its source.
+    private fun interruptedOut(summary: String, owner: PhoneTasks.Owner?): Out {
+        // The caller or the worker can be interrupted. Only this exact lifetime identifies who stopped it.
         val state = tasks.snapshot()
         val source = state.stopSource.takeIf { owner?.active == true && state.id == owner.taskId && state.lifecycle == owner.lifecycle + 1 }
         return when (source) {
             PhoneTasks.StopSource.USER -> stoppedOut(summary)
-            PhoneTasks.StopSource.ENVIRONMENT, PhoneTasks.StopSource.SCREEN_OFF ->
-                Out(PhoneTasks.ENV_STOPPED_MESSAGE + "。", error = true, summary = summary, decision = "interrupted")
-            null -> Out("本次手机调用被中断。请先核对回执和当前状态，不要自动重试。", // l10n:keep agent interruption result
+            null -> Out(PhoneTasks.INTERRUPTED_MESSAGE + "。",
                 error = true, summary = summary, decision = "interrupted")
+            else -> Out(source.message + "。", error = true, summary = summary, decision = "interrupted")
         }
     }
 

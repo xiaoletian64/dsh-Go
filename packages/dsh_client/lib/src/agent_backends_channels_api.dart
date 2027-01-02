@@ -12,6 +12,7 @@ extension AgentChannelModelChannelsApi on AgentChannel {
     required String name,
     required Map<String, String> endpoints,
     List<String> models = const [],
+    Map<String, DiscoveredModel>? modelDetails,
     String? key,
     String? piProvider,
     String? note,
@@ -28,6 +29,11 @@ extension AgentChannelModelChannelsApi on AgentChannel {
         'name': name,
         'endpoints': endpoints,
         'models': models,
+        if (modelDetails != null)
+          'modelDetails': {
+            for (final id in models)
+              if (modelDetails[id] case final row?) id: row.channelDetails,
+          },
         'key': ?key,
         'piProvider': ?piProvider,
         'note': ?note,
@@ -89,21 +95,34 @@ extension AgentChannelModelChannelsApi on AgentChannel {
     String? authHeader,
     Map<String, String>? headers,
   }) async {
-    final resolvedId = channelId ?? id;
-    final omitEndpoints = resolvedId != null && resolvedId.isNotEmpty && endpoints.isEmpty;
-    return [
-      ...?asList(
-        asMapOrEmpty(
-          await request('channel-models', {
-            'channelId': ?resolvedId,
-            if (!omitEndpoints) 'endpoints': endpoints,
-            'key': ?key,
-            'authHeader': ?authHeader,
-            'headers': ?headers,
-          }, timeout: const Duration(seconds: 40)),
-        )['models'],
-      )?.whereType<String>(),
-    ];
+    final catalog = await channelModelCatalog(
+      endpoints,
+      key: key,
+      channelId: channelId ?? id,
+      authHeader: authHeader,
+      headers: headers,
+    );
+    return catalog.models;
+  }
+
+  Future<ChannelModelCatalog> channelModelCatalog(
+    Map<String, String> endpoints, {
+    String? key,
+    String? channelId,
+    String? authHeader,
+    Map<String, String>? headers,
+  }) async {
+    final omitEndpoints = channelId != null && channelId.isNotEmpty && endpoints.isEmpty;
+    final result = asMapOrEmpty(
+      await request('channel-models', {
+        'channelId': ?channelId,
+        if (!omitEndpoints) 'endpoints': endpoints,
+        'key': ?key,
+        'authHeader': ?authHeader,
+        'headers': ?headers,
+      }, timeout: const Duration(seconds: 40)),
+    );
+    return (models: asStringList(result['models']), modelDetails: _channelDetails(result));
   }
 
   /// Records the DSH engine route the App also gave the channel to (null: none any more).
@@ -138,3 +157,10 @@ extension AgentChannelModelChannelsApi on AgentChannel {
   Future<AgentGatewayStatus> gatewayStatus() async =>
       AgentGatewayStatus.fromJson(await request('gateway-status', {}));
 }
+
+typedef ChannelModelCatalog = ({List<String> models, Map<String, DiscoveredModel> modelDetails});
+
+Map<String, DiscoveredModel> _channelDetails(JsonMap map) => {
+  for (final entry in asMapOrEmpty(map['modelDetails']).entries)
+    entry.key: ?DiscoveredModel.fromJson({...asMapOrEmpty(entry.value), 'id': entry.key}),
+};

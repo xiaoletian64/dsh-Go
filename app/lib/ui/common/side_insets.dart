@@ -5,11 +5,12 @@
 // the way iOS hands out landscape safe areas, so a centred layout stays
 // centred on the glass and left / right keys stay mirror images.
 
-import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' show DisplayFeatureType;
 
 import 'package:flutter/widgets.dart';
+
+import '../../app_platform.dart';
 
 /// The larger of the left and right system insets: what content keeps clear
 /// of on each side.
@@ -62,6 +63,14 @@ class MirroredSideInsets extends StatelessWidget {
 
   final Widget child;
 
+  /// Full-width panels can use the space opposite the camera. A parent may
+  /// already have consumed one or both insets (e.g. a detail sheet).
+  static EdgeInsets safeSidesOf(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
+    final sides = context.dependOnInheritedWidgetOfExactType<_WindowSides>()?.sides ?? padding;
+    return EdgeInsets.only(left: math.min(padding.left, sides.left), right: math.min(padding.right, sides.right));
+  }
+
   static EdgeInsets mirror(EdgeInsets e, [double cutout = 0]) {
     final side = math.max(sideInsetFor(e), cutout);
     return EdgeInsets.fromLTRB(side, e.top, side, e.bottom);
@@ -88,10 +97,23 @@ class MirroredSideInsets extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final cutout = Platform.operatingSystem == 'ohos' ? cutoutInset(media) : 0.0;
-    return MediaQuery(
-      data: media.copyWith(padding: mirror(media.padding, cutout), viewPadding: mirror(media.viewPadding, cutout)),
-      child: child,
+    final cutout = appOperatingSystem == 'ohos' ? cutoutInset(media) : 0.0;
+    return _WindowSides(
+      sides: EdgeInsets.only(left: math.max(media.padding.left, cutout), right: math.max(media.padding.right, cutout)),
+      child: MediaQuery(
+        data: media.copyWith(padding: mirror(media.padding, cutout), viewPadding: mirror(media.viewPadding, cutout)),
+        child: child,
+      ),
     );
   }
+}
+
+// A left-to-right rotation may leave the mirrored MediaQuery unchanged.
+class _WindowSides extends InheritedWidget {
+  const _WindowSides({required this.sides, required super.child});
+
+  final EdgeInsets sides;
+
+  @override
+  bool updateShouldNotify(_WindowSides oldWidget) => sides != oldWidget.sides;
 }

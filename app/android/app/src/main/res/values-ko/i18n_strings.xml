@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="self_update_confirm_title">이 DSH Go 업데이트를 설치할까요?</string>
-    <string name="self_update_confirm">채널: %1$s (UID %2$d)\n버전: %3$s (%4$d)\nSHA-256: %5$s\n\n검증된 이 DSH Go 업데이트만 허용합니다. 앱이 종료되며 실행 중인 작업이 중단될 수 있습니다. 기존 앱 데이터는 유지됩니다. 시스템 서명 및 보안 정책은 그대로 적용되며 시스템이 설치를 거부할 수도 있습니다.</string>
-    <string name="self_update_allow_once">이 업데이트 설치</string>
-    <string name="self_update_wait_title">설치 대기를 종료할까요?</string>
-    <string name="self_update_wait_confirm">이전 요청이 시스템 설치 관리자에서 아직 실행 중일 수 있습니다. 이 로컬 기록을 지워도 설치가 취소되지는 않습니다. 진행 중인 설치가 없는지 먼저 확인하세요. 기록을 지워도 설치나 재시도는 실행되지 않습니다.</string>
-    <string name="self_update_wait_end">대기 기록 지우기</string>
-    <string name="phone_shell_confirm">Android 시스템 명령을 실행합니다(%1$s, UID %2$s). 시스템 설정이나 앱 데이터가 변경될 수 있으며 화면 제어 확인 예외는 적용되지 않습니다. 이 명령만 허용:\n\n%3$s</string>
+    <string name="self_update_confirm_title">이 업데이트를 설치할까요?</string>
+    <string name="self_update_confirm">DSH Go가 종료되고 진행 중인 작업이 중단될 수 있습니다. 대화와 설정은 유지됩니다.</string>
+    <string name="self_update_confirm_detail">%3$s (%4$d) · %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">설치</string>
+    <string name="self_update_wait_title">설치 결과를 그만 기다릴까요?</string>
+    <string name="self_update_wait_confirm">시스템이 설치 중이 아닌지 먼저 확인하세요. 대기 기록만 지우고 설치는 취소하지 않습니다.</string>
+    <string name="self_update_wait_end">그만 기다리기</string>
+    <string name="phone_shell_confirm">Android 시스템 명령을 실행할까요(%1$s, UID %2$s)? 시스템 설정이나 앱 데이터가 바뀔 수 있습니다.\n\n%3$s</string>
     <string name="background_shizuku_missing">사용 가능한 Shizuku / Sui 인터페이스가 감지되지 않았습니다</string>
     <string name="background_sui_stopped">현재 Sui 인터페이스를 사용할 수 없습니다</string>
     <string name="background_sui_permission">Sui 권한이 허용되지 않았습니다</string>
@@ -59,7 +60,7 @@
     <string name="overlay_continue">계속</string>
     <string name="overlay_public_approval">DSH 승인이 필요합니다</string>
     <string name="overlay_channel">휴대폰 제어 승인</string>
-    <string name="overlay_channel_description">DSH 휴대폰 제어의 한 번 허용, 이번 턴 허용 또는 취소 알림</string>
+    <string name="overlay_channel_description">DSH가 휴대폰을 조작하기 전 확인 요청</string>
     <string name="overlay_stopped">중지됨</string>
     <string name="overlay_paused">일시정지됨 · 계속을 탭해 재개</string>
     <string name="overlay_pause">일시정지</string>
@@ -119,6 +120,7 @@
     <string name="pet_label">펫</string>
     <string name="pet_open_channel">펫에서 열기</string>
     <string name="pet_tap_open">탭하여 열기</string>
+    <string name="pet_open_blocked">DSH Go의 백그라운드 팝업 또는 알림을 허용해 주세요.</string>
     <string name="pet_probe_title">로그인 수정</string>
     <string name="pet_probe_done">완료</string>
     <string name="pet_probe_public">대화가 완료되었습니다</string>
@@ -135,17 +137,21 @@
     <string name="pet_companion_answer">답해 주기</string>
     <string name="pet_companion_typing">입력 중…</string>
     <string name="pet_companion_room">그녀의 방 열기</string>
+    <string name="pet_companion_to_work">업무 모드로 전환</string>
+    <string name="pet_companion_to_room">방 모드로 전환</string>
     <string name="pet_companion_unwatch">화면 보지 않기</string>
     <string name="pet_companion_watch">함께 화면 보기</string>
     <string name="pet_companion_tuck">화면 가장자리로 숨기기</string>
     <string name="pet_companion_hide">1시간 숨기기</string>
     <string name="pet_wheel_talk">대화</string>
     <string name="pet_wheel_room">방 열기</string>
+    <string name="pet_wheel_to_work">업무 모드</string>
+    <string name="pet_wheel_to_room">방 모드</string>
     <string name="pet_wheel_unwatch">안 보기</string>
     <string name="pet_wheel_watch">같이 보기</string>
     <string name="pet_wheel_tuck">가장자리</string>
     <string name="pet_wheel_hide">1시간 숨김</string>
-    <string name="pet_companion_unwatched">화면 보기를 멈췄어요. 다시 켜려면 길게 눌러 “함께 화면 보기”를 선택하세요.</string>
+    <string name="pet_companion_unwatched">화면 보기를 멈췄어요. 다시 켜려면 길게 누르고 방 모드에서 “함께 화면 보기”를 선택하세요.</string>
     <string name="pet_companion_hidden">1시간 뒤에 다시 돌아올게요</string>
     <string name="pet_companion_task_done">저쪽 작업이 끝났어요. 확인해 볼까요?</string>
     <string name="pet_companion_task_error">저쪽 작업에 문제가 생겼어요. 같이 볼까요?</string>
@@ -161,6 +167,7 @@
     <string name="pet_ask_send">전송</string>
     <string name="pet_ask_hold_to_talk">길게 눌러 말하기</string>
     <string name="pet_ask_sending">전송 중</string>
+    <string name="pet_ask_open_draft">전송을 확인할 수 없어요. 여기를 눌러 새 대화에서 초안을 여세요.</string>
     <string name="pet_ask_failed">전송 실패</string>
     <string name="pet_ask_listening">듣는 중 · 손을 떼면 완료</string>
     <string name="pet_ask_transcribing">음성 인식 중</string>
@@ -301,7 +308,6 @@
     <string name="service_stop_phone">휴대폰 제어 중지</string>
     <string name="service_stop">엔진 중지</string>
     <string name="service_package_checksum_failed">런타임 검증에 실패했습니다(SHA-256 불일치). 앱을 다시 설치하세요</string>
-    <string name="service_storage_insufficient">저장 공간 부족: 약 %1$s MB 필요, %2$s MB 사용 가능</string>
     <string name="voice_call_channel">음성 통화</string>
     <string name="voice_call_channel_description">백그라운드 음성 통화 중 표시되는 상시 알림</string>
     <string name="voice_call_title">음성 통화</string>

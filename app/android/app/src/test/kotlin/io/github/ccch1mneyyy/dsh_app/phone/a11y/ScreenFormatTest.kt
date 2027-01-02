@@ -226,6 +226,37 @@ class ScreenFormatTest {
         assertEquals("sensitive:pay", changed.reason)
     }
 
+    @Test fun aTruncatedFormStillReportsAnInvalidOrdinaryInputWithoutRevealingItsContent() {
+        val rows = Array(18) { i -> UiNode(text = "条目 $i" + "甲".repeat(40),
+            bounds = Box(0, 100 + 20 * i, 360, 120 + 20 * i)) }
+        fun form(name: String, invalid: Boolean) = companionInput(*rows,
+            UiNode(className = "android.widget.EditText", hint = name, showingHint = true,
+                bounds = Box(0, 470, 360, 525), editable = true, contentInvalid = invalid), budget = 520)
+        val broken = form("邮政编码", true)
+        val screen = ScreenFormat.format(broken)
+        assertTrue(screen.hidden > 0)
+        assertFalse(screen.text.contains("邮政编码"))
+        assertTrue(screen.text.contains("校验失败"))
+        assertTrue(screen.text.length <= 520)
+        assertFalse(ScreenFormat.format(form("邮政编码", false)).text.contains("校验失败"))
+        assertFalse(ScreenFormat.format(form("验证码", true)).text.contains("校验失败"))
+        assertFalse(companion(broken).text.contains("校验失败"))
+    }
+
+    @Test fun fieldValidationChangesTheObservationWithoutExposingSecretInputErrors() {
+        fun field(name: String, invalid: Boolean, password: Boolean = false) = UiNode(
+            className = "android.widget.EditText", hint = name, showingHint = true,
+            bounds = Box(0, 100, 300, 150), editable = true, contentInvalid = invalid, password = password)
+        val zip = field("邮政编码", invalid = true)
+        val plain = field("邮政编码", invalid = false)
+        assertTrue(format(zip).text.contains("校验失败"))
+        assertFalse(format(plain).text.contains("校验失败"))
+        assertNotEquals(ScreenFormat.observationKeys(companionInput(zip).windows),
+            ScreenFormat.observationKeys(companionInput(plain).windows))
+        assertFalse(format(field("验证码", invalid = true)).text.contains("校验失败"))
+        assertFalse(format(field("密码", invalid = true, password = true)).text.contains("校验失败"))
+    }
+
     @Test fun passwordContentsNeverAppearAndCodesAreSecret() {
         val screen = format(
             UiNode(className = "android.widget.EditText", text = "never-visible-password", hint = "密码",

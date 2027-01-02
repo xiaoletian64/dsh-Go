@@ -30,6 +30,19 @@ for source in files(sdk / 'ets'):
     fingerprint.update(relative.encode())
     fingerprint.update(bytes.fromhex(digest))
 sdk_digest = fingerprint.hexdigest()
+
+# hvigor clears externalApiPaths on the public SDK. Register the copied
+# declarations as an extension so ets-loader emits @hms:... module requests.
+loader = 'build-tools/ets-loader/main.js'
+original = (sdk / 'ets' / loader).read_bytes()
+hook = b'  collectExternalModules(externalApiPaths);'
+if original.count(hook) != 1:
+    raise RuntimeError('Unsupported ets-loader external SDK configuration')
+configured = original.replace(hook, hook + b'''
+  extendSdkConfigs.push({ prefix: '@hms', apiPath: [apiDirPath] });
+  sdkConfigPrefix += '|hms';''')
+loader_digest = hashlib.sha256(configured).hexdigest()
+
 inputs = []
 for directory, destination in (('api', 'api'), ('kits', 'kits'),
                                ('kit_configs', 'build-tools/ets-loader/kit_configs')):
@@ -56,6 +69,7 @@ if not target.exists():
     # Copy tools, not symlinks to their directories: the kit resolver uses its
     # own real __dirname. Keep this prepared tree across repeated builds.
     shutil.copytree(sdk / 'ets', version / 'ets', symlinks=False)
+    (version / 'ets' / loader).write_bytes(configured)
     for part in ('js', 'native', 'toolchains'):
         (version / part).symlink_to(sdk / part, target_is_directory=True)
     for entry, relative, digest in inputs:
@@ -72,6 +86,7 @@ if json.loads(marker.read_text())['key'] != key:
 private_ets = target / '26.0.0/ets'
 # All copied public declarations/tools are part of this identity, not just stubs.
 expected = dict(public_files)
+expected[loader] = loader_digest
 expected.update({relative.as_posix(): digest for entry, relative, digest in inputs})
 actual = {}
 for source in files(private_ets):
@@ -85,6 +100,7 @@ if actual != expected:
     'status': 'UNCOMPILED_HMS',
     'notice': '非官方，只为检查调用方逻辑；不证明 HMS SDK 类型、链接或真机可用性',
     'sdk_digest': sdk_digest, 'private_sdk': str(target),
+    'loader': {'path': loader, 'original': public_files[loader], 'configured': loader_digest},
     'files': {str(entry.relative_to(stubs)): digest for entry, relative, digest in inputs},
 }, ensure_ascii=False, indent=2) + '\n')
 print(target)

@@ -1451,8 +1451,7 @@ class CharacterLibrary {
     }
   }
 
-  Future<StoredCharacterSummary> _readSummary(String id) async {
-    final directory = Directory('${_characters.path}/$id');
+  Future<StoredCharacterSummary?> _cachedSummary(String id, Directory directory) async {
     try {
       // A cache is optional. Ignore links and non-files rather than following
       // them or recursively removing something that is not our index file.
@@ -1468,6 +1467,49 @@ class CharacterLibrary {
       // Includes invalid JSON/UTF-8, wrong versions and wrong summary types.
     }
 
+    return null;
+  }
+
+  // A damaged card must not prevent the rest of the shelf being managed.
+  // Never rebuild the index here. A missing index falls back to the source
+  // file name or the directory id, without trying to decode the original.
+  Future<List<TavernCardStorage>> storage() => _exclusive(() async {
+    await _tidy();
+    final rows = <TavernCardStorage>[];
+    await for (final dir in _characters.list(followLinks: false)) {
+      if (dir is! Directory) continue;
+      final id = _name(dir);
+      if (!_idPattern.hasMatch(id)) continue;
+      final summary = await _cachedSummary(id, dir);
+      final name = summary?.name ?? await _sourceName(dir) ?? id;
+      var bytes = 0;
+      await for (final entry in dir.list(recursive: true, followLinks: false)) {
+        if (entry is File) bytes += await entry.length();
+      }
+      rows.add((character: TavernCharacter(id: id, name: name), bytes: bytes));
+    }
+    rows.sort((a, b) => b.bytes.compareTo(a.bytes));
+    return rows;
+  });
+
+  Future<String?> _sourceName(Directory dir) async {
+    final file = File('${dir.path}/library.json');
+    try {
+      if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file) return null;
+      final data = jsonDecode(await file.readAsString());
+      if (data case {'sourceFileName': final String name} when name.trim().isNotEmpty) return name;
+    } on FormatException {
+      // The directory id still identifies a card with broken metadata.
+    } on FileSystemException {
+      // The original filename is optional.
+    }
+    return null;
+  }
+
+  Future<StoredCharacterSummary> _readSummary(String id) async {
+    final directory = Directory('${_characters.path}/$id');
+    final cached = await _cachedSummary(id, directory);
+    if (cached != null) return cached;
     // Validate the same stored metadata contract as _read, but do not load
     // any file named in the resource manifest or the original/image flags.
     final value = jsonDecode(await File('${directory.path}/library.json').readAsString());

@@ -441,13 +441,18 @@ class DshGoAction {
   bool supportsBackend(String backend) => dshGoMatchesBackend(backends, backend);
 }
 
+typedef DshGoStripSegment = ({String text, String? align, String? tone});
+
 /// A status line above the composer (`composer.strip`).
 class DshGoStrip {
   const DshGoStrip({
     required this.id,
     this.icon,
     this.text,
+    this.segments = const [],
     this.panel,
+    this.ringProgress,
+    this.tone,
     this.ready = true,
     this.tappable = false,
     this.live = false,
@@ -455,16 +460,35 @@ class DshGoStrip {
     this.backends = dshGoDefaultBackends,
   });
 
+  /// The manifest and live feed share the same single-line segment format.
+  static List<DshGoStripSegment> parseSegments(Object? raw) {
+    if (raw is! List || raw.length < 2 || raw.length > 3) return const [];
+    final parts = <DshGoStripSegment>[];
+    for (final value in raw) {
+      final item = asMap(value);
+      final text = asString(item?['text'])?.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (item == null || text == null || text.isEmpty) return const [];
+      parts.add((text: text, align: asString(item['align']), tone: asString(item['tone'])));
+    }
+    return List.unmodifiable(parts);
+  }
+
   static DshGoStrip? fromJson(Object? json) {
     final map = asMap(json);
     final id = asString(map?['id']);
     if (map == null || id == null || id.isEmpty) return null;
     final panel = asString(map['panel']);
+    final progress = map['progress'];
     return DshGoStrip(
       id: id,
       icon: asString(map['icon']),
       text: asString(map['text']),
+      segments: parseSegments(map['segments']),
       panel: panel,
+      ringProgress: map['shape'] == 'ring'
+          ? (progress is num && progress >= 0 && progress <= 1 ? progress.toDouble() : 1.0)
+          : null,
+      tone: asString(map['tone']),
       ready: asBool(map['ready']) ?? true,
       tappable: asBool(map['tappable']) ?? panel != null,
       live: asBool(map['live']) ?? false,
@@ -478,6 +502,11 @@ class DshGoStrip {
 
   /// Shown until the plugin pushes data.
   final String? text;
+
+  /// Null selects the default pill. A ring without a value starts full.
+  final double? ringProgress;
+  final String? tone;
+  final List<DshGoStripSegment> segments;
 
   /// The plugin's panel a tap opens.
   final String? panel;
@@ -593,21 +622,13 @@ class DshGoOption {
 
 /// One per-turn footnote feed declared on `turn.note`.
 class DshGoTurnNote {
-  const DshGoTurnNote({
-    required this.id,
-    this.ready = false,
-    this.backends = dshGoDefaultBackends,
-  });
+  const DshGoTurnNote({required this.id, this.ready = false, this.backends = dshGoDefaultBackends});
 
   static DshGoTurnNote? fromJson(Object? json) {
     final map = asMap(json);
     final id = asString(map?['id']);
     if (map == null || id == null || id.isEmpty) return null;
-    return DshGoTurnNote(
-      id: id,
-      ready: asBool(map['ready']) ?? false,
-      backends: dshGoParseBackends(map['backends']),
-    );
+    return DshGoTurnNote(id: id, ready: asBool(map['ready']) ?? false, backends: dshGoParseBackends(map['backends']));
   }
 
   final String id;
@@ -1822,10 +1843,7 @@ extension DshGoApi on DshClient {
     final response = await _dshGoConnection(path).getBounded(path, query: query, maxBytes: maxBytes, timeout: timeout);
     if (response.statusCode != 200) throw _dshGoHttpError(path, response);
     if (response.body.isEmpty) throw DshProtocolException('$path: empty attachment');
-    return DshGoBinary(
-      response.body,
-      response.contentType.isEmpty ? 'application/octet-stream' : response.contentType,
-    );
+    return DshGoBinary(response.body, response.contentType.isEmpty ? 'application/octet-stream' : response.contentType);
   }
 
   /// `GET /dsh-go/v1/canvas/<pkg>/<id>/_manifest`: lists all static files in a
@@ -1862,10 +1880,7 @@ extension DshGoApi on DshClient {
     final path = '$dshGoCanvasPath/${_encodeSegments(pkg)}/${Uri.encodeComponent(id)}/${_encodeSegments(relPath)}';
     final response = await _dshGoConnection(path).getBounded(path, maxBytes: maxBytes, timeout: timeout);
     if (response.statusCode != 200) throw _dshGoHttpError(path, response);
-    return DshGoBinary(
-      response.body,
-      response.contentType.isEmpty ? 'application/octet-stream' : response.contentType,
-    );
+    return DshGoBinary(response.body, response.contentType.isEmpty ? 'application/octet-stream' : response.contentType);
   }
 
   /// `DELETE /dsh-go/v1/storage/<pkg>`: clears a plugin's private KV storage.
@@ -2080,8 +2095,8 @@ const dshGoManifestCapabilities = {
 };
 
 /// All negotiated `features` (`contributions?features=` & WS `hello.features`):
-/// manifest capabilities plus app-only render flags (`prompt`, `open-params`).
-const dshGoFeatures = {...dshGoManifestCapabilities, 'prompt', 'open-params'};
+/// manifest capabilities plus app-only features.
+const dshGoFeatures = {...dshGoManifestCapabilities, 'prompt', 'open-params', 'draft.replace'};
 
 /// Allowed read-only upward lifecycle events sent over WS or `POST /hooks/event`.
 const dshGoLifecycleEvents = {'session.opened', 'app.foreground'};
@@ -2783,9 +2798,9 @@ class DshGoStream {
   /// drop, and on older bridges.
   String? conn;
 
-  /// Taps waiting on the socket (deferred results, or a connection for an
-  /// invoke): the socket stays while there are any.
+  /// Catalog observers and taps waiting on the socket keep it open.
   int _holds = 0;
+  int _catalogObservers = 0;
   final _welcome = <Completer<String?>>[];
   final _pendings = <String, Completer<DshGoOutcome>>{};
 
@@ -2795,8 +2810,26 @@ class DshGoStream {
   DshGoLink get link => _link;
   Stream<DshGoLink> get links => _links.stream;
 
-  /// Contributions changed on the Host (`changed`).
+  /// The host sent `changed`, or a catalog observer needs a fresh snapshot.
   Stream<DshGoChanged> get changes => _changes.stream;
+
+  /// Keep listening for catalog changes even without a live surface. Catch up
+  /// after each welcome, including changes missed while disconnected.
+  /// Call the returned function to stop observing.
+  void Function() followCatalog() {
+    if (_closed) return () {};
+    _holds++;
+    _catalogObservers++;
+    if (_catalogObservers == 1 && _welcomed) _changes.add(const DshGoChanged());
+    _ensureConnected();
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      _catalogObservers--;
+      release();
+    };
+  }
 
   int get subscriptionCount => _subs.length;
 
@@ -3226,6 +3259,7 @@ class DshGoStream {
     switch (type) {
       case 'welcome':
         _welcomed = map['v'] == dshGoProtocol;
+        if (_welcomed && _catalogObservers > 0) _changes.add(const DshGoChanged());
         bridge = asString(map['bridge']);
         conn = asString(map['conn']);
         negotiatedFeatures = asStringList(map['features']).where(features.contains).toSet();

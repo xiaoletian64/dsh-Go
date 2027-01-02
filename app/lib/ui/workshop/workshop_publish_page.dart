@@ -42,6 +42,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'workshop_auto_cover.dart';
 import 'workshop_disclosure.dart';
+import 'workshop_mine_text.dart' show workshopStamp;
 import 'workshop_publish_form.dart';
 import 'workshop_publish_preview.dart';
 import 'workshop_publish_recovery.dart';
@@ -598,9 +599,10 @@ class _Statement extends StatelessWidget {
 
 /// The submission as one row: its square, its name, what it is.
 class _Summary extends StatelessWidget {
-  const _Summary(this.metadata);
+  const _Summary(this.metadata, {this.startedAt});
 
   final WorkshopMetadata metadata;
+  final DateTime? startedAt;
 
   @override
   Widget build(BuildContext context) {
@@ -617,6 +619,7 @@ class _Summary extends StatelessWidget {
             formatBytes(metadata.size),
           ].join(' · '),
         ),
+        if (startedAt case final time?) ListPageRow(title: l10n.workshopPublishLocalStart, value: workshopStamp(time)),
       ],
     );
   }
@@ -803,6 +806,9 @@ class _Unfinished extends StatelessWidget {
     final l10n = context.l10n;
     final failure = workshopPublishFailure(publish);
     final unknown = failure?.resultUnknown ?? false;
+    final unknownMessage = failure?.code == 'workshop_capacity'
+        ? l10n.workshopPublishCapacityUnknown
+        : l10n.workshopPublishUnknownMessage;
     final unsent = publish.canDiscardUnsentSubmission && !unknown;
     final unsaved = publish.preferenceError != null;
     final rightsError = workshopFieldErrorText(l10n, publish.fieldErrors[PublishField.rights]);
@@ -825,7 +831,7 @@ class _Unfinished extends StatelessWidget {
             icon: unknown ? AppIcons.question : AppIcons.workshop,
             title: unknown ? l10n.workshopPublishUnknownTitle : l10n.workshopPublishPendingTitle,
             message: unknown
-                ? l10n.workshopPublishUnknownMessage
+                ? unknownMessage
                 : unsent
                 ? l10n.workshopPublishPendingUnsent
                 : failure == null && !unsaved
@@ -834,7 +840,7 @@ class _Unfinished extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 24),
-        if (publish.preparedMetadata case final metadata?) _Summary(metadata),
+        if (publish.preparedMetadata case final metadata?) _Summary(metadata, startedAt: publish.pendingStartedAt),
         const SizedBox(height: 12),
         if (failure != null && !unknown)
           WorkshopNote(workshopPublishErrorText(l10n, failure), tone: WorkshopNoteTone.danger)

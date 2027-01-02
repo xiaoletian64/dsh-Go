@@ -1,4 +1,4 @@
-// 模型渠道 (a list page): official DeepSeek and OpenAI, legacy subscriptions
+// 模型渠道 (a list page): official DeepSeek and OpenAI, host subscriptions
 // through the engine's sign-in bridge, and the active engine's custom routes.
 
 import 'package:dsh_client/dsh_client.dart';
@@ -15,7 +15,7 @@ import '../../state/read_list_identity.dart';
 import '../../state/settings_state.dart';
 import '../../state/subscriptions_state.dart';
 import '../account/account_page.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/read_list_status.dart';
 import '../common/status_chip.dart';
@@ -23,12 +23,14 @@ import '../features/feature_kit.dart';
 import '../features/feature_widgets.dart';
 import '../onboarding/api_key_page.dart' show maskApiKey;
 import '../settings/index/spots.dart';
+import '../settings/settings_widgets.dart' show SettingsTile;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'new_chat_defaults_card.dart';
 import 'provider_detail_page.dart';
 import 'provider_form_page.dart';
+import 'provider_order_list.dart';
 import 'provider_widgets.dart';
 import 'subscription_page.dart';
 import 'subscription_sheet.dart';
@@ -46,11 +48,26 @@ class ProvidersPage extends ConsumerWidget {
     final async = ref.watch(customProvidersProvider);
     final view = ref.watch(providerListViewProvider);
     final snapshot = view.authoritative ? async.value : null;
-    final subs = ref.watch(subscriptionsProvider).value;
-    final legacy = [
+    final subscriptions = ref.watch(subscriptionsProvider);
+    final subs = subscriptions.isReloading ? null : subscriptions.value;
+    final channels = [
       if (subs != null && subs.available)
         for (final status in subs.statuses)
           if (status.subscription != Subscription.chatgptOfficial) status,
+    ];
+    // Newly advertised subscriptions also declare a catalog route. Keep a
+    // same-named API profile, but do not present the grant as a custom key.
+    final signedRoutes = {
+      for (final status in channels)
+        if (status.signedIn) status.subscription.wire,
+    };
+    final custom = [
+      for (final provider in snapshot?.providers ?? const <CustomProvider>[])
+        if (!signedRoutes.contains(provider.id) ||
+            provider.apiKeyEnv?.isNotEmpty == true ||
+            provider.api != null ||
+            provider.baseUrl.isNotEmpty)
+          provider,
     ];
     final official = ref.watch(officialChatGptStatusProvider);
     final officialReady =
@@ -58,7 +75,15 @@ class ProvidersPage extends ConsumerWidget {
         official?.signOutPending != true &&
         official?.planEnabled == true &&
         _officialModelsReady(ref.watch(modelCatalogProvider));
-    final summary = _summary(ref, conn, snapshot, legacy, hasOfficial: official != null, officialReady: officialReady);
+    final summary = _summary(
+      ref,
+      conn,
+      snapshot,
+      custom,
+      channels,
+      hasOfficial: official != null,
+      officialReady: officialReady,
+    );
     return AppPage.list(
       title: l10n.engineProvidersTitle,
       subtitle: view.readOnly && (view.value != null || snapshot != null)
@@ -69,14 +94,8 @@ class ProvidersPage extends ConsumerWidget {
       children: [
         const NewChatDefaultsCard(),
         _OfficialAccounts(openAi: official, openAiReady: officialReady),
-        if (legacy.isNotEmpty) _SubscriptionAccounts(statuses: legacy),
-        if (view.value?.supported == false)
-          FeatureMessage(
-            icon: AppIcons.unsupported,
-            title: l10n.engineProvidersUnsupported,
-            body: l10n.engineProvidersUnavailableBody,
-          )
-        else if (view.value != null)
+        if (channels.isNotEmpty) _SubscriptionAccounts(statuses: channels),
+        if (view.value != null)
           _CustomCard(cached: view.value, readOnly: true, onOpen: (_) {}, onAdd: () {})
         else if (conn == null)
           FeatureMessage(
@@ -103,6 +122,7 @@ class ProvidersPage extends ConsumerWidget {
         else
           _CustomCard(
             snapshot: snapshot,
+            custom: custom,
             readOnly: view.readOnly,
             onOpen: (id) {
               if (!ref.read(providerListViewProvider).readOnly &&
@@ -129,7 +149,8 @@ String? _summary(
   WidgetRef ref,
   HostConnection? conn,
   ProvidersSnapshot? snapshot,
-  List<SubscriptionStatus> legacy, {
+  List<CustomProvider> custom,
+  List<SubscriptionStatus> channels, {
   required bool hasOfficial,
   required bool officialReady,
 }) {
@@ -142,12 +163,12 @@ String? _summary(
     final account = ref.watch(accountProvider);
     deepSeek = account.signedIn || ref.watch(settingsProvider.select((s) => s.hasApiKey));
   }
-  final total = 1 + (hasOfficial ? 1 : 0) + legacy.length + snapshot.providers.length;
+  final total = 1 + (hasOfficial ? 1 : 0) + channels.length + custom.length;
   final ready = [
     deepSeek,
     officialReady,
-    for (final s in legacy) s.signedIn,
-    for (final p in snapshot.providers) snapshot.healthOf(p) == ProviderHealth.ready,
+    for (final s in channels) s.signedIn,
+    for (final p in custom) snapshot.healthOf(p) == ProviderHealth.ready,
   ].where((ok) => ok).length;
   final counts = appL10n.engineProvidersSummary(total, ready);
   return remote ? '${conn.label} · $counts' : counts;
@@ -266,21 +287,34 @@ class _SubscriptionRow extends ConsumerWidget {
     Future<void> signIn() async {
       var newAccount = false;
       if (official && status.reconnectAvailable) {
-        final choice = await showAppDialog<bool>(
-          context: context,
-          builder: (dialog) => AlertDialog(
-            title: Text(l10n.engineSubscriptionSignIn(label)),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
-              TextButton(
-                onPressed: () => Navigator.pop(dialog, true),
-                child: Text(l10n.engineSubscriptionUseAnotherAccount),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialog, false),
-                child: Text(l10n.engineSubscriptionReconnectAccount),
-              ),
-            ],
+        final choice = await showAppSheet<bool>(
+          context,
+          builder: (sheet) => SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetHeader(l10n.engineSubscriptionSignIn(label)),
+                SheetGroup(
+                  children: [
+                    SettingsTile(
+                      icon: AppIcons.account,
+                      tinted: false,
+                      title: l10n.engineSubscriptionReconnectAccount,
+                      onTap: () => Navigator.pop(sheet, false),
+                    ),
+                    SettingsTile(
+                      icon: AppIcons.add,
+                      tinted: false,
+                      title: l10n.engineSubscriptionUseAnotherAccount,
+                      onTap: () => Navigator.pop(sheet, true),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
           ),
         );
         if (choice == null || !context.mounted) return;
@@ -335,9 +369,17 @@ class LoginCapsule extends StatelessWidget {
 }
 
 class _CustomCard extends StatelessWidget {
-  const _CustomCard({this.snapshot, this.cached, required this.onOpen, required this.onAdd, required this.readOnly});
+  const _CustomCard({
+    this.snapshot,
+    this.custom = const [],
+    this.cached,
+    required this.onOpen,
+    required this.onAdd,
+    required this.readOnly,
+  });
 
   final ProvidersSnapshot? snapshot;
+  final List<CustomProvider> custom;
   final CachedProviders? cached;
   final bool readOnly;
   final ValueChanged<String> onOpen;
@@ -350,13 +392,13 @@ class _CustomCard extends StatelessWidget {
     final providers =
         cached?.rows ??
         [
-          for (final p in live!.providers)
+          for (final p in custom)
             CachedProvider(
               id: p.id,
               name: p.displayName,
               api: p.api,
               models: p.models.length,
-              health: live.healthOf(p),
+              health: live!.healthOf(p),
             ),
         ];
     final writable = !readOnly && (live?.writable ?? false);
@@ -366,11 +408,14 @@ class _CustomCard extends StatelessWidget {
         ListPageCard(
           title: l10n.engineProvidersCustom,
           children: [
-            for (final (i, p) in providers.indexed)
-              FadeSlideIn(
-                key: ValueKey(p.id),
-                index: i,
-                child: _ProviderRow(provider: p, onTap: readOnly ? null : () => onOpen(p.id)),
+            if (providers.isNotEmpty)
+              ProviderOrderList<CachedProvider>(
+                items: providers,
+                id: (p) => p.id,
+                row: (i, p) => FadeSlideIn(
+                  index: i,
+                  child: _ProviderRow(provider: p, onTap: readOnly ? null : () => onOpen(p.id)),
+                ),
               ),
             ListPageRow(
               icon: AppIcons.add,

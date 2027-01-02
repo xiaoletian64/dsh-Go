@@ -1,7 +1,7 @@
 // Switching 模式 (lib/state/app_mode_state.dart): the 模式 sheet, its key in
 // the drawer, and opening the startup mode on launch.
 //
-// 工作 is the home. 伙伴 and 酒馆 are full pages pushed over it, one at a
+// 工作 is the home. The other modes are full pages pushed over it, one at a
 // time: switching pops back to the home first, so back from a mode always
 // lands in 工作.
 
@@ -13,10 +13,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/app_mode_state.dart';
+import '../../state/companion_appearance_state.dart';
 import '../../state/slim_mode_state.dart';
 import '../../state/ui_mode_state.dart';
+import '../bots/bots_page.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
+import '../companion/companion_backdrop.dart';
 import '../companion/companion_page.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
@@ -29,46 +32,56 @@ import '../theme/theme.dart';
 Widget appModePage(AppMode mode) => switch (mode) {
   AppMode.companion => const CompanionPage(sections: true),
   AppMode.tavern => const TavernHomePage(),
+  AppMode.bots => const BotsPage(),
   AppMode.work => throw ArgumentError.value(mode, 'mode', '工作 is the home, not a page'),
 };
 
 const _modeRoutePrefix = 'mode:';
+final _pendingModeOpen = Expando<Timer>();
 
 /// Shows [mode]: back to the home, then that mode's page carried in over it on a
 /// soft wave of the theme's colour (Libraries.dev Distortion waves).
 void openAppMode(BuildContext context, AppMode mode) {
   final navigator = Navigator.of(context);
+  // Only the latest choice may push once the sheet has left this navigator.
+  _pendingModeOpen[navigator]?.cancel();
+  _pendingModeOpen[navigator] = null;
   final closing = navigator.canPop();
+  final openingColor = mode == AppMode.companion
+      ? companionRoomThemeOf(context, ProviderScope.containerOf(context, listen: false).read(companionAppearanceProvider))
+            .extension<DshSurfaces>()!
+            .backdropBottom
+      : null;
   navigator.popUntil((route) => route.isFirst);
   if (mode == AppMode.work) {
     feelAppMode(mode);
     return;
   }
-  // The wave pictures the page under it as it starts: let the sheet and any page leave first.
-  final settle = closing ? AppMotion.of(context, AppMotion.emphasized) : Duration.zero;
-  unawaited(
-    Future<void>.delayed(settle, () {
-      if (!navigator.mounted) return;
-      // The swell under the wave's wind-up, the beat as it sets off.
-      feelAppMode(mode);
-      unawaited(
-        navigator.push(
-          DistortionWaveRoute<void>(
-            settings: RouteSettings(name: '$_modeRoutePrefix${mode.name}'),
-            // Quieter colour fringes than the author's 0.78: the words behind the front stay legible.
-            style: DistortionWaveStyle.vertical.copyWith(aberration: 0.35),
-            builder: (_) => appModePage(mode),
-          ),
+  // Only a wave that captures the page below needs to wait for the sheet to leave.
+  final settle = closing && openingColor == null ? AppMotion.of(context, AppMotion.emphasized) : Duration.zero;
+  _pendingModeOpen[navigator] = Timer(settle, () {
+    _pendingModeOpen[navigator] = null;
+    if (!navigator.mounted) return;
+    // The swell under the wave's wind-up, the beat as it sets off.
+    feelAppMode(mode);
+    unawaited(
+      navigator.push(
+        DistortionWaveRoute<void>(
+          openingColor: openingColor,
+          settings: RouteSettings(name: '$_modeRoutePrefix${mode.name}'),
+          // Quieter colour fringes than the author's 0.78: the words behind the front stay legible.
+          style: DistortionWaveStyle.vertical.copyWith(aberration: 0.35),
+          builder: (_) => appModePage(mode),
         ),
-      );
-    }),
-  );
+      ),
+    );
+  });
 }
 
 /// 声音与触感 for arriving in [mode]: a swell over the switch's wind-up, then each mode its own
 /// beat — 工作 crisp, 伙伴小屋 a heartbeat, 酒馆 a mug set down on wood (lib/feel/feel_patterns.dart).
 void feelAppMode(AppMode mode) => switch (mode) {
-  AppMode.work => Feel.moment(Haptic.modeWork, Cue.modeWork),
+  AppMode.work || AppMode.bots => Feel.moment(Haptic.modeWork, Cue.modeWork),
   AppMode.companion => Feel.moment(Haptic.modeCompanion, Cue.modeCompanion),
   AppMode.tavern => Feel.moment(Haptic.modeTavern, Cue.modeTavern),
 };
@@ -77,15 +90,17 @@ String appModeLabel(L10n l10n, AppMode mode) => switch (mode) {
   AppMode.work => l10n.modeWork,
   AppMode.companion => l10n.companionTitle,
   AppMode.tavern => l10n.tavernTitle,
+  AppMode.bots => 'DS Bot',
 };
 
 IconData appModeIcon(AppMode mode) => switch (mode) {
   AppMode.work => AppIcons.chat,
   AppMode.companion => AppIcons.pet,
   AppMode.tavern => AppIcons.tavern,
+  AppMode.bots => AppIcons.bot,
 };
 
-/// 模式: the three modes, [current] marked, and which one a launch opens in.
+/// 模式: the visible modes, [current] marked, and which one a launch opens in.
 Future<void> showModeSheet(BuildContext context, {required AppMode current}) => showAppSheet<void>(
   context,
   isScrollControlled: true,
@@ -109,6 +124,7 @@ class ModeSheet extends ConsumerWidget {
       AppMode.work => l10n.modeWorkSubtitle,
       AppMode.companion => l10n.companionEntrySubtitle,
       AppMode.tavern => l10n.modeTavernSubtitle,
+      AppMode.bots => l10n.botsInstallDescription,
     };
     return SafeArea(
       top: false,
@@ -144,7 +160,7 @@ class ModeSheet extends ConsumerWidget {
                         ),
                     ],
                   ),
-                  // 网页界面 is how the home looks rather than a fourth mode: one row
+                  // 网页界面 is how the home looks rather than a separate mode: one row
                   // under them, so the drawer needs no key of its own for it.
                   SheetGroup(
                     margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
@@ -195,6 +211,7 @@ String appModeShortLabel(L10n l10n, AppMode mode) => switch (mode) {
   AppMode.work => l10n.modeWork,
   AppMode.companion => l10n.modeCompanionShort,
   AppMode.tavern => l10n.tavernTitle,
+  AppMode.bots => 'DS Bot',
 };
 
 /// The drawer's key to 模式 (and from there to 网页界面).

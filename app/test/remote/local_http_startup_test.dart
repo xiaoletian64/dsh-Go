@@ -430,26 +430,32 @@ void main() {
     expect(vault.reads, 0);
     expect(guestReads, 0);
   });
-  test('default Riverpod retry still reconnects after early HTTP data then ready failure', () async {
-    final first = _Client(), second = _Client();
-    var calls = 0;
-    final c = container(
-      retry: null,
-      connector: ({required baseUri, required token}) async => ++calls == 1 ? first : second,
+  for (final deadline in [false, true]) {
+    test(
+      'default Riverpod retry still reconnects after early HTTP data then ready failure (deadline: $deadline)',
+      () async {
+        final first = _Client(), second = _Client();
+        first.mux.shortTimeout = deadline;
+        var calls = 0;
+        final c = container(
+          retry: null,
+          connector: ({required baseUri, required token}) async => ++calls == 1 ? first : second,
+        );
+        try {
+          await connected(c);
+          if (!deadline) first.mux.result.completeError(const DshTransportException('retryable ready failure'));
+          final next = await nextState(c, (s) => s.requireValue!, (s) => identical(s.asData?.value?.client, second));
+          expect(next.client, same(second));
+          expect(calls, 2);
+          expect(first.closed, isTrue);
+          second.mux.result.complete(const MuxGeneration(1, 'fixture', '/tmp'));
+          await c.pump();
+        } finally {
+          c.dispose();
+        }
+      },
     );
-    try {
-      await connected(c);
-      first.mux.result.completeError(const DshTransportException('retryable ready failure'));
-      final next = await nextState(c, (s) => s.requireValue!, (s) => identical(s.asData?.value?.client, second));
-      expect(next.client, same(second));
-      expect(calls, 2);
-      expect(first.closed, isTrue);
-      second.mux.result.complete(const MuxGeneration(1, 'fixture', '/tmp'));
-      await c.pump();
-    } finally {
-      c.dispose();
-    }
-  });
+  }
 
   test('early publication resolves provider future once and preserves ready completion identity', () async {
     final client = _Client();

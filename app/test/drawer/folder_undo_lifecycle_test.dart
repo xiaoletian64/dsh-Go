@@ -113,6 +113,57 @@ _Flow _archive(BuildContext context) =>
     _Flow(scheduleArchiveNotice(context, context as WidgetRef, ['s1'], appL10n.shellChatArchived('Archive A')));
 
 void main() {
+  testWidgets('folder prefix applies to existing titles and clearing it keeps members', (tester) async {
+    final (_, container, context) = await _start(tester);
+    DrawerFolder current() => container.read(drawerViewProvider).byId(_folder.id)!;
+    Future<void> setPrefix(String initial, String value) async {
+      final flow = folderActionsFlow(context, context as WidgetRef, current());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('按标题前缀收纳'));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField).last;
+      expect(tester.widget<TextField>(field).controller!.text, initial);
+      await tester.enterText(field, value);
+      await tester.tap(find.text(appL10n.commonSave).last);
+      await tester.pumpAndSettle();
+      await flow;
+    }
+
+    await setPrefix('', ' Archive ');
+    expect(current().sessionIds, ['s1', 's2']);
+    await setPrefix('Archive', '');
+    expect(current().sessionIds, ['s1', 's2']);
+    await container.read(drawerViewProvider.notifier).moveSessions(['s1'], null);
+    await tester.pumpAndSettle();
+    expect(current().sessionIds, ['s2']);
+  });
+
+  testWidgets('linking a folder starts with future workspace sessions, unlinking keeps its members', (tester) async {
+    final (host, container, context) = await _start(tester);
+    DrawerFolder current() => container.read(drawerViewProvider).byId(_folder.id)!;
+    Future<void> pick(String text) async {
+      final flow = folderActionsFlow(context, context as WidgetRef, current());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关联工作区'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(text).last);
+      await tester.pumpAndSettle();
+      await flow;
+    }
+
+    await pick('code');
+    expect(current().sessionIds, ['s2']);
+    host.seedSession('s3', 'New chat', DateTime.utc(2026, 10, 28, 11));
+    final updated = {...host.workspaces.single, 'sessionIds': ['s1', 's2', 's3']};
+    host.push({'type': 'upsert', 'workspace': updated});
+    await container.read(sessionsProvider.notifier).refresh();
+    await tester.pumpAndSettle();
+    expect(current().sessionIds, ['s3', 's2']);
+    await pick('不自动收纳');
+    expect(current().autoFile, isNull);
+    expect(current().sessionIds, ['s3', 's2']);
+  });
+
   testWidgets('late archive failure ends a replaced folder undo flow', (tester) async {
     final (host, container, context) = await _start(tester);
     final archive = _archive(context);
@@ -181,11 +232,11 @@ void main() {
     final bar = tester.widget<SnackBar>(find.byType(SnackBar));
     // Start the window clock when the entrance actually completes, rather
     // than at its last interpolated frame (value 1 can still be forward).
-    for (var frame = 0; frame < 30 && bar.animation!.status != AnimationStatus.completed; frame++) {
+    for (var frame = 0; frame < 100 && bar.animation!.status != AnimationStatus.completed; frame++) {
       await tester.pump(const Duration(milliseconds: 10));
     }
     expect(bar.animation!.status, AnimationStatus.completed);
-    final undo = bar.action!.onPressed;
+    final undo = tester.widget<SnackBarAction>(find.byType(SnackBarAction)).onPressed;
     await tester.pump(const Duration(milliseconds: 3999));
     expect(find.text(appL10n.shellFolderDeleted(_folder.name)), findsOneWidget);
     expect(folder.completed, isFalse);

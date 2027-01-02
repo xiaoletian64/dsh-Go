@@ -13,6 +13,7 @@ import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_tool_turns.dart' show tavernNewId;
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/empty_view.dart';
 import '../features/feature_kit.dart' show QuietSpinner;
 import '../settings/settings_widgets.dart';
@@ -58,11 +59,12 @@ class _TavernPackPageState extends ConsumerState<TavernPackPage> {
 
   Future<void> _withdraw(TavernPackVersion version) async {
     final l10n = context.l10n;
-    final ok = await tavernPackConfirm(
+    final ok = await showConfirm(
       context,
       title: l10n.tavernPackWithdrawTitle(version.ref.packVersion),
-      message: l10n.tavernPackWithdrawNote,
+      body: l10n.tavernPackWithdrawNote,
       action: l10n.tavernPackWithdraw,
+      danger: true,
     );
     if (!ok || !mounted) return;
     // The list behind this page refreshes even if this page is left meanwhile.

@@ -1,5 +1,6 @@
 // ignore_for_file: depend_on_referenced_packages
 
+import 'package:dsh_app/diagnostics/app_error_log.dart';
 import 'package:dsh_app/plugins/seams/seams.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/plugins/islands/islands.dart';
@@ -61,9 +62,11 @@ void main() {
           description: 'DO_NOT_LOG',
         ),
       );
+      final errors = appErrorLog.snapshot().length;
       fail(mainFrame: false);
       await tester.pump();
       expect(host.live.single.phase, IslandPhase.loading);
+      expect(appErrorLog.snapshot(), hasLength(errors));
       expect(find.text('web fallback'), findsNothing);
       expect(messages.any((line) => line.contains('code=-2 type=hostLookup mainFrame=false')), isTrue);
 
@@ -73,6 +76,10 @@ void main() {
       expect(find.text('web fallback'), findsOneWidget);
       expect(messages.any((line) => line.contains('code=-2 type=hostLookup mainFrame=true')), isTrue);
       expect(messages.join('\n'), isNot(contains('DO_NOT_LOG')));
+      final diagnostic = appErrorLog.snapshot().last.message;
+      expect(diagnostic, contains('settings.section load'));
+      expect(diagnostic, contains('code=-2 type=hostLookup'));
+      expect(diagnostic, isNot(contains('DO_NOT_LOG')));
     } finally {
       await tester.pumpWidget(const SizedBox());
       host.dispose();

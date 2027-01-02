@@ -31,6 +31,7 @@ import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
 import io.github.ccch1mneyyy.dsh_app.pet.SafeArea
 import io.github.ccch1mneyyy.dsh_app.pet.Side
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -40,7 +41,7 @@ import kotlin.math.roundToInt
  * 暂停 (held a second: 停止) and 回到 DSH Go. A beam runs round it while DSH works.
  *
  * It rests against the left or right side at a height the person chose (kept across tasks), in
- * one of two sizes: a tap on the picture switches them. The key in the picture's corner minimises
+ * a custom pinch size or either tap preset. The key in the picture's corner minimises
  * it to a ball at the same side and height (the app's icon, the beam round it while DSH works); a
  * tap on the ball brings the window back. Only the person minimises it, never a timer, and each task
  * starts with the picture. While minimised no frames are taken.
@@ -85,6 +86,8 @@ internal class OverlayScreen(
     private var side = if (prefs.getString(K_SIDE, null) == "left") Side.LEFT else Side.RIGHT
     private var fraction = prefs.getFloat(K_Y, ScreenWindow.CENTRE)
     private var large = prefs.getBoolean(K_LARGE, false)
+    private var customWidth = ctx.dp(prefs.getInt(K_WIDTH_DP, 0))
+    private var pinch: ScreenWindow.Pinch? = null
     /** Only the person minimises it (最小化), never a timer; each task starts with the picture. */
     private var minimized = false
 
@@ -106,7 +109,7 @@ internal class OverlayScreen(
     // ---- views -----------------------------------------------------------------------------------
 
     private val image = ImageView(ctx).apply {
-        scaleType = ImageView.ScaleType.FIT_XY
+        scaleType = ImageView.ScaleType.FIT_CENTER
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
@@ -485,13 +488,16 @@ internal class OverlayScreen(
     // ---- content ----------------------------------------------------------------------------------
 
     /** The line under the picture, its second line and the keys, as the capsule shows them. */
-    fun render(s: CapsuleState) {
+    fun render(s: CapsuleState, animated: Boolean = true) {
         val old = state
         state = s
-        if (line.text?.toString() != s.line) {
+        if (!animated || line.text?.toString() != s.line) {
             line.animate().cancel()
-            if (old == null || !OverlayMotion.on()) line.text = s.line
-            else {
+            if (!animated || old == null || !OverlayMotion.on()) {
+                line.text = s.line
+                line.alpha = 1f
+                line.translationY = 0f
+            } else {
                 val rise = ctx.dpf(5f)
                 line.animate().alpha(0f).translationY(-rise).setDuration(70).withEndAction {
                     line.text = s.line
@@ -575,12 +581,10 @@ internal class OverlayScreen(
 
     // ---- size and place ---------------------------------------------------------------------------
 
-    private fun viewH(): Int {
-        val a = area()
-        // Never taller than the safe area leaves room for (the footer and a gap each side).
-        val max = a.screenH - a.top - a.bottom - footerH - 2 * frame - 2 * pad - 2 * edge
-        return ScreenWindow.viewHeight(viewW, aspect, max.coerceAtLeast(ctx.dp(80)))
-    }
+    private fun roomH(a: SafeArea) =
+        (a.screenH - a.top - a.bottom - footerH - 2 * frame - 2 * pad - 2 * edge).coerceAtLeast(ctx.dp(80))
+
+    private fun viewH(): Int = ScreenWindow.viewHeight(viewW, aspect, roomH(area()))
 
     private fun surfaceW() = viewW + 2 * frame
 
@@ -600,10 +604,15 @@ internal class OverlayScreen(
 
     /** Size and place from [side], [fraction] and the picture's size (or the ball's, minimised). */
     private fun fit() {
+        val a = area()
+        val requested = pinch?.width ?: customWidth
+        if (requested > 0) {
+            val roomW = a.screenW - a.left - a.right - 2 * (frame + edge)
+            viewW = ScreenWindow.fitWidth(requested, ctx.dp(ScreenWindow.MIN_DP), roomW, roomH(a), aspect)
+        }
         resizeViewport()
         val w = if (minimized) ballPx + 2 * pad else surfaceW() + 2 * pad
         val h = if (minimized) ballPx + 2 * pad else viewH() + frame + footerH + 2 * pad
-        val a = area()
         params.width = w
         params.height = h
         params.x = ScreenWindow.left(side, a, w, edge - pad)
@@ -615,8 +624,9 @@ internal class OverlayScreen(
 
     /** 大 ↔ 小, from the side it rests on, its centre height kept. */
     private fun toggleSize() {
-        large = !large
-        prefs.edit().putBoolean(K_LARGE, large).apply()
+        large = if (customWidth > 0) viewW <= ctx.dp(ScreenWindow.SMALL_DP) else !large
+        customWidth = 0
+        prefs.edit().remove(K_WIDTH_DP).putBoolean(K_LARGE, large).apply()
         viewport.contentDescription = strings.view
         val to = ctx.dp(if (large) ScreenWindow.LARGE_DP else ScreenWindow.SMALL_DP)
         sizeAnim?.cancel()
@@ -673,7 +683,31 @@ internal class OverlayScreen(
     }
 
     /** Watches every event; true once it is a drag (the root takes the gesture over from the keys and the picture). */
+    private fun span(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+
     private fun watchDrag(e: MotionEvent): Boolean {
+        // Intercept the second finger before the picture can click. Keep the rest of the gesture,
+        // including the last finger, so a pinch never becomes a drag, a tap or a hold to stop.
+        pinch?.let { zoom ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (e.pointerCount == 2) {
+                    val previous = zoom.width
+                    zoom.move(span(e))
+                    if (zoom.width != previous) { fit(); update() }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pinch = null
+                    if (e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        viewW = zoom.startWidth
+                        fit(); update()
+                    } else if (viewW != zoom.startWidth) {
+                        customWidth = viewW
+                        prefs.edit().putInt(K_WIDTH_DP, (viewW / ctx.resources.displayMetrics.density).roundToInt()).apply()
+                    }
+                }
+            }
+            return true
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.rawX
@@ -694,6 +728,18 @@ internal class OverlayScreen(
                 glide?.cancel()
                 tracker?.recycle()
                 tracker = VelocityTracker.obtain().also { track(it, e) }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!minimized && dragFrom && !dragging && e.pointerCount == 2 && on(viewport, e)) {
+                    val distance = span(e)
+                    if (distance <= 0f) return false
+                    sizeAnim?.cancel()
+                    pinch = ScreenWindow.Pinch(viewW, distance)
+                    dragFrom = false
+                    tracker?.recycle()
+                    tracker = null
+                    return true
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!dragFrom) return false
@@ -797,6 +843,7 @@ internal class OverlayScreen(
         private const val K_SIDE = "screenSide"
         private const val K_Y = "screenY"
         private const val K_LARGE = "screenLarge"
+        private const val K_WIDTH_DP = "screenWidthDp"
 
         /** Room round the island for its shadow, inside the window. */
         const val PAD_DP = 12

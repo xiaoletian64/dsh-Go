@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dsh_client/dsh_client.dart' show DshGoApi;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,17 +12,22 @@ import '../../plugins/native/native_state.dart';
 import '../../runtime/runtime_state.dart';
 import '../../share_code/guest_fs.dart';
 import '../../state/android_features.dart';
+import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/market_stats.dart';
 import '../../state/plugins/local_plugin_archive.dart';
 import '../../state/plugins_state.dart';
-import '../common/app_dialog.dart';
+import '../../state/ssh_retention.dart';
+import '../common/confirm_dialog.dart';
 import '../common/ask_ai.dart';
 import '../common/brief_notice.dart';
 import '../common/segmented_pill.dart';
+import '../engine_settings/engine_settings_page.dart' show EngineSettingsPage;
 import '../features/feature_kit.dart';
+import '../features/feature_widgets.dart' show DshFeatureOffline;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
+import 'config/plugin_settings_page.dart';
 import 'installed_tab.dart';
 import 'market_disclaimer.dart';
 import 'market_tab.dart';
@@ -148,19 +154,13 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
         messenger?.showBriefNotice(l10n.pluginsOperationHostChanged);
         return;
       }
-      final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.pluginsImportLocal),
-          scrollable: true,
-          content: Text(l10n.pluginsImportLocalConfirm(staged.name, staged.version)),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.commonInstall)),
-          ],
-        ),
+      final confirmed = await showConfirm(
+        context,
+        title: l10n.pluginsImportLocalConfirm(staged.name, staged.version),
+        body: l10n.pluginsImportLocalWarning,
+        action: l10n.commonInstall,
       );
-      if (confirmed != true || !mounted) return;
+      if (!confirmed || !mounted) return;
       if (!currentHost()) {
         messenger?.showBriefNotice(l10n.pluginsOperationHostChanged);
         return;
@@ -214,6 +214,8 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
   }
 
   Widget _page(BuildContext context, L10n l10n, PluginHost? host) {
+    final active = ref.watch(activeHostProvider);
+    final suspended = active.kind == HostKind.ssh ? ref.watch(sshStoppedProvider(active.id)) : null;
     final importHost =
         _tab == PluginsTab.installed &&
             ref.watch(operatingSystemProvider) == 'android' &&
@@ -226,6 +228,22 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
       subtitle: Text(_subtitle(host)),
       actions: [
         const AskAiButton(AskAiTopic.plugins),
+        if (_tab == PluginsTab.installed && host != null)
+          GlassIconButton(
+            icon: AppIcons.configure,
+            tooltip: l10n.pluginConfigShortcut,
+            onPressed: () =>
+                Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const PluginSettingsPage())),
+          ),
+        // The host's Discover indexes are independent of this app's catalogs.
+        if (_tab == PluginsTab.market && host != null && !host.safeMode && !host.installRefused)
+          GlassIconButton(
+            icon: AppIcons.configure,
+            tooltip: l10n.enginePluginIndexesTitle,
+            onPressed: () =>
+                Navigator.of(context)
+                    .push<void>(MaterialPageRoute(builder: (_) => const EngineSettingsPage(ns: 'plugin-market'))),
+          ),
         GlassIconButton(
           icon: AppIcons.refresh,
           tooltip: l10n.pluginsRefresh,
@@ -246,6 +264,13 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
             ),
           ),
         ),
+        if (host != null && host.kind == HostKind.relay && !host.client.canReachDshGo)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(l10n.pluginsRemoteNativeHint, style: Theme.of(context).textTheme.bodySmall),
+            ),
+          ),
         if (importHost != null)
           SliverToBoxAdapter(
             child: Padding(
@@ -260,12 +285,23 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
               ),
             ),
           ),
-        switch (_tab) {
-          PluginsTab.installed when host == null && ref.watch(pluginListViewProvider).value == null =>
-            const SliverToBoxAdapter(child: _NotConnected()),
-          PluginsTab.installed => InstalledPluginsSliver(onBrowse: () => unawaited(_selectTab(PluginsTab.market))),
-          PluginsTab.market => const MarketSliver(),
-        },
+        if (suspended?.isBusy == true)
+          SliverToBoxAdapter(child: PluginsLoading(l10n.remoteManagedRestarting))
+        else if (suspended?.error case final error?)
+          SliverToBoxAdapter(
+            child: PluginsErrorCard(
+              title: l10n.commonConnectionFailed,
+              message: error.message,
+              onRetry: () => ref.read(remoteConnectionProvider(active).notifier).retry(),
+            ),
+          )
+        else
+          switch (_tab) {
+            PluginsTab.installed when host == null && ref.watch(pluginListViewProvider).value == null =>
+              const SliverToBoxAdapter(child: DshFeatureOffline(fallback: _NotConnected())),
+            PluginsTab.installed => InstalledPluginsSliver(onBrowse: () => unawaited(_selectTab(PluginsTab.market))),
+            PluginsTab.market => const MarketSliver(),
+          },
       ],
     );
   }

@@ -1,7 +1,12 @@
 {
   "webTitle": "DSH Web",
   "webSshAppOnly": "Los enlaces por túnel SSH solo se abren en la app",
-  "webRelayUnavailable": "DSH Web no está disponible a través de DSH Remote. Ábrelo en ese equipo.",
+  "webRelayUnavailable": "Aquí no se puede abrir DSH Web por DSH Remote. Ábrelo en el ordenador o conéctate por SSH.",
+  "webLegacyEngine": "El motor web puede ser demasiado antiguo. Actualiza Android System WebView o cambia a la interfaz nativa.",
+  "webCompatibility": "Compatibilidad de vista web",
+  "webCompatibilityHint": "Actívalo si las páginas o la Sala del compañero se ven mal. Las páginas se recargan: guarda antes tu borrador y vuelve a entrar en la sala.",
+  "webMissingStructuredClone": "El motor web es muy antiguo (sin structuredClone) y los complementos no se cargaron. Actualiza Android System WebView.",
+  "webWindowsUnavailable": "No se pudo abrir DSH Web en este equipo. Comprueba si Microsoft Edge WebView2 Runtime está instalado.",
   "webSshHost": "Host SSH",
   "webLocalAppOnly": "El enlace de este teléfono incluye un token de inicio y solo se abre en la app",
   "webEngineStatus": "Estado del motor",
@@ -40,5 +45,16 @@
   "webTargetNewChatFailed": "No se pudo iniciar un chat nuevo. Estás en la página de inicio de DSH Web.",
   "webTargetPageFailed": "No se pudo abrir esta página. Estás en la página de inicio de DSH Web.",
   "webConnectHostFirst": "Conéctate a \"{name}\" para abrir DSH Web",
-  "webTargetTabMissing": "No se encontró esta pestaña. Puede que su plugin esté desactivado."
+  "webTargetTabMissing": "No se encontró esta pestaña. Puede que su plugin esté desactivado.",
+  "webSshUnauthorized": "SSH está conectado, pero falló el acceso web. Revisa el token de DSH Web de esta instancia; el token SSH de escritorio puede no servir.",
+  "webPageBlank": "La página sigue en blanco. Vuelve a intentarlo o usa la interfaz nativa.",
+  "webMicrophoneUnsupported": "Esta página no puede usar el micrófono. Usa la entrada de voz en el chat nativo.",
+  "webLocalAuthRejected": "El motor local rechazó el acceso web. Reinícialo e inténtalo de nuevo; si sigue fallando, revisa los complementos que cambian el acceso.",
+  "webPluginImportFailed": "No se pudo cargar un complemento web. Reintenta o busca actualizaciones.",
+  "webReopenPage": "Volver a abrir la página web",
+  "webReopenTitle": "¿Volver a abrir la página?",
+  "webReopenConfirm": "Puedes perder el texto y los adjuntos sin enviar.",
+  "webPluginBootSlow": "Los complementos web están tardando. Espera o reinténtalo.",
+  "webSidebarBrowser": "Usar el navegador integrado",
+  "webSidebarBrowserHint": "Abre en la app los enlaces de la barra lateral, salvo el inicio de sesión"
 }

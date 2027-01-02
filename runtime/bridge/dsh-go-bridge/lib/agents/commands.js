@@ -4,8 +4,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BadAnswer } from './asks.js';
 import { AgentError } from './hub.js';
+import { MADE_WINDOW } from './room-files.js';
 
 const MAX_MESSAGE = 4 * 1024 * 1024;
+const HISTORY_TURNS = 30;
+const requestedTurns = n => Number.isSafeInteger(n) && n > 0 ? Math.min(HISTORY_TURNS, n) : undefined;
 const TARGET_KINDS = new Set(['create', 'resume']);
 const PLACEMENTS = new Set(['turn', 'steer', 'followup', 'now']);
 const DECISIONS = new Set(['allow-once', 'allow-always', 'reject']);
@@ -64,8 +67,9 @@ function windowOf(raw) {
 }
 
 /** A reply the channel cannot carry fails here instead of breaking the frame. */
+const fits = (message, result) => Buffer.byteLength(JSON.stringify({ id: message.id, ok: true, result })) <= MAX_MESSAGE;
 function fitting(message, result, code, what) {
-  if (Buffer.byteLength(JSON.stringify({ id: message.id, ok: true, result })) > MAX_MESSAGE) throw new AgentError(code, `${what} exceeds the channel message limit`);
+  if (!fits(message, result)) throw new AgentError(code, `${what} exceeds the channel message limit`);
   return result;
 }
 
@@ -125,7 +129,7 @@ function parseMemberSpec(raw, { allowFirst = false } = {}) {
 /** Default unary snapshot: briefly borrow an attachment and retain no listener. */
 export async function agentSnapshot(hub, key) {
   const attach = await hub.prepareAttachment(key);
-  const { detach, ...view } = attach(() => {});
+  const { detach, ...view } = attach(() => {}, { snapshot: true });
   detach();
   return view;
 }
@@ -135,6 +139,15 @@ export function createAgentCommands(hub, {
   push = () => {},
   catalog = async (backend, { cwd, locale }) => ({ sessions: await hub.sessions(backend, { cwd, locale }) }),
 } = {}) {
+  async function attachment(key, message) {
+    if (message.feed !== true) return attach(key);
+    const view = await hub.view(key, requestedTurns(message.historyTurns));
+    // A session with many active tasks can have a very large state prefix.
+    // The original streaming path can carry those facts across multiple frames.
+    if (view.history && !fits(message, view)) delete view.history;
+    return view;
+  }
+
   return {
     /** `defaults`: agent -> {model?, mode?, effort?}, for sessions agents open for each other. */
     async 'peer-defaults'(message) {
@@ -197,7 +210,22 @@ export function createAgentCommands(hub, {
     async 'room-made'(message) {
       const room = str(message.room, 64), task = str(message.task, 64), path = str(message.path, 4096);
       if (!room || !task || !path) throw bad('room, task and path are required');
-      return fitting(message, await hub.rooms.made({ room, task, path }), 'too-large', 'file');
+      return fitting(message, await hub.rooms.made({ room, task, path, allowMetadata: message.allowMetadata === true }), 'too-large', 'file');
+    },
+    // A window of such a file, of any size, or of what the page at `path` loads from its folder (`asset`).
+    async 'room-made-read'(message) {
+      const room = str(message.room, 64), task = str(message.task, 64), path = str(message.path, 4096), asset = str(message.asset), { offset, length } = message;
+      if (!room || !task || !path) throw bad('room, task and path are required');
+      if (message.asset !== undefined && asset === undefined) throw bad('asset must be a path');
+      if (!Number.isSafeInteger(offset) || offset < 0) throw bad('offset must be a non-negative integer');
+      if (!Number.isSafeInteger(length) || length < 0 || length > MADE_WINDOW) throw bad(`length must be an integer from 0 to ${MADE_WINDOW}`);
+      return fitting(message, await hub.rooms.madeRead({ room, task, path, asset, offset, length }), 'too-large', 'file');
+    },
+    async 'room-earlier'(message) {
+      return hub.rooms.earlier({ room: str(message.room, 64), epoch: message.epoch, before: message.before });
+    },
+    async 'room-board-archive'(message) {
+      return hub.rooms.archiveBoard({ room: str(message.room, 64) });
     },
     async 'room-add'(message) {
       const title = str(message.title, 1000);
@@ -314,7 +342,7 @@ export function createAgentCommands(hub, {
       try { return await hub.answerAsk(key, ask, { option, text }); } catch (error) { throw error instanceof BadAnswer ? bad(error.message) : error; }
     },
     async 'custom-agents'() {
-      return { agents: await hub.customAgents() };
+      return { agents: await hub.customAgents(), canDisableHostMcp: true };
     },
     async 'custom-agent-add'(message) {
       return hub.addCustomAgent(message.agent);
@@ -346,12 +374,12 @@ export function createAgentCommands(hub, {
     },
     async 'channel-save'(message) {
       const {
-        name, endpoints, models, key, piProvider,
+        name, endpoints, models, modelDetails, key, piProvider,
         note, modelSlots, authHeader, headers, extraEnv, transport, fallbackIds,
       } = message;
       return hub.saveChannel({
         channelId: channelIdOf(message, true),
-        name, endpoints, models, key, piProvider,
+        name, endpoints, models, modelDetails, key, piProvider,
         note, modelSlots, authHeader, headers, extraEnv, transport, fallbackIds,
       });
     },
@@ -431,12 +459,29 @@ export function createAgentCommands(hub, {
     async sessions(message) {
       return catalog(str(message.backend, 128) ?? '', { cwd: str(message.cwd), locale: message.lang, cached: message.cached === true });
     },
+    async 'session-archive'(message) {
+      const sessionId = str(message.sessionId, 512);
+      if (!sessionId) throw bad('sessionId is required');
+      await hub.removeSession('archive', str(message.backend, 128) ?? '', sessionId, folderOf(str(message.cwd)));
+      return {};
+    },
+    async 'session-delete'(message) {
+      const sessionId = str(message.sessionId, 512);
+      const cwd = str(message.cwd);
+      if (!sessionId || (message.cwd != null && !cwd)) throw bad('a session id and valid folder are required');
+      await hub.removeSession('delete', str(message.backend, 128) ?? '', sessionId, folderOf(cwd));
+      return {};
+    },
     async preview(message) {
       const sessionId = str(message.sessionId, 512);
       if (!sessionId) throw bad('sessionId is required');
       const { limit } = message;
       if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) throw bad('limit must be a positive integer');
       return hub.preview(str(message.backend, 128) ?? '', sessionId, { cwd: folderOf(str(message.cwd)), limit });
+    },
+    async 'remove-component'(message) {
+      await hub.removeComponent(str(message.backend, 128));
+      return {};
     },
     async install(message) {
       const backend = str(message.backend, 128) ?? '';
@@ -458,15 +503,31 @@ export function createAgentCommands(hub, {
       if (!backendId) throw bad('backend is required');
       const mode = str(message.mode, 128) || undefined;
       const key = await hub.start({ backendId, target: targetOf(message.target), locale: message.lang, ...(mode ? { mode } : {}) });
-      return message.feed === true ? hub.view(key) : attach(key);
+      return attachment(key, message);
     },
     // `feed`: the client reads the session's feed over its link, so only the rest is answered.
     async attach(message) {
       const key = str(message.key, 1024) ?? '';
-      return message.feed === true ? hub.view(key) : attach(key);
+      return attachment(key, message);
+    },
+    async 'session-earlier'(message) {
+      const key = str(message.key, 1024);
+      if (!key || !str(message.instanceId, 128) || !str(message.epoch, 128) ||
+          !Number.isSafeInteger(message.before) || message.before < 1) throw bad('invalid session history cursor');
+      // Never cut a turn in two to fit a unary reply.
+      for (let turns = HISTORY_TURNS; ; turns = Math.floor(turns / 2)) {
+        const page = hub.earlier(key, message, turns);
+        if (fits(message, page)) return page;
+        if (turns === 1) {
+          if (message.feed === true) {
+            return fitting(message, hub.earlier(key, message, 1, true), 'history-too-large', 'session history state');
+          }
+          throw new AgentError('history-too-large', 'one turn exceeds the channel message limit');
+        }
+      }
     },
     async close(message) {
-      await hub.close(str(message.key, 1024) ?? '');
+      await hub.close(str(message.key, 1024) ?? '', { instanceId: message.instanceId });
       return {};
     },
     async 'close-all'(message) {
@@ -474,8 +535,16 @@ export function createAgentCommands(hub, {
       if (message.backend !== undefined && !backend) throw bad('backend must be a nonempty backend id');
       return hub.closeAll(backend);
     },
+    async 'model-menu'(message) {
+      const backend = str(message.backend, 128);
+      if (!backend) throw bad('backend is required');
+      return hub.modelMenu(backend);
+    },
     async capabilities(message) {
-      return hub.capabilities(str(message.key, 1024) ?? '');
+      return hub.capabilities(str(message.key, 1024) ?? '', { refreshModels: message.refreshModels === true });
+    },
+    'session-fork'(message) {
+      return hub.forkSession(str(message.key, 1024) ?? '');
     },
     handoff(message) {
       return fitting(message, hub.handoff(str(message.key, 1024) ?? ''), 'handoff-too-large', 'handoff');
@@ -526,6 +595,10 @@ export function createAgentCommands(hub, {
     },
     async init(message) {
       await hub.init(str(message.key, 1024) ?? '');
+      return {};
+    },
+    async 'refresh-limits'(message) {
+      await hub.refreshRateLimits(str(message.key, 1024) ?? '');
       return {};
     },
     async context(message) {
@@ -591,6 +664,12 @@ export function createAgentCommands(hub, {
       const path = str(message.path), text = str(message.text, MAX_MESSAGE);
       if (!path || text === undefined) throw bad('path and text are required');
       return hub.saveInstructionFile(str(message.key, 1024) ?? '', path, text);
+    },
+    async 'workspace-file'(message) {
+      const result = await hub.workspaceFile(str(message.key, 1024) ?? '', str(message.instanceId, 128), {
+        method: str(message.method), path: str(message.path), query: str(message.query), range: message.range,
+      });
+      return fitting(message, result, 'workspace-file/too-large', 'file');
     },
     async 'put-file'(message) {
       const name = str(message.name, 1024), data = str(message.data, MAX_MESSAGE);

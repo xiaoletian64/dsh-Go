@@ -14,6 +14,39 @@ typedef _Json = Map<String, Object?>;
 // The production transport, prompt assembly, engine and stores run here. Only
 // the HTTP peer, clock and dice are supplied; no external service is contacted.
 void main() {
+  test('#2197 channel effort uses the selected transport and preserves explicit preset fields', () {
+    const high = TavernReasoningEffort.high;
+    final channel = _config(reasoningEffort: high);
+    final router = _config(baseUrl: 'https://openrouter.ai/api/v1', reasoningEffort: high);
+    expect(prepareModelRequestBody(_config(), const {}), isNot(contains('reasoning_effort')));
+    expect(prepareModelRequestBody(channel, const {})['reasoning_effort'], 'high');
+    expect(prepareModelRequestBody(channel, const {'reasoning_effort': 'low'})['reasoning_effort'], 'low');
+    const body = {
+      'reasoning': {'exclude': true},
+    };
+    final nested = prepareModelRequestBody(router, body);
+    expect(nested['reasoning'], {'exclude': true, 'effort': 'high'});
+    expect(nested, isNot(contains('reasoning_effort')));
+    expect(body['reasoning'], {'exclude': true});
+    for (final explicit in [
+      {
+        'reasoning': {'max_tokens': 1500},
+      },
+      {
+        'reasoning': {'enabled': false},
+      },
+      {
+        'reasoning': {'effort': 'low'},
+      },
+      {'reasoning_effort': 'medium'},
+    ]) {
+      expect(prepareModelRequestBody(router, explicit), {'model': router.model, 'stream': true, ...explicit});
+    }
+    final deepseek = prepareModelRequestBody(_config(deepseek: true, thinking: true, reasoningEffort: high), const {});
+    expect(deepseek, isNot(contains('reasoning_effort')));
+    expect(deepseek['thinking'], {'type': 'enabled'});
+  });
+
   test('generic local channels keep supplied Authorization with null and empty keys', () async {
     final wire = _Wire((_, _) => _completion({'role': 'assistant', 'content': 'local answer'}));
     final body = <String, Object?>{
@@ -213,7 +246,11 @@ void main() {
       }),
     );
     final h = await _Fixture.open(
-      _config(key: null, headers: {'X-Route': 'main-route', 'X-Secret': secret}),
+      _config(
+        key: null,
+        reasoningEffort: TavernReasoningEffort.medium,
+        headers: {'X-Route': 'main-route', 'X-Secret': secret},
+      ),
       wire,
       state: true,
     );
@@ -229,6 +266,7 @@ void main() {
       expect(request.headers['x-route'], 'main-route');
       expect(request.headers['x-secret'], secret);
       expect(request.headers['authorization'], isNull);
+      expect(_body(request)['reasoning_effort'], 'medium');
       _expectGeneric(_body(request));
     }
     final inspection = (await h.engine.inspectTurn(h.chatId, nodeId: continued.nodeId))!;
@@ -377,6 +415,11 @@ void main() {
     expect(request.headers['x-route'], 'group-aux');
     expect(_body(request)['model'], 'local-helper');
     _expectGeneric(_body(request));
+
+    h.engine.configure(_config(reasoningEffort: TavernReasoningEffort.low));
+    final third = await h.engine.sendGroup(group, 'third').toList();
+    expect(third.whereType<TavernGroupFinished>().single.reason, TavernGroupEndReason.completed);
+    expect(_body(wire.requests.last)['reasoning_effort'], 'low');
   });
 
   test('script generate and raw preserve the main channel headers across configuration copies', () async {
@@ -388,6 +431,7 @@ void main() {
       _config(
         key: null,
         thinking: true,
+        reasoningEffort: TavernReasoningEffort.low,
         headers: {'X-Route': 'script-route', 'X-Secret': secret},
         auxiliary: _config(model: 'unused-auxiliary'),
       ),
@@ -420,6 +464,7 @@ void main() {
       expect(request.headers['x-route'], 'script-route');
       expect(request.headers['x-secret'], secret);
       expect(_body(request)['model'], 'channel-model');
+      expect(_body(request)['reasoning_effort'], 'low');
       _expectGeneric(_body(request));
     }
     expect(_body(wire.requests.last)['messages'], [
@@ -434,6 +479,7 @@ TavernModelConfig _config({
   String model = 'channel-model',
   bool deepseek = false,
   bool thinking = false,
+  TavernReasoningEffort reasoningEffort = TavernReasoningEffort.auto,
   Map<String, String> headers = const {},
   TavernModelConfig? auxiliary,
 }) => TavernModelConfig(
@@ -442,6 +488,7 @@ TavernModelConfig _config({
   model: model,
   deepseek: deepseek,
   thinking: thinking,
+  reasoningEffort: reasoningEffort,
   headers: headers,
   auxiliary: auxiliary,
 );

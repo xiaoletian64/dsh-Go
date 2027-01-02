@@ -1,4 +1,4 @@
 {
   "hostDetailsConnectionType": "Tipo de conexión",
-  "hostDetailsSshNetworkHint": "Usa un túnel SSH. Esta conexión no ofrece inspección de ruta LAN / P2P ni medición de latencia."
+  "hostDetailsSshNetworkHint": "Por túnel SSH; no se mide la latencia"
 }

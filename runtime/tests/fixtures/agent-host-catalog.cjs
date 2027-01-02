@@ -10,6 +10,10 @@ const mark = value => {
   writeFileSync(`${record}.tmp`, JSON.stringify({ pid: process.pid, ...value }));
   renameSync(`${record}.tmp`, record);
 };
+const configOptions = currentValue => [{
+  id: 'effort', category: 'thought_level', type: 'select', currentValue,
+  options: ['low', 'high'].map(value => ({ value, name: value })),
+}];
 const reply = message => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 
 createInterface({ input: process.stdin }).on('line', line => {
@@ -18,6 +22,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     mark({ phase: 'initialize' });
     reply({ id: message.id, result: { protocolVersion: 1,
       agentCapabilities: { sessionCapabilities: { list: {} } } } });
+  } else if (message.method === 'session/new') {
+    reply({ id: message.id, result: { sessionId: String(process.pid), configOptions: configOptions('low') } });
+  } else if (message.method === 'session/set_config_option') {
+    reply({ id: message.id, result: { configOptions: configOptions(message.params.value) } });
   } else if (message.method === 'session/list') {
     mark({ phase: 'listing', cwd: message.params?.cwd });
     const timer = setInterval(() => {

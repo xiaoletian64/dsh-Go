@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/pets/pet_overlay_actions.dart';
 import 'package:dsh_app/pets/pet_state.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/new_chat_modes.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/session_modes.dart';
 import 'package:dsh_app/ui/chat/widgets/plus_panel.dart';
@@ -29,8 +35,174 @@ class _UnreachableRuntime extends LocalRuntimeController {
   LocalRuntimeState build() => throw StateError('localRuntimeProvider must not be read on desktop');
 }
 
+class _PermissionChat extends ChatController {
+  _PermissionChat(super.sessionId);
+
+  @override
+  ChatState build() {
+    ref.keepAlive();
+    return const ChatState(loading: false);
+  }
+}
+
+class _Accounts extends HostsController {
+  @override
+  HostsState build() => account('me');
+
+  HostsState account(String user) => HostsState(
+    loaded: true,
+    ssh: [SshHostConfig(id: 'pc', name: 'Work', host: 'pc.test', user: user)],
+  );
+
+  void changeAccount() => state = account('other');
+}
+
 void main() {
   for (final surface in ['settings', 'session']) {
+    for (final scenario in [
+      'confirmed',
+      'rejected',
+      'new pick',
+      'changed account',
+      'changed client',
+      'changed host',
+      'changed session',
+      if (surface == 'session') 'reselect',
+      if (surface == 'session') 'account switched during write',
+      if (surface == 'session') 'session switched during write',
+    ]) {
+      testWidgets('manual permission: $surface / $scenario', (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        usePhoneView(tester);
+        final carrier = FakePluginCarrier();
+        final other = FakePluginCarrier();
+        final ack = Completer<void>();
+        carrier.handlers['commands/execute'] = (_) async {
+          await ack.future;
+          return {
+            'commandId': 'permission-1',
+            'result': {'kind': scenario == 'rejected' ? 'failure' : 'success'},
+          };
+        };
+        final first = DshClient.withCarrier(carrier);
+        final second = DshClient.withCarrier(other);
+        addTearDown(first.close);
+        addTearDown(second.close);
+        var client = first;
+        final accounts = _Accounts();
+        final session = ValueNotifier('s1');
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          testApp(
+            ValueListenableBuilder(
+              valueListenable: session,
+              builder: (context, id, _) => surface == 'settings'
+                  ? PermissionPage(sessionId: id)
+                  : Scaffold(body: SessionPermissionPage(sessionId: id)),
+            ),
+            overrides: [
+              hostsProvider.overrideWith(() => accounts),
+              chatProvider.overrideWith2(_PermissionChat.new),
+              sessionModesProvider.overrideWith((ref, id) => const SessionModes(preset: 'workspace-write')),
+              permissionStateProvider.overrideWith(
+                (ref, id) => const PermissionState(
+                  options: [
+                    PermissionOption('workspace-write', 'workspace-write'),
+                    PermissionOption('danger-full-access', 'danger-full-access'),
+                  ],
+                  current: 'workspace-write',
+                  hostDefault: 'workspace-write',
+                  defaultRevision: 3,
+                ),
+              ),
+              activeConnectionProvider.overrideWith(
+                (ref) => AsyncData(HostConnection(client: client, isLocal: false, kind: HostKind.ssh, hostId: 'pc')),
+              ),
+              localRuntimeProvider.overrideWith(
+                () => FakeRuntime(LocalRuntimeState(loaded: true, status: runningStatus)),
+              ),
+            ],
+          ),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(surface == 'settings' ? PermissionPage : SessionPermissionPage)),
+        );
+        scope.read(activeHostProvider.notifier).select(const HostRef.ssh('pc'));
+        final setups = scope.read(owedSetupsProvider.notifier);
+        await tester.pumpAndSettle();
+        final owner = scope.read(chatDraftOwnerProvider);
+        const model = ModelSelection(provider: 'p', model: 'm');
+        const original = OwedSetup(preset: 'minimal', permission: 'auto', model: model);
+        setups.put(owner, 's1', original);
+        setups.put(owner, 's2', original);
+        if (scenario == 'reselect') {
+          // A failed attempt left the server on the value the user now wants.
+          await tester.tap(find.text('工作区内修改').first);
+          await tester.pumpAndSettle();
+          expect(carrier.argsOf('commands/execute').single['line'], '/permission workspace-write');
+          expect(setups.of(owner, 's1'), same(original));
+          ack.complete();
+          await tester.pumpAndSettle();
+          expect(setups.of(owner, 's1')!.permission, isNull);
+          await tester.tap(find.text('工作区内修改').first);
+          await tester.pumpAndSettle();
+          expect(carrier.argsOf('commands/execute'), hasLength(1));
+          return;
+        }
+        await tester.tap(find.text('完全权限').first);
+        await tester.pumpAndSettle();
+        expect(find.text('开启完全权限？'), findsOneWidget);
+        if (scenario == 'changed account') accounts.changeAccount();
+        if (scenario == 'changed host') scope.read(activeHostProvider.notifier).select(HostRef.local);
+        if (scenario == 'changed session') session.value = 's2';
+        if (scenario == 'changed client') {
+          client = second;
+          scope.invalidate(activeConnectionProvider);
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '开启完全权限'));
+        await tester.pumpAndSettle();
+        expect(setups.of(owner, 's1'), same(original));
+        if (scenario == 'new pick') {
+          setups.put(owner, 's1', const OwedSetup(preset: 'minimal', permission: 'read-only', model: model));
+        }
+        final switched = scenario.endsWith('during write');
+        if (switched) {
+          expect(find.text('设为新对话默认'), findsOneWidget);
+          if (scenario.startsWith('account')) {
+            accounts.changeAccount();
+            setups.put(scope.read(chatDraftOwnerProvider), 's1', original);
+          } else {
+            session.value = 's2';
+          }
+          await tester.pumpAndSettle();
+        }
+        ack.complete();
+        await tester.pumpAndSettle();
+        expect(other.argsOf('commands/execute'), isEmpty);
+        final commands = carrier.argsOf('commands/execute');
+        if (scenario.startsWith('changed')) {
+          expect(commands, isEmpty);
+        } else {
+          expect(commands.single['agentId'], 's1');
+          expect(commands.single['line'], '/permission danger-full-access');
+        }
+        final left = setups.of(owner, 's1')!;
+        expect(left.permission, switch (scenario) {
+          'confirmed' || 'account switched during write' || 'session switched during write' => null,
+          'new pick' => 'read-only',
+          _ => 'auto',
+        });
+        expect(left.model, same(model));
+        expect(left.preset, 'minimal');
+        expect(setups.of(owner, 's2'), same(original));
+        if (switched) {
+          expect(setups.of(scope.read(chatDraftOwnerProvider), session.value), same(original));
+          expect(find.text('设为新对话默认'), findsNothing);
+        }
+      });
+    }
+
     for (final scenario in [
       'switch to local',
       'same remote',
@@ -106,6 +278,9 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(container.read(settingsProvider).autoApproveCommands, restoreLocal);
+        final setups = container.read(owedSetupsProvider.notifier);
+        final owner = container.read(chatDraftOwnerProvider);
+        setups.put(owner, 's1', const OwedSetup(permission: 'auto'));
         if (restoreLocal) {
           expect(find.text('新对话默认：完全权限'), findsOneWidget);
           await tester.tap(find.text('设为新对话默认'));
@@ -140,6 +315,7 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, '开启完全权限'));
         await tester.pumpAndSettle();
         final prefs = await SharedPreferences.getInstance();
+        expect(setups.of(owner, 's1')?.permission, 'auto');
         expect(
           [container.read(settingsProvider).autoApproveCommands, prefs.getBool('auto_approve_commands') ?? false],
           [scenario == 'same local', scenario == 'same local'],

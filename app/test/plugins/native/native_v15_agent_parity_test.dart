@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/desktop/dsh_presence.dart';
 import 'package:dsh_app/desktop/platform.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/plugins/native/native_capabilities.dart';
 import 'package:dsh_app/plugins/native/native_model.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
@@ -610,6 +611,96 @@ void main() {
         expect(chat.sentMessages, isEmpty);
       },
     );
+
+    testWidgets('a starter appends to the external agent draft without sending (#4111)', (tester) async {
+      usePhoneView(tester);
+      final chat = _ScriptedAgentChat(_agentView('claude', sessionId: null));
+      await tester.pumpWidget(
+        testApp(overrides: _agentOverrides(chat: chat, backendId: 'claude'), const AgentChatScreen()),
+      );
+      await pumpFrames(tester, 6);
+      final field = find.byType(TextField);
+      final l10n = tester.element(field).l10n;
+      await tester.enterText(field, 'draft\n');
+      await pumpFrames(tester);
+      await tester.tap(find.text(l10n.agentSuggestExplain));
+      await pumpFrames(tester);
+      final input = tester.widget<TextField>(field).controller!;
+      expect(input.text, 'draft\n${l10n.agentSuggestExplainPrompt}');
+      expect(input.selection, TextSelection.collapsed(offset: input.text.length));
+      expect(chat.sentMessages, isEmpty);
+    });
+
+    testWidgets('ACP commands with no input hint complete the draft before an explicit send', (tester) async {
+      usePhoneView(tester);
+      const backend = 'acp:agy';
+      final chat = _ScriptedAgentChat(
+        _agentView(
+          backend,
+          sessionId: null,
+        ).withCapabilities(const AgentSessionCapabilities(commands: [AgentCommand(name: 'agy-customizations')])),
+      );
+      await tester.pumpWidget(
+        testApp(
+          overrides: _agentOverrides(chat: chat, backendId: backend),
+          const AgentChatScreen(),
+        ),
+      );
+      await pumpFrames(tester);
+      final field = find.byType(TextField);
+      await tester.enterText(field, '/agy');
+      await pumpFrames(tester, 3);
+      final insert = find.textContaining('命令 · 填入').evaluate().length;
+      await tester.tap(find.textContaining('/agy-customizations'));
+      await pumpFrames(tester, 3);
+      expect(chat.sentMessages, isEmpty);
+      expect(insert, 1);
+      final input = tester.widget<TextField>(field);
+      expect(input.controller!.text, '/agy-customizations ');
+      expect(input.focusNode!.hasFocus, isTrue);
+      expect(find.byType(SlashPalette), findsNothing);
+      await tester.enterText(field, '/agy-customizations show my config');
+      await pumpFrames(tester, 3);
+      tester.widget<Composer>(find.byType(Composer)).onSend();
+      await pumpFrames(tester);
+      expect(chat.sentMessages.single.text, '/agy-customizations show my config');
+    });
+
+    testWidgets('agent and plugin slash picks keep the suffix, zero-argument commands still run alone', (tester) async {
+      usePhoneView(tester);
+      const backend = 'claude';
+      final chat = _ScriptedAgentChat(
+        _agentView(backend).withCapabilities(const AgentSessionCapabilities(commands: [AgentCommand(name: 'review')])),
+      );
+      final bridge = _AgentParityBridge(_multiBackendContribs());
+      await tester.pumpWidget(
+        testApp(
+          overrides: _agentOverrides(chat: chat, backendId: backend, bridge: bridge),
+          const AgentChatScreen(),
+        ),
+      );
+      await pumpFrames(tester);
+      final field = find.byType(TextField);
+      final input = tester.widget<TextField>(field).controller!;
+      Future<void> pick(String text, int caret, String name) async {
+        await tester.enterText(field, text);
+        input.selection = TextSelection.collapsed(offset: caret);
+        await pumpFrames(tester, 3);
+        await tester.tap(find.descendant(of: find.byType(SlashPalette), matching: find.textContaining('/$name')));
+        await pumpFrames(tester, 3);
+      }
+
+      await pick('  /review keep this', '  /rev'.length, 'review');
+      expect(chat.sentMessages, isEmpty);
+      expect(input.text, '  /review keep this');
+      expect(input.selection.baseOffset, '  /review '.length);
+      await pick('/ext保留草稿', '/ext'.length, 'extcmd');
+      expect(input.text, '/extcmd 保留草稿');
+      expect(input.selection.baseOffset, '/extcmd '.length);
+      await pick('/rev', '/rev'.length, 'review');
+      expect(input.text, isEmpty);
+      expect(chat.sentMessages.single.text, '/review');
+    });
 
     testWidgets('composer.commands runs via bridge without shadowing built-ins or sending to agent', (tester) async {
       usePhoneView(tester);

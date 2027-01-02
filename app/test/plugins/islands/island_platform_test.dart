@@ -141,6 +141,17 @@ void main() {
     });
   });
 
+  test('only Android requests a cookie flush, without passing cookies over the channel', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    await MethodChannelIslandPlatform(_channel, 'ios').flushCookies();
+    expect(calls, isEmpty);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await MethodChannelIslandPlatform(_channel, 'android').flushCookies();
+    expect(seen(), [
+      ['flushCookies', null],
+    ]);
+  });
+
   test('Android goes through as before', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await everyCall(MethodChannelIslandPlatform(_channel, 'android'));

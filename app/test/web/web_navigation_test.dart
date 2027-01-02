@@ -6,6 +6,20 @@ void main() {
   test('same origin stays, including a token and another path', () {
     expect(dshWebNavigation(base, 'http://127.0.0.1:8080/chat/123?token=local', true), DshWebNavigation.stay);
   });
+  test('only a single, unambiguous session tree enters the native save flow', () {
+    const zip = '/api/session.export?includeDescendants=true&sessionId=';
+    expect(dshSessionDownload(base.resolve('${zip}a+b%2Fc')), 'a b/c');
+    for (final link in [
+      zip,
+      '${zip}a&sessionId=b',
+      '${zip}a&includeDescendants=false',
+      '${zip}a&format=json',
+      '$zip%ff',
+      'http://name@127.0.0.1:8080${zip}a',
+    ]) {
+      expect(dshSessionDownload(base.resolve(link)), isNull, reason: link);
+    }
+  });
   test('other origins and mail open externally', () {
     for (final url in [
       'http://127.0.0.1:8081/',

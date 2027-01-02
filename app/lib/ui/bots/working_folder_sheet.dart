@@ -3,12 +3,13 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/bots_state.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
 import '../common/sheet_title_bar.dart';
+import '../providers/provider_widgets.dart' show SelectionTick;
+import '../settings/settings_widgets.dart';
 import '../theme/theme.dart';
 import 'bot_action_scope.dart';
 
@@ -23,7 +24,6 @@ Future<void> showWorkingFolderSheet(
   if (scope != null && (ref == null || !scope.connected(context, ref))) return Future.value();
   return showAppSheet<void>(
     context,
-    dismissal: SheetDismissal.button,
     isScrollControlled: true,
     builder: (_) => WorkingFolderSheet(botId: botId, roomId: roomId, workDir: workDir, scope: scope),
   );
@@ -97,28 +97,17 @@ class _WorkingFolderSheetState extends ConsumerState<WorkingFolderSheet> {
     final selected = _selected;
     setState(() => _saving = true);
     try {
-      final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(context.l10n.botsFolderConfirm),
-          content: SingleChildScrollView(
-            child: Text(
-              selected.isEmpty
-                  ? '$_defaultLabel${widget.botId != null && _catalog?.team != null ? '\n${_catalog!.team}' : ''}'
-                  : selected,
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-            FilledButton(
-              key: const ValueKey('folder-confirm'),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(context.l10n.commonSave),
-            ),
-          ],
-        ),
+      final confirmed = await showConfirm(
+        context,
+        title: context.l10n.botsFolderConfirm,
+        body: selected.isNotEmpty
+            ? selected
+            : widget.botId != null && _catalog?.team != null
+            ? '$_defaultLabel\n${_catalog!.team}'
+            : _defaultLabel,
+        action: context.l10n.botsFolderUse,
       );
-      if (confirmed != true || !_writable) return;
+      if (!confirmed || !_writable) return;
       setState(() => _error = null);
       if (widget.botId != null) {
         await _scope.api!.setBotWorkDir(widget.botId!, selected);
@@ -146,80 +135,92 @@ class _WorkingFolderSheetState extends ConsumerState<WorkingFolderSheet> {
   Widget build(BuildContext context) {
     ref.watch(dsBotProvider);
     final l10n = context.l10n;
+    final colors = DshColors.of(context);
+    final quiet = Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.textTertiary);
+    final danger = Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.danger);
     final current = _current;
     final enabled = _writable && !_saving;
     final paths = <String>{};
+    Widget note(String text, [TextStyle? style]) => Padding(
+      padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset + 8, 4, SheetTitleBar.inset + 8, 8),
+      child: Text(text, style: style ?? quiet),
+    );
+    Widget choice(Key key, String path, String title, String? subtitle) => Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: _selected == path,
+      enabled: enabled,
+      child: SettingsTile(
+        key: key,
+        title: title,
+        subtitle: subtitle,
+        trailing: Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: SelectionTick(checked: _selected == path, dimmed: !enabled),
+        ),
+        onTap: enabled ? () => setState(() => _selected = path) : null,
+      ),
+    );
     return SafeArea(
       top: false,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetTitleBar(l10n.botsWorkingFolder),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetTitleBar(l10n.botsWorkingFolder),
+          Flexible(
+            child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(l10n.botsFolderHint),
-                  const SizedBox(height: 16),
-                  Text(l10n.botsFolderCurrent, style: Theme.of(context).textTheme.titleSmall),
-                  SelectableText(widget.workDir ?? _defaultLabel),
-                  const SizedBox(height: 12),
+                  if (widget.workDir case final workDir?) note('${l10n.botsFolderCurrent} · $workDir'),
                   if (!current)
-                    Text(l10n.botsFolderUnavailable, style: TextStyle(color: DshColors.of(context).danger))
+                    note(l10n.botsFolderUnavailable, danger)
                   else ...[
-                    if (_loading) const Center(child: CircularProgressIndicator()),
-                    if (_catalog != null) ...[
-                      RadioGroup<String>(
-                        groupValue: _selected,
-                        onChanged: (value) {
-                          if (!enabled || value == null) return;
-                          Feel.tick();
-                          setState(() => _selected = value);
-                        },
-                        child: Column(
-                          children: [
-                            RadioListTile<String>(
-                              key: const ValueKey('folder-default'),
-                              value: '',
-                              enabled: enabled,
-                              title: Text(_defaultLabel),
-                              subtitle: widget.botId != null && _catalog!.team != null ? Text(_catalog!.team!) : null,
-                            ),
-                            for (final folder in _catalog!.folders)
-                              if (paths.add(folder.path))
-                                RadioListTile<String>(
-                                  key: ValueKey('folder:${folder.path}'),
-                                  value: folder.path,
-                                  enabled: enabled,
-                                  title: Text(folder.title),
-                                  subtitle: Text(folder.path),
-                                ),
-                          ],
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 32),
+                        child: Center(
+                          child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.2)),
                         ),
                       ),
-                      if (_catalog!.folders.isEmpty) Text(l10n.botsFolderNoChoices),
+                    if (_catalog case final catalog?) ...[
+                      SheetGroup(
+                        children: [
+                          choice(
+                            const ValueKey('folder-default'),
+                            '',
+                            _defaultLabel,
+                            widget.botId == null ? null : catalog.team,
+                          ),
+                          for (final folder in catalog.folders)
+                            if (paths.add(folder.path))
+                              choice(ValueKey('folder:${folder.path}'), folder.path, folder.title, folder.path),
+                        ],
+                      ),
+                      if (catalog.folders.isEmpty) note(l10n.botsFolderNoChoices),
                     ],
-                    if (_error != null) ...[
-                      Text(_error!, style: TextStyle(color: DshColors.of(context).danger)),
+                    if (_error case final error?) ...[
+                      note(error, danger),
                       if (_catalog == null)
-                        TextButton(onPressed: _loading ? null : _load, child: Text(l10n.commonRetry)),
+                        Center(
+                          child: TextButton(onPressed: _loading ? null : _load, child: Text(l10n.commonRetry)),
+                        ),
                     ],
                   ],
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    key: const ValueKey('folder-save'),
-                    onPressed: enabled && _validChoice && _selected != (widget.workDir ?? '') ? _save : null,
-                    child: Text(l10n.commonSave),
-                  ),
-                  const SizedBox(height: 16),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 12, SheetTitleBar.inset, 16),
+            child: FilledButton(
+              key: const ValueKey('folder-save'),
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              onPressed: enabled && _validChoice && _selected != (widget.workDir ?? '') ? _save : null,
+              child: Text(l10n.commonSave),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -96,6 +96,16 @@ async function fixture(t, configure = {}) {
   return { state, http, post, body, screenBody, info, agent, listeners, route, origin };
 }
 
+test('adapters without an image size declaration keep the original 512 limit', async t => {
+  const f = await fixture(t, { screenSupported: true });
+  const image = { ...f.screenBody().image, width: 513 };
+  const result = await f.http({ path: PATH + '/screen', method: 'POST', body: f.screenBody({ image }) });
+  assert.equal(result.body.at(-1).dispatched, false);
+  assert.equal(result.body.at(-1).terminal, 'preflight_error');
+  assert.equal(f.state.prepares, 0);
+  assert.equal(f.state.invocations, 0);
+});
+
 test('owner authentication and exact input validation run before model preparation', async t => {
   const f = await fixture(t); const baseline = f.state.resolves;
   for (const [auth, status] of [['reader', 403], ['anonymous', 401]]) {
@@ -112,7 +122,7 @@ test('owner authentication and exact input validation run before model preparati
   for (const auth of ['reader', 'anonymous']) {
     assert.equal((await f.http({ path: `${PATH}/screen`, method: 'POST', auth, body: f.screenBody() })).body.dispatched, false);
   }
-  for (const extra of [{ sessionId: 'session' }, { tools: [] }, { image: { mediaType: 'image/jpeg', width: 513, height: 1, data: '/9j/2Q==' } }]) {
+  for (const extra of [{ sessionId: 'session' }, { tools: [] }, { image: { mediaType: 'image/jpeg', width: 1025, height: 1, data: '/9j/2Q==' } }]) {
     assert.equal((await f.http({ path: `${PATH}/screen`, method: 'POST', body: f.screenBody(extra) })).status, 400);
   }
   assert.equal(f.state.prepares, 0); assert.equal(f.state.invocations, 0);

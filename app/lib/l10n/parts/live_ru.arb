@@ -1,4 +1,7 @@
 {
+  "notifyHideDetails": "Скрыть детали чата",
+  "notifyHideDetailsHint": "Уведомления и питомец показывают только статус. Подробности — в чате",
+  "searchKwNotifyHideDetails": "конфиденциальность блокировка уведомления предпросмотр скрыть сводка подтверждение",
   "liveThinking": "Думает",
   "liveWorking": "В работе",
   "liveJuggling": "Субагенты помогают",
@@ -28,8 +31,12 @@
   "livePublicFailed": "В DSH произошла ошибка",
   "liveSettingsTitle": "Живая активность",
   "liveSettingsSwitch": "Показывать живую активность",
-  "liveSettingsSubtitle": "Отображает прогресс в строке состояния, на экране блокировки или острове во время работы DSH, ожидания подтверждения и управления телефоном",
-  "liveSettingsFooter": "Использует Android 16 Live Updates и HyperOS Focus: поддерживаются Pixel, OPPO/OnePlus/realme ColorOS 16 (Fluid Cloud), Honor MagicOS 10 (Magic Capsule), Xiaomi/Redmi HyperOS 3.1+ (Super Island) и Focus, Samsung One UI 8+ (Now Bar) и глобальная vivo OriginOS 6.",
+  "liveSettingsSubtitle": "Ход задачи в строке состояния и на экране блокировки",
+  "liveChipStatus": "Статус в свёрнутом виде",
+  "liveChipStatusHint": "Статус в чипе вместо таймера",
+  "searchKwLiveChipStatus": "строка состояния,капсула,таймер,остров,текущая активность",
+  "searchNeedsLiveUpdates": "Нужно разрешить Live Updates в Android 16 или новее",
+  "liveSettingsFooter": "Нужны Live Updates в Android 16 или фокус-уведомления HyperOS. Место показа выбирает система.",
   "liveUnsupported": "Не поддерживается на этой системе",
   "liveBlockedTitle": "Живые активности отключены",
   "liveBlockedText": "Включите «Живые активности» для DSH Go в системных настройках (на некоторых устройствах — «Живые оповещения»).",
@@ -52,8 +59,8 @@
   "liveDiagFocusOff": "Focus отключён",
   "liveStop": "Остановить",
   "liveStale": "Обновление приостановлено · откройте приложение",
-  "liveIosSubtitle": "Показывает питомца, прогресс и таймер на Dynamic Island и экране блокировки",
-  "liveIosFooter": "Требуется iOS 16.2+ (Dynamic Island или экран блокировки; заголовки скрыты на экране блокировки). В iOS 17+ можно остановить ход прямо с карточки; при приостановке приложения системой отображается «Обновление приостановлено».",
+  "liveIosSubtitle": "Ход задачи в Dynamic Island и на экране блокировки",
+  "liveIosFooter": "Нужна iOS 16.2 или новее; с iOS 17 ход можно остановить с карточки. На экране блокировки нет названий, а при остановке приложения прогресс не обновляется.",
   "liveIosUnsupported": "Требуется iOS 16.2 или новее",
   "liveIosBlockedText": "Включите «Живые активности» в «Настройки» → «DSH Go»"
 }

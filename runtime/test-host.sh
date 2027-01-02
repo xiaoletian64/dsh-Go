@@ -174,9 +174,21 @@ for name in m["dshPatches"]:
         if rel in terminal:
             assert terminal[rel] == pin["before"], (name, rel, 'broken ordered hash chain')
         terminal[rel] = pin["after"]
+# Patching precedes packaging. Only a build that pruned development metadata
+# may omit those targets. Still verify every file it shipped.
+report = os.path.join(os.path.dirname(manifest), "../../build-report.json")
+build = json.load(open(report)) if os.path.isfile(report) else {}
+pruned = (build.get("dropped", {}).get("dev-metadata", 0) > 0
+          and build["archiveSha256"] == m["rootfsSha256"])
+omitted = 0
 for rel, expected in terminal.items():
-    got = hashlib.sha256(open(os.path.join(root, "opt/dsh", rel), "rb").read()).hexdigest()
+    path = os.path.join(root, "opt/dsh", rel)
+    if pruned and not os.path.lexists(path) and rtbuild.dsh_drop_reason(rel, m["abi"], True) == "dev-metadata":
+        omitted += 1
+        continue
+    got = hashlib.sha256(open(path, "rb").read()).hexdigest()
     assert got == expected, (rel, got)
+print(f"verified {len(terminal) - omitted} patched files, {omitted} pruned metadata files")
 assert os.path.isfile(os.path.join(root, "opt/dsh-go/dsh-go-bridge/lib/client.js"))
 assert "/opt/dsh-go/dsh-go-bridge/lib/index.js" in open(os.path.join(root, "etc/dsh-app/dsh-web.patch.yml")).read()
 PY

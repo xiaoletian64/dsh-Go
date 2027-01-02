@@ -23,7 +23,7 @@ enum LaunchImportProblem {
   unavailable,
 
   /// A picture or an animation over [LaunchImport.maxPictureBytes] (the launch screen's 8 MB,
-  /// the wallpaper's 15).
+  /// the wallpaper's 25).
   tooLarge,
 
   /// Next to clips: anything over [LaunchImport.maxBytes] (the launch screen's 30 MB), known
@@ -111,7 +111,7 @@ class LaunchImport {
   final DateTime Function() now;
 
   /// Files over this are refused (the picker's budget too): the launch screen's 30 MB by default,
-  /// the wallpaper's own (15 MB) for its import.
+  /// the wallpaper's own (25 MB) for its import.
   final int maxBytes;
 
   /// Clips too (the launch screen). False: the picker shows photos only, and a clip is
@@ -119,7 +119,7 @@ class LaunchImport {
   final bool videos;
 
   /// A picture or an animation over this is [LaunchImportProblem.tooLarge]: it is decoded whole.
-  /// [pictureLimit] when given (the wallpaper's 15 MB next to its clips' 30); else, next to clips
+  /// [pictureLimit] when given (the wallpaper's 25 MB next to its clips' 30); else, next to clips
   /// (the launch screen), 8 MB, and with photos only, [maxBytes].
   int get maxPictureBytes => math.min(pictureLimit ?? (videos ? CustomLaunch.maxImageBytes : maxBytes), maxBytes);
 

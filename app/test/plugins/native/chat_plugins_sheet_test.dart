@@ -1,7 +1,7 @@
 // The chat page's 「插件」 sheet (docs/design/plugin-seams.md): the
 // entry is the last capsule above the composer (outside the eight), there
 // only while the conversation has native chat.panel panels or web plugins'
-// chat-page parts. Native panels come first, by plugin name; the web parts
+// chat-page parts or global sidebar panels. Native panels come first; the web parts
 // are one panel island under a line naming whose they are. Every way the
 // island can't come up — the route guard off, no room, a part ui.json sends
 // to the web, no ready within 8 s, the page giving up — is one 「在网页版打开」
@@ -11,13 +11,19 @@
 
 import 'dart:io';
 
+import 'package:dsh_app/plugins/seams/seat_preferences.dart'
+    show chatPluginPreferencesProvider, hiddenChatWebPluginsProvider;
 import 'package:dsh_app/plugins/seams/seams.dart';
+import 'package:dsh_app/state/agent_backend_state.dart' show activeAgentBackendProvider;
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/sessions_state.dart' show currentSessionProvider;
+import 'package:dsh_app/ui/pets/pet_menu.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/plugins/islands/islands.dart';
 import 'package:dsh_app/ui/plugins/native/chat_plugins_sheet.dart';
 import 'package:dsh_app/ui/plugins/native/composer_capsules.dart';
 import 'package:dsh_app/ui/plugins/native/native_composer_bar.dart';
+import 'package:dsh_app/ui/plugins/seats/plugin_seat_page.dart';
 import 'package:dsh_app/ui/plugins/seats/seat_links.dart' show seatWebOpenerProvider;
 import 'package:dsh_app/ui/plugins/view/plugin_view.dart';
 import 'package:dsh_app/ui/theme/glass.dart';
@@ -31,6 +37,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../chat/support/harness.dart';
+import '../../pets/support.dart' show deepy;
 import '../seats/support.dart' as seats;
 import 'support.dart';
 
@@ -115,13 +122,13 @@ List<Override> _overrides(
   FakeBridge bridge, {
   Map<String, List<SlotOccupant>> web = const {},
   bool routeGuard = true,
-  IslandBudget budget = const OpenIslandBudget(),
+  IslandBudget? budget = const OpenIslandBudget(),
   SeatRenderers? renderers,
   SeatOverrides seatOverrides = SeatOverrides.none,
 }) => [
   ...nativeOverrides(bridge, bundles: [seats.probeBundle, seats.petBundle]),
   seatInventoryProvider.overrideWith((ref) => seats.seatInventory(occupancy: web, routeGuard: routeGuard)),
-  islandBudgetProvider.overrideWithValue(budget),
+  if (budget != null) islandBudgetProvider.overrideWithValue(budget),
   seatRenderersProvider.overrideWithValue(renderers ?? seats.testRenderers()),
   seatWebOpenerProvider.overrideWithValue((context, ref, target) => seats.openedWeb.add(target)),
   seatOverridesProvider.overrideWithValue(seatOverrides),
@@ -177,6 +184,45 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     seats.openedWeb.clear();
+  });
+
+  group('pet menu', () {
+    for (final (session, backend, panels, visible) in [
+      ('s1', null, true, true),
+      ('s1', 'external', true, false),
+      ('s1', null, false, false),
+      (null, null, true, false),
+    ]) {
+      testWidgets('plugin panels for session=$session backend=$backend panels=$panels', (tester) async {
+        usePhoneView(tester);
+        await tester.pumpWidget(
+          testApp(
+            Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showPetMenu(context, pack: deepy),
+                  child: const Text('pet'),
+                ),
+              ),
+            ),
+            overrides: [
+              ..._overrides(_bridge(panels: panels)),
+              currentSessionProvider.overrideWith(() => FixedSession(session)),
+              activeAgentBackendProvider.overrideWithValue(backend),
+            ],
+          ),
+        );
+        await tester.tap(find.text('pet'));
+        await pumpFrames(tester, 12);
+        expect(find.text('宠物设置'), findsOneWidget);
+        expect(find.text('插件'), visible ? findsOneWidget : findsNothing);
+        if (visible) {
+          await tester.tap(find.text('插件'));
+          await pumpFrames(tester, 16);
+          expect(tester.widget<ChatPluginsSheet>(find.byType(ChatPluginsSheet)).sessionId, session);
+        }
+      });
+    }
   });
 
   group('content', () {
@@ -288,10 +334,17 @@ void main() {
       // 对话详情-only one is not here.
       final container = ProviderScope.containerOf(tester.element(find.byType(NativeComposerBar)));
       expect(container.read(chatNativePanelsProvider).map((p) => p.id), ['usage', 'album']);
-      final labels = _capsules(tester);
-      expect(labels, hasLength(9));
-      expect(labels.last, '插件');
-      expect(labels.where((l) => l.startsWith('按钮')), hasLength(8));
+      // The reorderable strip builds only the actions close to the viewport.
+      final row = tester.widget<ComposerCapsuleRow>(find.byType(ComposerCapsuleRow));
+      expect(row.items.map((item) => item.label), [for (var i = 0; i < 8; i++) '按钮$i', '插件']);
+      await tester.drag(find.byType(ComposerCapsuleRow), const Offset(-650, 0));
+      await pumpFrames(tester, 12);
+      final shortcut = find.widgetWithText(ComposerCapsule, '插件').hitTestable();
+      expect(shortcut, findsOneWidget);
+      await tester.tap(shortcut);
+      await pumpFrames(tester, 12);
+      expect(find.byType(PluginFrame), findsNWidgets(2));
+      await tester.pumpWidget(const SizedBox.shrink());
 
       await tester.pumpWidget(_bar(_overrides(_bridge(panels: false, capsules: 1))));
       await pumpFrames(tester);
@@ -315,7 +368,7 @@ void main() {
   });
 
   group('the side panel\'s pane', () {
-    Finder otherPages() => find.widgetWithText(ListPageRow, '插件');
+    Finder otherPages() => find.widgetWithText(ListPageRow, '查看插件页面');
 
     Future<void> pane(WidgetTester tester, Map<String, List<SlotOccupant>> web, {VoidCallback? onOtherPages}) async {
       usePhoneView(tester);
@@ -376,6 +429,88 @@ void main() {
   });
 
   group('sheet', () {
+    final sidebar = {
+      Slots.panelList: [seats.occupant(Slots.panelList, seats.probe, 'k4-panel', label: '控制面板')],
+      Slots.main: [seats.occupant(Slots.main, seats.probe, 'k4-panel')],
+    };
+
+    testWidgets('a sidebar-only panel opens at root scope without a chat contribution', (tester) async {
+      await _openSheet(tester, _overrides(_bridge(panels: false), web: sidebar));
+      expect(find.text('控制面板'), findsOneWidget);
+      await tester.tap(find.text('控制面板'));
+      await pumpFrames(tester, 12);
+      final page = tester.widget<PluginSeatPage>(find.byType(PluginSeatPage));
+      expect(page.request.slot, Slots.main);
+      expect(page.request.cell, 'k4-panel');
+      expect(page.request.sessionId, isNull);
+      expect(seats.openedWeb, isEmpty);
+    });
+
+    testWidgets('hiding the last entry dismisses the sheet without popping its panel', (tester) async {
+      await _openSheet(tester, _overrides(_bridge(panels: false), web: sidebar));
+      await tester.tap(find.text('控制面板'));
+      await pumpFrames(tester, 12);
+      final page = tester.element(find.byType(PluginSeatPage));
+      final prefs = ProviderScope.containerOf(page, listen: false).read(chatPluginPreferencesProvider.notifier);
+      await prefs.setVisible(HostRef.local, seats.probe, false);
+      await pumpFrames(tester, 12);
+      expect(find.byType(PluginSeatPage), findsOneWidget);
+      Navigator.of(page).pop();
+      await pumpFrames(tester, 24);
+      expect(find.byType(ChatPluginsSheet), findsNothing);
+    });
+
+    test('unlisted and hidden web panels do not create a chat entry', () {
+      final hidden = _container([
+        ..._overrides(_bridge(panels: false), web: sidebar),
+        hiddenChatWebPluginsProvider.overrideWithValue({seats.probe}),
+      ]);
+      final unlisted = _container(_overrides(_bridge(panels: false), web: {Slots.main: sidebar[Slots.main]!}));
+      expect(hidden.read(chatPluginsHaveContentProvider('s1')), isFalse);
+      expect(unlisted.read(chatPluginsHaveContentProvider('s1')), isFalse);
+    });
+
+    testWidgets('the chat island keeps the last WebView slot it just acquired', (tester) async {
+      var live = <LiveIsland>[];
+      await _openSheet(tester, [
+        ..._overrides(_bridge(panels: false), web: _web, budget: null),
+        islandBudgetProvider.overrideWith(
+          (ref) => IslandBudgetSnapshot(supported: true, max: 1, live: live, allowHost: (_) => true),
+        ),
+      ]);
+      final island = find.byType(seats.FakeIsland);
+      final before = tester.element(island);
+      final spec = tester.widget<seats.FakeIsland>(island).spec;
+      final owner = ProviderScope.containerOf(before);
+      // The pool notifies the planner immediately after acquiring the panel.
+      live = [LiveIsland(key: spec.key, form: spec.form, visible: true, lastSeen: DateTime(2026))];
+      owner.invalidate(islandBudgetProvider);
+      await pumpFrames(tester, 12);
+      expect(island, findsOneWidget);
+      expect(tester.element(island), same(before));
+      expect(owner.read(chatWebPluginsProvider('s2')).island, isNull);
+    });
+
+    for (final landscape in [false, true]) {
+      testWidgets('the keyboard leaves plugin controls reachable, landscape=$landscape', (tester) async {
+        await _openSheet(tester, _overrides(_bridge(panels: false), web: _web));
+        final view = tester.view;
+        if (landscape) view.physicalSize = const Size(1688, 780);
+        view.viewInsets = FakeViewPadding(bottom: landscape ? 420 : 600);
+        await pumpFrames(tester, 12);
+        final keyboardTop = (view.physicalSize.height - view.viewInsets.bottom) / view.devicePixelRatio;
+        final list = find.byKey(const ValueKey('chat-plugins-list'));
+        expect(tester.getBottomRight(list).dy, lessThanOrEqualTo(keyboardTop));
+        expect(tester.getSize(list).height, greaterThanOrEqualTo(kMinInteractiveDimension));
+        final link = find.text('在网页版打开');
+        await tester.ensureVisible(find.text('在网页版打开', skipOffstage: false));
+        await pumpFrames(tester, 12);
+        expect(link.hitTestable(), findsOneWidget);
+        await tester.tap(link);
+        expect(seats.openedWeb.single, const DshWebTarget(sessionId: 's1'));
+      });
+    }
+
     testWidgets('native panels first, then whose the web parts are, then their island; 20 on both sides', (
       tester,
     ) async {

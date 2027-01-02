@@ -2,6 +2,14 @@ package io.github.ccch1mneyyy.dsh_app.phone.background
 
 /** Exact platform registration retained across an uncertain RPC; caller serializes access. */
 internal class TreeRegistration<C : Any>(private val unregisterClient: (C) -> Unit) {
+    companion object {
+        /** Resolve the paired cleanup API before any registration can leave a live client. */
+        fun forManager(managerType: Class<*>, manager: Any, clientType: Class<*>): TreeRegistration<Any> {
+            val remove = managerType.getMethod("unregisterUiTestAutomationService", clientType)
+            return TreeRegistration { original -> remove.invoke(manager, original) }
+        }
+    }
+
     private var client: C? = null
     private var unregisterAttempts = 0L
 

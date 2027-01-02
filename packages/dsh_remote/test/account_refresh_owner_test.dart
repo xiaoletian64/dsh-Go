@@ -46,6 +46,103 @@ void main() {
     await server.close();
   });
 
+  for (final accepted in [true, false]) {
+    test('a previous backend refresh (accepted: $accepted) cannot affect restoration after a new login', () async {
+      await signIn();
+      final replacement = newAccount();
+      addTearDown(replacement.close);
+      final gate = _Gate();
+      addTearDown(gate.release);
+      if (accepted) {
+        server.beforeRefreshResponse = gate.wait;
+      } else {
+        server.beforeRefreshRequest = gate.wait;
+      }
+      final rotating = _outcome(account.refresh());
+      await gate.entered.future;
+      final current = await replacement.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password);
+      final committed = storedCredentials();
+      gate.release();
+      await rotating;
+
+      expect(storedCredentials() == committed, isTrue, reason: 'the replacement sign-in owns the stored credentials');
+      final restored = newAccount();
+      addTearDown(restored.close);
+      expect((await restored.currentUser())?.deviceId, current.deviceId);
+      expect(await restored.listHosts(), isEmpty);
+    });
+  }
+
+  test('two restored backends share one rotating refresh and retain a working login', () async {
+    await signIn();
+    final replacement = newAccount();
+    addTearDown(replacement.close);
+    await replacement.currentUser();
+    final gate = _Gate();
+    addTearDown(gate.release);
+    server.beforeRefreshResponse = gate.wait;
+    final first = _outcome(account.accessToken(forceRefresh: true));
+    await gate.entered.future;
+    final reconnected = _outcome(replacement.accessToken(forceRefresh: true));
+    await Future<void>.delayed(Duration.zero);
+    gate.release();
+    final result = await first;
+    expect(result is String, isTrue);
+    expect(await reconnected == result, isTrue, reason: 'no second request with an already rotated refresh token');
+    expect(await replacement.listHosts(), isEmpty);
+    expect(server.refreshCount, 1);
+    final restored = newAccount();
+    addTearDown(restored.close);
+    expect(await restored.currentUser(), isNotNull);
+    expect(await restored.listHosts(), isEmpty);
+  });
+
+  test('a backend loaded before another rotation cannot reuse the old refresh token', () async {
+    await signIn();
+    final replacement = newAccount();
+    addTearDown(replacement.close);
+    await replacement.currentUser();
+    await account.refresh();
+    await replacement.refresh();
+    expect(await replacement.listHosts(), isEmpty);
+    final restored = newAccount();
+    addTearDown(restored.close);
+    expect(await restored.currentUser(), isNotNull);
+    expect(await restored.listHosts(), isEmpty);
+  });
+
+  test('a backend restored while signed out cannot clear a newer login elsewhere', () async {
+    expect(await account.currentUser(), isNull);
+    final replacement = newAccount();
+    addTearDown(replacement.close);
+    await replacement.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password);
+    await account.logout();
+    final restored = newAccount();
+    addTearDown(restored.close);
+    expect(await restored.currentUser(), isNotNull);
+    expect(await restored.listHosts(), isEmpty);
+  });
+
+  test('logout on a second restored backend retires a pending refresh', () async {
+    await signIn();
+    final replacement = newAccount();
+    addTearDown(replacement.close);
+    await replacement.currentUser();
+    final gate = _Gate();
+    addTearDown(gate.release);
+    server.beforeRefreshResponse = gate.wait;
+    final rotating = _outcome(account.refresh());
+    await gate.entered.future;
+    await replacement.logout(revokeDevice: false);
+    gate.release();
+    await rotating;
+    expect(await account.currentUser(), isNull);
+    expect(storedCredentials(), isNull);
+    final restored = newAccount();
+    addTearDown(restored.close);
+    expect(await restored.currentUser(), isNull);
+  });
+
   test('late accepted refresh cannot restore an account after normal logout', () async {
     await signIn();
     // The server may reject an access token the client still considers fresh.

@@ -142,7 +142,7 @@ void main() {
           await _act(tester, first.id, '停用');
         case 'delete':
           await _act(tester, first.id, '删除正则');
-          await tester.tap(find.widgetWithText(TextButton, '删除'));
+          await tester.tap(find.widgetWithText(FilledButton, '删除'));
           await tester.pumpAndSettle();
         case 'import':
           await _import(tester);
@@ -214,7 +214,7 @@ void main() {
 
     await _act(tester, id, '删除正则');
     expect(find.text('删除正则「去掉思考」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect((await tavern.listRegexScripts()).map((s) => s.name), ['状态栏']);
   });

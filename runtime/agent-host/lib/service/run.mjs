@@ -83,10 +83,16 @@ function run(version) {
 }
 
 rmSync(stopFile, { force: true });
-let waits = 0, early = 0, steady = false;
+let waits = 0, early = 0, steady = false, lastHash;
 for (;;) {
   if (stopping || existsSync(stopFile)) break;
   const state = readState(), started = Date.now();
+  // An install can publish another build while the old child is running
+  // or waiting to retry. Its crashes do not count against the new build.
+  if (state.current.hash !== lastHash) {
+    lastHash = state.current.hash;
+    waits = early = 0;
+  }
   const code = await run(state.current);
   if (stopping || code === STOPPED || code === ALREADY_RUNNING || existsSync(stopFile)) break;
   if (code === RESTART) { waits = early = 0; steady = true; continue; }

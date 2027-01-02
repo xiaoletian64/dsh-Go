@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone
 
+import java.text.BreakIterator
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -16,11 +17,18 @@ object PhoneThoughts {
 
     /** [text] for [session]; null or blank forgets it. Kept to [MAX_CHARS] from the end: the newest words matter. */
     fun set(session: String, text: String?) {
-        val words = text?.trim()?.takeIf { it.isNotEmpty() }?.takeLast(MAX_CHARS)
+        val words = text?.trim()?.let { tailFrom(it, it.length - MAX_CHARS) }?.takeIf { it.isNotEmpty() }
         val changed = if (words == null) bySession.remove(session) != null else bySession.put(session, words) != words
         // A conversation that never said it was done can't pile up: only a handful drive the phone.
         if (bySession.size > MAX_SESSIONS) bySession.keys.filter { it != session }.take(bySession.size - MAX_SESSIONS).forEach(bySession::remove)
         if (changed) listener?.invoke()
+    }
+
+    /** Keep the tail at or after the requested UTF-16 offset, without splitting a displayed character. */
+    internal fun tailFrom(text: String, start: Int): String {
+        if (start <= 0) return text
+        val boundaries = BreakIterator.getCharacterInstance().apply { setText(text) }
+        return text.substring(boundaries.following(start - 1))
     }
 
     fun get(session: String?): String? = session?.let(bySession::get)

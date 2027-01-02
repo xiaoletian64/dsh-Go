@@ -1,9 +1,11 @@
+# Pass known network codes through the generic transport error without endpoint or header data (deepseek-stream-idle.test.mjs).
 # Preserve attachment error code, message and cause: 0.3 wraps missing local images as TRANSPORT; deepseek-attachment-error.test.mjs.
 # Recognize unnamed provider error frames: 0.3 loses their message behind an SSE type mismatch; deepseek-unnamed-error.test.mjs.
 # Publish observed usage before interruptions, with sparse/zero evidence and detached snapshots: 0.3 only yields final normalized totals; deepseek-refusal.test.mjs.
 # Repair empty tool names only in detached request history: 0.3 still sends rejected names; empty-tool-name-replay.test.mjs.
 # Encode Files multipart as bytes and reject pre-cancelled work before construction: native FormData can reject separately from the caught upload; deepseek-files-upload-cancel.test.mjs.
 # Keep each occurrence name in normalized-image errors; rc.1 reuses the first ref for equal bytes (deepseek-image-diagnostic-name.test.mjs).
+# Count only translated Messages events toward idle liveness; rc.2 accepts keepalives forever (#4399, deepseek-stream-idle.test.mjs).
 --- a/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js
 @@ -3,10 +3,10 @@
@@ -89,15 +91,35 @@
  				input: toolInput(block.arguments)
  			};
  			default: return unsupported(`assistant content ${block.type}`);
-@@ -1920,6 +1936,7 @@
+@@ -1909,5 +1925,5 @@
+-* @param activity - pulse the idle watchdog for events and heartbeat comments.
++* @param activity - reset the idle timer for message progress, including non-emitting signature deltas.
+ * @returns JSON events, including message_stop; the translator owns completion.
+ */
+ async function* parseSse(body, activity) {
+-	const events = body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream({ onComment: activity }));
++	const events = body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream());
+@@ -1915 +1930,0 @@
+-		activity();
+@@ -1920,6 +1935,17 @@
  			throw new LlmError("DeepSeek Messages SSE contains invalid JSON", "MALFORMED_RESPONSE");
  		}
  		const event = object(raw);
 +		if (frame.event === void 0 && event.type === void 0 && typeof event.error?.message === "string") throw providerError(event, void 0);
  		if (typeof event.type !== "string" || frame.event !== void 0 && frame.event !== event.type) throw new LlmError("DeepSeek Messages SSE event type mismatch", "MALFORMED_RESPONSE");
  		if (event.type === "error") throw providerError(event, void 0);
++		// Ignore heartbeats and unknown events before they can extend an outstanding read.
++		if (![
++			"message_start",
++			"content_block_start",
++			"content_block_delta",
++			"content_block_stop",
++			"message_delta",
++			"message_stop"
++		].includes(event.type)) continue;
++		activity();
  		yield event;
-@@ -1943,7 +1960,7 @@
+@@ -1943,7 +1969,7 @@
  	if (!Number.isSafeInteger(event.index) || event.index < 0) return malformed("invalid block index");
  	return event.index;
  }
@@ -106,7 +128,7 @@
  	const fields = object(raw);
  	for (const [wire, local] of Object.entries({
  		input_tokens: "inputTokens",
-@@ -1955,6 +1972,8 @@
+@@ -1955,6 +1981,8 @@
  		if (value === void 0) continue;
  		if (!Number.isSafeInteger(value) || value < 0) return malformed(`invalid ${wire}`);
  		usage[local] = value;
@@ -115,7 +137,7 @@
  	}
  }
  function startBlock(event, index) {
-@@ -2076,13 +2095,19 @@
+@@ -2076,13 +2104,19 @@
  		inputTokens: 0,
  		outputTokens: 0
  	};
@@ -136,7 +158,15 @@
  			started = true;
  			continue;
  		}
-@@ -2136,14 +2161,14 @@
+@@ -2089,7 +2122,0 @@
+-		if (![
+-			"content_block_start",
+-			"content_block_delta",
+-			"content_block_stop",
+-			"message_delta",
+-			"message_stop"
+-		].includes(String(event.type))) continue;
+@@ -2136,14 +2163,14 @@
  			const delta = object(event.delta);
  			if (delta.stop_reason === "refusal") refused = refusal(delta.stop_details);
  			else if (delta.stop_reason != null) reason = stopReason(delta.stop_reason);
@@ -168,12 +198,22 @@
  			yield {
  				type: "finish",
  				reason,
-@@ -2303,6 +2325,7 @@
+@@ -2303,6 +2327,16 @@
  				if (timeoutOf(watchdog.signal, "MESSAGES_IDLE") !== void 0) throw new LlmError("DeepSeek Messages stream idle timeout", "TIMEOUT", { cause: error });
  				if (options.signal?.aborted) throw new LlmError("DeepSeek Messages request aborted", "ABORTED", { cause: error });
  				if (error instanceof LlmError) throw error;
 +				if (isAttachmentError(error)) throw new LlmError(error.message, error.code, { cause: error });
- 				throw new LlmError("DeepSeek Messages transport failed", "TRANSPORT", { cause: error });
+-				throw new LlmError("DeepSeek Messages transport failed", "TRANSPORT", { cause: error });
++				// fetch hides the useful network code under cause. Never publish its free text or URL.
++				const code = error?.cause?.code ?? error?.code;
++				const known = [
++					"ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH",
++					"ECONNRESET", "EPIPE", "UND_ERR_SOCKET", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT",
++					"UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "CERT_HAS_EXPIRED",
++					"ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
++					"UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT"
++				].includes(code);
++				throw new LlmError("DeepSeek Messages transport failed" + (known ? " (" + code + ")" : ""), "TRANSPORT", { cause: error });
  			} finally {
  				consumer.abort();
 

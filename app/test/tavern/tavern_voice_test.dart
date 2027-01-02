@@ -44,8 +44,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // An empty box offers the mic in place of send.
+    // The mic must not displace the action that adds a fresh character reply.
     expect(find.byIcon(AppIcons.voice), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('让林晚接着说'));
+    for (var i = 0; i < 200; i++) {
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    await tester.pumpAndSettle();
+    expect(await tavern.path(chat), hasLength(2));
+    expect(bridge.calls, isEmpty);
     await tester.tap(find.byIcon(AppIcons.voice));
     await _settle(tester);
     expect(bridge.calls, ['permission', 'recognizer']);

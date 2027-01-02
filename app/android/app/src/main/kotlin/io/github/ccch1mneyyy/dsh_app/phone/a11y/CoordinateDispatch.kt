@@ -75,3 +75,27 @@ internal class CoordinateDispatch(
 internal fun coordinateFailureMessage(attempted: Boolean): String = if (attempted)
     "系统未确认手势完成；可能已产生部分效果，请先读屏，不要直接重试。" // l10n:keep agent gesture result
 else "没有发出手势，请重新读屏（带截图）后再试。" // l10n:keep agent gesture result
+
+/** The window list is topmost first. A split pane beside another app is not an obstruction. */
+internal fun coordinateChangeMessage(windows: List<UiWindow>, ownPackage: String, x: Int, y: Int,
+                                     previous: ScreenObservation, current: ScreenObservation): String {
+    val before = previous.screen
+    val after = current.screen
+    if (before.width != after.width || before.height != after.height) {
+        return "屏幕尺寸已从 ${before.width}×${before.height} 变为 ${after.width}×${after.height}，没有点击。请用 screen(image:true) 获取新坐标。" // l10n:keep agent screen result
+    }
+    val top = windows.firstOrNull { it.bounds.contains(x, y) }
+    if (top?.packageName == ownPackage && windows.any {
+            it.kind == WindowKind.APP && !it.packageName.isNullOrBlank() && it.packageName != ownPackage && it.bounds.contains(x, y)
+        }) {
+        return "截图目标被 DSH 窗口遮挡，没有点击。请移开窗口后重新看屏幕。" // l10n:keep agent screen result
+    }
+    if (previous.packageName != null && current.packageName != null && previous.packageName != current.packageName) {
+        return "前台应用已切换，没有点击。请用 screen(image:true) 重新核对目标应用，不要沿用旧坐标。" // l10n:keep agent screen result
+    }
+    if (current.incomplete || previous.incomplete) {
+        val source = if (current.incomplete) "本次" else "上次" // l10n:keep agent screen result
+        return "${source}读屏不完整，没有发出坐标手势。请稍后用 screen(image:true) 重新核对，仍不完整时用 handoff。" // l10n:keep agent screen result
+    }
+    return "截图目标附近或当前应用已变化，没有点击。等滚动或动画稳定后用 screen(image:true) 重新核对，不要沿用旧坐标。" // l10n:keep agent screen result
+}

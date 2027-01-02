@@ -4,15 +4,19 @@
 // `flutter test --update-goldens test/plugins/seats/plugin_web_places_test.dart`.
 
 import 'package:dsh_app/plugins/seams/seams.dart';
+import 'package:dsh_app/state/hosts_state.dart' show HostRef;
 import 'package:dsh_app/ui/plugins/plugin_detail_sheet.dart';
 import 'package:dsh_app/ui/plugins/plugins_screen.dart';
 import 'package:dsh_app/ui/plugins/seats/plugin_web_places.dart';
+import 'package:dsh_app/ui/web/dsh_web_launcher.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteHostSession;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../chat/support/harness.dart' as chat;
+import '../../remote_web/support.dart' show WebCarrier, WebRpc;
 import '../../shell/golden_harness.dart';
 import '../support/fake_plugin_host.dart';
 import 'support.dart';
@@ -176,6 +180,40 @@ void main() {
   });
 
   group('section', () {
+    testWidgets('relay offers the web home only when the tunnel supports it', (tester) async {
+      final rpc = WebRpc();
+      final session = RemoteHostSession(rpc: rpc, capabilities: const ['dsh.web.v1']);
+      final carrier = WebCarrier(session);
+      addTearDown(carrier.close);
+      addTearDown(rpc.close);
+      final inventory = SeatInventory.from(ClientInventory.combine(bundles: [probeBundle]));
+      expect(inventory.webReachable, isFalse);
+      expect(inventory.infoOf(probe).hasClient, isFalse);
+
+      Future<void> show(DshWebAccess access) async {
+        await tester.pumpWidget(
+          chat.testApp(
+            const Scaffold(body: PluginWebPlacesSection(package: probe)),
+            overrides: [
+              ...seatOverrides(inventory: inventory, host: const HostRef.relay('host')),
+              dshWebAccessProvider.overrideWithValue(access),
+            ],
+          ),
+        );
+        await tester.pump();
+      }
+
+      final home = find.byKey(const ValueKey('web-place-relay-home'));
+      await show(const NoDshWeb('not connected'));
+      expect(home, findsNothing);
+      await show(RelayDshWeb(carrier, session));
+      expect(home, findsOneWidget);
+      await tester.tap(home);
+      expect(openedWeb.single.isHome, isTrue);
+      await show(const NoDshWeb('disconnected'));
+      expect(home, findsNothing);
+    });
+
     testWidgets('rows open DSH Web where the place is', (tester) async {
       await _openProbe(tester, seatInventory(occupancy: _spread));
       final section = find.byKey(const ValueKey('plugin-web-places'));

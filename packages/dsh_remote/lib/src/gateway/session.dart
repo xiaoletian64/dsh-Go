@@ -10,6 +10,7 @@ import 'package:dsh_client/dsh_client.dart' show GatewayPath;
 
 import '../crypto/noise_ik.dart';
 import '../transport/peer_connection.dart';
+import '../transport/transport.dart' show RemoteTransportMode;
 import '../util/bytes.dart';
 import 'channel.dart';
 
@@ -52,6 +53,7 @@ List<RemoteIceServer> parseGatewayIceServers(Object? raw) {
 }
 
 final Expando<GatewayPath> _sessionInitialPath = Expando<GatewayPath>('gatewaySessionInitialPath');
+final _sessionIcePath = Expando<Future<RemoteTransportMode?>>('gatewaySessionIcePath');
 final Expando<List<RemoteIceServer>> _sessionRelayIceServers = Expando<List<RemoteIceServer>>(
   'gatewaySessionRelayIceServers',
 );
@@ -61,9 +63,11 @@ final Expando<List<RemoteIceServer>> _sessionRelayIceServers = Expando<List<Remo
 void attachGatewaySessionMetadata(
   GatewaySession session, {
   GatewayPath? initialPath,
+  Future<RemoteTransportMode?>? icePath,
   List<RemoteIceServer>? relayIceServers,
 }) {
   if (initialPath != null) _sessionInitialPath[session] = initialPath;
+  if (icePath != null) _sessionIcePath[session] = icePath;
   if (relayIceServers != null && relayIceServers.isNotEmpty) {
     _sessionRelayIceServers[session] = List<RemoteIceServer>.unmodifiable(relayIceServers);
   }
@@ -73,6 +77,9 @@ void attachGatewaySessionMetadata(
 extension GatewaySessionMetadata on GatewaySession {
   /// Transport path (`lan`, `p2p`, or `relay`) that established this session, when known.
   GatewayPath? get initialPath => _sessionInitialPath[this];
+
+  /// A single observation of the selected WebRTC pair, without candidate data.
+  Future<RemoteTransportMode?>? get icePath => _sessionIcePath[this];
 
   /// Optional STUN/TURN servers received from the relay `ready` frame for this session.
   List<RemoteIceServer> get relayIceServers => _sessionRelayIceServers[this] ?? const [];

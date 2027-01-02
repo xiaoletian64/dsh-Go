@@ -126,6 +126,14 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a mounted recovery banner starts following when the Remote host becomes ready', (tester) async {
+    await show(tester, AutoResumeBanner(onOpen: (_) {}));
+    expect(relay.streams.ids, isEmpty);
+    await client.mux.ready();
+    await pumpFrames(tester);
+    expect(relay.streams.ids, contains('sessionAutoResume/watch'));
+  });
+
   testWidgets('recovery banner sends one decision for an existing Remote connection', (tester) async {
     await client.mux.ready();
     relay.handlers['sessionAutoResume/decide'] = (_) => null;

@@ -30,25 +30,39 @@ String displayPath(String path, {required bool local, String? home}) {
   return path;
 }
 
-/// The folder that contains [path] (POSIX), or null at the root.
+// Paths belong to the Host. In particular, D: is drive-relative but D:/ is a root.
+final _drive = RegExp(r'^[A-Za-z]:[\\/]');
+
+String _withoutTrailingSeparator(String path) {
+  if (path.length <= 1 || (path.length == 3 && _drive.hasMatch(path))) return path;
+  return path.endsWith('/') || (_drive.hasMatch(path) && path.endsWith(r'\'))
+      ? path.substring(0, path.length - 1)
+      : path;
+}
+
+int _separator(String path) => path.lastIndexOf(_drive.hasMatch(path) ? RegExp(r'[\\/]') : '/');
+
+/// The folder that contains [path], or null at the root.
 String? parentFolder(String path) {
-  final trimmed = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
-  final cut = trimmed.lastIndexOf('/');
+  final trimmed = _withoutTrailingSeparator(path);
+  final cut = _separator(trimmed);
   if (cut < 0 || trimmed == '/') return null;
+  if (cut == 2 && _drive.hasMatch(trimmed)) return trimmed.length == 3 ? null : trimmed.substring(0, 3);
   return cut == 0 ? '/' : trimmed.substring(0, cut);
 }
 
 /// Last segment of [path] (the path itself at the root).
 String folderName(String path) {
-  final parts = path.split('/').where((p) => p.isNotEmpty);
-  return parts.isEmpty ? path : parts.last;
+  final trimmed = _withoutTrailingSeparator(path);
+  final name = trimmed.substring(_separator(trimmed) + 1);
+  return name.isEmpty ? trimmed : name;
 }
 
 /// A valid single folder name, else why not (shown under the field).
 String? folderNameProblem(String name) {
   final n = name.trim();
   if (n.isEmpty) return appL10n.remoteWorkspaceNameRequired;
-  if (n == '.' || n == '..' || n.contains('/')) return appL10n.remoteDirectoryInvalidName;
+  if (n == '.' || n == '..' || n.contains('/') || n.contains(r'\')) return appL10n.remoteDirectoryInvalidName;
   return null;
 }
 

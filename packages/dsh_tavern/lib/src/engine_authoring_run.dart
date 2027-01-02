@@ -244,10 +244,10 @@ extension _AuthoringRuns on TavernEngine {
       thinking: selected.thinking,
       headers: Map.unmodifiable(selected.headers),
     );
-    if (!config.deepseek || config.thinking) {
+    if (!config.deepseek) {
       throw const TavernAuthoringException(
         'unsupported_model',
-        'Author tools require the DeepSeek non-thinking Chat Completions profile.',
+        'Author tools require the DeepSeek Chat Completions profile.',
       );
     }
     _authoringView(_requireAuthoringDraft(request.draftId, request.draftRevision));
@@ -371,7 +371,7 @@ extension _AuthoringRuns on TavernEngine {
         final body = <String, Object?>{
           'model': record.config!.model,
           'stream': true,
-          'thinking': {'type': 'disabled'},
+          'thinking': {'type': record.config!.thinking ? 'enabled' : 'disabled'},
           'messages': messages,
           'tools': _authoringRunTools(promptPreview: record.canPreview, renderPreview: record.canRender),
           'tool_choice': 'auto',

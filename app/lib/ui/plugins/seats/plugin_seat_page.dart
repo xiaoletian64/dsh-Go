@@ -43,6 +43,7 @@ class PluginSeatPage extends ConsumerWidget {
       title: title,
       showLargeTitle: false,
       padBottom: false,
+      fullWidth: items.any((item) => item.mode == SeatMode.island),
       slivers: [
         SliverFillRemaining(hasScrollBody: true, child: items.isEmpty ? const _Gone() : seat(layout: fillSeatLayout)),
       ],

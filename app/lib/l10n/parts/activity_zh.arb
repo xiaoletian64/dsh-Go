@@ -273,13 +273,13 @@
   "activitySlashEnterArgs": "输入参数后发送",
   "activitySlashRunIntent": "命令 · 执行",
   "activitySlashInsertIntent": "命令 · 填入",
+  "activitySlashSkillsAfterCreate": "对话开始后显示技能，也可直接输入 /技能名",
   "activitySlashSkillIntent": "技能 · 填入",
   "activityStepTitle": "步骤详情",
   "activityStepMissing": "这一步不在已加载的记录里",
   "activityStepQuestion": "提问",
   "activityStepSuccess": "成功",
   "activityStepIncomplete": "结果不全",
-  "activityStepNeedsPermission": "需要授权",
   "activityTools": "工具",
   "activityStepDispatched": "发出",
   "activityStepExecution": "执行",
@@ -292,7 +292,6 @@
   "activityStepError": "错误",
   "activityOutput": "输出",
   "activityStepResult": "结果",
-  "activityStepDeclined": "你拒绝了这次调用",
   "activityStepNoOutput": "没有输出",
   "activityStepStart": "开始",
   "activityDuration": "用时",
@@ -313,8 +312,6 @@
   "activityStepToolCalls": "本步调用的工具",
   "activityStepProcessing": "模型正在处理",
   "activityApprovalAllowed": "允许了",
-  "activityApprovalUnanswered": "无人确认",
-  "activityApprovalAnswered": "已答复",
   "activityToolRead": "读取",
   "activityToolWrite": "写入",
   "activityToolCall": "调用工具",
@@ -338,33 +335,9 @@
   "activityUsageLastRequest": "上次请求",
   "activityUsageBreakdownEstimate": "分项单独估算，合计可能略有出入",
   "activityUsageCumulativeInput": "累计输入",
-  "activityUsageContextFull": "上下文将满，发送 /compact 可压缩",
+  "activityUsageContextFull": "上下文将满。可以继续发送，或新建对话。",
   "activitySpanZero": "0 秒",
   "activitySpanTiny": "<0.1 秒",
-  "activityTokensTenThousands": "{value} 万",
-  "@activityTokensTenThousands": {
-    "placeholders": {
-      "value": {
-        "type": "String"
-      }
-    }
-  },
-  "activityTokensHundredMillions": "{value} 亿",
-  "@activityTokensHundredMillions": {
-    "placeholders": {
-      "value": {
-        "type": "String"
-      }
-    }
-  },
-  "activityUsageContextSemantics": "上下文已用 {percent}，查看用量",
-  "@activityUsageContextSemantics": {
-    "placeholders": {
-      "percent": {
-        "type": "String"
-      }
-    }
-  },
   "activityUsageSystemTokens": "系统 {tokens}",
   "@activityUsageSystemTokens": {
     "placeholders": {
@@ -848,7 +821,7 @@
   "activityTipArchiveRestore": "已归档对话能在搜索里找回",
   "activityTipWebMode": "可随时切到完整 DSH 网页模式",
   "activityTipRemoteHosts": "能连电脑 DSH Remote 或 SSH",
-  "activityTipAllFeatures": "对话列表底部圆键直达全部功能",
+  "activityTipAllFeatures": "在设置里搜「全部功能」可直达",
   "activityTipPetDrag": "宠物能左右拖动，长按可换宠",
   "activityTipCompanionPat": "去伙伴小屋摸头互动，不花 token",
   "activityTipTavern": "酒馆可导入角色卡，直接用 Key 聊",
@@ -864,5 +837,29 @@
   "activityTipIosPhoneControl": "手机操控支持本机开发者连接",
   "activityTipOhosSystemActions": "开启系统操作，可帮开应用设日程",
   "activityTipOhosLinux": "设置可开 Linux 环境，跑命令行",
-  "activityTipOhosWidget": "加伙伴小屋桌面卡片，一键进小屋"
+  "activityTipOhosWidget": "加伙伴小屋桌面卡片，一键进小屋",
+  "activityChannelQuotaUnsupported": "此渠道暂不支持查询余额",
+  "activityTokenPricing": "设置估算单价",
+  "activityTokenPricingHint": "每百万 tokens 的单价，用来估算费用，只存在本机。实际以账单为准。",
+  "activityTokenPriceMiss": "未命中缓存的输入",
+  "activityTokenPriceInvalid": "请输入非负数",
+  "activityCacheCompare": "对比缓存用量",
+  "activityCacheCompareHint": "本次及之前同一模型的请求，最多 5 次",
+  "activityCacheUnreported": "未上报",
+  "activityStepFirstText": "正文首字",
+  "activityStepChunks": "输出分块",
+  "activityStepChunkSpan": "{count} 段 · {elapsed}",
+  "@activityStepChunkSpan": {
+    "description": "模型步骤最终一次请求中有内容的输出增量数和首末增量间隔。",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "elapsed": {
+        "type": "String"
+      }
+    }
+  },
+  "activityCumulativeCost": "累计",
+  "activityLoadedCost": "已加载累计"
 }

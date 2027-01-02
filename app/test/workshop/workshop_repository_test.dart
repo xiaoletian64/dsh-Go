@@ -437,6 +437,21 @@ void main() {
     }
   });
 
+  for (final (error, code) in [
+    (const HandshakeException('private endpoint'), 'workshop_tls'),
+    (TimeoutException('private endpoint'), 'workshop_timeout'),
+    (const SocketException('offline'), 'workshop_network'),
+  ]) {
+    test('a fresh catalog followed by an archive error preserves $code', () async {
+      http.route = (_, url, _, _) {
+        if (url.path.endsWith('.json')) return workshopJsonResponse(workshopCatalogJson(entries: [entry.toJson()]));
+        throw error;
+      };
+      await expectLater(repository.install(entry), workshopError(code));
+      expect(packages.calls, isEmpty);
+    });
+  }
+
   test('offline browsing may use cache but offline installation cannot', () async {
     await client.catalog();
     http.route = (_, _, _, _) => throw const SocketException('offline');

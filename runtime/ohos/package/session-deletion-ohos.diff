@@ -1,11 +1,11 @@
 # OH-only composition variants; shared Android inputs remain byte-identical.
 --- a/runtime/session-deletion/core.mjs
 +++ b/runtime/session-deletion/core.mjs
-@@ -77,7 +77,19 @@
+@@ -91,7 +91,19 @@
          await handle.writeFile(JSON.stringify({ version: 1, directory: relative(root, dir) }));
          await handle.sync();
        } finally { await handle.close(); }
--      await link(temporary, marker(id));
+-      await publishMarker(temporary, marker(id));
 +      if (process.platform === 'openharmony') {
 +        const publication = globalThis[Symbol.for('dsh.go.ohos.publication')];
 +        if (publication?.protocolVersion !== 1 || typeof publication.publishAtomic !== 'function') {
@@ -18,11 +18,11 @@
 +          }
 +          throw error;
 +        }
-+      } else await link(temporary, marker(id));
++      } else await publishMarker(temporary, marker(id));
      } finally { await rm(temporary, { force: true }); }
      await syncMarkerDirectories(id);
    };
-@@ -169,6 +181,12 @@
+@@ -183,6 +195,12 @@
    };
    return {
      version: 2, pending, deleted, assertAdmit, assertParent, withMutation: mutation,

@@ -111,7 +111,12 @@ void main() {
     });
 
     test('protocols round-trip their wire names', () {
-      expect(ProviderApi.values.map((a) => a.wire), ['openai-completions', 'openai-responses', 'anthropic-messages']);
+      expect(ProviderApi.values.map((a) => a.wire), [
+        'openai-completions',
+        'openai-responses',
+        'anthropic-messages',
+        'google-vertex',
+      ]);
       expect(ProviderApi.fromWire('anthropic-messages'), ProviderApi.anthropicMessages);
       expect(ProviderApi.fromWire('bedrock'), isNull);
     });
@@ -433,6 +438,77 @@ void main() {
         ],
       });
       expect(() => client.updateProvider('custom-mygw'), throwsArgumentError);
+    });
+
+    test('retry edits set zero, clear the count and preserve advanced host settings', () async {
+      const policy = {
+        'mode': 'normal',
+        'retryableCodes': ['SERVER'],
+        'backoff': {'maxDelayMs': 3000},
+      };
+      final original = ProviderProfile.fromJson('gw', {'retryPolicy': policy});
+      expect(original.toJson()['retryPolicy'], policy);
+      expect(const ProviderProfile(route: 'gw').toJson(), isNot(contains('retryPolicy')));
+      final client = await connect();
+      await client.updateProvider('custom-mygw', maxRetries: (value: 0), expectedRevision: 4);
+      expect(mutations.single['ops'], [
+        {
+          'op': 'set',
+          'path': ['providers', 'custom-mygw', 'retryPolicy', 'mode'],
+          'value': 'normal',
+        },
+        {
+          'op': 'set',
+          'path': ['providers', 'custom-mygw', 'retryPolicy', 'maxRetries'],
+          'value': 0,
+        },
+      ]);
+      expect(mutations.single['expectedRevision'], 4);
+      await client.updateProvider('custom-mygw', maxRetries: (value: null));
+      expect(mutations.last['ops'], [
+        {
+          'op': 'unset',
+          'path': ['providers', 'custom-mygw', 'retryPolicy', 'maxRetries'],
+        },
+      ]);
+    });
+
+    test('route token limits set or reset independently in one settings write', () async {
+      final client = await connect();
+      await client.updateProvider(
+        'custom-mygw',
+        defaultContextWindow: (value: null),
+        defaultMaxTokens: (value: 64000),
+        expectedRevision: 4,
+      );
+      expect(mutations.single['ops'], [
+        {
+          'op': 'unset',
+          'path': ['providers', 'custom-mygw', 'defaultContextWindow'],
+        },
+        {
+          'op': 'set',
+          'path': ['providers', 'custom-mygw', 'defaultMaxTokens'],
+          'value': 64000,
+        },
+      ]);
+    });
+
+    test('system role round trips, and restoring detection preserves sibling compat fields', () async {
+      const profile = ProviderProfile(route: 'custom-role', useSystemRole: true);
+      expect(ProviderProfile.fromJson('custom-role', profile.toJson()).useSystemRole, isTrue);
+      final client = await connect();
+      await client.updateProvider('custom-mygw', useSystemRole: true);
+      await client.updateProvider('custom-mygw', useSystemRole: false);
+      const path = ['providers', 'custom-mygw', 'compat', 'supportsDeveloperRole'];
+      expect(mutations.map((m) => m['ops']), [
+        [
+          {'op': 'set', 'path': path, 'value': false},
+        ],
+        [
+          {'op': 'unset', 'path': path},
+        ],
+      ]);
     });
 
     for (final headers in [

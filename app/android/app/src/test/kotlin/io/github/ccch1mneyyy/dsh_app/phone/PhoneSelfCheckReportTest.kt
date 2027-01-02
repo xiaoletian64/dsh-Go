@@ -40,6 +40,15 @@ class PhoneSelfCheckReportTest {
         }
     }
 
+    @Test fun displayCreationDeniedKeepsItsReasonAndDoesNotClaimAnInputAttempt() {
+        val report = PhoneSelfCheckReport()
+        assertTrue(report.acceptProbe("resource", "resource", 1, false, false, null, "systemOperationDenied", null, 42))
+        assertEquals("fail", row(report, Stage.DISPLAY)["state"])
+        assertEquals("systemOperationDenied", row(report, Stage.DISPLAY)["reason"])
+        assertEquals("not_run", row(report, Stage.INPUT_PROBE)["state"])
+        assertEquals(false, row(report, Stage.INPUT_PROBE)["observed"])
+    }
+
     @Test fun actualDeliveryRemainsPassedWhenCleanupIsUnconfirmed() {
         val report = PhoneSelfCheckReport()
         assertTrue(report.acceptProbe("resource", "resource", 1, true, true, true, null, null, 42))
@@ -110,6 +119,26 @@ class PhoneSelfCheckReportTest {
             "locked", null, 2))
         assertEquals("not_run", row(beforeWindow, Stage.INPUT_PROBE)["state"])
         assertEquals(false, row(beforeWindow, Stage.INPUT_PROBE)["observed"])
+    }
+
+    @Test fun onlyVerifiedFailedProbeRepliesContributeSanitizedDetails() {
+        val report = PhoneSelfCheckReport()
+        val detail = "probe-v1;stage=activity_ready_wait;type=TimeoutException;elapsedMs=3000"
+        fun failed(detailValue: Any?, owner: String = "resource") = report.acceptProbe("resource", owner, 1,
+            false, true, null, "inputWindowNotReady", "inputWindowNotReady", 3100, detailValue)
+        assertTrue(failed(detail))
+        assertEquals(mapOf("stage" to "activity_ready_wait", "type" to "TimeoutException", "elapsedMs" to 3000L),
+            row(report, Stage.INPUT_PROBE)["probeFailure"])
+        assertFalse(report.toMaps().toString().contains("probe-v1"))
+        assertFalse(failed(detail, "different"))
+        assertNull(row(report, Stage.INPUT_PROBE)["probeFailure"])
+        for (invalid in listOf(null, 17, "$detail private-message")) {
+            assertTrue(failed(invalid))
+            assertEquals("inputWindowNotReady", row(report, Stage.INPUT_PROBE)["reason"])
+            assertNull(row(report, Stage.INPUT_PROBE)["probeFailure"])
+        }
+        assertTrue(report.acceptProbe("resource", "resource", 1, true, true, true, null, null, 3, detail))
+        assertNull(row(report, Stage.INPUT_PROBE)["probeFailure"])
     }
 
     @Test fun cancelledPendingStepsCannotRemainRunningInAFinalReport() {

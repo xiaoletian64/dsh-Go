@@ -52,6 +52,33 @@ void main() {
     await server.close();
   });
 
+  test('resolving a selected Host checks membership and reads only its own descriptor and presence', () async {
+    server.separatePresence = true;
+    server.requests.clear();
+    final selected = (await account.resolveHost(targetA.id))!;
+    expect(selected.id, targetA.id);
+    expect(selected.online, isTrue);
+    expect(selected.identityKey, targetA.identityKey);
+    expect(selected.membershipId, targetA.membershipId);
+    expect(selected.trust, RemoteHostTrust.unpinned);
+    expect(server.requests, [
+      'GET /api/v1/devices',
+      'GET /api/v1/devices/${targetA.id}',
+      'GET /api/v1/devices/${targetA.id}/presence',
+    ]);
+
+    final client = await account.connectHost(selected, muxOptions: _fastMux);
+    expect((await account.resolveHost(targetA.id))!.trust, RemoteHostTrust.pinned);
+    server.devices[targetA.id]!.descriptor['identityKey'] = targetB.identityKey!;
+    expect((await account.resolveHost(targetA.id))!.trust, RemoteHostTrust.keyChanged);
+    await client.close();
+
+    await account.removeHost(targetB.id);
+    server.requests.clear();
+    expect(await account.resolveHost(targetB.id), isNull);
+    expect(server.requests, ['GET /api/v1/devices']);
+  });
+
   test('two distinct hosts stay live simultaneously and close independently', () async {
     final clientA = await account.connectHost(targetA, muxOptions: _fastMux);
     final clientB = await account.connectHost(targetB, muxOptions: _fastMux);

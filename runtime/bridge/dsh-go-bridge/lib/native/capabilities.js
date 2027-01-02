@@ -10,7 +10,7 @@ export const MANIFEST_CAPABILITIES = [
   "canvas", "hooks", "before-send", "attach",
 ];
 /** App-negotiated feature flags usable in `requires` without declaring in `dshGo.capabilities`. */
-export const APP_FEATURES = ["prompt", "open-params"];
+export const APP_FEATURES = ["prompt", "open-params", "draft.replace"];
 export const FEATURES = [...MANIFEST_CAPABILITIES, ...APP_FEATURES];
 /** Capability effect types (`micro` is a data channel, not an effect). */
 export const EFFECT_FEATURES = ["audio", "voice", "overlay"];

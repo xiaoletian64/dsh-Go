@@ -4,16 +4,16 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { manifestCapabilitiesOf, parseCapabilities, RESOURCE_KINDS } from "./capabilities.js";
 import { validate as validateEffect } from "./effects.js";
-import { ICON, ID, LIMITS, NEGOTIATED_PLACEMENTS, PLACEMENTS, PRESENTATIONS, PROTOCOL, RESERVED_CONTRIBUTION_IDS, SEMVER, SURFACES, WANTS } from "./limits.js";
+import { ICON, ID, LIMITS, NEGOTIATED_PLACEMENTS, PLACEMENTS, PRESENTATIONS, PROTOCOL, RESERVED_CONTRIBUTION_IDS, SEMVER, SURFACES, TONES, WANTS } from "./limits.js";
 import { dropRejectedRefsV15, parseV15Surface, renderV15Surfaces, V15_ACTION_SURFACES, V15_SURFACES, V15_VIEW_SURFACES } from "./surfaces-v15.js";
 import { parseThemes, renderThemes } from "./themes.js";
-import { chars, compareSemver, isPlainObject, parseBackends, parseText, resolveText, toJson, truncateChars, viewStats } from "./util.js";
+import { chars, compareSemver, isPlainObject, parseBackends, parseStripSegments, parseText, renderStripSegments, resolveText, toJson, truncateChars, viewStats } from "./util.js";
 
 const TOP_KEYS = new Set(["v", "minApp", "title", "icon", "wants", "assets", "contributes", "capabilities"]);
 const ITEM_KEYS = {
   "composer.actions": new Set(["id", "label", "icon", "effect", "requires", "backends"]),
   "message.actions": new Set(["id", "label", "icon", "effect", "requires", "backends"]),
-  "composer.strip": new Set(["id", "icon", "text", "panel", "backends"]),
+  "composer.strip": new Set(["id", "icon", "shape", "progress", "tone", "text", "segments", "panel", "backends"]),
   panels: new Set(["id", "title", "icon", "placement", "presentation", "view", "micro", "backends"]),
   "composer.tools": new Set(["id", "label", "icon", "effect", "panel", "requires", "backends"]),
   "session.actions": new Set(["id", "label", "icon", "effect", "requires", "backends"]),
@@ -196,6 +196,20 @@ export function parseManifest(pkgJson, pkgDir) {
           else item.effect = [validateEffect({ type: "open", page: `panel:${raw.panel}` }, { panels: panelIds, static: true }).effect];
         }
       } else if (surface === "composer.strip") {
+        if (raw.shape === "ring") item.shape = raw.shape;
+        else if (raw.shape !== undefined && raw.shape !== "pill") issues.push(issue(at("shape"), "invalid-field", "error", "shape must be pill or ring"));
+        if (raw.progress !== undefined) {
+          if (Number.isFinite(raw.progress) && raw.progress >= 0 && raw.progress <= 1) item.progress = raw.progress;
+          else issues.push(issue(at("progress"), "invalid-field", "error", "progress must be a number from 0 to 1"));
+        }
+        if (raw.tone !== undefined) {
+          if (TONES.includes(raw.tone)) item.tone = raw.tone;
+          else issues.push(issue(at("tone"), "invalid-field", "error", "unknown tone"));
+        }
+        if (raw.segments !== undefined) {
+          item.segments = parseStripSegments(raw.segments);
+          if (!item.segments) issues.push(issue(at("segments"), "invalid-field", "error", "segments must contain 2 or 3 non-empty labels"));
+        }
         if (raw.text !== undefined) {
           item.text = parseText(raw.text);
           if (item.text === undefined) issues.push(issue(at("text"), "invalid-field", "error", "text must be a non-empty string or locale map"));
@@ -333,17 +347,26 @@ export function renderPlugin(parsed, caps, live) {
         });
       });
     }
+    const panelReady = (p) => p.viewFile !== undefined || live.panels.has(p.id);
     parsed.items["composer.strip"].forEach((it) => {
       const liveStrip = live.strips.has(it.id);
-      const tappable = it.panel !== undefined || live.handlers.has(it.id);
-      const ready = liveStrip || tappable || it.text !== undefined;
-      if (!ready) issues.push(issue(itemPtr("composer.strip", it), "no-handler", "warn", `${it.id} has no text, panel, strip("${it.id}") or on("${it.id}")`));
+      const opensPanel = parsed.items.panels.some((p) => p.id === it.panel && panelReady(p));
+      const tappable = opensPanel || live.handlers.has(it.id);
+      const segments = it.segments && renderStripSegments(it.segments, caps.locale);
+      const fallback = it.text ?? segments?.map((s) => s.text).join(" · ");
+      const ready = liveStrip || tappable || fallback !== undefined;
+      // A missing panel registration is reported once on the panel below.
+      if (!ready && it.panel === undefined) issues.push(issue(itemPtr("composer.strip", it), "no-handler", "warn", `${it.id} has no text, panel, strip("${it.id}") or on("${it.id}")`));
       row.contributes["composer.strip"].push({
         id: it.id,
+        ...(it.shape === undefined ? {} : { shape: it.shape }),
+        ...(it.progress === undefined ? {} : { progress: it.progress }),
+        ...(it.tone === undefined ? {} : { tone: it.tone }),
         ...(it.icon === undefined ? {} : { icon: it.icon }),
         ...(it.backends === undefined ? {} : { backends: [...it.backends] }),
-        text: it.text === undefined ? null : text(it.text, LIMITS.textChars.stripText, itemPtr("composer.strip", it, "text")),
-        ...(it.panel === undefined ? {} : { panel: it.panel }),
+        text: fallback === undefined ? null : text(fallback, LIMITS.textChars.stripText, itemPtr("composer.strip", it, "text")),
+        ...(segments ? { segments } : {}),
+        ...(opensPanel ? { panel: it.panel } : {}),
         tappable,
         live: liveStrip,
         ready,
@@ -351,7 +374,7 @@ export function renderPlugin(parsed, caps, live) {
     });
     parsed.items.panels.forEach((it) => {
       const reg = live.panels.get(it.id);
-      const ready = reg !== undefined || it.viewFile !== undefined;
+      const ready = panelReady(it);
       if (!ready) issues.push(issue(itemPtr("panels", it), "no-handler", "warn", `${it.id} has no view file and no panel("${it.id}") registration`));
       row.contributes.panels.push({
         id: it.id,

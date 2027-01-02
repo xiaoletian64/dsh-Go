@@ -1,6 +1,6 @@
 // 设置 › 主题: light / dark, the palette (six presets,
 // a custom hue, the wallpaper), the feature tile style, the launcher icon (and a
-// picture shortcut) and the launch screen (those two on Android only).
+// picture shortcut) and the launch screen.
 //
 // Every picker on the page shares one grid: previews start 16 from the card's
 // edges and sit 12 apart, labels 8 under them (TileStylePicker, AppIconPicker).
@@ -15,9 +15,10 @@ import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/android_features.dart';
 import '../../../state/appearance_state.dart';
+import '../../../state/launch_screen_state.dart';
 import '../../../state/settings_state.dart';
+import '../../../state/wallpaper_state.dart';
 import '../../../ui_config/ui_config.dart';
-import '../../../wallpaper/wallpaper_import.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/pressable.dart';
 import '../../shell/page_frame.dart';
@@ -29,6 +30,7 @@ import 'hue_slider.dart';
 import 'icon_shortcut_sheet.dart';
 import 'launch_screen_section.dart';
 import 'theme_packs_section.dart';
+import 'theme_studio_controls.dart' show StudioField;
 import 'tile_style_picker.dart';
 import 'wallpaper_section.dart';
 
@@ -44,7 +46,7 @@ class AppearanceEntryTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final accent = ref.watch(accentProvider);
+    final accent = ref.watch(uiAccentProvider.select((accent) => accent.value));
     final seed = accent.seedFor(Theme.of(context).brightness);
     final mode = switch (ref.watch(uiThemeModeProvider.select((s) => s.value))) {
       ThemeMode.light => l10n.commonLight,
@@ -85,6 +87,7 @@ class AppearancePage extends ConsumerWidget {
     final l10n = context.l10n;
     final appearance = ref.watch(appearanceProvider);
     final wallpaper = ref.watch(wallpaperAccentProvider).value;
+    final accent = ref.watch(uiAccentProvider);
     // A picture as a launcher shortcut: Android and HarmonyOS, not iOS.
     final pictureShortcut = ref.watch(operatingSystemProvider) != 'ios';
     final includeThemePacks = showThemePacks ?? ThemeRevealHost.presentIn(context);
@@ -98,9 +101,27 @@ class AppearancePage extends ConsumerWidget {
         SettingsSection(
           title: l10n.pluginsColors,
           children: [
-            SpotAnchor(spot: Spots.accent, child: const PalettePicker()),
-            ExpandReveal(open: appearance.source == AccentSource.custom, child: const CustomAccentPanel()),
-            if (wallpaper != null) _WallpaperRow(wallpaper: wallpaper, on: appearance.source == AccentSource.wallpaper),
+            if (accent.fromUiJson)
+              SpotAnchor(
+                spot: Spots.accent,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: PickerGrid.inset, vertical: 12),
+                  child: Row(
+                    children: [
+                      AccentDot(color: accent.value.seedFor(Theme.of(context).brightness)),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(accent.value.label)),
+                      const FromUiJsonBadge(UiSettingKey.accent),
+                    ],
+                  ),
+                ),
+              )
+            else ...[
+              SpotAnchor(spot: Spots.accent, child: const PalettePicker()),
+              ExpandReveal(open: appearance.source == AccentSource.custom, child: const CustomAccentPanel()),
+              if (wallpaper != null)
+                _WallpaperRow(wallpaper: wallpaper, on: appearance.source == AccentSource.wallpaper),
+            ],
           ],
         ),
         SettingsSection(
@@ -116,13 +137,34 @@ class AppearancePage extends ConsumerWidget {
         ),
         SettingsSection(
           title: l10n.launchScreenTitle,
-          footer: Text(l10n.launchFooter),
+          footer: Text(
+            ref.watch(launchPlaybackProvider).value == false
+                ? l10n.launchPlaybackOff
+                : ref.watch(launchImportProvider).videos
+                ? l10n.launchFooter
+                : l10n.launchFooterPictures,
+          ),
           children: [SpotAnchor(spot: Spots.launchScreen, child: const LaunchScreenSection())],
         ),
         SettingsSection(
           title: l10n.wallpaperTitle,
-          footer: Text(WallpaperImport.videosHere ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
+          footer: Text(ref.watch(wallpaperImportProvider).videos ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
           children: [SpotAnchor(spot: Spots.wallpaper, child: const WallpaperSection())],
+        ),
+        SettingsSection(
+          children: [
+            SettingsSegmentTile<ThemeAssistantStyle>(
+              spot: Spots.assistantStyle,
+              subtitle: l10n.hubAssistantStyleHint,
+              segments: [
+                PillSegment(ThemeAssistantStyle.plain, l10n.hubAssistantPlain),
+                PillSegment(ThemeAssistantStyle.card, l10n.hubAssistantCard),
+                PillSegment(ThemeAssistantStyle.leftRule, l10n.hubAssistantLeftRule),
+              ],
+              selected: ref.watch(settingsProvider.select((s) => s.assistantStyle)),
+              onChanged: (style) => unawaited(ref.read(settingsProvider.notifier).setAssistantStyle(style)),
+            ),
+          ],
         ),
         if (includeThemePacks)
           SettingsSection(
@@ -680,7 +722,7 @@ class AccentDot extends StatelessWidget {
 
 // ── 自定义 ───────────────────────────────────────────────────────────────
 
-/// 自定义:色相条 + 几个推荐色。色相条和色块画的都是守卫后的颜色 —— 看到
+/// 自定义：色相条、色值和推荐色。色相条和色块画的都是守卫后的颜色 —— 看到
 /// 的就是用上的。
 class CustomAccentPanel extends ConsumerWidget {
   const CustomAccentPanel({super.key});
@@ -714,6 +756,24 @@ class CustomAccentPanel extends ConsumerWidget {
             hue: Oklch.fromColor(pick).h,
             brightness: brightness,
             onChanged: (h) => unawaited(notifier.selectCustom(AppAccent.hueColor(h).toARGB32())),
+          ),
+          const SizedBox(height: 14),
+          StudioField<int>(
+            key: const ValueKey('custom-accent-hex'),
+            value: appearance.customColor,
+            show: formatThemeHexColor,
+            read: (text) {
+              final raw = text.trim();
+              final hex = raw.startsWith('#') ? raw : '#$raw';
+              final color = hex.length == 7 ? parseThemeHexColor(hex) : null;
+              if (color == null) throw const FormatException('RGB');
+              return color;
+            },
+            onChanged: (color) => unawaited(notifier.selectCustom(color)),
+            label: l10n.shellAccentColor,
+            hint: '#RRGGBB',
+            invalidText: l10n.shellConfigAccentFormat,
+            mono: true,
           ),
           const SizedBox(height: 14),
           Row(

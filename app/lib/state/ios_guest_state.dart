@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../runtime/ios_guest.dart';
+import '../runtime/runtime_bridge.dart' show RuntimePhase;
+import '../runtime/runtime_state.dart' show localRuntimeProvider;
 
 /// What the page needs from the installer (a fake one in tests).
 abstract interface class GuestInstaller {
@@ -72,7 +74,7 @@ class GuestView {
   /// A cancelled install isn't one.
   final String? failure;
 
-  /// Installed while the app was open: the engine picks it up when it starts again.
+  /// The current engine started before installation and still has its old routing.
   final bool justInstalled;
 
   /// Turned back on after a run that didn't finish: like [justInstalled], it waits for the engine
@@ -119,10 +121,21 @@ class IosGuestController extends Notifier<GuestView> {
   GuestView build() {
     final installer = ref.watch(guestInstallerProvider);
     if (installer == null) return const GuestView();
+    // The native engine takes a new Linux routing snapshot at every start.
+    ref.listen(localRuntimeProvider.select((s) => s.status.phase), (_, next) {
+      if (next != RuntimePhase.running && (state.justInstalled || state.justResumed)) {
+        state = state.copyWith(justInstalled: false, justResumed: false);
+      }
+    });
     final sub = installer.events.listen(_onEvent, onError: (_) {});
     ref.onDispose(sub.cancel);
     unawaited(_refresh());
     return const GuestView();
+  }
+
+  bool get _needsRestart {
+    final phase = ref.read(localRuntimeProvider).status.phase;
+    return phase == RuntimePhase.running || phase == RuntimePhase.starting;
   }
 
   Future<void> _refresh() async {
@@ -179,7 +192,7 @@ class IosGuestController extends Notifier<GuestView> {
     try {
       final status = await installer.install();
       if (!ref.mounted) return;
-      state = state.copyWith(justInstalled: status.installed);
+      state = state.copyWith(justInstalled: status.usable && _needsRestart);
       _show(status);
     } on PlatformException catch (error) {
       _failed(error);
@@ -216,7 +229,7 @@ class IosGuestController extends Notifier<GuestView> {
     try {
       final status = await installer.resume();
       if (!ref.mounted) return;
-      state = state.copyWith(justResumed: !status.suspended);
+      state = state.copyWith(justResumed: status.usable && _needsRestart);
       _show(status);
     } on PlatformException catch (error) {
       _failed(error);

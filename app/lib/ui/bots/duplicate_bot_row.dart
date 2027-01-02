@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/bots_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../theme/app_icons.dart';
 import 'bot_chat_page.dart';
@@ -67,22 +67,13 @@ class _DuplicateBotRowState extends ConsumerState<DuplicateBotRow> {
     setState(() => _busy = true);
     try {
       final l10n = context.l10n;
-      final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.botsDuplicateNamed(widget.bot.name)),
-          content: Text(l10n.botsDuplicateBody),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(
-              key: const ValueKey('duplicate-bot-confirm'),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l10n.botsDuplicate),
-            ),
-          ],
-        ),
+      final confirmed = await showConfirm(
+        context,
+        title: l10n.botsDuplicateNamed(widget.bot.name),
+        body: l10n.botsDuplicateBody,
+        action: l10n.commonCopy,
       );
-      if (confirmed != true || !mounted || !current()) return;
+      if (!confirmed || !mounted || !current()) return;
       final copy = await api.duplicateBot(id);
       if (!mounted || !current()) return;
       await hub.refresh();

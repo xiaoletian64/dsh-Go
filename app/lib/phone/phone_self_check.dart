@@ -21,6 +21,7 @@ const _runStates = {'idle', 'running', 'cleaning', 'done', 'cancelled'};
 const _stepStates = {'not_run', 'running', 'pass', 'fail', 'skipped', 'unknown', 'cancelled'};
 const _reasons = {
   'busy', 'unavailable', 'unsupported', 'cancelled', 'retired', 'phoneDisabled', 'locked',
+  'foregroundRequired', 'receiverUnavailable',
   'channelUnavailable', 'unsupportedPeer', 'invalidResponse', 'cleanupFailed', 'invalidArguments',
   'identityChanged', 'selfCheckAlreadyStarted', 'displayUnsupported', 'displayMissing',
   'releasePending', 'releaseUnconfirmed', 'releaseFailed', 'releaseQueryFailed', 'releaseReceiptRequired',
@@ -44,7 +45,8 @@ String phoneSelfCheckReasonGroup(String? reason) => switch (reason) {
   'identityChanged' => 'identity',
   'invalidResponse' || 'invalidArguments' => 'invalid',
   'displayUnsupported' || 'displayMissing' => 'display',
-  'inputWindowNotReady' || 'inputUnconfirmed' || 'inputRejected' => 'input',
+  'inputWindowNotReady' => 'input_window',
+  'inputUnconfirmed' || 'inputRejected' => 'input',
   'cleanupFailed' || 'releasePending' || 'releaseUnconfirmed' || 'releaseFailed' ||
   'releaseQueryFailed' || 'releaseReceiptRequired' || 'inputProbeCleanupFailed' => 'cleanup',
   'systemOperationDenied' => 'denied',
@@ -63,17 +65,45 @@ String phoneSelfCheckReasonGroup(String? reason) => switch (reason) {
   'mainSamplesUnchanged' => 'main_unchanged',
   'mainSamplesIncomplete' => 'main_incomplete',
   'notInstalled' => 'not_installed',
-  'unavailable' || 'channelUnavailable' || 'deviceUnavailable' => 'unavailable',
+  'foregroundRequired' => 'foreground',
+  'receiverUnavailable' => 'receiver',
+  'channelUnavailable' => 'channel',
+  'unavailable' || 'deviceUnavailable' => 'unavailable',
   _ => 'other',
 };
 
+// Mirror InputProbeDiagnostics. The report must never receive a raw exception, even from an older peer.
+const _probeStages = {
+  'precondition', 'ui_dispatch', 'presentation_create', 'presentation_configure', 'presentation_show',
+  'activity_start', 'activity_ready_wait', 'view_layout_wait', 'frame_commit_wait', 'target_validate',
+  'input_send', 'receipt_wait', 'cleanup',
+};
+const _probeTypes = {
+  'none', 'SecurityException', 'IllegalStateException', 'IllegalArgumentException', 'InvalidDisplayException',
+  'BadTokenException', 'TimeoutException', 'InterruptedException', 'OtherException',
+};
+
+typedef _ProbeFailure = ({String stage, String detail});
+
+_ProbeFailure? _probeFailure(Object? value) {
+  if (value case {'stage': final String stage, 'type': final String type, 'elapsedMs': final int ms}) {
+    if (_probeStages.contains(stage) && _probeTypes.contains(type) && ms >= 0 && ms <= 60000) {
+      return (stage: stage, detail: '$stage, $type, $ms ms');
+    }
+  }
+  return null;
+}
+
 class PhoneSelfCheckStep {
-  const PhoneSelfCheckStep._(this.stage, this.state, this.observed, this.reason, this.durationMs);
+  const PhoneSelfCheckStep._(this.stage, this.state, this.observed, this.reason, this.durationMs, [this._probe]);
   final String stage;
   final String state;
   final bool observed;
   final String? reason;
   final int? durationMs;
+  final _ProbeFailure? _probe;
+  String? get probeFailure => _probe?.detail;
+  String? get probeStage => _probe?.stage;
 
   static PhoneSelfCheckStep parse(String stage, Map? value, {String profile = 'probe_b'}) {
     final c2 = profile == 'target_c2';
@@ -113,7 +143,10 @@ class PhoneSelfCheckStep {
     if (state == 'pass' && (!observed || value['reason'] != null) || state == 'not_run' && observed) {
       return PhoneSelfCheckStep._(stage, 'unknown', false, 'invalidResponse', null);
     }
-    return PhoneSelfCheckStep._(stage, state, observed, _reason(value['reason']), duration as int?);
+    final failure = stage == 'input_probe' && observed && (state == 'fail' || state == 'unknown')
+        ? _probeFailure(value['probeFailure'])
+        : null;
+    return PhoneSelfCheckStep._(stage, state, observed, _reason(value['reason']), duration as int?, failure);
   }
 }
 
@@ -281,8 +314,8 @@ String phoneSelfCheckMarkdown(PhoneSelfCheckSnapshot snapshot) {
     out.writeln('MAIN compares finite task and focus samples only; unchanged samples cannot prove no disturbance between samples. MAIN never passes. Changes may include user actions.');
     out.writeln('OCR is not installed or tested. Input receiver, scrolling and back are not tested.');
   } else if (snapshot.profile == 'probe_b') {
-    out.writeln('Only device, selected channel, presentation display, input receiver and cleanup are covered.');
-    out.writeln('Activity launch, text, images, continuity, MAIN disturbance and OCR are not tested.');
+    out.writeln('Only device, selected channel, temporary display, input receiver and cleanup are covered.');
+    out.writeln('App launch, text, images, continuity, MAIN disturbance and OCR are not tested.');
   } else {
     out.writeln('Profile unavailable; no check coverage can be established.');
   }
@@ -293,7 +326,9 @@ String phoneSelfCheckMarkdown(PhoneSelfCheckSnapshot snapshot) {
   out.writeln('| Stage | State | Observed | Reason | Duration (ms) |');
   out.writeln('| --- | --- | --- | --- | --- |');
   for (final step in snapshot.steps) {
-    out.writeln('| ${step.stage} | ${step.state} | ${step.observed} | ${phoneSelfCheckReasonGroup(step.reason)} | ${step.durationMs ?? "unknown"} |');
+    final detail = step.probeFailure == null ? '' : ' (${step.probeFailure})';
+    final reason = phoneSelfCheckReasonGroup(step.reason);
+    out.writeln('| ${step.stage} | ${step.state} | ${step.observed} | $reason$detail | ${step.durationMs ?? "unknown"} |');
   }
   final text = out.toString();
   if (utf8.encode(text).length > diagnosticsMarkdownBytes) throw StateError('selfCheckReportBudget');

@@ -16,14 +16,16 @@ object PhoneAndroidShell {
     const val GRANT = "android-shell"
     data class Request(val command: String, val timeoutMs: Long)
 
-    fun parse(args: Args): Request? {
-        if (!args.onlyKeys("command", "timeout_ms")) return null
-        val command = args.strictText("command") ?: return null
-        if (!validCommand(command)) return null
-        val timeout = if (args.provided("timeout_ms")) args.strictInt("timeout_ms")?.toLong() ?: return null
+    /** Name the failed check without reflecting model-supplied keys, command text or values. */
+    fun parse(args: Args): Either<Map<String, Any?>, Request> {
+        fun reject(issue: String) = Either.Left(failure("invalidArguments") + ("argumentIssue" to issue))
+        if (!args.onlyKeys("command", "timeout_ms")) return reject("unexpectedField")
+        val command = args.strictText("command") ?: return reject("command")
+        if (!validCommand(command)) return reject("command")
+        val timeout = if (args.provided("timeout_ms")) args.strictInt("timeout_ms")?.toLong() ?: return reject("timeout_ms")
             else DEFAULT_TIMEOUT_MS
-        if (timeout !in 100L..MAX_TIMEOUT_MS) return null
-        return Request(command, timeout)
+        if (timeout !in 100L..MAX_TIMEOUT_MS) return reject("timeout_ms")
+        return Either.Right(Request(command, timeout))
     }
 
     fun validCommand(command: String): Boolean = command.isNotBlank() &&
@@ -36,7 +38,11 @@ object PhoneAndroidShell {
         "started" to false, "backend" to null, "uid" to null, "exitCode" to null,
         "stdout" to "", "stderr" to "", "timedOut" to false, "cancelled" to (code == "cancelled"),
         "truncated" to false, "errorCode" to code,
-    )
+    ).apply {
+        if (code == "invalidArguments") put("argumentHint",
+            "Expected only command (nonblank string, up to $MAX_COMMAND_BYTES UTF-8 bytes, no hidden controls) " +
+                "and optional timeout_ms (integer, 100–$MAX_TIMEOUT_MS). No command was sent.")
+    }
 
     /** Shell grants are per command; unavailable or unanswered UI is not a user denial. */
     fun confirmationError(decision: Decision): String? = when (decision) {
@@ -74,7 +80,13 @@ object PhoneAndroidShell {
                 if (live()) decision else Decision.STOP
             }
         }
-        return if (result["errorCode"] == "confirmationTimeout")
-            result + ("message" to "用户未回应确认卡；命令没有执行。") else result // l10n:keep agent tool result
+        val message = when (result["errorCode"]) {
+            "shizukuMissing" -> "未安装 Shizuku，命令未执行。请用户安装并启动 Shizuku，或在「手机操控 → 更多设置 → Android Shell」中选择自连 ADB 配对。已启用本机 Root 插件的设备也可选择 Root。" // l10n:keep agent tool result
+            "shizukuBindTimeout" -> "等待 Shizuku 启动 Android Shell 用户服务超时，命令没有执行。请用户在 Android Shell 设置中核对授权和服务状态。" // l10n:keep agent tool result
+            "confirmationTimeout" -> "用户未回应确认卡；命令没有执行。" // l10n:keep agent tool result
+            "confirmationUnavailable" -> "当前无法完成确认，命令未执行。请用户回到应用并检查通知权限。" // l10n:keep agent tool result
+            else -> return result
+        }
+        return result + ("message" to message)
     }
 }

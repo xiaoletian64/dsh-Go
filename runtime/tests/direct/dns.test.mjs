@@ -46,13 +46,13 @@ async function server(t, ipv6 = false, lastOctet = 7, beforeReply = () => {}) {
   return { endpoint: ipv6 ? `[::1]:${socket.address().port}` : `127.0.0.1:${socket.address().port}`, queries };
 }
 
-function fixture(t, endpoint, watch = false, cache = false) {
+function fixture(t, endpoint, watch = false, cache = false, checkResolvConf = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-dns-'));
   const resolvConf = path.join(dir, 'resolv.conf'); const hostsFile = path.join(dir, 'hosts');
   const endpoints = Array.isArray(endpoint) ? endpoint : [endpoint];
   fs.writeFileSync(resolvConf, endpoints.map((value) => `nameserver ${value}\n`).join('') + 'options timeout:2 attempts:2\n');
   fs.writeFileSync(hostsFile, '127.0.0.1 localhost fixture.local\n::1 localhost fixture.local\n');
-  const adapter = createLookup({ resolvConf, hostsFile, watch, cache });
+  const adapter = createLookup({ resolvConf, hostsFile, watch, cache, checkResolvConf });
   t.after(() => { adapter.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return { ...adapter, resolvConf };
 }
@@ -298,6 +298,33 @@ test('the live directory watcher observes atomic replacement and recovers after 
   fs.writeFileSync(adapter.resolvConf + '.new', `nameserver ${first.endpoint}\n`);
   fs.renameSync(adapter.resolvConf + '.new', adapter.resolvConf);
   await eventually(async () => (await adapter.promiseLookup('dual.test', 4)).address === '192.0.2.7');
+});
+
+test('PRoot recovers a missed network change before using a cached answer', async (t) => {
+  const first = await server(t, false, 7); const second = await server(t, false, 8);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  // No directory events, as seen across the PRoot bind mount.
+  const adapter = fixture(t, first.endpoint, false, true, true);
+  const resolve = async () => (await adapter.promiseLookup('dual.test', 4)).address;
+  const replace = (endpoint) => {
+    fs.writeFileSync(adapter.resolvConf + '.new', `nameserver ${endpoint}\n`);
+    fs.renameSync(adapter.resolvConf + '.new', adapter.resolvConf);
+  };
+  assert.equal(await resolve(), '192.0.2.7');
+  now += 3000;
+  assert.equal(await resolve(), '192.0.2.7');
+  assert.equal(first.queries.length, 1, 'unchanged configuration keeps the cached answer');
+  replace(second.endpoint);
+  now += 3000;
+  assert.equal(await resolve(), '192.0.2.8');
+  replace('invalid');
+  now += 3000;
+  await assert.rejects(resolve(), { code: 'EAI_AGAIN' });
+  replace(first.endpoint);
+  assert.equal(await resolve(), '192.0.2.7');
+  assert.equal(first.queries.length, 2);
+  assert.equal(second.queries.length, 1);
 });
 
 test('the PRoot DNS import never stops Node, whether or not its resolver starts', () => {

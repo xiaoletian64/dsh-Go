@@ -34,6 +34,7 @@ import '../../forum/forum_widgets.dart' show forumAgo;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../run_info.dart' show formatSpan;
+import '../widgets/text_sheet.dart';
 import 'timeline_bar.dart';
 
 part 'timeline_chronicle_view.dart';
@@ -1270,9 +1271,7 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        colors: [primary.withValues(alpha: 0.48), primary.withValues(alpha: 0)],
-                      ),
+                      gradient: RadialGradient(colors: [primary.withValues(alpha: 0.48), primary.withValues(alpha: 0)]),
                     ),
                   ),
                 ),
@@ -1437,23 +1436,19 @@ Future<void> _act(
   Feel.tick();
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.maybeOf(context);
+  final editor = TimelineEditor(ref, sessionId);
   choice ??= await showAppSheet<_Choice>(
     context,
     builder: (_) => _ActionsSheet(tree: tree, task: task, status: status),
   );
   if (choice == null || !context.mounted) return;
-  final editor = TimelineEditor(ref, sessionId);
   try {
     switch (choice) {
       case _Control(:final intent):
         final sent = await editor.control(tree, task, intent);
         messenger?.showBriefNotice(_said(l10n, sent, l10n.chatTimelineAsked));
       case _Note():
-        final text = await showAppSheet<String>(
-          context,
-          isScrollControlled: true,
-          builder: (_) => _NoteComposer(about: task?.title ?? tree.title),
-        );
+        final text = await _composeNote(context, task?.title ?? tree.title);
         if (text == null || !context.mounted) return;
         final sent = await editor.note(tree, task, text);
         messenger?.showBriefNotice(_said(l10n, sent, l10n.chatTimelineNoted));
@@ -1472,14 +1467,11 @@ Future<void> _noteOnReport(BuildContext context, WidgetRef ref, String sessionId
   Feel.tick();
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.maybeOf(context);
-  final text = await showAppSheet<String>(
-    context,
-    isScrollControlled: true,
-    builder: (_) => _NoteComposer(about: _reportName(l10n, report)),
-  );
+  final editor = TimelineEditor(ref, sessionId);
+  final text = await _composeNote(context, _reportName(l10n, report));
   if (text == null || !context.mounted) return;
   try {
-    final sent = await TimelineEditor(ref, sessionId).noteReport(report, text);
+    final sent = await editor.noteReport(report, text);
     messenger?.showBriefNotice(_said(l10n, sent, l10n.chatTimelineNoted));
   } catch (_) {
     messenger?.showBriefNotice(l10n.chatTimelineEditFailed);
@@ -1578,89 +1570,19 @@ class _ActionsSheet extends StatelessWidget {
   }
 }
 
-/// A note to the agent about the plan, a task or a report: a roomy field and
-/// a send button that wakes when there is something to send.
-class _NoteComposer extends StatefulWidget {
-  const _NoteComposer({required this.about});
-
-  final String about;
-
-  @override
-  State<_NoteComposer> createState() => _NoteComposerState();
-}
-
-class _NoteComposerState extends State<_NoteComposer> {
-  final _text = TextEditingController();
-
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  void _send() {
-    final text = _text.text.trim();
-    if (text.isNotEmpty) Navigator.pop(context, text);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final dsh = DshColors.of(context);
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetTitleBar(l10n.chatTimelineDiscuss),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(_inset, 0, _inset, 10),
-              child: Text(
-                l10n.chatTimelineAbout(widget.about),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall!.copyWith(color: dsh.textTertiary),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: _inset),
-              child: TextField(
-                controller: _text,
-                autofocus: true,
-                minLines: 3,
-                maxLines: 8,
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: l10n.chatTimelineNoteHint,
-                  filled: true,
-                  fillColor: colors.onSurface.withValues(alpha: 0.04),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-                  contentPadding: const EdgeInsets.all(14),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(_inset, 12, _inset, 16),
-              child: ValueListenableBuilder(
-                valueListenable: _text,
-                builder: (context, value, _) => FilledButton.icon(
-                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
-                  onPressed: value.text.trim().isEmpty ? null : _send,
-                  icon: const Icon(AppIcons.send, size: 18),
-                  label: Text(l10n.chatTimelineNoteSend),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+/// A note to the agent about the plan, a task or a report; trimmed, null when left.
+Future<String?> _composeNote(BuildContext context, String about) async {
+  final l10n = context.l10n;
+  final text = await showTextSheet(
+    context,
+    title: l10n.chatTimelineDiscuss,
+    about: l10n.chatTimelineAbout(about),
+    hint: l10n.chatTimelineNoteHint,
+    action: l10n.chatTimelineNoteSend,
+    icon: AppIcons.send,
+    canSubmit: (text) => text.trim().isNotEmpty,
+  );
+  return text?.trim();
 }
 
 /// 「⏸ 暂停」: a small tonal capsule under an open task.

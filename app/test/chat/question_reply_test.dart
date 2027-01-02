@@ -10,6 +10,7 @@ import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 import 'support/sample_chat.dart';
@@ -74,6 +75,7 @@ ChatState _restored() {
 
 void main() {
   setUpAll(loadTestFonts);
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test('a saved question answer stays outside the completed turn fold', () {
     final transcript = _history();
@@ -205,6 +207,80 @@ void main() {
     expect(find.text('先运行测试'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final schedule in [false, true]) {
+    testWidgets('a message under an approval card is not a custom answer (schedule: $schedule)', (tester) async {
+      usePhoneView(tester);
+      mockClipboard(tester);
+      final approval = UserQuestionRequest(
+        eventId: 'approval',
+        sessionId: 's1',
+        raw: {if (schedule) 'purpose': 'schedule-authorization'},
+        questions: [
+          UserQuestion(
+            id: schedule ? 'dsh-go-schedule-authorization-1' : 'confirm',
+            question: '要继续吗？',
+            intent: schedule ? null : const {'kind': 'approval'},
+          ),
+        ],
+      );
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': ChatState(loading: false, running: true, questions: [approval]),
+        },
+      );
+      await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
+      await pumpFrames(tester);
+      final field = find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
+      await tester.enterText(field, '先解释一下');
+      await pumpFrames(tester, 2);
+      tester.widget<Composer>(find.byType(Composer)).onSend();
+      await pumpFrames(tester);
+      final chat = harness.controllers['s1']!;
+      expect(chat.answers, isEmpty);
+      expect(chat.sent, ['先解释一下']);
+    });
+  }
+
+  for (final replacement in [null, 'other', _request.eventId]) {
+    testWidgets('composer answer stays a draft when the question changes (replacement: $replacement)', (tester) async {
+      usePhoneView(tester);
+      mockClipboard(tester);
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': const ChatState(loading: false, running: true, questions: [_request]),
+        },
+      );
+      await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
+      await pumpFrames(tester);
+      final field = find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
+      await tester.enterText(field, '先运行测试');
+      await pumpFrames(tester, 2);
+      final chat = harness.controllers['s1']!;
+      tester.widget<Composer>(find.byType(Composer)).onSend();
+      chat.emit(
+        ChatState(
+          loading: false,
+          running: replacement != null,
+          questions: [
+            if (replacement != null)
+              UserQuestionRequest(
+                eventId: replacement,
+                sessionId: 's1',
+                waitCallId: _request.waitCallId,
+                questions: const [UserQuestion(id: 'submit', question: '推送到远程？')],
+              ),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(chat.answers, isEmpty);
+      expect(chat.sent, isEmpty);
+      expect(tester.widget<TextField>(field).controller!.text, '先运行测试');
+    });
+  }
 
   testWidgets('a typed answer is receipted only after the saved result and survives remount', (tester) async {
     usePhoneView(tester);

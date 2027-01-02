@@ -13,6 +13,9 @@ import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:dsh_client/companion.dart' show companionStripReplyMarks;
+
+import '../app_platform.dart';
 import '../diagnostics/diagnostics_channel.dart';
 import '../companion/companion_voice.dart';
 import '../companion/companion_voice_source.dart';
@@ -73,6 +76,37 @@ abstract class SpeechOut {
   bool get canDuck;
 }
 
+/// One reply's queue, kept intact until the user resumes or stops it.
+/// Only outputs which can hold subsequent audio register a pause handler.
+class ReadingPause {
+  Completer<void>? _held;
+  void Function(Future<void> resume)? _onPause;
+  bool get supported => _onPause != null;
+  Future<void>? get _pending => _held?.future;
+
+  Future<void> _waitForResume() async {
+    while (_held != null) {
+      await _held!.future;
+    }
+  }
+
+  void pause() {
+    if (_held != null || !supported) return;
+    final held = _held = Completer<void>();
+    _onPause!(held.future);
+  }
+
+  void resume() {
+    _held?.complete();
+    _held = null;
+  }
+
+  void _close() {
+    _onPause = null;
+    resume();
+  }
+}
+
 /// [pieces] joined as they were said: a space only between two Latin ends.
 String _joined(Iterable<String> pieces) {
   final out = StringBuffer();
@@ -120,7 +154,8 @@ String speakable(String markdown) {
       .replaceAllMapped(_inlineCode, (m) => m[1]!)
       .replaceAll(_lineMarks, '');
   s = s.replaceAllMapped(_emphasis, (m) => m[2]!);
-  return s.replaceAll(RegExp(r'\n{2,}'), '\n').trim();
+  // Some voices interpret bracketed stage directions as synthesis controls.
+  return companionStripReplyMarks(s).replaceAll(RegExp(r'\n{2,}'), '\n').trim();
 }
 
 final _sentenceEnd = RegExp(r'[。！？!?…~～；;\n]+|[.](?=\s)');
@@ -242,9 +277,15 @@ class DeepSeekOut implements SpeechOut {
     this.voice = 'stella',
     this.call = false,
     this.levels = false,
+    this.pause,
     DeepSeekSpeechFailure Function()? gap,
   }) : _gap = gap ?? _noCredential {
     _sub = _audio.events.listen(_heard);
+    pause?._onPause = (resume) {
+      for (final piece in _pieces) {
+        piece.fetch?.pause(resume);
+      }
+    };
   }
 
   /// What to say when nobody can pay ([deepSeekSpeechGapProvider]).
@@ -257,6 +298,7 @@ class DeepSeekOut implements SpeechOut {
   final String voice;
   final bool call;
   final bool levels;
+  final ReadingPause? pause;
 
   final id = 'ds${++_streams}';
   final _chunker = SpeechChunker();
@@ -326,6 +368,7 @@ class DeepSeekOut implements SpeechOut {
   Future<void> _start(_Piece piece) async {
     piece.claimed = true;
     final speech = await (_speech ??= _resolve());
+    if (pause?._pending != null) await pause!._waitForResume();
     if (_stopped) return;
     if (speech == null) {
       piece
@@ -370,8 +413,6 @@ class DeepSeekOut implements SpeechOut {
         while (!_stopped) {
           while (piece.chunks.isNotEmpty && !_stopped) {
             final chunk = piece.chunks.removeAt(0);
-            _written += chunk.length;
-            span.end = _written;
             if (!_opened) {
               _opened = true;
               unawaited(const DiagnosticsChannel().recordVoiceStage('playback_opening', backend: 'deepseek'));
@@ -380,10 +421,31 @@ class DeepSeekOut implements SpeechOut {
                 return;
               }
             }
-            var waiting = await _audio.write(id, chunk);
-            while (waiting > _waitingBytes && !_stopped) {
-              await Future<void>.delayed(const Duration(milliseconds: 150));
-              waiting = await _audio.waiting(id);
+            // A relay can deliver an entire sentence in one response. Bound
+            // each native write too so it cannot bypass playback backpressure.
+            final step = pause == null ? chunk.length : deepSeekTtsRate;
+            for (var offset = 0; offset < chunk.length; offset += step) {
+              if (pause?._pending != null) await pause!._waitForResume();
+              if (_stopped) return;
+              final part = step >= chunk.length
+                  ? chunk
+                  : Uint8List.sublistView(chunk, offset, min(offset + step, chunk.length));
+              _written += part.length;
+              span.end = _written;
+              var waiting = await _audio.write(id, part);
+              while (waiting > _waitingBytes && !_stopped) {
+                await Future<void>.delayed(const Duration(milliseconds: 150));
+                if (_stopped) return;
+                waiting = await _audio.waiting(id);
+              }
+              if (waiting < 0 && pause != null) {
+                // This id no longer owns playback. A global stop could cut
+                // off the newer stream which replaced it.
+                _close(
+                  const SpeechOutFailed(DeepSeekSpeechError(DeepSeekSpeechFailure.protocol, 'audio output ended')),
+                );
+                return;
+              }
             }
           }
           if (piece.done) break;
@@ -416,19 +478,15 @@ class DeepSeekOut implements SpeechOut {
 
   void _fail(Object error) {
     if (_ended) return;
-    _stopped = true;
-    _cancelFetches();
-    if (_opened) unawaited(_audio.stop());
     _close(SpeechOutFailed(error));
+    if (_opened) unawaited(_audio.stop());
   }
 
   @override
   void stop() {
     if (_stopped || _ended) return;
-    _stopped = true;
-    _cancelFetches();
-    if (_opened) unawaited(_audio.stop());
     _close(const SpeechOutDone());
+    if (_opened) unawaited(_audio.stop());
   }
 
   @override
@@ -453,15 +511,6 @@ class DeepSeekOut implements SpeechOut {
 
   @override
   bool get canDuck => true;
-
-  void _cancelFetches() {
-    for (final piece in _pieces) {
-      unawaited(piece.fetch?.cancel());
-      piece._signal();
-    }
-    _pieces.clear();
-    unawaited(_speech?.then((s) => s?.close()));
-  }
 
   void _heard(SpeechAudioEvent event) {
     switch (event) {
@@ -491,6 +540,12 @@ class DeepSeekOut implements SpeechOut {
     if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed', backend: 'deepseek'));
     _ended = true;
     _stopped = true;
+    for (final piece in _pieces) {
+      unawaited(piece.fetch?.cancel());
+      piece._signal();
+    }
+    _pieces.clear();
+    pause?._close();
     if (!_events.isClosed) {
       _events.add(last);
       unawaited(_events.close());
@@ -507,11 +562,20 @@ int _lines = 0;
 /// Another voice (the phone's own, a preset service, an OpenAI-compatible or
 /// custom API) through [speaker], which the caller has set up with its settings.
 class SpeakerOut implements SpeechOut {
-  SpeakerOut(this._speaker, {this.onPlaying}) {
+  SpeakerOut(this._speaker, {this.onPlaying, this.call = false, this.pause, this.system = false}) {
     _sub = _speaker.events.listen(_heard);
+    pause?._onPause = (resume) => unawaited(resume.then((_) => _release()));
+    // A replacement can retire even an unfetched line without a native receipt.
+    _stops = _speaker.stops.listen((_) => _silenced());
   }
 
   final CompanionSpeaker _speaker;
+  final ReadingPause? pause;
+  final bool system;
+  String get _requestedVoice => system ? 'system' : 'cloud';
+  String? _fallbackLine;
+  late final StreamSubscription<void> _stops;
+  final bool call;
 
   /// Told when a line starts and when the last one ends (a call listens
   /// more strictly while the voice plays).
@@ -522,11 +586,14 @@ class SpeakerOut implements SpeechOut {
   final _open = <String>{};
   final _lineText = <String, String>{};
   final _saidLines = <String>[];
+  String _progress = '';
 
   /// Pieces not handed to the speaker yet: it fetches each line as soon as it
   /// is queued, so only a few go ahead of the one playing.
   final _held = Queue<String>();
-  static const _ahead = 3;
+  // System TTS queues directly in the OS, where a pending line cannot
+  // be held. Downloaded lines can still prefetch as usual.
+  int get _ahead => system && pause != null ? 1 : 3;
   bool _finished = false;
   bool _ended = false;
   bool _started = false;
@@ -563,14 +630,17 @@ class SpeakerOut implements SpeechOut {
   }
 
   void _release() {
+    if (pause?._pending != null) return;
     while (_held.isNotEmpty && _open.length < _ahead && !_ended) {
       final id = 'r${++_lines}';
       final text = _held.removeFirst();
       _open.add(id);
       _lineText[id] = text;
       _said++;
-      if (_said == 1) unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested'));
-      _speaker.speak(id, text);
+      if (_said == 1) {
+        unawaited(const DiagnosticsChannel().recordVoiceStage('synthesis_requested', backend: _requestedVoice));
+      }
+      _speaker.speak(id, text, call: call, beforePlay: pause?._waitForResume);
     }
   }
 
@@ -579,7 +649,8 @@ class SpeakerOut implements SpeechOut {
     switch (event.type) {
       case CompanionVoiceEventType.start:
         if (!_started) {
-          unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started'));
+          final playing = event.id == _fallbackLine ? 'system' : _requestedVoice;
+          unawaited(const DiagnosticsChannel().recordVoiceStage('playback_started', backend: playing));
           _started = true;
           if (!_events.isClosed) _events.add(const SpeechOutStarted());
         }
@@ -587,21 +658,31 @@ class SpeakerOut implements SpeechOut {
         _animate(event.loudness);
       case CompanionVoiceEventType.done || CompanionVoiceEventType.stopped || CompanionVoiceEventType.error:
         if (event.type == CompanionVoiceEventType.error) _failed++;
-        if (event.type == CompanionVoiceEventType.done) _saidLines.add(_lineText[event.id] ?? '');
+        final text = _lineText.remove(event.id);
+        if (event.type == CompanionVoiceEventType.done && text != null) _saidLines.add(text);
+        _progress = '';
         _open.remove(event.id);
         _release();
         if (_open.isEmpty) {
           _levels?.cancel();
           onPlaying?.call(false);
-          if (_finished) {
+          if (_finished && _held.isEmpty) {
             _close(_failed == _said ? const SpeechOutFailed('voice') : const SpeechOutDone());
           }
         }
       case CompanionVoiceEventType.range:
-        // The phone's voice: a rough level while it speaks.
+        // A native range begins at the *next* word. Only its prefix is
+        // evidence of playback for call captions and loudspeaker echo.
+        final start = event.start;
+        final text = _lineText[event.id];
+        if (text != null && start != null && start > _progress.length && start <= text.length) {
+          _progress = text.substring(0, start);
+        }
         if (!_events.isClosed) _events.add(SpeechOutLevel(0.4 + Random().nextDouble() * 0.4));
       case CompanionVoiceEventType.fallback:
-        break;
+        // A rejected fallback has no playback start. Keep the line association
+        // so a later online clip is not reported as the phone's own voice.
+        if (!_started) _fallbackLine = event.id;
     }
   }
 
@@ -618,9 +699,8 @@ class SpeakerOut implements SpeechOut {
     });
   }
 
-  /// Whole lines, as each finishes (the phone's voice tells no finer progress).
   @override
-  String get heard => _joined(_saidLines);
+  String get heard => _joined(_progress.isEmpty ? _saidLines : _saidLines.followedBy([_progress]));
 
   /// The phone's voice keeps its volume; the call's echo canceller copes.
   @override
@@ -633,17 +713,27 @@ class SpeakerOut implements SpeechOut {
   void stop() {
     if (_ended) return;
     if (_open.isNotEmpty) _speaker.stop();
+    _silenced();
+  }
+
+  void _silenced() {
+    if (_ended) return;
     _open.clear();
     _held.clear();
-    onPlaying?.call(false);
+    _lineText.clear();
     _close(const SpeechOutDone());
+    onPlaying?.call(false);
   }
 
   void _close(SpeechOutEvent last) {
     if (_ended) return;
-    if (last is SpeechOutFailed) unawaited(const DiagnosticsChannel().recordVoiceStage('failed'));
+    if (last is SpeechOutFailed) {
+      unawaited(const DiagnosticsChannel().recordVoiceStage('failed', backend: _requestedVoice));
+    }
     _ended = true;
     _levels?.cancel();
+    pause?._close();
+    unawaited(_stops.cancel());
     if (!_events.isClosed) {
       _events.add(last);
       unawaited(_events.close());
@@ -660,23 +750,40 @@ SpeechOut speechOutFor(
   required CompanionSpeaker speaker,
   bool call = false,
   bool levels = false,
+  ReadingPause? pause,
   DeepSeekSpeechFailure Function()? gap,
 }) {
-  if (Platform.operatingSystem == 'ohos' && settings is OhosSpeechVoiceSettings) {
+  if (appOperatingSystem == 'ohos' && settings is OhosSpeechVoiceSettings) {
     return _OhosDeepSeekOut(deepseek, audio, voice: settings.voice, call: call, levels: levels, gap: gap);
   }
   if (settings.source == CompanionVoiceSource.deepseek) {
-    if (Platform.operatingSystem == 'ohos') {
+    if (appOperatingSystem == 'ohos') {
       return _OhosDeepSeekOut(deepseek, audio, voice: settings.deepseekVoice, call: call, levels: levels, gap: gap);
     }
-    return DeepSeekOut(deepseek, audio, voice: settings.deepseekVoice, call: call, levels: levels, gap: gap);
+    return DeepSeekOut(
+      deepseek,
+      audio,
+      voice: settings.deepseekVoice,
+      call: call,
+      levels: levels,
+      gap: gap,
+      pause: pause,
+    );
   }
-  if (Platform.operatingSystem == 'ohos' && settings.source != CompanionVoiceSource.system) return _OhosUnavailableOut();
+  if (appOperatingSystem == 'ohos' && settings.source != CompanionVoiceSource.system) {
+    return _OhosUnavailableOut();
+  }
   speaker.settings = settings;
-  if (Platform.operatingSystem == 'ohos') {
+  if (appOperatingSystem == 'ohos') {
     final out = _OhosSystemOut(speaker, onPlaying: call ? (on) => unawaited(audio.playing(on)) : null);
     if (speaker is OhosSpeechSpeaker) speaker._attachSystemOut(out, call: call);
     return out;
   }
-  return SpeakerOut(speaker, onPlaying: call ? (on) => unawaited(audio.playing(on)) : null);
+  return SpeakerOut(
+    speaker,
+    pause: pause,
+    system: settings.source == CompanionVoiceSource.system,
+    call: call && Platform.isAndroid,
+    onPlaying: call ? (on) => unawaited(audio.playing(on)) : null,
+  );
 }

@@ -19,9 +19,9 @@
 //              a swell, then a beat        arriving (the launch, a mode)
 //
 // The sounds keep the same beats (tool/make_feel_sounds.py), so what you hear
-// and what you feel land together. The faint, quick ones ([Haptic.isFine]) play
-// only on a linear motor: on a rotor they blur into a buzz, so there the hand
-// gets the touches and outcomes alone. Android plays the beats as composition
+// and what you feel land together. Rapid beats may blur into a buzz on rotor
+// motors, so reply feedback there is opt-in and slider steps stay silent.
+// Android plays the beats as composition
 // primitives or a waveform (feel/FeelPlugin.kt), iOS as a Core Haptics pattern
 // (Runner/FeelChannel.swift); without either, each beat is the nearest of
 // Flutter's own HapticFeedback.
@@ -162,6 +162,6 @@ enum Haptic {
     _ => false,
   };
 
-  /// Faint and quick, many in a row: only a linear motor plays them as beats ([Feel.fineMotor]).
+  /// Faint and quick, many in a row. Their defaults depend on [Feel.fineMotor].
   bool get isFine => isTexture || this == detent;
 }

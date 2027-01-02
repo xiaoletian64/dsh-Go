@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { desktopHive } from '../agent-host/lib/desktop-hive.js';
+import { desktopHive, desktopPatch } from '../agent-host/lib/desktop-hive.js';
 
 const cli = fileURLToPath(new URL('../agent-host/bin/dsh-go-agents.js', import.meta.url));
 
@@ -57,4 +57,26 @@ test('Desktop installation preserves other plugins, comments and expressions, an
     await assert.rejects(desktopHive('on', data, root));
     assert.equal(await read(), original);
   }
+});
+
+test('Desktop reflow of a hive entry preserves its identity, including folded Windows paths', () => {
+  const entry = { id: 'dsh-go-desktop-hive', name: 'C:/Users/demo/web-hive-plugin.js',
+    config: { desktop: true, dataRoot: 'C:\\Users\\demo' } };
+  const header = '# Desktop\r\n';
+  const other = '# leave alone\r\n- insert:\r\n  - name: local\r\n    config: !!js foo.bar\r\n';
+  const flow = JSON.stringify({ insert: [entry] }, null, 2).replace('.js"', '.\\\n  js"').replaceAll('\n', '\r\n    ');
+  const block = '- insert:\n  - id: dsh-go-desktop-hive\n    name: C:/Users/demo/web-hive-plugin.js\n    config:\n      dataRoot: C:\\Users\\demo\n      desktop: true\n';
+  for (const [installed, removed] of [
+    [header + '- ' + flow + '\r\n' + other, header + other],
+    [block, '[]\n'],
+    ['[' + flow + ',{"id":"local"}]', '[{"id":"local"}]'],
+    ['[{"id":"local"},' + flow + ']', '[{"id":"local"}]'],
+    ['[{"id":"local"}, # keep\n' + flow + ']', '[{"id":"local"} # keep\n]'],
+  ]) {
+    assert.equal(desktopPatch(installed, entry, 'status'), true);
+    assert.equal(desktopPatch(installed, entry, 'on'), installed);
+    assert.equal(desktopPatch(installed, entry, 'off'), removed);
+    assert.equal(desktopPatch(desktopPatch(removed, entry, 'on'), entry, 'status'), true);
+  }
+  assert.throws(() => desktopPatch(block, { ...entry, name: 'other.js' }, 'off'), /entry differs/);
 });

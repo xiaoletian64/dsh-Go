@@ -182,6 +182,52 @@ class LayerPackaging(unittest.TestCase):
         manifest = packages / 'dsh/package.json'
         manifest.parent.mkdir()
         manifest.write_text(json.dumps({'dependencies': {**dependencies, **kept_dependencies}}))
+        web = packages / 'dsh-web-app'
+        web.mkdir()
+        web_meta = {
+            'dependencies': {**kept_dependencies, '@deepseek-ai/dsh-cua-animations': '0.3.0-rc.2'},
+            'optionalDependencies': {'@deepseek-ai/dsh-cua-macos': '0.3.0-rc.2',
+                                     '@deepseek-ai/dsh-cua-windows': '0.3.0-rc.2', 'other': '1'},
+        }
+        (web / 'package.json').write_text(json.dumps(web_meta))
+        start = """- insert:
+    - id: ui-cua
+      name: '@deepseek-ai/dsh-cua'
+      disabled: !!js "process.platform !== 'darwin' && process.platform !== 'win32'"
+    - id: cua-runtime
+      name: '@deepseek-ai/dsh-cua/runtime-group'
+      group: true
+      config:
+        - id: registry
+          name: '@deepseek-ai/dsh-computer-use'
+          inject: [cuaEnabled]
+"""
+        desktop_rows = """        - id: cua-macos
+          name: '@deepseek-ai/dsh-cua-macos'
+          disabled: !!js process.platform !== 'darwin'
+          config:
+            agentPreset: ptc
+        - name: "@deepseek-ai/dsh-cua-windows"  # platform helper
+          id: cua-windows
+          inject: [cuaEnabled]
+"""
+        end = """        - id: frame-forwarding
+          name: '@deepseek-ai/dsh-frame-forwarding'
+          inject: [cuaEnabled]
+          config:
+            name: '@deepseek-ai/dsh-cua-windows'
+            profiles:
+              - id: profile
+                name: '@deepseek-ai/dsh-cua-windows'
+        - id: independent
+          name: '@deepseek-ai/dsh-cua-windows-extra'
+"""
+        patch = start + desktop_rows + end + """        - id: cua-animations
+          name: '@deepseek-ai/dsh-cua-animations'
+          inject: [cuaEnabled]
+"""
+        (web / 'cua.patch.yml').write_text(patch)
+        (web / 'other.patch.yml').write_text(patch)
         for abi, cpu in (('arm64-v8a', 'arm64'), ('x86_64', 'x64')):
             with self.subTest(abi=abi):
                 out, _ = self.build('android-packages-' + cpu, abi=abi)
@@ -194,6 +240,12 @@ class LayerPackaging(unittest.TestCase):
                 for path in paths:
                     self.assertEqual(prefix + path in contents, path in retained, path)
                 self.assertFalse(any(path.startswith(prefix + 'dsh-cua-') for path in contents))
+                self.assertEqual(contents[prefix + 'dsh-web-app/cua.patch.yml'][3].decode(), start + end)
+                self.assertEqual(contents[prefix + 'dsh-web-app/other.patch.yml'][3].decode(), patch)
+                self.assertEqual(json.loads(contents[prefix + 'dsh-web-app/package.json'][3]),
+                                 {'dependencies': kept_dependencies, 'optionalDependencies': {'other': '1'}})
+                self.assertEqual((web / 'cua.patch.yml').read_text(), patch)
+                self.assertEqual(json.loads((web / 'package.json').read_text()), web_meta)
                 self.assertEqual(json.loads(contents[prefix + 'dsh/package.json'][3])['dependencies'],
                                  kept_dependencies)
                 self.assertEqual(json.loads(manifest.read_text())['dependencies'],
@@ -221,6 +273,23 @@ class LayerPackaging(unittest.TestCase):
                 actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                           for p in out.glob('*.tar.gz')}
                 self.assertEqual(actual, expected)
+
+    def test_pnpm_entrypoints_survive_missing_host_execute_bits(self):
+        # Build the same package before and after staging on a filesystem
+        # that drops the executable bits. No other metadata should change.
+        (self.pnpm / 'helper.mjs').write_text('library')
+        def packaged(mode):
+            for target in ('pnpm.mjs', 'pnpx.mjs'):
+                (self.pnpm / target).chmod(mode)
+            out, _ = self.build(f'pnpm-{mode}')
+            return members(out / 'engine-arm64-v8a.tar.gz')
+
+        engine = packaged(0o644)
+        self.assertEqual(engine, packaged(0o755))
+        for alias, target in rt.PNPM_BINS.items():
+            self.assertEqual(engine['usr/local/bin/' + alias][2], '../lib/node_modules/pnpm/bin/' + target)
+            self.assertEqual(engine['usr/local/lib/node_modules/pnpm/bin/' + target][1], 0o755)
+        self.assertEqual(engine['usr/local/lib/node_modules/pnpm/bin/helper.mjs'][1], 0o644)
 
     def test_layers_reconstruct_legacy_tree_and_manifest_contract(self):
         old_dir, old_report = self.build('legacy', layered=False)
@@ -309,6 +378,24 @@ class LayerPackaging(unittest.TestCase):
         embedded = json.loads(members(out / 'engine-arm64-v8a.tar.gz')['etc/dsh-app/runtime.json'][3])
         self.assertEqual(embedded['baseCompatibility'], manifest['baseCompatibility'])
         self.assertIn('python3Sha256', embedded['baseCompatibility'])
+
+    def test_pip_script_path_matches_login_shell_and_launcher(self):
+        for python in (True, False):
+            with self.subTest(python=python):
+                out, _ = self.build('path-%s' % python, with_python=python)
+                args = self.manifest(out)['launch']['argv']
+                launcher = args[args.index('/usr/bin/env'):args.index('{GUEST_ENV}')]
+                profile = members(out / 'engine-arm64-v8a.tar.gz')['etc/profile.d/dsh-app.sh'][3].decode()
+                show = 'printf %s "$PATH"'
+                path = subprocess.check_output(launcher + ['/bin/sh', '-c', show], text=True)
+                login = subprocess.check_output(['/bin/sh', '-c', profile + show], text=True)
+                self.assertEqual(login, path)
+                entries = path.split(':')
+                if python:
+                    self.assertLess(entries.index('/usr/local/bin'), entries.index('/opt/python/bin'))
+                    self.assertLess(entries.index('/opt/python/bin'), entries.index('/usr/bin'))
+                else:
+                    self.assertNotIn('/opt/python/bin', entries)
 
     def test_tree_read_error_aborts_assembly_without_success_report(self):
         real_scandir = os.scandir

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // See THIRD_PARTY_NOTICES.md.
 // Modified: the ink table (`src/client/inks.js`) and `fnv1a` / `defaultColor`
-// (`src/client/characters.js`) translated to Dart.
+// (`src/client/characters.js`) and defaultShape (`src/shared/characters.js`) translated to Dart.
 
 /// DS Bot client: the channel of the `ds-bot` DSH plugin on a `dsh web` Host.
 ///
@@ -360,6 +360,7 @@ class DsBot {
     this.color,
     this.shape,
     this.imageRef,
+    this.inlineImage,
     this.model,
     this.appliedModel,
     this.effort,
@@ -375,7 +376,6 @@ class DsBot {
     final map = asMapOrEmpty(json);
     final avatar = asMapOrEmpty(map['avatar']);
     final id = asString(map['id']) ?? '';
-    final image = asString(avatar['image']);
     return DsBot(
       id: id,
       name: asString(map['name']) ?? '',
@@ -383,8 +383,8 @@ class DsBot {
       instructions: asString(map['instructions']) ?? '',
       color: asString(map['color']),
       shape: asString(avatar['shape']),
-      // A host without photo references sends the photo itself.
-      imageRef: asString(avatar['imageRef']) ?? (image == null ? null : 'inline:${image.hashCode}'),
+      imageRef: asString(avatar['imageRef']),
+      inlineImage: asString(avatar['image']),
       model: asString(map['model']),
       appliedModel: asString(map['appliedModel']),
       effort: asString(map['effort']),
@@ -407,11 +407,14 @@ class DsBot {
   /// The color the user picked (an ink id or `#rrggbb`); [ink] resolves it.
   final String? color;
 
-  /// The character the web client draws; this client draws a monogram.
+  /// The host's chosen DS Bot character, if any.
   final String? shape;
 
   /// Key of the profile photo, fetched with [DsBotApi.avatar].
   final String? imageRef;
+
+  /// A host without photo references sends the photo itself in its state.
+  final String? inlineImage;
 
   /// `provider/model` the Bot runs on; null until the user picks one.
   final String? model;
@@ -732,6 +735,7 @@ class DsBotTeam {
     this.modelsKey,
     this.memory = true,
     this.readOnly,
+    this.imageLimits = const {},
   });
 
   factory DsBotTeam.fromJson(JsonMap map) => DsBotTeam(
@@ -748,6 +752,7 @@ class DsBotTeam {
     modelsKey: asString(map['modelsKey']),
     memory: asBool(map['memory']) ?? true,
     readOnly: asString(map['readOnly']),
+    imageLimits: asMapOrEmpty(map['imageLimits']),
   );
 
   final int revision;
@@ -763,6 +768,14 @@ class DsBotTeam {
   final String? modelsKey;
   final bool memory;
   final String? readOnly;
+  final JsonMap imageLimits;
+
+  int? get maxImageBytes => asInt(imageLimits['maxImageBytes']);
+  int? get maxFileBytes => asInt(imageLimits['maxFileBytes']);
+  int? get maxBatchBytes => asInt(imageLimits['maxBatchBytes']);
+  int? get maxMessageImageBytes => asInt(imageLimits['maxMessageImageBytes']);
+  int? get maxImagesPerMessage => asInt(imageLimits['maxImagesPerMessage']);
+  List<String> get imageTypes => asStringList(imageLimits['mediaTypes']);
 
   DsBot? bot(String? id) {
     if (id == null) return null;
@@ -846,16 +859,18 @@ class DsBotFileText {
   final bool? whole;
 }
 
-enum DsBotItemKind { user, bot, event, answer, divider, unknown }
+enum DsBotItemKind { user, bot, event, answer, divider, view, unknown }
 
 /// One entry of a chat or a group chat, ready to draw.
 class DsBotItem {
   const DsBotItem({
     required this.kind,
     this.id,
+    this.requestId,
     this.text = '',
     this.time,
     this.botId,
+    this.sessionId,
     this.name,
     this.color,
     this.event,
@@ -863,14 +878,20 @@ class DsBotItem {
     this.role,
     this.roomId,
     this.images = 0,
+    this.fileNames = const [],
     this.duration,
     this.live = false,
     this.whole,
+    this.title,
+    this.callId,
+    this.view,
+    this.pending = false,
   });
 
   factory DsBotItem.fromJson(Object? json) {
     final map = asMapOrEmpty(json);
     final whole = asMap(map['whole']);
+    final view = asMap(map['view']);
     return DsBotItem(
       kind: switch (asString(map['kind'])) {
         'user' => DsBotItemKind.user,
@@ -878,12 +899,17 @@ class DsBotItem {
         'event' => DsBotItemKind.event,
         'answer' => DsBotItemKind.answer,
         'divider' => DsBotItemKind.divider,
+        'view' => DsBotItemKind.view,
+        // Closed questions also use 'closed', but have no view.
+        'closed' when view != null => DsBotItemKind.view,
         _ => DsBotItemKind.unknown,
       },
       id: asString(map['id']),
+      requestId: asString(map['requestId']),
       text: asString(map['text']) ?? '',
       time: asEpochMs(map['time']),
       botId: asString(map['botId']),
+      sessionId: asString(map['sessionId']),
       name: asString(map['name']),
       color: asString(map['color']),
       event: asString(map['event']),
@@ -891,9 +917,14 @@ class DsBotItem {
       role: asString(map['role']),
       roomId: asString(map['roomId']),
       images: asInt(map['images']) ?? 0,
+      fileNames: [for (final entry in asListOrEmpty(map['fileRefs'])) ?asString(asMap(entry)?['name'])],
       duration: asInt(map['duration']) == null ? null : Duration(milliseconds: asInt(map['duration'])!),
       live: asBool(map['live']) ?? false,
       whole: whole == null ? null : DsBotLongText(asInt(whole['length']) ?? 0, asMapOrEmpty(whole['file'])),
+      title: asString(map['title']),
+      callId: asString(map['callId']),
+      view: view,
+      pending: map['pending'] == true,
     );
   }
 
@@ -902,9 +933,15 @@ class DsBotItem {
   /// Stable within a group chat (`<seq>` or `<callId>:<index>`); a Bot's own
   /// chat has none.
   final String? id;
+
+  /// Present on user messages from hosts that echo caller-supplied IDs.
+  final String? requestId;
   final String text;
   final DateTime? time;
   final String? botId;
+
+  /// Earlier messages can belong to a previous session of this Bot.
+  final String? sessionId;
   final String? name;
   final String? color;
 
@@ -918,15 +955,33 @@ class DsBotItem {
   final String? role;
   final String? roomId;
   final int images;
+  final List<String> fileNames;
   final Duration? duration;
 
   /// Said in the round still running; replaced by the logged one later.
   final bool live;
   final DsBotLongText? whole;
 
+  /// A show_view in the transcript. Pending cards are answered from the team state.
+  final String? title;
+  final String? callId;
+  final JsonMap? view;
+  final bool pending;
+
   /// Same entry (dedupe of a page and the feed).
-  bool sameAs(DsBotItem other) =>
-      id != null && other.id != null ? id == other.id : kind == other.kind && time == other.time && text == other.text;
+  bool sameAs(DsBotItem other) {
+    if (id != null && other.id != null) return id == other.id;
+    if (kind == DsBotItemKind.user && other.kind == kind && requestId != null && other.requestId != null) {
+      return requestId == other.requestId;
+    }
+    if (kind == DsBotItemKind.view && (callId != other.callId || pending != other.pending)) return false;
+    if (kind != other.kind || time != other.time || text != other.text || images != other.images) return false;
+    if (fileNames.length != other.fileNames.length) return false;
+    for (var i = 0; i < fileNames.length; i++) {
+      if (fileNames[i] != other.fileNames[i]) return false;
+    }
+    return true;
+  }
 }
 
 /// A page of a Bot's own chat, newest page first, oldest first within it.
@@ -1436,9 +1491,36 @@ class DsBotApi {
   Future<DsBotRoomPage> roomChat(String roomId, {Object? cursor}) async =>
       DsBotRoomPage.fromJson(await call('room-chat', {'roomId': roomId, 'cursor': ?cursor}));
 
+  /// One photo per call on Hosts advertising `send-images`. The reference
+  /// belongs only to this Host and is consumed by `send`.
+  Future<String> stageImage({required String mediaType, required String data, required String name}) async {
+    final result = await call('stage-image', {
+      'mediaType': mediaType,
+      'data': data,
+      'name': name,
+    }, const Duration(seconds: 40));
+    final id = asString(asMapOrEmpty(result)['id']);
+    if (id == null || id.isEmpty) throw const DshProtocolException('stage-image returned no image reference');
+    return id;
+  }
+
+  /// Use one ID per user action so the feed can identify the matching echo.
+  static String newRequestId() => uuidV4();
+
   /// Sends [text] to a Bot (its id) or a group (its id).
-  Future<void> send(String conversationId, String text) =>
-      call('send', {'sessionId': conversationId, 'text': text}, const Duration(seconds: 40));
+  Future<void> send(
+    String conversationId,
+    String text, {
+    List<String> images = const [],
+    List<String> files = const [],
+    String? requestId,
+  }) => call('send', {
+    'sessionId': conversationId,
+    'requestId': ?requestId,
+    'text': text,
+    if (images.isNotEmpty) 'images': images,
+    if (files.isNotEmpty) 'files': files,
+  }, const Duration(seconds: 40));
 
   /// Reads the Host's bounded preview, retaining its completeness metadata.
   Future<DsBotFileText> readFileText(DsBotLongText long) async =>
@@ -1671,6 +1753,32 @@ int dsBotFnv1a(String text) {
     value = _imul(_u32(value ^ unit), 16777619);
   }
   return value;
+}
+
+/// Same picker subset and 32-bit mix as DS Bot's defaultShape.
+String dsBotDefaultShape(String id) {
+  if (id.isEmpty) return 'gumdrop';
+  const defaults = [
+    'star',
+    'moon',
+    'cloud',
+    'octopus',
+    'spark',
+    'bear',
+    'puppy',
+    'sprout',
+    'bloom',
+    'squircle',
+    'gumdrop',
+    'peanut',
+    'bunny',
+    'kitty',
+    'acorn',
+  ];
+  var value = dsBotFnv1a(id);
+  value = _imul(value ^ (value >> 16), 73244475);
+  value = _imul(value ^ (value >> 13), 3266489909);
+  return defaults[_u32(value ^ (value >> 16)) % defaults.length];
 }
 
 /// The color a Bot without a picked one shows in: the same on every device,

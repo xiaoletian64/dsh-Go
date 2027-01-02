@@ -41,6 +41,7 @@ import { AGENTS_CHANNEL_PATH, AGENTS_ROOT, createAgentRoutes } from './agents/ro
 import { mountAgentHost } from './agents/remote.js';
 import { mountHostTerminals } from './terminals/mount.js';
 import { createDshAsk } from './agents/dsh-ask.js';
+import { installToolAccess } from './tool-access.js';
 
 export const name = "dsh-go-bridge";
 
@@ -353,6 +354,7 @@ export function apply(ctx, config) {
   });
   ctx.effect(() => () => native.dispose(), "dsh-go-bridge: native core");
   ctx.provide("dshGo", native.service);
+  installToolAccess(ctx);
   const agentHost = mountAgentHost(ctx, {
     skips: agent => isCompanion(agent),
     getPluginMcpServers: () => (typeof native.agentMcpServers === 'function' ? native.agentMcpServers() : []),

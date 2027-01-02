@@ -1,4 +1,5 @@
 import 'package:dsh_app/ui/bots/bot_avatar.dart';
+import 'package:dsh_app/ui/bots/bot_character.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +11,7 @@ import 'support.dart';
 void main() {
   setUpAll(loadTestFonts);
   for (final size in [32.0, 40.0, 56.0, 64.0]) {
-    testWidgets('stacked avatars leave the rear letter clear at $size', (tester) async {
+    testWidgets('stacked characters keep a clear seam at $size', (tester) async {
       final team = DsBotTeam.fromJson(sampleTeam(working: false));
       await tester.pumpWidget(
         goldenApp(
@@ -27,11 +28,16 @@ void main() {
       final faces = find.byType(BotAvatar);
       final back = tester.getRect(faces.first);
       final front = tester.getRect(faces.last);
-      final glyph = tester.getRect(find.text('C'));
+      final characters = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is BotCharacter);
+      expect(find.descendant(of: faces, matching: characters), findsNWidgets(2));
+      final clip = find.ancestor(of: faces.first, matching: find.byType(ClipPath)).first;
+      final rear = tester.widget<ClipPath>(clip).clipper!.getClip(back.size);
       final gap = (size * .05).clamp(1.5, 3.0);
-      for (final point in [glyph.topLeft, glyph.topRight, glyph.bottomLeft, glyph.bottomRight]) {
-        expect((point - front.center).distance, greaterThan(front.width / 2 + gap + .5));
-      }
+      final direction = (back.center - front.center).direction;
+      Offset fromFront(double distance) => front.center - back.topLeft + Offset.fromDirection(direction, distance);
+      expect(rear.contains(back.center - back.topLeft), isTrue);
+      expect(rear.contains(fromFront(front.width / 2 + gap - .5)), isFalse);
+      expect(rear.contains(fromFront(front.width / 2 + gap + .5)), isTrue);
       expect(back.width, closeTo(size * .6, .01));
       expect(back.height, closeTo(size * .6, .01));
       expect(front.size, back.size);

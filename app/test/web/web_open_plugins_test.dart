@@ -161,16 +161,92 @@ void main() {
   });
 
   group('finding the card', () {
+    test('More can be the only entry when no bundles are pinned', () async {
+      final run = await page({
+        'open': {
+          'pluginItem': ['额外', '@acme/dsh-extra'],
+          'pluginPackage': '@acme/dsh-extra',
+        },
+        'bundles': [_extra],
+      });
+      expect(pressed(run), ['插件', '更多', '查看 额外']);
+      expect(run.view, 'package:@acme/dsh-extra');
+      expect(run.switched, isEmpty);
+    }, skip: skip);
+
+    test('a remembered More page returns to the installed list for a different package', () async {
+      final run = await page({
+        'open': {
+          'pluginItem': ['天气', '@acme/dsh-weather'],
+          'pluginPackage': '@acme/dsh-weather',
+        },
+        'bundles': [_weather, _extra],
+        'view': 'more',
+      });
+      expect(pressed(run), ['插件', '返回插件', '查看 天气']);
+      expect(run.view, 'package:@acme/dsh-weather');
+      expect(run.switched, isEmpty);
+    }, skip: skip);
+
+    for (final near in ['天气 Plus', '天气']) {
+      test('a visible "$near" cannot hide the requested package behind More', () async {
+        final run = await page({
+          'open': {
+            'pluginItem': ['天气', 'Weather', '@acme/dsh-weather'],
+            'pluginPackage': '@acme/dsh-weather',
+          },
+          'bundles': [
+            {'name': 'other', 'title': near},
+            {..._weather, 'more': true},
+          ],
+        });
+        expect(pressed(run), ['插件', '更多', '查看 天气']);
+        expect(run.view, 'package:@acme/dsh-weather');
+        expect(run.switched, isEmpty);
+      }, skip: skip);
+    }
+
+    test('a missing package never redirects to another package with the same title', () async {
+      final run = await page({
+        'open': {
+          'pluginItem': ['天气', 'missing'],
+          'pluginPackage': 'missing',
+        },
+        'bundles': [_weather],
+      });
+      expect(pressed(run), ['插件']);
+      expect(missed(run, 'pluginItem'), isTrue);
+    }, skip: skip);
+
+    test('titles alone require exactly one complete match on a View button', () async {
+      for (final titles in [
+        ['天气 Plus'],
+        ['天气', '天气'],
+      ]) {
+        final run = await page({
+          'open': {
+            'pluginItem': ['天气'],
+          },
+          'bundles': [
+            for (final (i, title) in titles.indexed) {'name': 'other-$i', 'title': title},
+          ],
+        });
+        expect(pressed(run), ['插件']);
+        expect(missed(run, 'pluginItem'), isTrue);
+      }
+    }, skip: skip);
+
     test('by the package name the page marks it with, whatever language the page is in', () async {
       final run = await page({
         'open': {
           'pluginItem': ['@acme/dsh-weather'],
         },
-        'bundles': [_clock, _weather],
+        'bundles': [_clock, _weather, _extra],
       });
       expect(pressed(run), ['插件', '查看 天气']);
       expect(run.view, 'package:@acme/dsh-weather');
       expect(landed(run), isTrue);
+      expect(run.doneAt, 0);
     }, skip: skip);
 
     test('by a title, stray spaces and all', () async {
@@ -178,10 +254,11 @@ void main() {
         'open': {
           'pluginItem': [' 天气  '],
         },
-        'bundles': [_clock, _weather],
+        'bundles': [_clock, _weather, _extra],
       });
       expect(pressed(run), ['插件', '查看 天气']);
       expect(landed(run), isTrue);
+      expect(run.doneAt, 0);
     }, skip: skip);
 
     test('an empty name presses nothing: it would match any icon, a card\'s enable switch first', () async {
@@ -223,6 +300,21 @@ void main() {
   });
 
   group('never outstays its welcome', () {
+    test('reopening home retires a plugin still waiting for its cards', () async {
+      final run = await page({
+        'open': {
+          'pluginItem': ['天气'],
+        },
+        'bundles': [_weather],
+        'loadMs': 3000,
+        'reopenAt': 800,
+        'reopen': <String, Object?>{},
+      });
+      expect(pressed(run), ['插件']);
+      expect(run.view, 'list');
+      expect(run.pendingTimers, 0);
+    }, skip: skip);
+
     test('a card that isn\'t there: gives up, stays on the Plugins page, touches no switch', () async {
       final run = await page({
         'open': {

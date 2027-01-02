@@ -73,6 +73,46 @@ void main() {
     expect(find.text('4 个文件夹，5 个文件'), findsOneWidget);
   });
 
+  Future<void> display(WidgetTester tester, String option) async {
+    await tester.tap(find.byTooltip('排序与显示'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<VoidCallback>, option));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('folder display orders files locally and keeps folders first', (tester) async {
+    final ws = MemoryWorkspace(files: {'a.txt': 'abc', 'b.txt': 'b', 'c.txt': 'cc'}, folders: {'zz'})
+      ..write('b.txt', 'b', at: _now());
+    await _pump(tester, workspace: ws);
+    final requests = ws.calls.length;
+    await display(tester, '大文件优先');
+    expect(_y(tester, 'zz'), lessThan(_y(tester, 'a.txt')));
+    expect(_y(tester, 'a.txt'), lessThan(_y(tester, 'c.txt')));
+    expect(_y(tester, 'c.txt'), lessThan(_y(tester, 'b.txt')));
+    await display(tester, '最近修改优先');
+    expect(_y(tester, 'zz'), lessThan(_y(tester, 'b.txt')));
+    expect(_y(tester, 'b.txt'), lessThan(_y(tester, 'a.txt')));
+    await display(tester, '按名称');
+    expect(_y(tester, 'a.txt'), lessThan(_y(tester, 'b.txt')));
+    expect(ws.calls, hasLength(requests));
+  });
+
+  testWidgets('folder display hides dot files and folders without treating a hidden folder as empty', (tester) async {
+    final ws = MemoryWorkspace(files: {'.cache/log': 'a', '.env': 'b', 'docs/.index': 'c'});
+    await _pump(tester, workspace: ws);
+    expect(find.text('.cache'), findsOneWidget);
+    expect(find.text('.env'), findsOneWidget);
+    await display(tester, '显示隐藏文件和文件夹');
+    expect(find.text('.cache'), findsNothing);
+    expect(find.text('.env'), findsNothing);
+    await tester.tap(find.text('docs'));
+    await tester.pumpAndSettle();
+    expect(find.text('.index'), findsNothing);
+    await tester.tap(find.text('显示隐藏文件和文件夹'));
+    await tester.pumpAndSettle();
+    expect(find.text('.index'), findsOneWidget);
+  });
+
   testWidgets('capsules and back move between folders', (tester) async {
     final ws = await _pump(tester);
     await tester.tap(find.text('lib'));

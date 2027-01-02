@@ -7,6 +7,8 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/draft_store.dart' show chatDraftOwnerProvider;
+import 'package:dsh_app/state/hosts_state.dart' show HostRef;
 import 'package:dsh_app/ui/chat/artifact_preview.dart';
 import 'package:dsh_app/ui/chat/render/markdown_body.dart';
 import 'package:dsh_app/ui/chat/render/markdown_image.dart';
@@ -16,6 +18,7 @@ import 'package:dsh_app/ui/chat/widgets/image_gallery.dart';
 import 'package:dsh_app/ui/chat/widgets/tool_images.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../files/support/files_harness.dart';
@@ -177,6 +180,120 @@ void main() {
     await _next(tester);
     expect(find.text('2 / 2'), findsOneWidget);
     expect(find.text('ok.png'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('retrying a folded screenshot reloads only that page even if the user swipes away', (tester) async {
+    usePhoneView(tester);
+    final images = [
+      for (var i = 0; i < 5; i++)
+        ToolImageRef.attachment(ImageAttachment(attachmentId: '$i', mediaType: 'image/png', name: '$i.png')),
+    ];
+    final attempts = List.filled(images.length, 0);
+    final recovery = Completer<Uint8List>();
+    final recovered = Uint8List.fromList(tinyPng);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: MarkdownImageScope(
+            sessionId: 's1',
+            child: ToolImageStrip(images: images),
+          ),
+        ),
+        overrides: [
+          sessionImageProvider.overrideWith((ref, key) async {
+            ref.keepAlive();
+            final index = int.parse(key.$2.attachmentId);
+            attempts[index]++;
+            if (index != 3) return tinyPng;
+            if (attempts[index] == 1) throw StateError('offline');
+            return recovery.future;
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.viewArtifactImageFailed), findsOneWidget);
+    expect(attempts, [1, 1, 1, 1, 0]);
+    await tester.tap(find.text(appL10n.commonRetry));
+    // The zoom gesture waits for a possible second tap over the page.
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(attempts, [1, 1, 1, 2, 0]);
+    expect(find.text(appL10n.commonRetry), findsNothing);
+
+    await tester.fling(find.byType(PageView), const Offset(-320, 0), 1000);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('4.png'), findsOneWidget);
+    recovery.complete(recovered);
+    await tester.pumpAndSettle();
+
+    Future<void> checkPage(String name, Uint8List expected) async {
+      final image = tester.widget<Image>(
+        find.descendant(of: find.byType(ImageViewerPage), matching: find.byType(Image)),
+      );
+      expect(image.semanticLabel, name);
+      expect((image.image as MemoryImage).bytes, same(expected));
+      final save = tester.widget<GallerySaveButton>(find.byType(GallerySaveButton));
+      expect(save.name, name);
+      expect(await save.load(), same(expected));
+    }
+
+    await checkPage('4.png', tinyPng);
+    await tester.fling(find.byType(PageView), const Offset(320, 0), 1000);
+    await tester.pumpAndSettle();
+    await checkPage('3.png', recovered);
+    expect(attempts, [1, 1, 1, 2, 1]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a retained tool gallery never retries or reads another image from a retargeted SSH entry', (tester) async {
+    usePhoneView(tester);
+    var target = 'first';
+    final files = _PreviewFiles(File('unused'));
+    final requested = <String>[];
+    final images = [
+      for (var i = 0; i < 5; i++)
+        ToolImageRef.attachment(ImageAttachment(attachmentId: '$i', mediaType: 'image/png', name: '$i.png')),
+      const ToolImageRef.workspacePath('/work/last.png'),
+    ];
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: MarkdownImageScope(sessionId: 's1', child: ToolImageStrip(images: images)),
+        ),
+        overrides: [
+          chatDraftOwnerProvider.overrideWith((ref) => (host: const HostRef.ssh('pc'), sshTarget: target)),
+          artifactFilesProvider.overrideWithValue(files),
+          sessionImageProvider.overrideWith((ref, key) async {
+            ref.keepAlive();
+            requested.add(key.$2.attachmentId);
+            if (key.$2.attachmentId == '3') throw StateError('offline');
+            return tinyPng;
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+3'));
+    await tester.pumpAndSettle();
+    final viewer = find.byType(ImageViewerPage);
+    final gallery = tester.widget<ImageViewerPage>(viewer).images!;
+    expect(requested, ['0', '1', '2', '3']);
+    target = 'other';
+    ProviderScope.containerOf(tester.element(viewer), listen: false).invalidate(chatDraftOwnerProvider);
+    await tester.tap(find.text(appL10n.commonRetry));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await _next(tester);
+    final last = gallery.last.load!().then((_) => true, onError: (Object _) => false);
+    expect(requested, ['0', '1', '2', '3']);
+    expect(files.reads, isEmpty);
+    expect(await last, isFalse);
+    expect(find.text(appL10n.viewArtifactImageFailed), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

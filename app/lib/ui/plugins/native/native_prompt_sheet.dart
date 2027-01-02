@@ -3,14 +3,19 @@
 // Always shows plugin provenance so a plugin cannot impersonate app dialogs.
 
 import 'package:dsh_client/dsh_client.dart' show DshGoPromptEffect, DshGoPromptField;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_icons.dart';
 import '../../common/app_sheet.dart';
+import '../../common/capsule_chip.dart';
+import '../../common/discard_guard.dart';
 import '../../common/list_page_row.dart';
 import '../../common/sheet_title_bar.dart';
+import '../../engine_settings/field_sheets.dart' show SheetActions;
+import '../../providers/provider_widgets.dart' show FormFieldBlock;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 
@@ -44,6 +49,9 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
   final _selects = <String, String?>{};
   final _errors = <String, String>{};
 
+  /// What the fields held when the sheet opened.
+  late final Map<String, Object?> _opened;
+
   @override
   void initState() {
     super.initState();
@@ -64,7 +72,14 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
           _selects[field.name] = validDef ?? (field.required && field.options.isNotEmpty ? field.options.first.value : null);
       }
     }
+    _opened = _entered();
   }
+
+  Map<String, Object?> _entered() => {
+    for (final e in _controllers.entries) e.key: e.value.text,
+    ..._toggles,
+    ..._selects,
+  };
 
   @override
   void dispose() {
@@ -139,66 +154,63 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final icon = nativeIcon(widget.pluginIcon) ?? AppIcons.plugin;
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetTitleBar(widget.prompt.title, maxLines: 2),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(icon, size: 14, color: colors.textTertiary),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            l10n.plugslotsPluginSource(widget.pluginTitle),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
+    return DiscardGuard(
+      listenable: Listenable.merge(_controllers.values.toList()),
+      isDirty: () => !mapEquals(_entered(), _opened),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetTitleBar(widget.prompt.title, maxLines: 2),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(icon, size: 14, color: colors.textTertiary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              l10n.plugslotsPluginSource(widget.pluginTitle),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(color: colors.textTertiary),
+                            ),
                           ),
-                        ),
+                        ],
+                      ),
+                      if (widget.prompt.description case final desc? when desc.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(desc, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                       ],
-                    ),
-                    if (widget.prompt.description case final desc? when desc.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(desc, style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                    ],
-                    const SizedBox(height: 16),
-                    for (final field in widget.prompt.fields) ...[
-                      _buildField(context, field),
-                      const SizedBox(height: 12),
-                    ],
-                    const SizedBox(height: 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
+                      const SizedBox(height: 16),
+                      for (final field in widget.prompt.fields) _buildField(context, field),
+                      const SizedBox(height: 4),
+                      SheetActions(
+                        secondary: OutlinedButton(
                           key: const ValueKey('native-prompt-cancel'),
-                          onPressed: () => Navigator.of(context).pop(),
+                          onPressed: () => Navigator.of(context).maybePop(),
                           child: Text(l10n.plugslotsPromptCancel),
                         ),
-                        const SizedBox(width: 8),
-                        FilledButton(
+                        primary: FilledButton(
                           key: const ValueKey('native-prompt-submit'),
                           onPressed: _submit,
                           child: Text(widget.prompt.submitLabel ?? l10n.plugslotsPromptSubmit),
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -206,12 +218,13 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
   }
 
   Widget _buildField(BuildContext context, DshGoPromptField field) {
-    final theme = Theme.of(context);
-    final colors = DshColors.of(context);
     final error = _errors[field.name];
     switch (field.kind) {
       case 'text' || 'number':
-        return TextField(
+        return FormFieldBlock(
+          label: field.label,
+          error: error,
+          child: TextField(
           key: ValueKey('native-prompt-field-${field.name}'),
           controller: _controllers[field.name],
           keyboardType: field.kind == 'number'
@@ -219,21 +232,20 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
               : TextInputType.text,
           maxLength: field.kind == 'text' ? (field.maxLength ?? 500) : null,
           decoration: InputDecoration(
-            labelText: field.label,
             hintText: field.placeholder,
-            errorText: error,
+            error: error == null ? null : const SizedBox.shrink(),
             counterText: '',
-            border: const OutlineInputBorder(),
           ),
           onChanged: (_) {
             if (_errors.containsKey(field.name)) setState(() => _errors.remove(field.name));
           },
+        ),
         );
       case 'toggle':
         final value = _toggles[field.name] ?? false;
         void set(bool next) => setState(() => _toggles[field.name] = next);
         return ListPageCard(
-          margin: EdgeInsets.zero,
+          margin: const EdgeInsets.only(bottom: 16),
           children: [
             MergeSemantics(
               child: ListPageRow(
@@ -247,35 +259,25 @@ class _NativePromptSheetState extends State<_NativePromptSheet> {
         );
       case 'select':
         final selected = _selects[field.name];
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(field.label, style: theme.textTheme.labelLarge),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final option in field.options)
-                  ChoiceChip(
-                    key: ValueKey('native-prompt-opt-${field.name}-${option.value}'),
-                    label: Text(option.label),
-                    selected: selected == option.value,
-                    onSelected: (_) {
-                      Feel.tick();
-                      setState(() {
-                        _selects[field.name] = option.value;
-                        _errors.remove(field.name);
-                      });
-                    },
-                  ),
-              ],
-            ),
-            if (error != null) ...[
-              const SizedBox(height: 4),
-              Text(error, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
+        return FormFieldBlock(
+          label: field.label,
+          error: error,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in field.options)
+                CapsuleChoiceChip(
+                  key: ValueKey('native-prompt-opt-${field.name}-${option.value}'),
+                  label: option.label,
+                  selected: selected == option.value,
+                  onSelected: () => setState(() {
+                    _selects[field.name] = option.value;
+                    _errors.remove(field.name);
+                  }),
+                ),
             ],
-          ],
+          ),
         );
       default:
         return const SizedBox.shrink();

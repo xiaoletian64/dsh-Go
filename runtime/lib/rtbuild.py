@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import zlib
+from pathlib import Path
 
 EM_NAMES = {3: "i386", 40: "arm", 62: "x86-64", 183: "aarch64"}
 NPMMIRROR = "https://registry.npmmirror.com/"
@@ -245,7 +246,7 @@ def cmd_hoist_candidates(args):
     """Exact versions npm nested in many places because a different version won the top level.
 
     Pinning them as direct dependencies hoists one copy."""
-    lock = json.load(open(args.lock))
+    lock = json.loads(Path(args.lock).read_bytes())
     pkgs = lock.get("packages", {})
     nested = {}
     for key, meta in pkgs.items():
@@ -414,12 +415,12 @@ def dsh_patch_inputs(pins, directory, names, target, version):
     inputs = {"schema": 1, "target": target, "dshVersion": version, "patches": []}
     for name in names:
         inputs["patches"].append({"name": name,
-            "sha256": hashlib.sha256(open(os.path.join(directory, name), "rb").read()).hexdigest(),
+            "sha256": hashlib.sha256(Path(directory, name).read_bytes()).hexdigest(),
             "pins": pins["patches"][name][version]})
     if any(name in names for name in ("dsh-session-persistence-jsonl.diff",
                                       "companion/dsh-session-persistence-jsonl.diff")):
         source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "session-deletion", "core.mjs")
-        inputs["companionSha256"] = hashlib.sha256(open(source, "rb").read()).hexdigest()
+        inputs["companionSha256"] = hashlib.sha256(Path(source).read_bytes()).hexdigest()
     encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
     return inputs, hashlib.sha256(encoded).hexdigest()
 
@@ -432,15 +433,18 @@ def cmd_patch_dsh(args):
     hard-linked tree is never modified in place. --record applies the hunks strictly and writes the
     observed hashes for this DSH version (use after reviewing the upstream file and the patch)."""
     pins_path = os.path.join(args.patches, "pins.json")
-    pins = json.load(open(pins_path)) if os.path.isfile(pins_path) else {}
+    pins = json.loads(Path(pins_path).read_bytes()) if os.path.isfile(pins_path) else {}
     names, all_names = select_dsh_patches(pins, args.patches, args.target)
     print("DSH patch target: %s; selected %d of %d declared patches" % (args.target, len(names), len(all_names)))
     created = set()
-    parsed = {name: parse_unified_diff(open(os.path.join(args.patches, name), encoding="utf-8", newline="").read(), created) for name in names}
+    parsed = {}
+    for name in names:
+        with open(os.path.join(args.patches, name), encoding="utf-8", newline="") as patch:
+            parsed[name] = parse_unified_diff(patch.read(), created)
 
     def read_input(rel):
         try:
-            return open(os.path.join(args.prefix, rel), "rb").read()
+            return Path(args.prefix, rel).read_bytes()
         except FileNotFoundError:
             if rel not in created:
                 raise
@@ -490,7 +494,7 @@ def cmd_patch_dsh(args):
             if rel not in selected_paths:
                 excluded_original.setdefault(rel, pin["before"])
     for rel, expected in excluded_original.items():
-        actual = hashlib.sha256(open(os.path.join(args.prefix, rel), "rb").read()).hexdigest()
+        actual = hashlib.sha256(Path(args.prefix, rel).read_bytes()).hexdigest()
         if actual != expected:
             sys.exit("target %s excludes changes to %s, but its sha256 %s is not the vetted original %s; use a fresh prefix" %
                      (args.target, rel, actual, expected))
@@ -835,11 +839,11 @@ class Entry:
             return 0
         return len(self.data) if self.data is not None else os.path.getsize(self.path)
 
-    def read(self):
+    def read(self, size=None):
         if self.data is not None:
-            return self.data
+            return self.data[:size]
         with open(self.path, "rb") as f:
-            return f.read()
+            return f.read(size)
 
 
 def direct_native_inventory(entries):
@@ -897,6 +901,52 @@ ANDROID_DESKTOP_PACKAGES = {
     "@deepseek-ai/dsh-cua-animations", "@deepseek-ai/dsh-cua-macos",
     "@deepseek-ai/dsh-cua-mcp", "@deepseek-ai/dsh-cua-windows",
 }
+
+
+def android_cua_patch(source):
+    """Remove Cordis module rows whose implementation is absent from this image.
+
+    Preserve the upstream block sequence and !!js expressions verbatim. Match
+    only the item's own id/name fields, never a name inside its nested config.
+    """
+    lines = source.decode("utf-8").splitlines(keepends=True)
+    kept = []
+    start = i = 0
+    while i < len(lines):
+        line = lines[i]
+        item = line.lstrip(" ")
+        if not item.startswith("- "):
+            i += 1
+            continue
+        indent = len(line) - len(item)
+        fields = {}
+        end = i
+        while end < len(lines):
+            raw = lines[end]
+            field = raw.lstrip(" ")
+            depth = len(raw) - len(field)
+            if end == i:
+                field = item[2:].lstrip()
+            elif field.strip() and depth <= indent:
+                break
+            elif depth != indent + 2:
+                end += 1
+                continue
+            key, _, value = field.partition(":")
+            fields[key.strip()] = value.partition(" #")[0].strip().strip("'\"")
+            end += 1
+        # Only a Cordis group can contain child modules. Ordinary config
+        # lists may have their own id/name pairs and must stay untouched.
+        if fields.get("id") and fields.get("name"):
+            drop = fields["name"] in ANDROID_DESKTOP_PACKAGES
+            if drop:
+                kept.extend(lines[start:i])
+                start = end
+            if drop or fields.get("group") != "true":
+                i = end
+                continue
+        i += 1
+    return "".join(kept + lines[start:]).encode("utf-8")
 
 
 def dsh_drop_reason(rel, abi, prune_dev):
@@ -1019,6 +1069,24 @@ def bridge_shared_rows():
                         "name: %s/lib/companion/full-context.js" % DSH_GO_BRIDGE)
 
 
+def guest_path(with_python):
+    # pip scripts live beside the bundled interpreter, outside Ubuntu's PATH.
+    scripts = "/opt/python/bin:" if with_python else ""
+    return f"/usr/local/sbin:/usr/local/bin:{scripts}/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+DSH_SHIM = (
+    "#!/bin/sh\n"
+    "# dsh-app shim: run the bundled DeepSeek Harness CLI with the bundled Node.\n"
+    "# `dsh web` prepares the local profile and preloads the boot cache.\n"
+    "if [ \"$1\" = web ] || { [ \"$1\" = --profile ] && [ \"$2\" = dsh-app-safe ] &&\n"
+    "    [ \"$3\" = --from-default-profile ] && [ \"$4\" = web ]; }; then\n"
+    "  exec /opt/node/bin/node --import=" + LOCAL_WEB + " /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \"$@\"\n"
+    "fi\n"
+    "exec /opt/node/bin/node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \"$@\"\n"
+)
+
+
 def overlay_entries(runtime_info, with_python=False, with_pnpm=False, with_bridge=False):
     """Files dsh-app adds to the rootfs. Kept here so the recipe lives in one place."""
     E = {}
@@ -1044,7 +1112,7 @@ def overlay_entries(runtime_info, with_python=False, with_pnpm=False, with_bridg
     s("etc/localtime", "../usr/share/zoneinfo/Etc/UTC")
     f("etc/profile.d/dsh-app.sh",
       "# dsh-app guest defaults (login shells). The launcher passes the same values via env -i.\n"
-      "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+      f"export PATH={guest_path(with_python)}\n"
       "export HOME=\"${HOME:-/root}\"\n"
       "export LANG=\"${LANG:-C.UTF-8}\"\n"
       "export TERM=\"${TERM:-xterm-256color}\"\n"
@@ -1079,15 +1147,7 @@ def overlay_entries(runtime_info, with_python=False, with_pnpm=False, with_bridg
         if name.endswith(".mjs"):
             with open(os.path.join(DIRECT_SRC, name), "rb") as src:
                 E["opt/dsh-go/direct/" + name] = Entry("file", 0o644, data=src.read(), origin="overlay")
-    f("usr/local/bin/dsh",
-      "#!/bin/sh\n"
-      "# dsh-app shim: run the bundled DeepSeek Harness CLI with the bundled Node.\n"
-      "# `dsh web` prepares the local profile and preloads the boot cache.\n"
-      "if [ \"$1\" = web ] || { [ \"$1\" = --profile ] && [ \"$2\" = dsh-app-safe ] &&\n"
-      "    [ \"$3\" = --from-default-profile ] && [ \"$4\" = web ]; }; then\n"
-      "  exec /opt/node/bin/node --import=" + LOCAL_WEB + " /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \"$@\"\n"
-      "fi\n"
-      "exec /opt/node/bin/node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js \"$@\"\n", 0o755)
+    f("usr/local/bin/dsh", DSH_SHIM, 0o755)
     if with_pnpm:
         # what `npm i -g pnpm` creates under npm's global prefix (/usr/local)
         for name, target in PNPM_BINS.items():
@@ -1607,15 +1667,25 @@ def cmd_assemble(args):
                     drop("special-file", rel, 0)
                     continue
                 data = None
+                if rel == "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml":
+                    # Unresolvable core declarations also block ownership checks for external plugins.
+                    with open(full, "rb") as fh:
+                        data = android_cua_patch(fh.read())
                 if name == "package.json":
                     try:
                         with open(full, "rb") as fh:
                             meta = json.loads(fh.read())
-                        if rel == "node_modules/@deepseek-ai/dsh/package.json":
+                        if rel in ("node_modules/@deepseek-ai/dsh/package.json",
+                                   "node_modules/@deepseek-ai/dsh-web-app/package.json"):
                             # The installation inventory must not advertise bundles removed from its payload.
-                            meta["dependencies"] = {key: value for key, value in meta["dependencies"].items()
-                                                    if key not in ANDROID_DESKTOP_PACKAGES}
-                            data = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode()
+                            changed = False
+                            for field in ("dependencies", "optionalDependencies"):
+                                deps = meta.get(field, {})
+                                for package in ANDROID_DESKTOP_PACKAGES.intersection(deps):
+                                    del deps[package]
+                                    changed = True
+                            if changed:
+                                data = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode()
                         scripts = meta.get("scripts") or {}
                         hooks = {k: scripts[k] for k in ("preinstall", "install", "postinstall") if k in scripts}
                         if hooks and "/node_modules/" in "/" + rel:
@@ -1623,7 +1693,10 @@ def cmd_assemble(args):
                                 {"package": "%s@%s" % (meta.get("name"), meta.get("version")), "scripts": hooks})
                     except (ValueError, UnicodeDecodeError):
                         pass
-                mode = 0o755 if st.st_mode & 0o111 else 0o644
+                # The overlay executes these two pnpm scripts via symlinks.
+                # Staging filesystems need not preserve npm's execute bits.
+                pnpm_bin = origin == "pnpm" and rel_dir == "bin" and name in PNPM_BINS.values()
+                mode = 0o755 if pnpm_bin or st.st_mode & 0o111 else 0o644
                 entries[dest] = Entry("file", mode, path=full, data=data, origin=origin)
 
     add_tree(args.dsh_prefix, "opt/dsh", "dsh", dsh_drop_reason)
@@ -1643,7 +1716,7 @@ def cmd_assemble(args):
         e = entries[p]
         if e.kind != "file":
             continue
-        head = e.data[:4] if e.data is not None else open(e.path, "rb").read(4)
+        head = e.read(4)
         if head != b"\x7fELF":
             continue
         data = e.read()
@@ -1769,11 +1842,11 @@ def cmd_assemble(args):
 # ---------------------------------------------------------------------------
 # manifest
 # ---------------------------------------------------------------------------
-def launch_template():
+def launch_template(with_python=False):
     """The proot invocation the app runs (placeholders expanded by DshProcess.kt)."""
     guest_env = [
         "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash",
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "PATH=" + guest_path(with_python),
         "LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=/tmp",
         "DSH_HOME=/root/.dsh",
         # Linux font discovery appends /fonts; Android's fonts are in the bound /system.
@@ -1816,6 +1889,7 @@ def launch_template():
     return {
         "argv": argv,
         "env": env,
+        "shimSha256": hashlib.sha256(DSH_SHIM.encode()).hexdigest(),
         "placeholders": {
             "{NATIVE_LIB_DIR}": "applicationInfo.nativeLibraryDir (libs must be extracted: useLegacyPackaging=true)",
             "{ROOTFS}": "filesDir/runtime/rootfs",
@@ -1858,8 +1932,8 @@ def launch_template():
 
 
 def cmd_manifest(args):
-    report = json.load(open(args.report))
-    jni = json.load(open(args.jnilibs))
+    report = json.loads(Path(args.report).read_bytes())
+    jni = json.loads(Path(args.jnilibs).read_bytes())
     v = json.loads(args.versions)
     layered = "layers" in report
     if layered:
@@ -1919,7 +1993,7 @@ def cmd_manifest(args):
             "nativeAddonInventory": "/opt/dsh-go/direct/native-addons.json",
             "compatibilityGate": "nonempty or unreadable PRoot hard-link backing store selects proot; late L2S targets are refused without data migration",
         },
-        "launch": launch_template(),
+        "launch": launch_template(with_python=bool(report["origins"]["python"])),
         "build": v.get("build", {}),
     }
     with open(args.out + ".tmp", "w") as f:

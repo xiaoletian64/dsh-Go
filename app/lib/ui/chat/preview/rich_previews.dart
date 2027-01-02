@@ -10,9 +10,6 @@ const _pageAssetBytes = 128 * 1024 * 1024;
 /// Sound files are downloaded for playback up to this size.
 const _audioBytes = 256 * 1024 * 1024;
 
-/// Whether this platform plays sound and video in the app (`dsh/media_video`).
-bool get _playsMedia => defaultTargetPlatform != TargetPlatform.iOS;
-
 // ── Web pages and SVG ───────────────────────────────────────────────────────
 
 enum _Backdrop { light, dark, checker }
@@ -43,6 +40,7 @@ class _WebPreview extends ConsumerStatefulWidget {
     required this.artifact,
     required this.svg,
     required this.revision,
+    this.covered = false,
     this.onOpen,
   });
 
@@ -50,6 +48,9 @@ class _WebPreview extends ConsumerStatefulWidget {
   final Artifact artifact;
   final bool svg;
   final int revision;
+
+  /// Its source is shown instead: the page rests meanwhile.
+  final bool covered;
   final VoidCallback? onOpen;
 
   @override
@@ -74,6 +75,22 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
   bool _canGoBack = false;
   _Backdrop _backdrop = _Backdrop.light;
 
+  /// With an origin the WebView is drawn once the page is there: until then it is a white sheet
+  /// over the backdrop.
+  late final bool _waits = PreviewOrigin.maybeOf(context) != null;
+  late bool _shown = !_waits;
+  Timer? _slow;
+
+  /// The first time the whole screen changes colour; back from its source it was there already.
+  Duration _fade = AppMotion.standard;
+
+  /// A page still loading after this shows itself as it comes.
+  static const _slowPage = Duration(seconds: 1);
+
+  /// Fully see-through isn't drawn at all, and on iOS a WebView that isn't drawn has no size to
+  /// lay its page out for.
+  static double get _hidden => defaultTargetPlatform == TargetPlatform.iOS ? 0.01 : 0;
+
   @override
   void initState() {
     super.initState();
@@ -86,12 +103,20 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
     if (old.revision != widget.revision && _error == null && !_gone) {
       final controller = _controller;
       if (controller != null) unawaited(controller.reload().catchError((Object _) {}));
+    } else if (old.revision != widget.revision && _error != null && _waits) {
+      // Checked again by hand, and it can be read now.
+      unawaited(_start());
+    }
+    if (old.covered != widget.covered) {
+      if (_shown) _fade = AppMotion.quick;
+      unawaited(widget.covered ? _guard.pause() : _guard.resume());
     }
   }
 
   @override
   void dispose() {
     _epoch++;
+    _slow?.cancel();
     _guard.dispose();
     if (!_gone) WebViewGuard.release(_controller);
     unawaited(_server?.close());
@@ -106,7 +131,7 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
       _progress = null;
     });
     // The Host this page was opened on, also for the files the page asks for later.
-    final files = ref.read(artifactFilesProvider);
+    final files = ref.read(artifactFilesFor(widget.sessionId));
     final sessionId = widget.sessionId;
     final limit = widget.svg ? _remoteImageBytes : _pageBytes;
     try {
@@ -134,6 +159,10 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
       }
       _server = server;
       _url = server.urlOf(artifact.path);
+      if (_waits) {
+        await pageSettled(context);
+        if (!mounted || epoch != _epoch) return;
+      }
       _open();
     } catch (error) {
       if (mounted && epoch == _epoch) {
@@ -156,7 +185,12 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
       _loading = true;
       _progress = null;
       _canGoBack = false;
+      _shown = !_waits;
     });
+    if (_waits) {
+      _slow?.cancel();
+      _slow = Timer(_slowPage, _show);
+    }
     unawaited(() async {
       await Future.wait(
         [
@@ -191,6 +225,11 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
     }());
   }
 
+  void _show() {
+    _slow?.cancel();
+    if (mounted && !_shown) setState(() => _shown = true);
+  }
+
   Future<void> _finished(WebViewController controller, {bool loaded = true}) async {
     var back = false;
     try {
@@ -207,6 +246,7 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
       if (loaded) _loading = false;
       _canGoBack = back;
     });
+    if (loaded) _show();
   }
 
   /// The page's own files stay in it; other sites open in the browser.
@@ -263,18 +303,37 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
     }
     final controller = _controller;
     final progress = _progress;
+    final hairline = AnimatedOpacity(
+      opacity: _loading && !_gone ? 1 : 0,
+      duration: AppMotion.of(context, AppMotion.standard),
+      child: LinearProgressIndicator(
+        // Without a value it runs on, faded out or not.
+        value: _waits && !_loading
+            ? 1
+            : progress == null || progress <= 0
+            ? null
+            : progress / 100,
+        minHeight: 2,
+        backgroundColor: Colors.transparent,
+      ),
+    );
     return PopScope(
       // A page the preview went on to goes back to the one before it first
       // (while there is a page to go back in).
-      canPop: !_canGoBack || _gone,
+      canPop: !_canGoBack || _gone || widget.covered,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !_gone) unawaited(_controller?.goBack().catchError((Object _) {}));
+        if (!didPop && !_gone && !widget.covered) unawaited(_controller?.goBack().catchError((Object _) {}));
       },
       child: Stack(
         children: [
           if (controller != null && !_gone)
             Positioned.fill(
-              child: WebViewWidget(key: ValueKey(_generation), controller: controller),
+              child: AnimatedOpacity(
+                opacity: _shown && !widget.covered ? 1 : _hidden,
+                duration: AppMotion.of(context, _fade),
+                curve: AppMotion.std,
+                child: WebViewWidget(key: ValueKey(_generation), controller: controller),
+              ),
             ),
           if (_gone)
             Positioned.fill(
@@ -284,20 +343,7 @@ class _WebPreviewState extends ConsumerState<_WebPreview> {
               ),
             ),
           // A hairline under the bar, as a browser shows a page coming in.
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: AnimatedOpacity(
-              opacity: _loading && !_gone ? 1 : 0,
-              duration: const Duration(milliseconds: 240),
-              child: LinearProgressIndicator(
-                value: progress == null || progress <= 0 ? null : progress / 100,
-                minHeight: 2,
-                backgroundColor: Colors.transparent,
-              ),
-            ),
-          ),
+          Positioned(top: 0, left: 0, right: 0, child: _waits ? PreviewWait(child: hairline) : hairline),
           if (widget.svg && !_gone)
             Positioned(
               right: 16,
@@ -398,7 +444,7 @@ class _AudioPreviewState extends ConsumerState<_AudioPreview> with WidgetsBindin
     });
     await _close(previous);
     if (!mounted || generation != _generation) return;
-    final files = ref.read(artifactFilesProvider);
+    final files = ref.read(artifactFilesFor(widget.sessionId));
     try {
       final artifact = await _absolute(ref, widget.sessionId, widget.artifact);
       final file = await files.materialize(
@@ -852,12 +898,16 @@ class _VideoPreview extends ConsumerStatefulWidget {
     super.key,
     required this.sessionId,
     required this.artifact,
+    required this.meta,
     required this.frame,
     this.actions = const [],
   });
 
   final String sessionId;
   final Artifact artifact;
+
+  /// The line under the title.
+  final ({String text, String? size}) meta;
 
   /// The page around a problem or the wait.
   final Widget Function(Widget body) frame;
@@ -871,7 +921,7 @@ class _VideoPreview extends ConsumerStatefulWidget {
 
 class _VideoPreviewState extends ConsumerState<_VideoPreview> {
   // Captured once: the player keeps to the Host it was opened on.
-  late final ArtifactFiles _files = ref.read(artifactFilesProvider);
+  late final ArtifactFiles _files = ref.read(artifactFilesFor(widget.sessionId));
   Artifact? _resolved;
   Object? _error;
 
@@ -894,6 +944,7 @@ class _VideoPreviewState extends ConsumerState<_VideoPreview> {
   @override
   Widget build(BuildContext context) {
     if (_resolved case final artifact?) {
+      final origin = PreviewOrigin.maybeOf(context);
       return MediaVideoViewerPage(
         sessionId: widget.sessionId,
         item: MediaItem(path: artifact.path, bytes: artifact.bytes),
@@ -901,6 +952,16 @@ class _VideoPreviewState extends ConsumerState<_VideoPreview> {
         video: ref.read(mediaVideoChannelProvider),
         gallery: ref.read(mediaChannelProvider),
         actions: widget.actions,
+        meta: origin == null
+            ? null
+            : PreviewMeta(
+                widget.meta.text,
+                size: widget.meta.size,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70, height: 1.35),
+              ),
+        note: origin == null
+            ? null
+            : PreviewNote(origin.note, padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), color: Colors.white70),
       );
     }
     if (_error case final error?) {
@@ -1083,7 +1144,7 @@ class _ZipPreviewState extends ConsumerState<_ZipPreview> {
     }
     final parts = _folder.isEmpty ? const <String>[] : _folder.split('/');
     final up = parts.isEmpty ? '' : parts.take(parts.length - 1).join('/');
-    return PopScope(
+    final listing = PopScope(
       // Back climbs out of a folder before it leaves the archive.
       canPop: _folder.isEmpty || searching,
       onPopInvokedWithResult: (didPop, _) {
@@ -1147,6 +1208,7 @@ class _ZipPreviewState extends ConsumerState<_ZipPreview> {
         ],
       ),
     );
+    return PreviewArrival(child: listing);
   }
 }
 

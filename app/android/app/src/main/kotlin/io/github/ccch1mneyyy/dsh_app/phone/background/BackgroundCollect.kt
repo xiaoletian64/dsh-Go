@@ -46,6 +46,7 @@ internal object BackgroundCollect {
         val seen = LinkedHashSet<String>()
         val readPackages = LinkedHashSet<String>()
         var pages = 0
+        var partial = false
         var stop = "listEnd"
         var last: ScreenSnapshot? = null
         var deadlineReached = false
@@ -100,13 +101,17 @@ internal object BackgroundCollect {
             val stopTextMatched = addBackgroundCollectPage(seen, elements, until)
             pages++
             if (stopTextMatched) { stop = "untilMatched"; break }
-            if (limit > 1 && seen.size == before) { stop = "listEnd"; break }
-            if (pages >= limit) {
-                val openList = matched != null && matched.id + elements.size == page.elements.size
-                stop = if (limit == 1 && (page.value(Proto.TREE_COMPLETE) != true || openList &&
-                        (page.value(Proto.ELEMENT_OVERFLOW) != 0 || page.value(Proto.COUNT) != page.elements.size))) {
-                    "页面只读了一部分，无法确认列表是否到底" // l10n:keep agent collect result
-                } else "pageLimit"
+            // Repeated prefixes say nothing about the omitted tail, even if only an earlier page was clipped.
+            val openList = limit > 1 || checkNotNull(matched).id + elements.size == page.elements.size
+            if (page.value(Proto.TREE_COMPLETE) != true || openList &&
+                (page.value(Proto.ELEMENT_OVERFLOW) != 0 || page.value(Proto.COUNT) != page.elements.size)) partial = true
+            val repeated = limit > 1 && seen.size == before
+            if (repeated || pages >= limit) {
+                stop = when {
+                    partial -> "页面只读了一部分，无法确认列表是否到底" // l10n:keep agent collect result
+                    repeated -> "listEnd"
+                    else -> "pageLimit"
+                }
                 break
             }
             val action = scroll(snapshot)

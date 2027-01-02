@@ -14,12 +14,21 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dsh_app/companion/companion_keeper.dart';
 import 'package:dsh_app/companion/companion_pack.dart';
+import 'package:dsh_app/companion/companion_state.dart';
+import 'package:dsh_app/speech/deepseek_speech.dart';
+import 'package:dsh_app/speech/speech_audio.dart';
+import 'package:dsh_app/speech/voice_cloud.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/voice_state.dart';
 import 'package:dsh_app/l10n/gen/app_localizations.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/workshop_catalog_state.dart';
 import 'package:dsh_app/state/workshop_dependencies.dart';
+import 'package:dsh_app/ui/companion/companion_chrome.dart';
 import 'package:dsh_app/ui/companion/companion_page.dart';
+import 'package:dsh_app/ui/companion/companion_room_panel.dart';
 import 'package:dsh_app/ui/companion/companion_stage.dart';
+import 'package:dsh_app/ui/speech/voice_call_page.dart';
 import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/app_theme.dart';
@@ -31,7 +40,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
+import '../chat/support/composer_fakes.dart' show FakeVoiceBridge;
 import '../plugins/islands/support/fakes.dart';
+import '../speech/speech_fakes.dart';
 import 'phone_keeper_fake.dart';
 
 final _files = <String, List<int>>{
@@ -47,9 +58,13 @@ String get _runtime => runtimeDigest({
     if (e.key.startsWith('runtime/')) e.key: sha256.convert(e.value).toString(),
 });
 
-Uint8List _zip() {
+Uint8List _zip([String? character]) {
   final archive = Archive();
-  _files.forEach((name, data) => archive.add(ArchiveFile.bytes(name, data)));
+  final files = {
+    ..._files,
+    if (character != null) 'character/character.json': utf8.encode(jsonEncode({'name': character})),
+  };
+  files.forEach((name, data) => archive.add(ArchiveFile.bytes(name, data)));
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
@@ -123,8 +138,8 @@ void main() {
     }
   });
 
-  Future<void> install(WidgetTester tester) => tester.runAsync(() async {
-    final zip = File('${root.path}/first.zip')..writeAsBytesSync(_zip());
+  Future<void> install(WidgetTester tester, [String? character]) => tester.runAsync(() async {
+    final zip = File('${root.path}/first.zip')..writeAsBytesSync(_zip(character));
     await store.install(zip.path);
   });
 
@@ -187,7 +202,7 @@ void main() {
     await settle(tester, until: () => find.text('重试').evaluate().isNotEmpty);
     expect(find.text('她没能出来'), findsOneWidget);
     // The stage's own reason stays out of what the person reads.
-    expect(find.text('她刚才没加载出来。先重试，还不行再重新导入素材包。'), findsOneWidget);
+    expect(find.text('她没加载出来。先重试，不行就重新导入素材包。'), findsOneWidget);
     expect(find.textContaining('renderer gone'), findsNothing);
     expect(find.text('导入素材包'), findsOneWidget);
     expect(find.byKey(fakeWebViewKey), findsNothing);
@@ -268,10 +283,51 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('removing her pack while something still reads it: she stays, and the room says so', (tester) async {
+  testWidgets('#4536 switching characters ends the minimized call before the next room can hear it', (tester) async {
+    await install(tester, '角色 B');
     await install(tester);
-    // A reader that can't let go, as the floating window's failed close would be.
-    final unhook = store.beforeChanges(() async => throw StateError('still reading'));
+    final audio = FakeAudio();
+    CompanionStageEvents? stage;
+    await open(
+      tester,
+      stageBuilder: (_, events) {
+        stage = events;
+        return const SizedBox.expand();
+      },
+      overrides: [
+        speechAudioProvider.overrideWithValue(audio),
+        callRecognizerProvider.overrideWithValue(() async => FakeCloud()),
+        voiceBridgeProvider.overrideWithValue(FakeVoiceBridge()),
+        deepSeekSpeechProvider.overrideWithValue(() async => FakeDeepSeek()),
+      ],
+    );
+    await settle(tester, until: () => stage != null);
+    stage!.onReady();
+    await settle(tester, rounds: 6);
+    await tester.tap(find.byIcon(AppIcons.call));
+    await settle(tester, rounds: 8);
+    await tester.tap(find.byKey(const ValueKey('call-minimize')));
+    await tester.pump();
+    final call = tester.widget<VoiceCallPage>(find.byType(VoiceCallPage)).conversation;
+    await tester.tap(find.byIcon(AppIcons.more));
+    final other = find.byWidgetPredicate((w) => w is CompanionRosterRow && !w.active);
+    await settle(tester, until: () => other.evaluate().isNotEmpty);
+    await tester.ensureVisible(other);
+    await settle(tester, rounds: 6);
+    expect(audio.calls, contains(startsWith('callStart:')));
+    expect(audio.calls, isNot(contains('callStop')));
+    await tester.tap(other);
+    final next = find.byWidgetPredicate((w) => w is CompanionTopBar && w.name == '角色 B');
+    await settle(tester, until: () => next.evaluate().isNotEmpty);
+    expect(next, findsOneWidget);
+    await settle(tester, until: () => find.byType(VoiceCallPage).evaluate().isEmpty, rounds: 15);
+    expect(audio.calls.where((event) => event == 'callStop'), hasLength(1));
+    expect(find.byType(VoiceCallPage), findsNothing);
+    expect(await call.send('late words'), isFalse);
+    await close(tester);
+  });
+
+  Future<CompanionStageEvents> removePack(WidgetTester tester) async {
     CompanionStageEvents? stageEvents;
     await open(
       tester,
@@ -290,13 +346,64 @@ void main() {
     await tester.ensureVisible(find.text('移除素材'));
     await tester.tap(find.text('移除素材'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '移除素材'));
+    await tester.tap(find.widgetWithText(FilledButton, '移除'));
+    return stageEvents!;
+  }
+
+  Future<void> installBound(WidgetTester tester) async {
+    await install(tester);
+    final key = await tester.runAsync(store.characterKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('companion_sessions', jsonEncode({
+      'character:"local:local":${jsonEncode(key)}': {'id': 'kept', 'full': true},
+    }));
+  }
+
+  bool hidden(WidgetTester tester) =>
+      ProviderScope.containerOf(tester.element(find.byType(CompanionPage))).read(companionSessionFilterProvider)(
+        HostRef.local, 'kept',
+      );
+
+  testWidgets('a legacy removal can release hidden chats explicitly, never on opening the room', (tester) async {
+    await installBound(tester);
+    await tester.runAsync(() => store.remove());
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('companion_pack_removed', true);
+    await open(tester);
+    final recover = find.text('找回已移除伙伴的对话');
+    await settle(tester, until: () => recover.evaluate().isNotEmpty);
+    expect(hidden(tester), isTrue);
+    await tester.ensureVisible(recover);
+    await tester.tap(recover);
+    await tester.pumpAndSettle();
+    expect(hidden(tester), isTrue);
+    await tester.tap(find.widgetWithText(FilledButton, '解除绑定'));
+    await settle(tester, until: () => !hidden(tester));
+    expect(hidden(tester), isFalse);
+    expect(jsonDecode(prefs.getString('companion_sessions')!), isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('removing the active pack returns its full conversation to the drawer', (tester) async {
+    await installBound(tester);
+    await removePack(tester);
+    await settle(tester, until: () => !hidden(tester));
+    expect(hidden(tester), isFalse);
+    expect(store.pack.existsSync(), isFalse);
+    await close(tester);
+  });
+
+  testWidgets('removing her pack while something still reads it: she stays, and the room says so', (tester) async {
+    await installBound(tester);
+    final unhook = store.beforeChanges(() async => throw StateError('still reading'));
+    final stageEvents = await removePack(tester);
     await settle(tester, until: () => find.text('写入失败，看看手机存储空间够不够。').evaluate().isNotEmpty);
     expect(tester.takeException(), isNull);
     expect(find.text('写入失败，看看手机存储空间够不够。'), findsOneWidget);
     expect(File('${store.pack.path}/character/index.json').existsSync(), isTrue);
     // A stage that fails on its way out doesn't turn the setup screen into the failed one.
-    stageEvents!.onFailed('pack changed');
+    expect(hidden(tester), isTrue);
+    stageEvents.onFailed('pack changed');
     await tester.pump();
     expect(find.text('她没能出来'), findsNothing);
     unhook();

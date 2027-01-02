@@ -75,14 +75,19 @@ class DshLaunchUrl {
   static DshLaunchUrl? tryParse(String text) {
     final match = RegExp(r'https?://\S+').firstMatch(text);
     if (match == null) return null;
-    final uri = Uri.tryParse(match.group(0)!);
-    final token = uri?.queryParameters['token'];
-    if (uri == null || token == null || token.isEmpty) return null;
-    final base = uri.replace(query: '', fragment: '');
-    return DshLaunchUrl(
-      Uri(scheme: base.scheme, host: base.host, port: base.port, path: base.path == '/' ? '' : base.path),
-      token,
-    );
+    try {
+      final uri = Uri.parse(match.group(0)!);
+      if (uri.host.isEmpty || uri.userInfo.isNotEmpty || uri.port < 1 || uri.port > 65535) return null;
+      final token = uri.queryParameters['token'];
+      if (token == null || token.isEmpty) return null;
+      return DshLaunchUrl(
+        Uri(scheme: uri.scheme, host: uri.host, port: uri.port, path: uri.path == '/' ? '' : uri.path),
+        token,
+      );
+    } on FormatException {
+      // Both port parsing and UTF-8 query decoding can be deferred by Uri.
+      return null;
+    }
   }
 }
 
@@ -212,16 +217,24 @@ class DshConnection {
     this.requestTimeout = const Duration(seconds: 120),
     DshTracer? tracer,
   }) : baseUri = _normalizeBase(baseUri),
-       _http = httpClient ?? HttpClient(),
        _ownsClient = httpClient == null,
-       _usesDefaultHttp = httpClient == null && HttpOverrides.current == null,
        _tracer = tracer {
-    if (_ownsClient) {
-      _http
-        ..connectionTimeout = connectTimeout
-        ..idleTimeout = const Duration(seconds: 15)
-        ..autoUncompress = true;
-    }
+    _http = httpClient ?? _createHttp();
+  }
+
+  HttpClient _createHttp() => (_overrides?.createHttpClient(null) ?? HttpClient())
+    ..connectionTimeout = connectTimeout
+    ..idleTimeout = const Duration(seconds: 15)
+    ..autoUncompress = true;
+
+  /// A tunnel changed behind the same URL. Stop reusing idle sockets before
+  /// the next HTTP request or WebSocket upgrade, without retrying requests or
+  /// interrupting active exchanges. An injected client remains caller-owned.
+  void resetHttpPool() {
+    if (!_ownsClient || _closed) return;
+    final old = _http;
+    _http = _createHttp();
+    if (!identical(old, _http)) old.close();
   }
 
   /// `http://127.0.0.1:3080` (plus an optional mount path, no trailing `/`).
@@ -247,7 +260,12 @@ class DshConnection {
   /// True only for the unmodified stock transport without a tracer or custom
   /// HttpClient/HttpOverrides. Custom behavior continues through postJson.
   bool get canReadSessionsInBackground =>
-      runtimeType == DshConnection && _usesDefaultHttp && !_closed && tracer == null && HttpOverrides.current == null;
+      runtimeType == DshConnection &&
+      _ownsClient &&
+      _overrides == null &&
+      !_closed &&
+      tracer == null &&
+      HttpOverrides.current == null;
 
   /// Explicit opt-in used by the HTTP client. A worker owns this read's entire
   /// HTTP chain and decode; closing this connection retires its pending reads.
@@ -275,9 +293,9 @@ class DshConnection {
   /// Current session cookie; set by [login] or restored from storage.
   DshCookie? cookie;
 
-  final HttpClient _http;
+  late HttpClient _http;
   final bool _ownsClient;
-  final bool _usesDefaultHttp;
+  final HttpOverrides? _overrides = HttpOverrides.current;
   final _streams = <_DshHttpStream>{};
 
   /// Authority the Host sees, which is also what the cookie is bound to.
@@ -332,22 +350,35 @@ class DshConnection {
     final response = await _exchange('GET', uri, followRedirects: false);
     _trace('in', 'http', {'status': response.statusCode, 'path': '/'});
     if (response.statusCode == 401) {
-      throw const DshHttpException(401, 'launch token rejected (stale token, other dsh process, or wrong host:port)');
+      throw const DshHttpException(
+        401,
+        'launch token rejected (stale token, other dsh process, or wrong host:port)',
+        stage: DshHttpStage.tokenExchange,
+      );
     }
     if (response.statusCode != 303 && response.statusCode != 302) {
-      throw DshHttpException(response.statusCode, 'unexpected login response', body: response.text);
+      throw DshHttpException(
+        response.statusCode,
+        'unexpected login response',
+        body: response.text,
+        stage: DshHttpStage.tokenExchange,
+      );
     }
-    final minted = response.setCookies
-        .map((raw) => _parseSetCookie(raw, authority))
-        .whereType<DshCookie>()
-        .where((c) => c.name.startsWith('dsh-auth-'))
-        .firstOrNull;
+    final minted = parseLoginCookie(response.setCookies, authority: authority);
     if (minted == null) {
       throw const DshProtocolException('login redirect carried no dsh-auth cookie');
     }
     cookie = minted;
     return minted;
   }
+
+  /// Selects the session from a login redirect, including one received by
+  /// a remote probe before the local tunnel was open.
+  static DshCookie? parseLoginCookie(Iterable<String> setCookies, {required String authority}) => setCookies
+      .map((raw) => _parseSetCookie(raw, authority))
+      .whereType<DshCookie>()
+      .where((c) => c.name.startsWith('dsh-auth-'))
+      .firstOrNull;
 
   /// Cheap readiness probe: `GET /` with the cookie. `dsh web` prints its URL
   /// line only after startup completes, and the WebSocket route is mounted
@@ -523,6 +554,7 @@ class DshConnection {
   }) async {
     if (maxBytes < 1) throw ArgumentError.value(maxBytes, 'maxBytes');
     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
+    _checkOpen();
     final http = HttpClient()
       ..connectionTimeout = connectTimeout
       ..autoUncompress = autoUncompress;
@@ -583,6 +615,7 @@ class DshConnection {
   /// A missing/expired cookie fails the upgrade with HTTP 401 and a fence
   /// failure with 403; both surface as [DshHttpException].
   Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) async {
+    _checkOpen();
     final headers = <String, Object>{if (cookie != null) 'Cookie': cookie!.header, 'Host': ?hostHeader};
     final uri = webSocketUri(path);
     var abandoned = false;
@@ -607,7 +640,11 @@ class DshConnection {
     } on WebSocketException catch (error) {
       final status = error.httpStatusCode;
       if (status != null) {
-        throw DshHttpException(status, 'WebSocket upgrade refused: ${error.message}');
+        throw DshHttpException(
+          status,
+          'WebSocket upgrade refused: ${error.message}',
+          stage: DshHttpStage.webSocketUpgrade,
+        );
       }
       throw DshTransportException('WebSocket failed: ${error.message}', error);
     } on TimeoutException catch (error) {
@@ -632,6 +669,10 @@ class DshConnection {
 
   // ---------------------------------------------------------------------------
 
+  void _checkOpen() {
+    if (_closed) throw const DshClosedException('connection closed');
+  }
+
   void _trace(String direction, String channel, Object? data) {
     tracer?.call(DshTraceEntry(direction, channel, data));
   }
@@ -648,6 +689,7 @@ class DshConnection {
     DshHttpAbort? abort,
   }) async {
     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
+    _checkOpen();
     HttpClientRequest? request;
     StreamIterator<List<int>>? responseBody;
     TimeoutException? expired;
@@ -731,7 +773,12 @@ class DshConnection {
       // Start cancellation without extending the caller's total deadline.
       unawaited(responseBody?.cancel().catchError((Object _) {}));
       request?.abort(error);
-      throw DshTransportException('$method ${uri.path} timed out', error);
+      final stage = switch ((request, responseBody)) {
+        (null, _) => DshHttpTimeoutStage.opening,
+        (_, null) => DshHttpTimeoutStage.headers,
+        _ => DshHttpTimeoutStage.body,
+      };
+      throw DshTransportException('$method ${uri.path} timed out', error, stage);
     } on SocketException catch (error) {
       throw DshTransportException('$method ${uri.path} failed: ${error.message}', error);
     } on HttpException catch (error) {

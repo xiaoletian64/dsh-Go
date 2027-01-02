@@ -87,6 +87,15 @@ void main() {
       expect(share.shareCodeFile, isNull);
     });
 
+    test('an Android selection containing a plugin link stays in the draft', () {
+      const selected = '试试 dshgo://share/plugin?p=abc.def12345';
+      final share = IncomingShare.parse({'text': selected, 'selection': true})!;
+      expect(share.composedText, selected);
+      expect(share.shareLink, isNull);
+      expect(share.hostedLink, isNull);
+      expect(const IncomingShare(text: selected).shareLink, isNotNull);
+    });
+
     test('a forwarded share link is found in the text', () {
       final link = ShareLink.find('dshgo://share/plugin?p=abc.def12345');
       expect(link, isNotNull);

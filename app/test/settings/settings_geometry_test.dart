@@ -53,6 +53,29 @@ Rect _card(WidgetTester tester, Finder inside) =>
     tester.getRect(find.ancestor(of: inside, matching: find.byType(GlassSurface)).first);
 
 void main() {
+  for (final chip in [true, false]) {
+    testWidgets('rapid status changes keep the latest ${chip ? "chip" : "footer"} visible', (tester) async {
+      final status = ValueNotifier('已连接');
+      addTearDown(status.dispose);
+      await _pump(
+        tester,
+        ValueListenableBuilder(
+          valueListenable: status,
+          builder: (context, text, _) =>
+              chip ? StatusChip(tone: StatusTone.ok, label: text) : OverviewFooter(tone: StatusTone.ok, text: text),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        status.value = i.isEven ? '未连接' : '已连接';
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('已连接'), findsOneWidget);
+      expect(find.text('未连接'), findsNothing);
+    });
+  }
+
   testWidgets('rows: 16 from both card edges, 52 / 64 tall', (tester) async {
     await _pump(
       tester,

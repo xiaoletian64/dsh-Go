@@ -15,7 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart' show activeConnectionProvider;
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/brief_notice.dart';
 import '../common/fade_in.dart';
 import '../common/list_page_row.dart';
@@ -209,19 +209,14 @@ class ConnectorAccountTile extends ConsumerWidget {
     final confirm = button['confirm'];
     if (confirm is Map) {
       if (!context.mounted) return;
-      final ok = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(_text(confirm['title'])),
-          content: Text(_text(confirm['body'])),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(_text(confirm['label']))),
-          ],
-        ),
+      final ok = await showConfirm(
+        context,
+        title: _text(confirm['title']),
+        body: _text(confirm['body']),
+        action: _text(confirm['label']),
       );
       // The tile may be gone (its plugin switched off elsewhere).
-      if (ok != true || !context.mounted) return;
+      if (!ok || !context.mounted) return;
     }
     Feel.tick();
     await ops.start(account, operation, messenger: messenger);
@@ -375,18 +370,14 @@ Future<void> offerConnectorActivation(
     final account = await _settled(container, packageName, until);
     final copy = account?.copy['activation'];
     if (account == null || account.display['phase'] != 'disconnected' || copy is! Map || !context.mounted) return;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(_text(copy['title'])),
-        content: Text(_text(copy['body'])),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonLater)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(_text(copy['connect']))),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: _text(copy['title']),
+      body: _text(copy['body']),
+      action: _text(copy['connect']),
+      cancel: context.l10n.commonLater,
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     final connect = account.display['connect'];
     if (connect is Map && connect['operation'] is String) {
       Feel.tick();

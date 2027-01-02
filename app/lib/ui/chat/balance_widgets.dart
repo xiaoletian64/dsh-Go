@@ -16,6 +16,7 @@ import '../common/sheet_title_bar.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'usage_sheet.dart' show UsageFigure;
+import 'widgets/action_dialog.dart';
 
 /// `¥110.00`
 String formatMoney(DeepSeekBalance b, [double? amount]) => '${b.symbol}${(amount ?? b.total).toStringAsFixed(2)}';
@@ -37,9 +38,11 @@ Future<void> openTopUp(BuildContext context) async {
   // The balance card can be inside a modal sheet, above the page's SnackBars.
   await showAppDialog<void>(
     context: context,
-    builder: (dialog) => AlertDialog(
-      content: Text(dialog.l10n.engineAccountBrowserFailed),
-      actions: [TextButton(onPressed: () => Navigator.of(dialog).pop(), child: Text(dialog.l10n.commonClose))],
+    builder: (dialog) => ActionDialog(
+      title: dialog.l10n.engineAccountBrowserFailed,
+      action: dialog.l10n.commonClose,
+      onAction: () => Navigator.pop(dialog),
+      cancel: false,
     ),
   );
 }
@@ -132,7 +135,10 @@ Future<void> showBalanceSheet(BuildContext context) {
           mainAxisSize: MainAxisSize.min,
           children: [
             SheetTitleBar(context.l10n.viewBalanceTitle),
-            const BalanceCard(margin: EdgeInsets.symmetric(horizontal: SheetTitleBar.inset)),
+            BalanceCard(
+              margin: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+              source: balanceProvider,
+            ),
           ],
         ),
       ),
@@ -151,7 +157,14 @@ Future<void> showBalanceSheet(BuildContext context) {
 ///   ╰──────────────────────────────────╯
 /// ```
 class BalanceCard extends ConsumerStatefulWidget {
-  const BalanceCard({super.key, this.title, this.margin = const EdgeInsets.symmetric(horizontal: AppSpace.gutter)});
+  const BalanceCard({
+    super.key,
+    this.title,
+    this.margin = const EdgeInsets.symmetric(horizontal: AppSpace.gutter),
+    required this.source,
+  });
+
+  final BalanceSource source;
 
   /// 卡片上方的小标题(用量弹层里是"DeepSeek 余额")。
   final String? title;
@@ -168,14 +181,14 @@ class _BalanceCardState extends ConsumerState<BalanceCard> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(balanceProvider.notifier).refresh();
+      if (mounted) ref.read(widget.source.notifier).refresh();
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final state = ref.watch(balanceProvider);
+    final state = ref.watch(widget.source);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
@@ -288,7 +301,7 @@ class _BalanceCardState extends ConsumerState<BalanceCard> {
                     initialValue: state.threshold,
                     onSelected: (value) {
                       Feel.tick();
-                      ref.read(balanceProvider.notifier).setThreshold(value);
+                      ref.read(widget.source.notifier).setThreshold(value);
                     },
                     itemBuilder: (context) => [
                       for (final value in lowBalanceThresholds)
@@ -343,12 +356,14 @@ class _TopUpButton extends StatelessWidget {
 /// ( ▣ 余额仅剩 ¥3.20 · 低于 ¥5            去充值  × )
 /// ```
 class LowBalanceBanner extends ConsumerWidget {
-  const LowBalanceBanner({super.key});
+  const LowBalanceBanner({super.key, this.source});
+
+  final BalanceSource? source;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final state = ref.watch(balanceProvider);
+    final state = ref.watch(source ?? balanceProvider);
     final balance = state.balance;
     if (!state.showBanner || balance == null) return const SizedBox.shrink();
     final theme = Theme.of(context);
@@ -404,13 +419,14 @@ class LowBalanceBanner extends ConsumerWidget {
                 IconButton(
                   tooltip: l10n.commonClose,
                   onPressed: () {
-                    final balance = ref.read(balanceProvider.notifier);
+                    final balance = ref.read((source ?? balanceProvider).notifier);
                     balance.dismissBanner();
                     // For good: the same as 「不提醒」 in the balance sheet.
                     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                       SnackBar(
                         content: Text(l10n.viewBalanceBannerHidden),
-                        persist: true,
+                        persist: false,
+                        duration: const Duration(milliseconds: 1500),
                         action: SnackBarAction(
                           label: l10n.viewBalanceTurnOff,
                           onPressed: () => unawaited(balance.setThreshold(0)),

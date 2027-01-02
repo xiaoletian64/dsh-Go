@@ -159,3 +159,93 @@ for (const subject of ['actor', 'target']) test(`a real ${subject} tombstone com
     assert.deepEqual(await f.stored(), []);
   } finally { await targetOwner.dispose(); }
 });
+
+test('UNKNOWN_MODEL rollback does not automatically wake the same schedule receipt again', { timeout: 10000 }, async t => {
+  const f = await fixture(t), task = await f.seed(), runtime = f.schedule.runtime;
+  f.agent.inbox.clear(); // Discard the task-created notice before simulating a missing model.
+  const { LlmError } = await load('dsh-llm');
+  const probe = t.mock.method(f.ctx.llm.registration('schedule-fixture').adapter, 'resolveModel', async () => {
+    throw new LlmError('synthetic missing model', 'UNKNOWN_MODEL');
+  });
+  // Drive a finite number of scans even when testing a version with the runaway retry.
+  await runtime.time.running;
+  t.mock.method(runtime, 'requestDrive', () => {});
+  const arm = t.mock.method(runtime.time, 'arm', () => {});
+  await f.schedule.run({ id: task.id }, signal());
+  await f.agent.whenIdle();
+  const [stored] = await f.stored(), id = stored.lastDelivery.messageId;
+  const pendingIds = () => f.agent.inbox.nextTurn.map(input => input.id);
+  assert.deepEqual(pendingIds(), [id]);
+  assert.equal(probe.mock.callCount(), 1);
+  const due = Date.parse(task.scheduledAt) + 1000;
+  t.mock.method(Date, 'now', () => due);
+  for (let scan = 0; scan < 3; scan++) {
+    await f.schedule.serialize(() => runtime.drive());
+    await f.agent.whenIdle();
+    assert.deepEqual(pendingIds(), [id], 'the original receipt remains recoverable');
+    assert.equal(probe.mock.callCount(), 1, 'no automatic retry of unadmitted input');
+    assert.equal(arm.mock.calls.at(-1).arguments[0], undefined, 'no zero-delay rescan');
+  }
+  probe.mock.restore();
+  await f.schedule.run({ id: task.id }, signal());
+  await f.agent.whenIdle();
+  assert.deepEqual(pendingIds(), [], 'an explicit retry can consume the original');
+  assert.equal((await f.schedule.history({ id: task.id, limit: 10 })).records.length, 1);
+});
+
+test('a cold Schedule can wake a pending recurring batch once and resume after a user fixes the model', { timeout: 10000 }, async t => {
+  const f = await fixture(t), { LlmError, createUserMessage } = await load('dsh-llm');
+  const day = 86400_000, first = Math.ceil((Date.now() + day) / 1000) * 1000;
+  const start = new Date(first).toISOString().replace(/[-:]/g, '').replace('.000Z', 'Z');
+  const timing = { kind: 'rrule', rrule: `DTSTART:${start}\nRRULE:FREQ=DAILY;COUNT=3` };
+  for (const title of ['A', 'B']) await f.schedule.remoteCreate({ ...f.request(), title, timing }, signal());
+  await f.schedule.notifications;
+  await f.schedule.runtime.time.running;
+  await f.agent.whenIdle();
+  f.agent.inbox.clear();
+  const probe = t.mock.method(f.ctx.llm.registration('schedule-fixture').adapter, 'resolveModel', async () => {
+    throw new LlmError('synthetic missing model', 'UNKNOWN_MODEL');
+  });
+  let wall = first;
+  t.mock.method(Date, 'now', () => wall);
+  await f.schedule.serialize(() => f.schedule.runtime.drive());
+  await f.agent.whenIdle();
+  await f.schedule.runtime.time.running;
+  const [a, b] = await f.stored(), id = a.lastDelivery.messageId;
+  assert.equal(id, b.lastDelivery.messageId);
+  assert.deepEqual(f.agent.inbox.nextTurn.map(input => input.id), [id]);
+  assert.equal(probe.mock.callCount(), 1);
+
+  await f.scheduleFork.dispose();
+  const module = await load('dsh-schedule');
+  const fork = f.ctx.plugin(module.default ?? module, {});
+  await fork.await();
+  const schedule = f.ctx.schedule;
+  await schedule.initialized;
+  const runtime = schedule.runtime;
+  await runtime.time.running;
+  // Prevent a broken scheduler from looping in the test.
+  const request = t.mock.method(runtime, 'requestDrive', () => {});
+  const arm = t.mock.method(runtime.time, 'arm', () => {});
+  wall += day;
+  for (let scan = 0; scan < 3; scan++) {
+    await schedule.serialize(() => runtime.drive());
+    await f.agent.whenIdle();
+    assert.equal(probe.mock.callCount(), 2);
+    assert.deepEqual(f.agent.inbox.nextTurn.map(input => input.id), [id]);
+    assert.equal(arm.mock.calls.at(-1).arguments[0], undefined);
+  }
+  probe.mock.restore();
+  request.mock.restore();
+  f.agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'continue' }], source: { kind: 'user', rpcId: 'resume' },
+  }));
+  await f.agent.whenIdle();
+  await runtime.time.running;
+  await f.agent.whenIdle();
+  assert.deepEqual(f.agent.inbox.nextTurn, []);
+  const [nextA, nextB] = await f.stored();
+  assert.notEqual(nextA.lastDelivery.messageId, id);
+  assert.equal(nextA.lastDelivery.messageId, nextB.lastDelivery.messageId);
+  assert.equal(Date.parse(nextA.record.scheduledAt), first + day * 2);
+});

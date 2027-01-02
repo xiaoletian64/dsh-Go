@@ -292,7 +292,13 @@ export class RemoteManager extends EventEmitter {
         loginUrl: this.#oauth.loginUrl,
         expiresAt: this.#oauth.expiresAt,
       } : null,
-      hosts: this.#hosts.map(h => ({ ...h, connected: connectedSet.has(h.id) })),
+      hosts: this.#hosts.map(h => {
+        const writer = this.#roomWriter(h.id);
+        return {
+          ...h, connected: connectedSet.has(h.id),
+          ...(writer ? { roomTextNode: writer.remoteNodeId, roomTextLink: writer.roomTextLink } : {}),
+        };
+      }),
       connectedHostId: connectedIds[0] ?? null,
       connectedHostIds: connectedIds,
     };
@@ -933,6 +939,40 @@ export class RemoteManager extends EventEmitter {
     return this.state();
   }
 
+  #roomWriter(hostId) {
+    if (this.#closed || !this.#store.signedIn || this.#store.hostOnly || !this.#store.client.tokens?.accessToken) return;
+    const tunnel = this.#peerPool.get(hostId);
+    if (!tunnel?.roomTextLink || tunnel.closed || !tunnel.remoteNodeId || tunnel.remoteNodeId === this.#hub.node.id) return;
+    const host = this.#hosts.find(h => h.id === hostId);
+    if (!host?.online || host.identityKey !== tunnel.hostIdentityKey || this.#store.pins[hostId]?.identityKey !== host.identityKey) return;
+    // Mesh names are not identities. Two authenticated devices advertising the
+    // same node do not identify an unambiguous destination either.
+    if (this.#peerPool.connectedHostIds.some(id =>
+      id !== hostId && this.#peerPool.get(id).remoteNodeId === tunnel.remoteNodeId)) return;
+    return tunnel;
+  }
+
+  async #roomText({ hostId, node, link, room, text, to, files }) {
+    const tunnel = this.#roomWriter(hostId);
+    if (!tunnel || tunnel.remoteNodeId !== node || tunnel.roomTextLink !== link) {
+      throw new RemoteApiError('FORBIDDEN', 'This Hive link is no longer active.');
+    }
+    if (files !== undefined) throw new RemoteApiError('INVALID_ARGUMENT', 'Text only.');
+    // Listing verifies membership even on servers that still let this account
+    // read a device descriptor after unlinking. Retry only these read operations.
+    const api = this.#api;
+    const [devices, peer] = await this.#withClientToken(token => Promise.all([
+      api.listDevices(token), api.getDeviceDescriptor(token, hostId),
+    ]));
+    if (this.#roomWriter(hostId) !== tunnel || peer.role !== 'host' || peer.deviceId !== hostId
+        || !peer.online || peer.identityKey !== tunnel.hostIdentityKey
+        || !devices.some(d => d.deviceId === hostId && d.membershipId === peer.membershipId)) {
+      throw new RemoteApiError('FORBIDDEN', 'This host is no longer available.');
+    }
+    await tunnel.sendRoomText({ room, text, to });
+    return this.state();
+  }
+
   disconnectHost(hostId) {
     this.#peerPool.disconnect(hostId || undefined);
     this.#changedSoon();
@@ -1058,6 +1098,7 @@ export class RemoteManager extends EventEmitter {
       if (action === 'pair-cancel') return send(res, 200, await this.cancelPairing());
       if (action === 'refresh-hosts') return send(res, 200, await this.refreshHosts());
       if (action === 'connect-host') return send(res, 200, await this.connectHost(body.hostId));
+      if (action === 'room-text') return send(res, 200, await this.#roomText(body));
       if (action === 'disconnect-host') return send(res, 200, this.disconnectHost(body.hostId));
       if (action === 'remove-host') return send(res, 200, await this.removeHost(body.hostId));
       if (action === 'logout') return send(res, 200, await this.logout());

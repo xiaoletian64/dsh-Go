@@ -1,7 +1,7 @@
 // Global runtime budget, watchdog, and circuit breaker for offline plugin canvases:
 // - Hard singleton: at most 1 live canvas WebView across the entire App.
 // - Off-screen / background auto-release after 15 s, immediate release on low memory.
-// - 5 s ready timeout + 5 s heartbeat probe (2 missed pongs = 10 s hung JS watchdog).
+// - 15 s WebView load, 5 s ready timeout and 5 s heartbeat probe (2 missed pongs = 10 s hung JS watchdog).
 // - Per-canvas 5-minute circuit breaker table triggering fallbackPanel degradation.
 
 import 'dart:async';
@@ -14,6 +14,7 @@ import '../islands/island_platform.dart';
 
 /// Timing defaults for the offline canvas runtime.
 abstract final class CanvasTiming {
+  static const pageLoadTimeout = Duration(seconds: 15);
   static const readyTimeout = Duration(seconds: 5);
   static const heartbeatInterval = Duration(seconds: 5);
   static const maxMissedHeartbeats = 2;
@@ -39,7 +40,7 @@ enum CanvasReleaseReason {
   /// Shared WebView renderer crashed or was killed by the OS.
   rendererGone,
 
-  /// Canvas never sent `ready` within [CanvasTiming.readyTimeout] (5 s).
+  /// WebView did not load its entry document or the plugin never sent `ready`.
   readyTimeout,
 
   /// Canvas failed to answer 2 consecutive 5 s heartbeat pings (10 s hang).
@@ -57,7 +58,7 @@ enum CanvasFaultKind {
   /// Security escape attempt: trips the 5-minute circuit immediately.
   originEscape,
 
-  /// Never reported `ready` in 5 s: trips after [CanvasHost.faultThreshold].
+  /// A stalled startup trips the circuit after [CanvasHost.faultThreshold].
   readyTimeout,
 
   /// Asset load or bridge failure: trips after [CanvasHost.faultThreshold].
@@ -83,6 +84,7 @@ class CanvasLease {
   final Future<void> Function(CanvasReleaseReason reason) onRelease;
   final void Function(int pingId) onPing;
 
+  bool _loadingPage = false;
   bool _released = false;
   bool _ready = false;
   bool _visible = true;
@@ -113,6 +115,8 @@ class CanvasHost extends ChangeNotifier {
        _clock = clock ?? DateTime.now {
     _events = _platform.events.listen(_onPlatformEvent);
     if (observeLifecycle) {
+      final state = WidgetsBinding.instance.lifecycleState;
+      _background = state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
       _lifecycle = AppLifecycleListener(onHide: () => setBackground(true), onShow: () => setBackground(false));
     }
   }
@@ -201,6 +205,7 @@ class CanvasHost extends ChangeNotifier {
     required String id,
     required Future<void> Function(CanvasReleaseReason reason) onRelease,
     required void Function(int pingId) onPing,
+    bool loadingPage = false,
   }) {
     if (_active != null) {
       unawaited(_releaseActive(CanvasReleaseReason.evicted));
@@ -211,21 +216,29 @@ class CanvasHost extends ChangeNotifier {
       key: keyOf(package, id),
       onRelease: onRelease,
       onPing: onPing,
-    );
+    ).._loadingPage = loadingPage;
     _active = lease;
     _pingId = 0;
     _awaitingPong = false;
     _missedPongs = 0;
     _cancelTimers();
-    _readyTimer = Timer(readyTimeout, () => _onReadyTimeout(lease));
-    if (_background) {
-      _startBackgroundTimer(lease);
-    }
+    _syncRunningState(lease);
     _notify();
     return lease;
   }
 
-  /// Marks [lease] ready, cancelling the 5 s startup timer and arming the 5 s heartbeat watchdog.
+  /// Give scripts their own ready window after the first entry document loads.
+  /// A repeated page-finished callback must not extend that window.
+  void markPageLoaded(CanvasLease lease) {
+    if (!_isCurrent(lease) || lease._ready || !lease._loadingPage) return;
+    lease._loadingPage = false;
+    if (_readyTimer == null) return; // Hidden pages resume on visibility.
+    _readyTimer?.cancel();
+    _readyTimer = null;
+    _syncRunningState(lease);
+  }
+
+  /// Marks [lease] ready, cancelling startup and arming the heartbeat watchdog.
   void markReady(CanvasLease lease) {
     if (!_isCurrent(lease) || lease._ready) return;
     lease._ready = true;
@@ -247,7 +260,7 @@ class CanvasHost extends ChangeNotifier {
   }
 
   /// Updates whether [lease] is currently visible on screen. Hidden canvases pause
-  /// heartbeats and auto-release after [backgroundGrace] (15 s).
+  /// startup checks and heartbeats, then auto-release after [backgroundGrace] (15 s).
   void setVisible(CanvasLease lease, bool visible) {
     if (!_isCurrent(lease) || lease._visible == visible) return;
     lease._visible = visible;
@@ -274,10 +287,16 @@ class CanvasHost extends ChangeNotifier {
     if (activeVisible) {
       _backgroundTimer?.cancel();
       _backgroundTimer = null;
-      if (lease._ready && _heartbeatTimer == null) {
+      if (!lease._ready) {
+        final timeout = lease._loadingPage ? CanvasTiming.pageLoadTimeout : readyTimeout;
+        _readyTimer ??= Timer(timeout, () => _onReadyTimeout(lease));
+      } else if (_heartbeatTimer == null) {
         _startHeartbeat(lease);
       }
     } else {
+      // A hidden WebView may suspend JS before it can report ready.
+      _readyTimer?.cancel();
+      _readyTimer = null;
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       _awaitingPong = false;

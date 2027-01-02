@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/cot_translation_state.dart';
+import '../../../state/hosts_state.dart';
 import '../../../state/sessions_state.dart';
 import '../../common/edge_fade.dart';
 import '../../common/expand_reveal.dart';
@@ -28,6 +29,8 @@ import '../render/markdown_body.dart';
 import 'stream_pacer.dart';
 import 'stream_row.dart';
 
+typedef TranslationTarget = ({HostRef host, String sessionId});
+
 /// 思考过程:**和工具行同一套解剖的一行**。
 ///
 /// ```
@@ -39,7 +42,7 @@ import 'stream_row.dart';
 ///
 /// 流式思考时下面是一段**最多三行的连续文字**:跟着最新写出来的字走,写满
 /// 一行就轻轻往上滑一行,高度固定,列表不会因为思考长了几行而跳。点这一行
-/// 展开全文,再点收回三行;一轮结束后手动展开的全文也自动收回去。
+/// 展开全文,再点收回三行。点行尾箭头直接折成一行。结束后自动收起，正在看的译文除外。
 ///
 /// 实时窗口和全文**共用同一个槽**:同一时刻只有一块内容,切换时不会一段
 /// 淡出、一段淡入地叠在一起。
@@ -61,6 +64,8 @@ class ThinkingPill extends StatefulWidget {
     this.active = false,
     this.streaming = false,
     this.growIn = false,
+    this.expandByDefault = false,
+    this.translateOnOpen,
     this.meta,
   });
 
@@ -78,25 +83,54 @@ class ThinkingPill extends StatefulWidget {
   /// 接在等待的三个点后面出现:三行实时窗口从 0 长出来,而不是一帧多出来 ——
   /// 这一行的高度三个点已经占好了,窗口没法提前占。
   final bool growIn;
+  final bool expandByDefault;
+  final TranslationTarget? translateOnOpen;
 
   @override
   State<ThinkingPill> createState() => _ThinkingPillState();
 }
 
-/// 收起时的一行预览(官方 ReasoningRow 的规则):全文第一行,去掉 `**`。
-String thinkingPreview(String text) => _firstLine(text).replaceAll('**', '').trim();
-
-String _firstLine(String text) {
-  final trimmed = text.trimLeft();
-  final newline = trimmed.indexOf('\n');
-  return newline == -1 ? trimmed : trimmed.substring(0, newline);
+/// 收起时优先展示模型写出的几个小标题。没有标题就沿用首行预览。
+String thinkingPreview(String text) {
+  final headings = <String>{};
+  String? firstLine;
+  for (final raw in translationLinesOutsideFences(text)) {
+    if (raw.startsWith('    ') || raw.startsWith('\t')) continue;
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    firstLine ??= line;
+    final match = _reasoningHeading.firstMatch(line);
+    if (match == null) continue;
+    final heading = (match[1] ?? match[2]!).replaceAll('**', '').trim();
+    if (heading.isNotEmpty) headings.add(heading);
+    if (headings.length == 3) break;
+  }
+  if (headings.isNotEmpty) return headings.join(' → ');
+  return firstLine?.replaceAll('**', '').trim() ?? '';
 }
 
-class _ThinkingPillState extends State<ThinkingPill> {
-  bool _expanded = false;
+final _reasoningHeading = RegExp(r'^(?:#{1,6}\s+(.+)|\*\*([^*]+)\*\*)$');
 
-  /// Reasoning can grow while all four inputs to the header stay the same.
-  (bool, bool, String, Widget?)? _headerInputs;
+class _ThinkingPillState extends State<ThinkingPill> with AutomaticKeepAliveClientMixin {
+  bool? _toggled;
+  bool get _expanded => _toggled ?? widget.expandByDefault;
+  bool get _open => _toggled ?? (widget.active || widget.expandByDefault);
+
+  @override
+  bool get wantKeepAlive => widget.active && _toggled != null;
+
+  void _setExpanded(bool? value) {
+    _translation.request = value == true && _translation.controller == null ? widget.translateOnOpen : null;
+    setState(() => _toggled = value);
+    updateKeepAlive();
+  }
+
+  // Tapping the text returns to the live window. Its arrow folds the
+  // window itself, so a stream can stay on one line even after scrolling.
+  void _closeFullText() => _setExpanded(widget.active && !widget.expandByDefault ? null : false);
+
+  /// Reasoning can grow while the inputs to the header stay the same.
+  (bool, bool, bool, String, Widget?)? _headerInputs;
   late Widget _header;
 
   /// 收起动画期间还要画的那块内容:收起时它已经不该在树上了,但高度收回
@@ -121,8 +155,12 @@ class _ThinkingPillState extends State<ThinkingPill> {
   @override
   void didUpdateWidget(ThinkingPill oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 一轮结束:过程收进摘要,亲手展开的全文也不留在外面。
-    if (oldWidget.streaming && !widget.streaming) _expanded = false;
+    if (oldWidget.translateOnOpen != widget.translateOnOpen) _translation.request = null;
+    if (oldWidget.streaming && !widget.streaming && !widget.expandByDefault && !_translation.showTranslation) {
+      _toggled = null;
+      _translation.request = null;
+    }
+    if (oldWidget.active != widget.active) updateKeepAlive();
   }
 
   @override
@@ -171,32 +209,61 @@ class _ThinkingPillState extends State<ThinkingPill> {
                 colors: const [Colors.black, Colors.transparent],
                 stops: [((rect.width - 40) / rect.width).clamp(0.0, 1.0), 1],
               ).createShader(rect),
-              child: Text(preview, maxLines: 1, softWrap: false, overflow: TextOverflow.clip, style: detail),
+              child: Tooltip(
+                message: preview,
+                excludeFromSemantics: true,
+                child: Text(preview, maxLines: 1, softWrap: false, overflow: TextOverflow.clip, style: detail),
+              ),
             ),
           ),
         ] else
           const Spacer(),
         const SizedBox(width: 4),
-        StreamChevron(open: _expanded),
+        if (active && _open)
+          Semantics(
+            label: l10n.commonCollapse,
+            button: true,
+            child: InkWell(
+              onTap: () {
+                Feel.tick();
+                _setExpanded(false);
+              },
+              child: const SizedBox(
+                width: 40,
+                height: StreamRow.lead,
+                child: Align(alignment: AlignmentDirectional.centerEnd, child: StreamChevron(open: true)),
+              ),
+            ),
+          )
+        else
+          StreamChevron(open: _expanded),
       ],
     );
 
     return Semantics(
       button: true,
       expanded: _expanded,
-      child: StreamRowFrame(onTap: () {
-        Feel.tick();
-        setState(() => _expanded = !_expanded);
-      }, child: header),
+      child: StreamRowFrame(
+        onTap: () {
+          Feel.tick();
+          if (_expanded) {
+            _closeFullText();
+          } else {
+            _setExpanded(true);
+          }
+        },
+        child: header,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final active = widget.active;
-    final open = active || _expanded;
-    final preview = open ? '' : thinkingPreview(widget.reasoning);
-    final heading = (active, _expanded, preview, widget.meta);
+    final open = _open;
+    final preview = open || active ? '' : thinkingPreview(widget.reasoning);
+    final heading = (active, open, _expanded, preview, widget.meta);
     if (heading != _headerInputs) {
       _headerInputs = heading;
       _header = Builder(builder: (context) => _buildHeader(context, preview));
@@ -206,17 +273,18 @@ class _ThinkingPillState extends State<ThinkingPill> {
       if (!_expanded) return ThinkingTicker(text: widget.reasoning);
       // 展开后,点正文本身和点头部一样收起。只在展开态挂这层手势:实时窗口
       // 还要能长按选字/随列表滚动,不该多一个点击目标。
-      void collapse() => setState(() => _expanded = false);
+      final automatic = _toggled == null && widget.expandByDefault;
       return _hasProviderScope(context)
           ? _TranslatableReasoning(
               text: widget.reasoning.trim(),
               active: active,
               holder: _translation,
-              onBodyTap: collapse,
+              automatic: automatic,
+              onBodyTap: _closeFullText,
             )
           : _CollapsibleReasoningBody(
-              onCollapse: collapse,
-              child: MarkdownBody(text: widget.reasoning.trim(), streaming: active, secondary: true, selectable: false),
+              onCollapse: _closeFullText,
+              child: _reasoningText(context, widget.reasoning.trim(), active, automatic),
             );
     }
 
@@ -623,6 +691,7 @@ bool _hasProviderScope(BuildContext context) {
 /// 一段思考的翻译状态,挂在 [_ThinkingPillState] 上(展开区收起时子树会被
 /// 拿掉,译文不能跟着丢)。
 class _TranslationHolder {
+  TranslationTarget? request;
   ReasoningTranslation? controller;
 
   /// [controller] 开始翻译时的界面语言;界面语言一变,旧译文就不再沿用。
@@ -640,6 +709,12 @@ class _TranslationHolder {
   void dispose() => controller?.dispose();
 }
 
+// Automatic expansion must not fetch model-supplied Markdown images or
+// initialize interactive blocks. Explicit expansion keeps rich formatting.
+Widget _reasoningText(BuildContext context, String text, bool active, bool automatic) => automatic
+    ? Text(text, style: StreamRow.detail(context))
+    : MarkdownBody(text: text, streaming: active, secondary: true, selectable: false);
+
 /// 展开后的全文 + 翻译工具条。插件没开、当前模型的思考本来就是中文、或者
 /// 没连上引擎时,只有全文。
 class _TranslatableReasoning extends ConsumerStatefulWidget {
@@ -647,12 +722,14 @@ class _TranslatableReasoning extends ConsumerStatefulWidget {
     required this.text,
     required this.active,
     required this.holder,
+    required this.automatic,
     required this.onBodyTap,
   });
 
   final String text;
   final bool active;
   final _TranslationHolder holder;
+  final bool automatic;
 
   /// 点正文收起(等价于点头部);工具栏上的按钮不受这层手势影响。
   final VoidCallback onBodyTap;
@@ -661,8 +738,13 @@ class _TranslatableReasoning extends ConsumerStatefulWidget {
   ConsumerState<_TranslatableReasoning> createState() => _TranslatableReasoningState();
 }
 
-class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> {
+class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> with AutomaticKeepAliveClientMixin {
   ReasoningTranslation? _listening;
+  String? _finishPreview;
+
+  // Scrolling back to an explicitly translated block must not send it again.
+  @override
+  bool get wantKeepAlive => widget.holder.controller != null;
 
   @override
   void initState() {
@@ -677,10 +759,15 @@ class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> 
   @override
   void didUpdateWidget(_TranslatableReasoning old) {
     super.didUpdateWidget(old);
-    _listen(widget.holder.controller);
-    if (old.text != widget.text || old.active != widget.active) {
-      widget.holder.controller?.update(widget.text, running: widget.active);
-    }
+    final controller = widget.holder.controller;
+    _listen(controller);
+    if (controller == null || widget.holder.language != reasoningUiLanguage) return;
+    if (old.text == widget.text && old.active == widget.active) return;
+    controller.update(widget.text, running: widget.active);
+    // Keep the translated prefix in place while the tail catches up.
+    _finishPreview = old.active && !widget.active && controller.pending && controller.hasTranslation
+        ? controller.text.trim()
+        : null;
   }
 
   @override
@@ -696,11 +783,13 @@ class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> 
   }
 
   void _changed() {
+    if (_listening?.pending != true) _finishPreview = null;
     if (mounted) setState(() {});
   }
 
   void _start(CotTranslationLimits limits, ReasoningTranslator translator) {
     final holder = widget.holder;
+    holder.request = null;
     final sessionId = ref.read(currentSessionProvider);
     holder.language = reasoningUiLanguage;
     final controller = holder.controller ??= ReasoningTranslation(
@@ -709,14 +798,19 @@ class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> 
     );
     _listen(controller);
     setState(() => holder.showTranslation = true);
+    updateKeepAlive();
     controller.update(widget.text, running: widget.active);
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final l10n = context.l10n;
     final holder = widget.holder;
-    if (holder.controller != null && holder.language != reasoningUiLanguage) holder.reset();
+    if (holder.controller != null && holder.language != reasoningUiLanguage) {
+      holder.reset();
+      updateKeepAlive();
+    }
     final controller = holder.controller;
     final availability = ref.watch(cotTranslationProvider);
     final limits = availability.value;
@@ -725,17 +819,29 @@ class _TranslatableReasoningState extends ConsumerState<_TranslatableReasoning> 
         limits != null &&
         translator != null &&
         reasoningNeedsTranslation(widget.text, limits.targetFor(reasoningUiLanguage));
+    // Only a tap in an opted-in chat requests translation. The limits may
+    // arrive after a fold, a manual translation, or a switch to another host.
+    final request = holder.request;
+    if (request != null && offered && availability is AsyncData<CotTranslationLimits?>) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || holder.request != request) return;
+        holder.request = null;
+        if (ref.read(activeHostProvider) != request.host ||
+            ref.read(currentSessionProvider) != request.sessionId ||
+            ref.read(reasoningTranslatorProvider) != translator) {
+          return;
+        }
+        _start(limits, translator);
+      });
+    }
     final failed = controller?.failed ?? availability.hasError;
     final showing = holder.showTranslation && controller != null && !failed;
+    // A finished block should reflow only once, even on a slow paragraph.
+    var text = widget.text;
+    if (showing) text = widget.active || !controller.pending ? controller.text.trim() : _finishPreview ?? text;
     final body = _CollapsibleReasoningBody(
       onCollapse: widget.onBodyTap,
-      child: MarkdownBody(
-        text: showing ? controller.text.trim() : widget.text,
-        streaming: widget.active,
-        secondary: true,
-        // 选择区由 _CollapsibleReasoningBody 套在收起手势的外面,单击才收得起来。
-        selectable: false,
-      ),
+      child: _reasoningText(context, text, widget.active, widget.automatic),
     );
     if (controller == null && !offered && !failed) return body;
 

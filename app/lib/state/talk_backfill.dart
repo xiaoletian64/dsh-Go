@@ -19,6 +19,7 @@ import '../tavern/tavern_provider.dart';
 import 'connection_state.dart';
 import 'fork_prompt_receipt.dart';
 import 'hosts_state.dart';
+import 'read_list_identity.dart';
 import 'talk_days_state.dart';
 import 'visit_days_state.dart';
 
@@ -129,18 +130,23 @@ class TalkBackfill {
     DateTime to,
   ) async {
     // Read back from [host] only while it is the one connected.
-    bool current() => _ref.mounted && _ref.read(activeHostProvider) == host;
-    if (!current()) return;
-    final client = _ref.read(activeConnectionProvider).value?.client;
+    DshClient? selectedClient() {
+      if (!_ref.mounted || _ref.read(activeHostProvider) != host) return null;
+      return readListConnection(_ref.read(activeConnectionProvider), host)?.client;
+    }
+
+    final client = selectedClient();
     if (client == null) return; // Not connected yet: next time.
+    bool current() => identical(client, selectedClient());
     final isHers = _ref.read(companionSessionFilterProvider);
     final turns = <int, int>{};
     var pages = 0;
     for (final session in await client.listSessions()) {
+      if (!current()) return;
       if (session.blank || session.isSubagent || session.updatedAt.isBefore(from)) continue;
       if (hers.contains(session.sessionId) || isHers(host, session.sessionId)) continue;
       try {
-        pages += await _readSession(client, session.sessionId, from, to, turns, _pages - pages);
+        pages += await _readSession(client, session.sessionId, from, to, turns, _pages - pages, current);
       } on DshRemoteException catch (error) {
         // Gone from the host: the others still count. Anything else may pass,
         // so the host is read again next time.
@@ -163,13 +169,15 @@ class TalkBackfill {
     DateTime to,
     Map<int, int> turns,
     int budget,
+    bool Function() current,
   ) async {
     final cut = await client.projections(sessionId);
     if (cut == null || cut.asOfSeq < 0) return 0;
     int? before;
     var pages = 0;
-    while (pages < budget) {
-      final page = await client.history(sessionId, throughSeq: cut.asOfSeq, beforeSeq: before, maxMessages: 500);
+    final window = HistoryWindow();
+    while (pages < budget && current()) {
+      final page = await window.read(client, sessionId, throughSeq: cut.asOfSeq, beforeSeq: before, current: current);
       pages++;
       if (page.events.isEmpty) break;
       final events = [...page.events]..sort((a, b) => b.seq.compareTo(a.seq));

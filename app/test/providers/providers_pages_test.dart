@@ -17,6 +17,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../shell/golden_harness.dart' show goldenApp, loadGoldenFonts;
 import 'support.dart';
@@ -42,6 +43,39 @@ void main() {
     await tester.tap(find.text('模型'));
     await settle(tester);
     expect(find.byType(ProvidersPage), findsOneWidget);
+  });
+
+  testWidgets('long press reorders custom channels and models without editing the host', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    addTearDown(() => SharedPreferences.setMockInitialValues({}));
+    final backend = sampleBackend();
+    Future<void> dragAbove(String title, String target) async {
+      final from = find.text(title), to = find.text(target);
+      final delta = tester.getCenter(to) - tester.getCenter(from);
+      final gesture = await tester.startGesture(tester.getCenter(from));
+      await tester.pump(const Duration(milliseconds: 650));
+      for (var i = 0; i < 12; i++) {
+        await gesture.moveBy(delta / 12);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await gesture.up();
+      await settle(tester);
+      expect(tester.getCenter(from).dy, lessThan(tester.getCenter(to).dy));
+    }
+
+    await _pump(tester, const ProvidersPage(), providerOverrides(backend));
+    await dragAbove('Claude 中转', 'My Gateway');
+    await tester.tap(find.text('My Gateway'));
+    await settle(tester);
+    await dragAbove('glm-4.6', 'Qwen3 Coder');
+    expect(backend.callNames, everyElement('read'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pump(tester, const ProvidersPage(), providerOverrides(backend));
+    expect(tester.getCenter(find.text('Claude 中转')).dy, lessThan(tester.getCenter(find.text('My Gateway')).dy));
+    await tester.tap(find.text('My Gateway'));
+    await settle(tester);
+    expect(tester.getCenter(find.text('glm-4.6')).dy, lessThan(tester.getCenter(find.text('Qwen3 Coder')).dy));
   });
 
   group('list', () {

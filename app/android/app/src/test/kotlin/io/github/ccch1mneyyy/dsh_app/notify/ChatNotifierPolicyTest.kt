@@ -12,6 +12,13 @@ import org.junit.Test
 class ChatNotifierPolicyTest {
     private val accent = 0xFF4D6BFE.toInt()
 
+    @Test fun notificationSettingsUseTheBlockedChannelOnlyWhenAppNotificationsAreOn() {
+        assertEquals("dsh-phone-confirm", ChatNotifier.settingsChannel("phoneConfirmation", true))
+        assertNull(ChatNotifier.settingsChannel("phoneConfirmation", false))
+        assertEquals(ChatNotifier.CHANNEL_ATTENTION, ChatNotifier.settingsChannel("attention", true))
+        assertNull(ChatNotifier.settingsChannel(null, true))
+    }
+
     @Test fun selectsDedicatedFailedChannelColorAndCategory() {
         val failed = computeAlertDelivery(
             kind = "failed",

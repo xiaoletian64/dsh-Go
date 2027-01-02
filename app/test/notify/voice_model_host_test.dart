@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/voice_model_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/notify/voice_model_host.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,7 +66,7 @@ void main() {
     await fail();
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('voice-model-metered-ok')));
+    await tester.tap(find.widgetWithText(FilledButton, '下载'));
     await tester.pumpAndSettle();
     expect(model.actions, ['download'], reason: 'confirmed: one download');
   });
@@ -80,7 +81,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
     expect(model.actions, ['download']);
   });
 

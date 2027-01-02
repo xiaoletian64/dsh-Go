@@ -3,7 +3,7 @@
   "fileSharedText": "分享的文字.txt",
   "fileChatFallback": "对话",
   "fileUploadToHost": "传文件到电脑",
-  "fileUploadToHostHint": "放进这个对话在电脑上的工作区，原文件不压缩",
+  "fileUploadToHostHint": "原文件放进对话的工作区",
   "fileUploadProgress": "正在传 {done}/{total}：{name}",
   "@fileUploadProgress": {
     "placeholders": {
@@ -26,5 +26,27 @@
       }
     }
   },
-  "fileUploadFailed": "没能传到电脑"
+  "fileUploadFailed": "没能传到电脑",
+  "fileUploadPercent": "{percent}% · {name}",
+  "@fileUploadPercent": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileDisplayOptions": "排序与显示",
+  "fileSortByName": "按名称",
+  "fileSortRecent": "最近修改优先",
+  "fileSortLargest": "大文件优先",
+  "fileShowHidden": "显示隐藏文件和文件夹",
+  "fileHiddenOnly": "此文件夹仅有隐藏项",
+  "fileWordText": "预览正文",
+  "fileWordLayout": "查看 PDF 版式",
+  "fileWordTextNote": "正文预览省略了图片和原版式。",
+  "fileRecentlyViewed": "最近查看",
+  "fileClearRecentlyViewed": "清除本对话的文件浏览记录"
 }

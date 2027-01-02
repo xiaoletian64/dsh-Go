@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dsh_app/companion/companion_agent_photo_tools.dart';
 import 'package:dsh_app/companion/companion_light.dart';
+import 'package:dsh_client/dsh_client.dart' show CompanionImageLimits;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -39,7 +40,9 @@ void main() {
       throw StateError(call.method);
     });
     final tools = CompanionAgentPhotoTools(
-      describe: (image, question) async {
+      describe: (read, question) async {
+        final image = await read(CompanionImageLimits.standard);
+        expect(image?.width, 512);
         asked.add(question);
         return const CompanionPhotoSight.seen('海边的日落。');
       },

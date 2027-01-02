@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LaunchDiagnosticsTest {
+    @Test fun guestProxyAddressesNeverAppearInTheLaunchCommandLog() {
+        val args = listOf("/usr/bin/env", "http_proxy=http://127.0.0.1:7890", "HTTPS_PROXY=https://proxy.invalid",
+            "NO_PROXY=local.invalid", "DSH_TOKEN=test-value", "TZ=UTC")
+        assertEquals("/usr/bin/env http_proxy=*** HTTPS_PROXY=*** NO_PROXY=*** DSH_TOKEN=*** TZ=UTC",
+            args.joinToString(" ") { DshProcess.redactLaunchArgument(it) })
+    }
+
     @Test fun selectionIsNotRunningUntilSpawnedAndAlive() {
         val run = LaunchDiagnostics()
         assertNull(run.currentMode(true))

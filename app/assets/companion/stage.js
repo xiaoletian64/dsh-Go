@@ -28,19 +28,20 @@
     const y = Number(query.get('viewY'));
     return { zoom, x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
   })();
-  const floatAbort = FLOAT ? new AbortController() : null;
-  let floatDisposed = false;
-  let loadingModel = null;
+  const stageAbort = !COVER && typeof AbortController === 'function' ? new AbortController() : null;
+  let stageDisposed = false;
+  let timeOfDayTimer;
   const PACK = new URL('../pack/', location.href).href;
   const CHARACTER = `${PACK}character/`;
   const SHADERS = `${PACK}runtime/shaders/`;
-  const MAX_TEXTURE = Number(query.get('maxTexture')) || 4096;
   let REDUCED = query.get('reduceMotion') === '1';
   // Both draw at the screen's own density (phones are about 3x): a 2x buffer
   // stretched over a 3x screen reads as out of focus. The room sheds resolution
   // itself when frames can't keep up (`quality` below). A device budget from the
   // app (`dpr`, iOS) caps both canvases, this one and scene.js's.
   const LOW_GPU = query.get('gpuBudget') === 'low';
+  // On the floating window's single recovery load, cut atlas area as well as the framebuffer.
+  const MAX_TEXTURE = Math.min(Number(query.get('maxTexture')) || 4096, FLOAT && LOW_GPU ? 1024 : Infinity);
   const BUDGET_DPR = Number(query.get('dpr'));
   const DPR_CAP = Math.min(FLOAT ? (LOW_GPU ? 2 : 4) : 3, BUDGET_DPR > 0 ? Math.max(0.5, BUDGET_DPR) : Infinity);
   // Clip masks: the renderer packs them into textures of four channels, at
@@ -77,6 +78,11 @@
       // No bridge: running in a test harness.
     }
   };
+
+  // Give a slower room another loading interval only after actual work.
+  function loadingProgress() {
+    if (LOW_GPU && !FLOAT && !COVER) post({ type: 'loading' });
+  }
 
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -416,19 +422,19 @@
 
     async load(gl, config) {
       const file = await resolveModelFile(config);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       const home = new URL('.', new URL(encodePath(file), CHARACTER)).href;
       const bytes = (name) => fetchBytes(new URL(encodePath(name), home).href);
 
       const settingBytes = await fetchBytes(new URL(encodePath(file), CHARACTER).href);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       const setting = new Fw.CubismModelSettingJson(settingBytes, settingBytes.byteLength);
 
       // A model exported by a newer Cubism than the runtime knows can't load
       // at all: say which, rather than a bare failure.
       this.mocFile = decodeURIComponent(new URL(encodePath(setting.getModelFileName()), home).href.slice(CHARACTER.length));
       const moc = await bytes(setting.getModelFileName());
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       const head = new Uint8Array(moc, 0, Math.min(5, moc.byteLength));
       if (String.fromCharCode(...head.slice(0, 4)) !== 'MOC3') throw new Error('moc');
       this.mocVersion = head[4];
@@ -436,6 +442,7 @@
       if (latest && this.mocVersion > latest) throw new Error(`moc-version ${this.mocVersion}/${latest}`);
       this.loadModel(moc, true);
       if (!this._model) throw new Error('moc');
+      loadingProgress();
       // What the editor calls each parameter (cdi3), for the adapter's eyes.
       try {
         const display = JSON.parse(new TextDecoder().decode(settingBytes)).FileReferences?.DisplayInfo;
@@ -456,7 +463,7 @@
         for (let i = 0; i < setting.getMotionCount(group); i++) own(setting.getMotionFileName(group, i));
       }
       const files = await packIndex();
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       const extra = (ending) =>
         files
           .filter((f) => f.toLowerCase().endsWith(ending) && !listed.has(new URL(encodePath(f), CHARACTER).href))
@@ -468,7 +475,7 @@
         expressions.push(
           load
             .then((buffer) => {
-              if (floatDisposed || this.expressions.has(name)) return;
+              if (stageDisposed || this.expressions.has(name)) return;
               const motion = this.loadExpression(buffer, buffer.byteLength, name);
               if (motion) {
                 motion.setFadeInTime(0.25);
@@ -482,10 +489,10 @@
         addExpression(setting.getExpressionName(i), bytes(setting.getExpressionFileName(i)));
       }
       await Promise.all(expressions);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       for (const { url, name } of extra('.exp3.json')) addExpression(name, fetchBytes(url));
       await Promise.all(expressions);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
 
       // Its own motions, for the AI and the person to call by name. One that
       // won't load is left out, not fatal.
@@ -507,7 +514,7 @@
           motions.push(
             bytes(setting.getMotionFileName(group, i))
               .then((buffer) => {
-                if (floatDisposed) return;
+                if (stageDisposed) return;
                 const motion = this.loadMotion(buffer, buffer.byteLength, name);
                 if (!motion) return;
                 motion.setEffectIds(blinkIds, lipIds);
@@ -523,13 +530,13 @@
         }
       }
       await Promise.all(motions);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       for (const { url, name } of extra('.motion3.json')) {
         if (this.motions.has(name)) continue;
         motions.push(
           fetchBytes(url)
             .then((buffer) => {
-              if (floatDisposed) return;
+              if (stageDisposed) return;
               const motion = this.loadMotion(buffer, buffer.byteLength, name);
               if (!motion) return;
               motion.setEffectIds(blinkIds, lipIds);
@@ -541,7 +548,7 @@
         );
       }
       await Promise.all(motions);
-      if (floatDisposed) throw new Error('float_disposed');
+      if (stageDisposed) throw new Error('float_disposed');
       // Relaxing a face is fading to an expression with nothing in it.
       const empty = new TextEncoder().encode('{"Type":"Live2D Expression","Parameters":[]}').buffer;
       this.neutral = this.loadExpression(empty, empty.byteLength, 'neutral');
@@ -549,12 +556,12 @@
 
       if (setting.getPhysicsFileName()) {
         const buffer = await bytes(setting.getPhysicsFileName());
-        if (floatDisposed) throw new Error('float_disposed');
+        if (stageDisposed) throw new Error('float_disposed');
         this.loadPhysics(buffer, buffer.byteLength);
       }
       if (setting.getPoseFileName()) {
         const buffer = await bytes(setting.getPoseFileName());
-        if (floatDisposed) throw new Error('float_disposed');
+        if (stageDisposed) throw new Error('float_disposed');
         this.loadPose(buffer, buffer.byteLength);
       }
 
@@ -568,11 +575,13 @@
       renderer.startUp(gl);
       renderer.loadShaders(SHADERS);
       renderer.setIsPremultipliedAlpha(true);
+      loadingProgress();
       for (let i = 0; i < setting.getTextureCount(); i++) {
         renderer.bindTexture(
           i,
           await loadTexture(gl, new URL(encodePath(setting.getTextureFileName(i)), home).href, this.textureSizes),
         );
+        loadingProgress();
       }
 
       this.fitParams(setting);
@@ -675,7 +684,7 @@
   let packFiles = null;
   function packIndex() {
     // Spelled out: WebView 83 (Android 10) cannot parse logical assignment (#1165).
-    packFiles ?? (packFiles = fetch(`${CHARACTER}index.json`, { signal: floatAbort?.signal })
+    packFiles ?? (packFiles = fetch(`${CHARACTER}index.json`, { signal: stageAbort?.signal })
       .then((response) => (response.ok ? response.json() : []))
       .then((files) => (Array.isArray(files) ? files.filter((f) => typeof f === 'string') : []))
       .catch(() => []));
@@ -683,7 +692,7 @@
   }
 
   async function fetchBytes(url) {
-    const response = await fetch(url, { signal: floatAbort?.signal });
+    const response = await fetch(url, { signal: stageAbort?.signal });
     if (!response.ok) throw new Error(`${response.status} ${url}`);
     return response.arrayBuffer();
   }
@@ -697,28 +706,53 @@
     return found;
   }
 
+  // PNG stores its dimensions in IHDR. Avoid keeping a full-size ImageBitmap
+  // just to measure an atlas the floating window is about to downscale.
+  async function floatPngSize(blob) {
+    if (!FLOAT || blob.type !== 'image/png' || blob.size < 24) return null;
+    const header = new DataView(await blob.slice(0, 24).arrayBuffer());
+    if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+        header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return null;
+    const width = header.getUint32(16), height = header.getUint32(20);
+    return width && height ? { width, height } : null;
+  }
+
   async function loadTexture(gl, url, sizes) {
-    const blob = await (await fetch(url, { signal: floatAbort?.signal })).blob();
+    const blob = await (await fetch(url, { signal: stageAbort?.signal })).blob();
     const options = { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' };
-    // One decode when it fits; only an oversized image is decoded again, scaled.
-    let bitmap = await createImageBitmap(blob, options);
-    if (floatDisposed) { bitmap.close(); throw new Error('float_disposed'); }
-    sizes?.push([bitmap.width, bitmap.height]);
+    const dimensions = await floatPngSize(blob);
+    if (stageDisposed) throw new Error('float_disposed');
+    let bitmap = dimensions ? null : await createImageBitmap(blob, options);
+    if (stageDisposed) { bitmap?.close(); throw new Error('float_disposed'); }
+    const { width, height } = dimensions || bitmap;
+    sizes?.push([width, height]);
     const limit = Math.min(MAX_TEXTURE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    const scale = limit / Math.max(bitmap.width, bitmap.height);
+    const scale = limit / Math.max(width, height);
     if (scale < 1) {
-      const resizeWidth = Math.round(bitmap.width * scale);
-      const resizeHeight = Math.round(bitmap.height * scale);
-      bitmap.close();
-      bitmap = await createImageBitmap(blob, { ...options, resizeWidth, resizeHeight, resizeQuality: 'high' });
-      if (floatDisposed) { bitmap.close(); throw new Error('float_disposed'); }
+      bitmap?.close();
+      bitmap = null;
+      options.resizeWidth = Math.max(1, Math.round(width * scale));
+      options.resizeHeight = Math.max(1, Math.round(height * scale));
+      options.resizeQuality = 'high';
+    }
+    if (!bitmap) {
+      bitmap = await createImageBitmap(blob, options);
+      if (stageDisposed) { bitmap.close(); throw new Error('float_disposed'); }
     }
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    // WebGL 1 cannot sample a non-power-of-two texture with mipmaps or
+    // wrapping. Check the final bitmap: scaling an atlas can change its shape.
+    const powerOfTwo = n => (n & (n - 1)) === 0;
+    const mipmaps = typeof gl.texStorage2D === 'function' || (powerOfTwo(bitmap.width) && powerOfTwo(bitmap.height));
+    if (!mipmaps) {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindTexture(gl.TEXTURE_2D, null);
     bitmap.close();
     return texture;
@@ -772,6 +806,7 @@
     voice: null, // { levels, frameMs, start }
     sleep: 0,
     time: 0,
+    breathPhase: 0,
     // From the Host: how pleased, how lively, how familiar (0–1).
     vitals: { valence: 0.25, energy: 0.75, closeness: 0 },
   };
@@ -787,7 +822,7 @@
 
   async function loadAdapter() {
     try {
-      const response = await fetch(`${CHARACTER}adapter.json`, { cache: 'no-store', signal: floatAbort?.signal });
+      const response = await fetch(`${CHARACTER}adapter.json`, { cache: 'no-store', signal: stageAbort?.signal });
       const json = response.ok ? await response.json() : null;
       return json && typeof json === 'object' && !Array.isArray(json) ? json : null;
     } catch {
@@ -957,15 +992,24 @@
   }
 
   function playAction(name) {
-    const action = actions[name];
-    if (!action) return;
-    if (REDUCED) return;
-    // The adapter can make one of hers a motion of the model's own.
-    if (typeof action.motion === 'string') {
-      if (!model?.playMotion(action.motion) && action.tracks) life.actions.set(name, { action, start: performance.now() });
-      return;
-    }
+    if (REDUCED) return false;
+    const mapped = actions[name];
+    if (typeof mapped?.motion === 'string' && model?.playMotion(mapped.motion)) return true;
+    // An adapter can outlive the motion it names. Keep the original curve usable.
+    const action = mapped?.tracks ? mapped : ACTIONS[name];
+    if (!action?.tracks) return false;
     life.actions.set(name, { action, start: performance.now() });
+    return true;
+  }
+
+  function namedAction(name, fallback) {
+    if (REDUCED) return;
+    if (name === 'hop') hop();
+    else if (name === 'tail') life.tailKick = 1;
+    else {
+      const played = Object.prototype.hasOwnProperty.call(actions, name) ? playAction(name) : model?.playMotion(name);
+      if (!played && fallback) playAction(fallback);
+    }
   }
 
   function hop(strength = 1) {
@@ -1118,8 +1162,10 @@
       m.set('ParamEyeBallX', Math.tanh(eyeX * 1.25) * (1 - asleep));
       m.set('ParamEyeBallY', Math.tanh(eyeY * 1.25) * (1 - asleep));
       // Slow breath; slower still asleep.
-      const breathRate = lerp(1.75, 0.95, asleep);
-      m.set('ParamBreath', 0.5 + 0.5 * Math.sin(t * breathRate));
+      // Integrate the current speed: changing it must not rescale all the
+      // time spent awake before the transition.
+      life.breathPhase += dt * lerp(1.75, 0.95, asleep);
+      m.set('ParamBreath', 0.5 + 0.5 * Math.sin(life.breathPhase));
 
       // Face: every parameter eases to where the emotion wants it.
       const want = emotions[life.emotion]?.face ?? {};
@@ -1219,13 +1265,13 @@
     },
   };
 
-  function setMood(mood) {
+  function setMood(mood, stretch = true) {
     if (life.mood === mood) return;
     const wasAsleep = life.mood === 'sleeping';
     life.mood = mood;
     post({ type: 'mood', mood });
     if (wasAsleep) {
-      playAction('stretch');
+      if (stretch) playAction('stretch');
       life.blink.next = performance.now() + 300;
     }
     life.wanderAt = 0;
@@ -1594,17 +1640,16 @@
 
   function zoneAt(x, y) {
     const fromTop = (1 - y) / 2;
-    return (
-      zones.find(
-        (z) => fromTop >= z.from && fromTop < z.to && x >= (z.xFrom ?? -Infinity) && x < (z.xTo ?? Infinity),
-      )?.id ?? null
+    const zone = zones.find(
+      (z) => fromTop >= z.from && fromTop < z.to && x >= (z.xFrom ?? -Infinity) && x < (z.xTo ?? Infinity),
     );
+    return zone?.id ? zone : null;
   }
 
-  function touched() {
+  function touched(stretch = true) {
     life.lastTouch = performance.now();
     if (life.mood === 'sleeping') {
-      setMood('idle');
+      setMood('idle', stretch);
       post({ type: 'wake' });
     }
   }
@@ -1632,7 +1677,6 @@
   if (!FLOAT) canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    touched();
     if (pointers.size === 2) {
       const info = pinchInfo();
       Object.assign(gesture, { pinching: true, pinch: info.distance, zoom: camera.zoom, midX: info.midX, midY: info.midY, camX: camera.x, camY: camera.y });
@@ -1665,6 +1709,9 @@
       lastY: e.clientY,
       modelX: point.x,
     };
+    // A tap on her has its own reaction. Keep the stretch for a wake
+    // elsewhere, so it never flashes for just the frames until pointerup.
+    touched(!press.zone);
     life.pointer = toGaze(e.clientX, e.clientY);
     scene.marks.ripple(e.clientX, e.clientY);
     // A finger that stays on her becomes a hug.
@@ -1698,7 +1745,7 @@
     // Shy the first times; glad once she knows you.
     setEmotion(bondStep() === 0 ? 'shy' : 'happy', 30000);
     scene.marks.hearts(held.x, held.y - 18, 2);
-    post({ type: 'touch', zone: held.zone, kind: 'hug' });
+    post({ type: 'touch', zone: held.zone.id, kind: 'hug' });
   }
 
   /** A snack carried from the dish: into her mouth if let go there, else back to the dish. */
@@ -1754,7 +1801,7 @@
       life.expecting = clamp(1 - Math.hypot(e.clientX - mx, e.clientY - my) / 170, 0, 1);
       return;
     }
-    if (press.zone === 'head' && press.travel > 26 && !press.hugging) {
+    if (press.zone?.id === 'head' && press.travel > 26 && !press.hugging) {
       if (!life.patting) {
         life.patting = true;
         press.patStart = performance.now();
@@ -1807,7 +1854,7 @@
   if (!FLOAT) canvas.addEventListener('pointercancel', endPointer);
   if (!FLOAT) canvas.addEventListener('lostpointercapture', endPointer);
 
-  function tap(zone, clientX) {
+  function tap({ id: zone, action }, clientX) {
     const now = performance.now();
     taps.push(now);
     while (taps.length && now - taps[0] > 1100) taps.shift();
@@ -1822,7 +1869,8 @@
     }
     const reaction = TAPS[zone] ?? TAPS.body;
     setEmotion(reaction.emotion, reaction.hold);
-    playAction(reaction.action);
+    if (typeof action === 'string') namedAction(action, reaction.action);
+    else playAction(reaction.action);
     if (reaction.tail) life.tailKick = 1;
     if (!REDUCED) {
       life.poke.x.v += side * -70;
@@ -1845,11 +1893,7 @@
         if (!REDUCED) model?.playMotion(name);
         return;
       }
-      if (name === 'hop') hop();
-      else if (name === 'tail') life.tailKick = 1;
-      else if (actions[name]) playAction(name);
-      // Not one of hers: one of the model's own motions, by its name.
-      else if (!REDUCED) model?.playMotion(name);
+      namedAction(name);
     },
     // New reply text arrived: the mouth keeps moving for about as long as
     // reading it aloud would take.
@@ -1906,6 +1950,7 @@
     prop: ({ name }) => showProp(name),
     covered: ({ on }) => {
       covered = on === true;
+      skipQualitySample = true;
     },
     backdrop: ({ mode }) => {
       if (mode === 'custom') {
@@ -1946,6 +1991,7 @@
   // Flutter can cover this route while the WebView document stays visible.
   let nativePaused = false;
   let paused = false;
+  let contextLost = false;
   let frame = 0;
   let last = 0;
   let drawn = 0;
@@ -1966,9 +2012,9 @@
   let slowSeconds = 0;
   let quickSeconds = 0;
   let late = 0;
-  // A second with frames asked at twelve (asleep, under the log) can say she's
-  // slow but not that she keeps up: twelve frames are easy at any resolution.
-  let easySecond = false;
+  // A sheet, chat log or pause changes the WebView's frame budget. Do not
+  // learn a permanent room resolution from a second spent even partly there.
+  let skipQualitySample = false;
   // Ten quiet seconds earn the next step up; a step up that turns slow again
   // before it has held makes the next try wait twice as long (to five minutes),
   // so a phone that only keeps up while she idles doesn't stutter every time she
@@ -2077,6 +2123,21 @@
     throw new Error('cover empty');
   }
 
+  // A WebView can load the model but draw no character. Sample once, after
+  // shader startup, in the draw task before the default framebuffer clears.
+  let checkFrame = query.get('checkFrame') === '1';
+  function checkRoomFrame() {
+    checkFrame = false;
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 64;
+    const ctx = sample.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
+    const { data } = ctx.getImageData(0, 0, sample.width, sample.height);
+    for (let i = 3; i < data.length; i += 4) if (data[i]) return;
+    post({ type: 'emptyFrame' });
+  }
+
   let wasWindowed = false;
 
   function render(ts) {
@@ -2101,7 +2162,7 @@
     // Over half a second is a gap (paused, hidden, waking), not a late frame.
     const gap = ts - last;
     if (gap > 1500 / target && gap < 500) late++;
-    if (target < 30) easySecond = true;
+    if (target < 30 || placeMode !== 'room' || placing()) skipQualitySample = true;
     const dt = clamp((ts - last) / 1000, 0.001, 0.05);
     last = ts;
     life.hop.step(0, dt);
@@ -2115,6 +2176,7 @@
     }
     model.tick(dt, animate);
     drawCharacter(projection());
+    if (checkFrame && ts >= settleUntil && !covered && !windowed() && canvas.width && canvas.height) checkRoomFrame();
     if (windowed()) {
       if (!wasWindowed) {
         wasWindowed = true;
@@ -2130,33 +2192,34 @@
     drawn++;
     if (ts - fpsAt > 1000) {
       // A gap (paused, hidden) says nothing about how fast she draws.
-      if (ts - fpsAt < 2000) {
-        fps = (drawn * 1000) / (ts - fpsAt);
-        if (ts >= settleUntil && drawn > 0) {
-          const share = late / drawn;
-          slowSeconds = share > 0.3 ? slowSeconds + 1 : 0;
-          // A handful of frames can say she's slow (a very slow phone draws only
-          // a few a second) but not that she keeps time.
-          quickSeconds = drawn >= 5 && share < 0.1 && !easySecond ? quickSeconds + 1 : 0;
-          if (slowSeconds >= 3 && quality > 0.5) {
-            quality = Math.max(0.5, quality - 0.15);
-            slowSeconds = 0;
-            // Once per step up that didn't hold, however far it then falls.
-            if (holdSeconds > 0) upAfter = Math.min(upAfter * 2, 300);
-            holdSeconds = 0;
-            settled();
-          } else if (quickSeconds >= upAfter && quality < 1) {
-            quality = Math.min(1, quality + 0.15);
-            quickSeconds = 0;
-            holdSeconds = 60;
-          } else if (holdSeconds > 0 && quickSeconds > 0 && --holdSeconds === 0) {
-            settled();
-          }
+      const active = ts - fpsAt < 2000;
+      if (active) fps = (drawn * 1000) / (ts - fpsAt);
+      if (!active || skipQualitySample || ts < settleUntil) {
+        slowSeconds = quickSeconds = 0;
+      } else {
+        const share = late / drawn;
+        slowSeconds = share > 0.3 ? slowSeconds + 1 : 0;
+        // A handful of frames can say she's slow (a very slow phone draws only
+        // a few a second) but not that she keeps time.
+        quickSeconds = drawn >= 5 && share < 0.1 ? quickSeconds + 1 : 0;
+        if (slowSeconds >= 3 && quality > 0.5) {
+          quality = Math.max(0.5, quality - 0.15);
+          slowSeconds = 0;
+          // Once per step up that didn't hold, however far it then falls.
+          if (holdSeconds > 0) upAfter = Math.min(upAfter * 2, 300);
+          holdSeconds = 0;
+          settled();
+        } else if (quickSeconds >= upAfter && quality < 1) {
+          quality = Math.min(1, quality + 0.15);
+          quickSeconds = 0;
+          holdSeconds = 60;
+        } else if (holdSeconds > 0 && quickSeconds > 0 && --holdSeconds === 0) {
+          settled();
         }
       }
       drawn = 0;
       late = 0;
-      easySecond = false;
+      skipQualitySample = false;
       fpsAt = ts;
     }
   }
@@ -2267,7 +2330,7 @@
   }
 
   function renderFloat(ts) {
-    if (paused || floatDisposed || document.hidden || !model) return;
+    if (paused || stageDisposed || document.hidden || !model) return;
     frame = requestAnimationFrame(render);
     // Asleep on the desktop, or dimmed, she breathes slowly: twelve frames, as in the room.
     if (!floatGate.take(ts, life.sleep > 0.9 || floatDim ? 12 : 30)) return;
@@ -2333,13 +2396,14 @@
     // Her eyes stay on where the finger was for a moment.
     life.pointer = toGaze(clientX, clientY);
     floatGazeUntil = performance.now() + 700;
-    tap(zoneAt(point.x, point.y) ?? 'body', clientX);
+    tap(zoneAt(point.x, point.y) ?? { id: 'body' }, clientX);
   }
 
-  function releaseFloat() {
-    if (floatDisposed) return;
-    floatDisposed = true;
-    floatAbort.abort();
+  function releaseStage() {
+    if (stageDisposed) return;
+    stageDisposed = true;
+    stageAbort?.abort();
+    if (timeOfDayTimer != null) clearInterval(timeOfDayTimer);
     stageResizeObserver?.disconnect();
     stageResizeObserver = null;
     window.removeEventListener?.('resize', onWindowResize);
@@ -2352,7 +2416,7 @@
       finally {
         try { current?.release(); }
         finally {
-          try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
+          try { gl?.getExtension?.('WEBGL_lose_context')?.loseContext(); }
           finally { gl = null; }
         }
       }
@@ -2360,7 +2424,7 @@
   }
 
   function floatFailed(code) {
-    try { releaseFloat(); } catch (_) { /* Native still destroys the page. */ }
+    try { releaseStage(); } catch (_) { /* Native still destroys the page. */ }
     post({ type: 'floatError', code });
   }
 
@@ -2568,6 +2632,7 @@
   function pause() {
     if (paused) return;
     paused = true;
+    skipQualitySample = true;
     detachSensors();
     cancelAnimationFrame(frame);
     document.documentElement.dataset.paused = '1';
@@ -2575,7 +2640,7 @@
   }
 
   function resume() {
-    if (FLOAT || !paused || document.hidden) return;
+    if (FLOAT || stageDisposed || contextLost || !paused || document.hidden) return;
     // Commands received out of sight must not replay an old short performance.
     discardTransient();
     paused = false;
@@ -2589,21 +2654,28 @@
   document.addEventListener('visibilitychange', () => {
     if (COVER) return;
     if (FLOAT) {
-      if (document.hidden) releaseFloat();
-      else if (floatDisposed) post({ type: 'floatResume' });
+      if (document.hidden) releaseStage();
+      else if (stageDisposed) post({ type: 'floatResume' });
     } else if (document.hidden) pause();
     else if (!nativePaused) resume();
   });
-  if (FLOAT) window.addEventListener('pagehide', releaseFloat);
+  if (!COVER) window.addEventListener('pagehide', event => {
+    // A hidden or cached room may come back. A retired WebView never will.
+    if (FLOAT || !event?.persisted) releaseStage();
+  });
 
   canvas.addEventListener('webglcontextlost', (e) => {
-    if (COVER) return;
+    if (COVER || stageDisposed) return;
     e.preventDefault();
     if (FLOAT) {
-      if (!floatDisposed) floatFailed('companion_context_lost');
-    } else pause();
+      floatFailed('companion_context_lost');
+    } else {
+      contextLost = true;
+      pause();
+      post({ type: 'contextLost' });
+    }
   });
-  canvas.addEventListener('webglcontextrestored', () => { if (!FLOAT && !COVER) location.reload(); });
+  canvas.addEventListener('webglcontextrestored', () => { if (!FLOAT && !COVER && !stageDisposed) location.reload(); });
 
   /** The water follows the hour. */
   function timeOfDay(hour) {
@@ -2629,25 +2701,25 @@
 
   async function boot() {
     const started = performance.now();
-    if (REDUCED) document.documentElement.dataset.motion = 'reduced';
-    if (!COVER) applyTimeOfDay();
-    if (!COVER) {
-      window.addEventListener('resize', onWindowResize);
-    }
-    if (!FLOAT && !COVER) {
-      scene.resize();
-      // The water already where it will be on her first frame.
-      water(performance.now());
-    }
-    let coverModel = null;
+    let loadingModel = null;
     try {
-      const response = await fetch(`${CHARACTER}character.json`, { signal: floatAbort?.signal });
+      if (REDUCED) document.documentElement.dataset.motion = 'reduced';
+      if (!COVER) {
+        applyTimeOfDay();
+        window.addEventListener('resize', onWindowResize);
+      }
+      if (!FLOAT && !COVER) {
+        scene.resize();
+        // The water already where it will be on her first frame.
+        water(performance.now());
+      }
+      const response = await fetch(`${CHARACTER}character.json`, { signal: stageAbort?.signal });
       character = response.ok ? await response.json() : {};
       if (!COVER) {
         adapter = await loadAdapter();
         applyCharacter();
       }
-      if (floatDisposed) return;
+      if (stageDisposed) return;
 
       Fw.CubismFramework.startUp(Object.assign(new Fw.Option(), { logFunction: () => {}, loggingLevel: Fw.LogLevel?.LogLevel_Off ?? 5 }));
       Fw.CubismFramework.initialize();
@@ -2668,27 +2740,28 @@
       }
 
       const next = new StageModel();
-      if (COVER) coverModel = next;
-      if (FLOAT) loadingModel = next;
+      loadingModel = next;
+      loadingProgress();
       await next.load(gl, character);
+      // Restoration reloads the page. Only that new page can be ready.
+      if (contextLost || stageDisposed) return;
       if (COVER) {
         model = next;
         await captureCover();
         return;
       }
-      if (floatDisposed) { loadingModel = null; next.release(); return; }
       next.adapt(character, adapter);
       model = next;
       loadingModel = null;
       settleUntil = performance.now() + 3000;
       applyCharacter();
       applyTimeOfDay();
-      if (!FLOAT) setInterval(applyTimeOfDay, 10 * 60 * 1000);
+      if (!FLOAT) timeOfDayTimer = setInterval(applyTimeOfDay, 10 * 60 * 1000);
       setEmotion('calm');
       // A hello, so opening the page is already a small event.
       if (!FLOAT) playAction('nodSmall');
       last = performance.now();
-      if (document.hidden) { if (FLOAT) releaseFloat(); else pause(); }
+      if (document.hidden) { if (FLOAT) releaseStage(); else pause(); }
       if (!paused) frame = requestAnimationFrame(render);
       document.documentElement.dataset.ready = '1';
       // Early morning: she's only just up. A stretch, then a yawn, once the
@@ -2707,21 +2780,19 @@
         probe: probeReport(),
       });
     } catch (error) {
+      if (contextLost || stageDisposed) return;
       if (FLOAT) {
-        const unfinished = loadingModel;
-        loadingModel = null;
-        try { unfinished?.release(); } catch (_) { /* GL/page termination remains mandatory. */ }
-        if (!floatDisposed) floatFailed('companion_render_failed');
+        floatFailed('companion_render_failed');
         return;
       }
       post({ type: 'error', message: String(error?.message ?? error) });
       document.documentElement.dataset.ready = 'error';
       document.documentElement.dataset.error = String(error?.stack ?? error);
+      if (!COVER) releaseStage();
     } finally {
-      if (COVER) {
-        try { coverModel?.release(); }
-        finally { gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
-      }
+      // Never release a partially loaded model while load() is still using it.
+      try { loadingModel?.release(); } catch (_) { /* The host still tears down the WebView. */ }
+      if (COVER) gl?.getExtension('WEBGL_lose_context')?.loseContext();
     }
   }
 
@@ -2737,16 +2808,17 @@
 
   window.stage = {
     command(message) {
-      if (COVER) return;
+      if (COVER || stageDisposed) return;
+      if (message?.type === 'dispose') return releaseStage();
       if (FLOAT) {
-        if (message?.type === 'dispose' || message?.type === 'pause') releaseFloat();
-        else if (!floatDisposed && model && message?.type === 'dim') floatDim = message.on === true;
-        else if (!floatDisposed && model && message?.type === 'edge') {
+        if (message?.type === 'pause') releaseStage();
+        else if (model && message?.type === 'dim') floatDim = message.on === true;
+        else if (model && message?.type === 'edge') {
           floatEdge.side = message.side === 'left' ? 1 : message.side === 'right' ? -1 : 0;
           floatEdge.peek = floatEdge.side !== 0 && message.peek === true;
           floatBoundsDirty = true;
-        } else if (!floatDisposed && model && message?.type === 'petState') setFloatState(message.state, message.reduceMotion);
-        else if (!floatDisposed && model && message?.type === 'tap') floatTap(message.x, message.y);
+        } else if (model && message?.type === 'petState') setFloatState(message.state, message.reduceMotion);
+        else if (model && message?.type === 'tap') floatTap(message.x, message.y);
         return;
       }
       const run = commands[message?.type];

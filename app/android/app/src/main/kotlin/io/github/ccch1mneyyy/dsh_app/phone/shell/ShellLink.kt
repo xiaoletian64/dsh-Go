@@ -13,14 +13,14 @@ import kotlin.concurrent.thread
 internal data class ShellConnection(val link: ShellLink? = null, val errorCode: String? = null)
 
 /** A timed-out exchange always retires the link; its response can never become a later reply. */
-internal class ShellLink private constructor(
+internal class ShellLink(
     val backend: String,
     private val exchangeMap: MapExchange,
     private val transportAlive: () -> Boolean,
     private val retire: () -> Unit,
     private val initialProbeTimeoutMs: Long,
 ) {
-    private fun interface MapExchange {
+    fun interface MapExchange {
         fun call(body: Map<String, Any?>): Map<String, Any?>
     }
 
@@ -46,15 +46,12 @@ internal class ShellLink private constructor(
         private set
     @Volatile private var instance: String? = null
 
-    fun probe(): Boolean {
+    fun probeError(): String? {
         val response = call(mapOf("op" to "probe"), timeoutMs = initialProbeTimeoutMs)
-        val actualUid = response["uid"] as? Int ?: return false
-        val peer = response["instance"] as? String ?: return false
-        if (response["ok"] != true || response["revision"] != ShellProtocol.REVISION ||
-            !ShellProtocol.validUid(backend, actualUid) || peer.isBlank()) return false
-        uid = actualUid
-        instance = peer
-        return true
+        ShellProtocol.probeError(backend, response)?.let { return it }
+        uid = response["uid"] as Int
+        instance = response["instance"] as String
+        return null
     }
 
     fun call(
@@ -68,7 +65,12 @@ internal class ShellLink private constructor(
             if (!beforeSend()) ShellProtocol.failure("cancelled") else exchangeMap.call(body)
         }
         try {
-            future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS).also { response ->
+                // The host can be replaced after a successful probe. Retire only this transport.
+                when (response["errorCode"]) {
+                    "identityChanged", "protocolMismatch" -> close()
+                }
+            }
         } catch (error: TimeoutException) {
             future.cancel(true)
             close()

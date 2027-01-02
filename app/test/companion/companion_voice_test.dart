@@ -14,7 +14,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:dsh_app/l10n/gen/app_localizations.dart';
 import 'package:dsh_app/phone/phone_channel.dart' show PhoneStatus;
-import 'package:dsh_app/speech/speech_settings.dart' show companionEffectiveVoiceProvider;
+import 'package:dsh_app/speech/speech_settings.dart' show companionEffectiveVoiceProvider, speechVoiceSettingsProvider;
 import 'package:dsh_app/state/android_features.dart' show operatingSystemProvider;
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/ui/companion/companion_page.dart';
@@ -462,7 +462,7 @@ void main() {
           (_) {},
         );
 
-    testWidgets('her lines are read aloud, her mouth follows the voice, typing silences her', (tester) async {
+    testWidgets('her mouth follows the replacement voice while typing', (tester) async {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (call) async {
         calls.add(call);
         return switch (call.method) {
@@ -522,17 +522,23 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       final line = calls.where((c) => c.method == 'speak').single.arguments as Map;
       expect(find.text(line['text'] as String), findsOneWidget);
-      // Her mouth waits for the voice, not the text.
+      expect(line['flush'], isTrue);
+      expect(calls.where((c) => c.method == 'stop'), hasLength(1));
+      expect(commands.where((c) => c.$1 == 'quiet'), hasLength(1));
+      // The greeting's late start must not animate the replacement line.
+      await event(tester, {'type': 'start', 'id': greeting['id']});
+      await tester.pump();
       expect(commands.where((c) => c.$1 == 'say'), isEmpty);
       await event(tester, {'type': 'start', 'id': line['id']});
+      await tester.pump();
+
+      calls.clear();
+      await tester.enterText(find.byType(TextField), '等等');
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'stop'), isEmpty);
       await event(tester, {'type': 'range', 'id': line['id'], 'start': 0, 'end': 2});
       await tester.pump();
       expect(commands.where((c) => c.$1 == 'say').map((c) => c.$2['chars']), [line['text'].toString().length, 2]);
-
-      // The person types: she stops.
-      await tester.enterText(find.byType(TextField), '等等');
-      await tester.pump();
-      expect(calls.map((c) => c.method), contains('stop'));
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 10));
@@ -836,6 +842,7 @@ void main() {
       expect(find.textContaining('已上传'), findsOneWidget);
       expect(File('${folder.path}/voice-sample.wav').existsSync(), isTrue);
 
+      await tester.scrollUntilVisible(find.text('试听'), 300, scrollable: find.byType(Scrollable).first);
       await tester.tap(find.text('试听'));
       for (var i = 0; i < 20 && !calls.any((c) => c.method == 'play'); i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
@@ -857,6 +864,7 @@ void main() {
       expect(container.read(companionVoiceSettingsProvider)!.on, isTrue);
       expect(container.read(companionVoiceSettingsProvider)!.cloneOn, isTrue);
 
+      await tester.scrollUntilVisible(find.text('让她出声'), -300, scrollable: find.byType(Scrollable).first);
       await tester.runAsync(() async {
         copying = Completer<void>();
         await tester.tap(find.text('换一段'));
@@ -865,7 +873,7 @@ void main() {
       // The picker has returned and keep is awaiting this recording's bytes.
       expect(picks, 2);
       expect(File('${folder.path}/voice-sample.wav').readAsBytesSync(), wav);
-      await tester.tap(find.byType(Switch));
+      await tester.tap(find.text('让她出声'));
       await tester.pump();
       await tester.tap(find.text('预置音色'));
       await tester.pump();
@@ -987,6 +995,46 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('the room keeps its fallback choice even when following an external read-aloud voice', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1080, 3600);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+      final container = ProviderContainer(overrides: [operatingSystemProvider.overrideWithValue('android')]);
+      addTearDown(container.dispose);
+      await tester.runAsync(() async {
+        await container.read(companionVoiceSettingsProvider.notifier).ready();
+        await container.read(speechVoiceSettingsProvider.notifier).ready();
+      });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildDarkTheme(),
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh'),
+            home: const CompanionVoicePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.text('外接失败时用系统声音');
+      expect(container.read(companionEffectiveVoiceProvider)?.systemFallback, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(container.read(companionEffectiveVoiceProvider)?.systemFallback, isFalse);
+      expect(container.read(speechVoiceSettingsProvider)?.systemFallback, isTrue);
+      await tester.tap(find.byKey(const ValueKey('voice-source-system')));
+      await tester.pumpAndSettle();
+      expect(toggle, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('voice-source-custom')));
+      await tester.pumpAndSettle();
+      expect(toggle, findsOneWidget);
+      expect(container.read(companionEffectiveVoiceProvider)?.systemFallback, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     for (final (os, sources) in [
       ('ohos', ['deepseek', 'system']),
       ('android', ['deepseek', 'system', 'preset', 'openai', 'custom']),
@@ -1010,6 +1058,7 @@ void main() {
         );
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await tester.pumpAndSettle();
+        expect(find.text('外接失败时用系统声音'), findsNothing);
         expect([
           for (final source in CompanionVoiceSource.values)
             if (find.byKey(ValueKey('voice-source-${source.name}')).evaluate().isNotEmpty) source.name,

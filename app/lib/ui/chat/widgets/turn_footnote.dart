@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_model.dart' show NativeTurnNotes;
+import '../../../state/usage_state.dart';
 import '../../plugins/native/native_tone.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -16,32 +17,54 @@ import '../usage_sheet.dart' show formatTokens;
 ///
 /// 放不下时依次省掉 tokens、速度、步数、花费,时长总在。点开本轮轨迹。
 class TurnFootnote extends StatelessWidget {
-  const TurnFootnote({super.key, required this.trace, this.onTap, this.notes, this.showTokens = true});
+  const TurnFootnote({
+    super.key,
+    required this.trace,
+    this.onTap,
+    this.notes,
+    this.showTokens = true,
+    this.pricing,
+    this.cumulative,
+  });
 
   final TurnTrace trace;
+  final TokenPricing? pricing;
+  final CumulativeCost? cumulative;
   final VoidCallback? onTap;
 
-  /// What plugins say about this turn (`turn.note`): the first thing to go when it doesn't fit.
+  /// Plugin notes share the line when they fit, otherwise they sit below the metrics.
   final NativeTurnNotes? notes;
 
   /// Whether to show token count and speed segments (`ui.json` `hide: ["tokenCount"]`).
   final bool showTokens;
 
   /// 从全到简的几种写法(第一种放得下就用它)。
-  static List<String> variants(TurnTrace trace, {String? note, bool showTokens = true}) {
+  static List<String> variants(
+    TurnTrace trace, {
+    String? note,
+    bool showTokens = true,
+    TokenPricing? pricing,
+    CumulativeCost? cumulative,
+  }) {
     final duration = trace.duration;
     final time = duration == null ? appL10n.commonInProgress : formatSpan(duration);
     final steps = trace.steps > 0 ? appL10n.chatTurnSteps(trace.steps) : null;
-    final cost = turnCostLabel(trace);
+    final cost = showTokens ? turnCostLabel(trace, price: pricing) : null;
+    final total = !showTokens || cumulative == null
+        ? null
+        : '${cumulative.partial ? appL10n.activityLoadedCost : appL10n.activityCumulativeCost} '
+              '${formatCost(cumulative.amount, cumulative.currency)}';
     final tokens = !showTokens || trace.usage.isEmpty ? null : '${formatTokens(trace.usage.total)} tokens';
     final speed = showTokens ? turnSpeedLabel(trace) : null;
     String join(List<String?> parts) => parts.whereType<String>().join(' · ');
     return [
-      if (note != null) join([time, steps, cost, tokens, speed, note]),
-      join([time, steps, cost, tokens, speed]),
-      if (speed != null) join([time, steps, cost, speed]),
-      join([time, steps, cost]),
-      join([time, cost]),
+      if (note != null) join([time, steps, cost, total, tokens, speed, note]),
+      join([time, steps, cost, total, tokens, speed]),
+      if (speed != null) join([time, steps, cost, total, speed]),
+      join([time, steps, cost, total]),
+      if (total != null) join([time, cost, total]),
+      join([time, total ?? cost]),
+      if (total != null) join([time, cost]),
       time,
     ];
   }
@@ -55,7 +78,13 @@ class TurnFootnote extends StatelessWidget {
       theme.textTheme.labelSmall!.copyWith(fontSize: 12, color: dsh.textTertiary, height: 1.3),
     );
     final notes = this.notes;
-    final options = variants(trace, note: notes?.text, showTokens: showTokens);
+    final options = variants(
+      trace,
+      note: notes?.text,
+      showTokens: showTokens,
+      pricing: pricing,
+      cumulative: cumulative,
+    );
     return Semantics(
       button: onTap != null,
       label: l10n.chatTurnFootnoteSemantics(options.first),
@@ -78,8 +107,8 @@ class TurnFootnote extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Flexible(
-                      child: notes != null && text == options.first
-                          ? _noted(text, notes, style, dsh)
+                      child: notes != null
+                          ? _noted(text, notes, style, dsh, inline: text == options.first)
                           : Text(text, maxLines: 1, softWrap: false, overflow: TextOverflow.fade, style: style),
                     ),
                     Icon(AppIcons.disclosure, size: 16, color: dsh.textTertiary),
@@ -93,25 +122,25 @@ class TurnFootnote extends StatelessWidget {
     );
   }
 
-  /// [text] ends with the notes: each in the tone its plugin asked for, the rest as it always is.
-  static Widget _noted(String text, NativeTurnNotes notes, TextStyle style, DshColors dsh) => Text.rich(
-    TextSpan(
-      children: [
-        TextSpan(text: text.substring(0, text.length - notes.text.length)),
-        for (final (i, note) in notes.notes.indexed) ...[
-          if (i > 0) const TextSpan(text: ' · '),
-          TextSpan(
-            text: note.text,
-            style: TextStyle(color: nativeToneColor(dsh, note.tone)),
-          ),
-        ],
-      ],
-    ),
-    maxLines: 1,
-    softWrap: false,
-    overflow: TextOverflow.fade,
-    style: style,
-  );
+  static Widget _noted(String text, NativeTurnNotes notes, TextStyle style, DshColors dsh, {required bool inline}) =>
+      Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(text: inline ? text.substring(0, text.length - notes.text.length) : '$text\n'),
+            for (final (i, note) in notes.notes.indexed) ...[
+              if (i > 0) const TextSpan(text: ' · '),
+              TextSpan(
+                text: note.text,
+                style: TextStyle(color: nativeToneColor(dsh, note.tone)),
+              ),
+            ],
+          ],
+        ),
+        maxLines: inline ? 1 : null,
+        softWrap: !inline,
+        overflow: TextOverflow.fade,
+        style: style,
+      );
 
   static double _width(BuildContext context, String text, TextStyle style) {
     final painter = TextPainter(

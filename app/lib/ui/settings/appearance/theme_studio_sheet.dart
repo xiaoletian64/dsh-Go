@@ -12,6 +12,7 @@ import '../../common/app_sheet.dart';
 import '../../common/discard_guard.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../settings_widgets.dart';
 import 'theme_packs_section.dart' show themeImportProblemText;
 import 'theme_studio_controller.dart';
 import 'theme_studio_controls.dart';
@@ -141,6 +142,7 @@ class _ThemeStudioSheetState extends ConsumerState<ThemeStudioSheet> {
       if (_c.isMissing(parts.assistantAvatar) || _c.isMissing(parts.userAvatar)) _open.add('components');
       if ([
         fonts.uiFont,
+        fonts.readingFont,
         fonts.headingFont,
         fonts.codeFont,
       ].any((font) => ThemeTypographySpec.isCustomFontAsset(font) && _c.isMissing(font))) {
@@ -159,23 +161,21 @@ class _ThemeStudioSheetState extends ConsumerState<ThemeStudioSheet> {
         children: [
           SheetHeader(english ? 'Start from a Template' : '切换起手模板'),
           Flexible(
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-              children: [
-                for (final pack in [ThemeStudioController.blankTemplate, ...ThemePack.builtIns])
-                  ListTile(
-                    key: ValueKey('theme-studio-template-${pack.id}'),
-                    dense: true,
-                    shape: RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
-                    leading: _TemplateDot(pack: pack),
-                    title: Text(pack.displayName(lang)),
-                    subtitle: pack.description.isNotEmpty
-                        ? Text(pack.description, maxLines: 1, overflow: TextOverflow.ellipsis)
-                        : null,
-                    onTap: () => Navigator.of(sheetContext).pop(pack),
-                  ),
-              ],
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: SheetGroup(
+                children: [
+                  for (final pack in [ThemeStudioController.blankTemplate, ...ThemePack.builtIns])
+                    SettingsTile(
+                      key: ValueKey('theme-studio-template-${pack.id}'),
+                      leading: _TemplateDot(pack: pack),
+                      title: pack.displayName(lang),
+                      subtitle: pack.description.isEmpty ? null : pack.description,
+                      chevron: false,
+                      onTap: () => Navigator.of(sheetContext).pop(pack),
+                    ),
+                ],
+              ),
             ),
           ),
         ],
@@ -201,6 +201,7 @@ class _ThemeStudioSheetState extends ConsumerState<ThemeStudioSheet> {
     setState(() => _saving = true);
     try {
       final replaces = _c.savesOverInitial;
+      final families = {...?_savedFonts, ..._c.fontFamilies};
       final saved = await ref
           .read(themeLibraryProvider)
           .saveCustom(
@@ -209,6 +210,7 @@ class _ThemeStudioSheetState extends ConsumerState<ThemeStudioSheet> {
             allowOverwrite: replaces,
             editingLocalId: replaces ? widget.initial!.id : null,
           );
+      ThemeFonts.instance.keepPreviewFonts(saved, families);
       if (mounted) Navigator.of(context).pop(saved);
     } on ThemeImportException catch (error) {
       if (mounted) _c.fail(_saveProblem(error));

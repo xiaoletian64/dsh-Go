@@ -14,6 +14,8 @@
 //   请求头     [ name ] [ value ] ×            + 添加
 // ```
 
+import 'dart:async';
+
 import 'package:dsh_client/dsh_client.dart' hide SettingsSection;
 import 'package:flutter/material.dart';
 
@@ -25,6 +27,7 @@ import '../../providers/provider_widgets.dart';
 import '../../settings/settings_widgets.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../../workspace/text_prompt.dart';
 import 'channel_draft.dart';
 
 /// At most this many channels to fall back to: more only hides a broken one longer.
@@ -36,10 +39,12 @@ class ChannelAdvancedSection extends StatefulWidget {
     required this.draft,
     required this.enabled,
     required this.others,
+    required this.codex,
     this.initiallyOpen = false,
   });
 
   final ChannelDraft draft;
+  final bool codex;
   final bool enabled;
 
   /// The Host's other channels, to fall back to.
@@ -54,6 +59,25 @@ class _ChannelAdvancedSectionState extends State<ChannelAdvancedSection> {
   late var _open = widget.initiallyOpen;
 
   ChannelDraft get _draft => widget.draft;
+
+  Future<void> _editLimit(String model, Object? value) async {
+    final l10n = context.l10n;
+    final input = await showTextPrompt(
+      context,
+      title: l10n.channelCodexWindow,
+      caption: '$model\n${l10n.channelCodexWindowHint}',
+      initial: value?.toString() ?? '',
+      keyboardType: TextInputType.number,
+      validate: (text) {
+        if (text.isEmpty) return null;
+        final tokens = int.tryParse(text, radix: 10);
+        // The Host reads this as a JSON number (Number.isSafeInteger).
+        return tokens != null && tokens > 0 && tokens <= 9007199254740991 ? null : l10n.channelCodexWindowInvalid;
+      },
+    );
+    if (input == null || !mounted || !widget.enabled) return;
+    _draft.setCodexWindow(model, int.tryParse(input, radix: 10));
+  }
 
   String _slotLabel(L10n l10n, String slot) => switch (slot) {
     'default' => l10n.commonDefault,
@@ -77,6 +101,8 @@ class _ChannelAdvancedSectionState extends State<ChannelAdvancedSection> {
     final gateway = _draft.transport == 'gateway';
     final mono = AppType.mono(size: 14, color: theme.colorScheme.onSurface, height: 1.4);
     final full = _draft.fallbackIds.length >= _fallbackLimit;
+    final ids = {?_draft.slotMap['default'], ..._draft.models};
+    final limits = widget.codex && _open ? _draft.codexWindows : null;
     return SettingsSection(
       children: [
         SettingsTile(
@@ -142,6 +168,28 @@ class _ChannelAdvancedSectionState extends State<ChannelAdvancedSection> {
                   ],
                 ),
               ),
+              if (widget.codex && ids.isNotEmpty && _open)
+                FormFieldBlock(
+                  label: l10n.channelCodexWindow,
+                  helper: limits == null ? null : l10n.channelCodexWindowHint,
+                  child: limits == null
+                      ? Text(l10n.channelCodexWindowRaw)
+                      : Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final id in ids)
+                              CapsuleChoiceChip(
+                                key: ValueKey('channel-limit-$id'),
+                                label: limits[id] == null ? id : '$id · ${limits[id]}',
+                                selected: limits[id] != null,
+                                onSelected: () {
+                                  if (enabled) unawaited(_editLimit(id, limits[id]));
+                                },
+                              ),
+                          ],
+                        ),
+                ),
               FormFieldBlock(
                 label: l10n.channelAuthHeader,
                 child: Wrap(

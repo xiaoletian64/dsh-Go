@@ -31,9 +31,11 @@ class SessionTile extends StatelessWidget {
     this.selecting = false,
     this.selected = false,
     this.badge,
+    this.time,
   });
 
   final String title;
+  final String? time;
   final bool running;
 
   /// The open conversation (soft fill; ignored while selecting).
@@ -89,6 +91,7 @@ class SessionTile extends StatelessWidget {
       ?pending?.label,
       if (pending == null && running) l10n.shellCurrentlyRunning,
       if (pending == null && !running && unread) l10n.shellUnread,
+      if (marker == null) ?time,
       if (pinned) l10n.shellPinned,
     ].join(l10n.shellSemanticsSeparator);
     // Touch and screen reader alike. Felt here: InkWell's own feedback is off for the long press.
@@ -148,6 +151,19 @@ class SessionTile extends StatelessWidget {
                     ),
                   ),
                   ?badge,
+                  if (time != null && marker == null && !selecting)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 92),
+                        child: Text(
+                          time!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
+                        ),
+                      ),
+                    ),
                   if (pinned) ...[
                     const SizedBox(width: 8),
                     Icon(AppIcons.pinActive, size: 14, color: colors.textTertiary),

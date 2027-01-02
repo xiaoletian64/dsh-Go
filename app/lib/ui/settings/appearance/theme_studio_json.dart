@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../common/app_sheet.dart';
+import '../../common/discard_guard.dart';
 import '../../common/field_paste.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -24,9 +25,8 @@ class ThemeStudioJsonSheet extends StatefulWidget {
 }
 
 class _ThemeStudioJsonSheetState extends State<ThemeStudioJsonSheet> with FieldPaste {
-  late final _text = TextEditingController(
-    text: const JsonEncoder.withIndent('  ').convert(widget.controller.pack.toJson()),
-  );
+  late final _initial = const JsonEncoder.withIndent('  ').convert(widget.controller.pack.toJson());
+  late final _text = TextEditingController(text: _initial);
   final _focus = FocusNode();
   ThemePack? _parsed;
   String? _error;
@@ -106,7 +106,7 @@ class _ThemeStudioJsonSheetState extends State<ThemeStudioJsonSheet> with FieldP
     final parsed = _parsed;
     if (parsed == null) return;
     widget.controller.replaceWith(parsed);
-    Navigator.of(context).maybePop(true);
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -124,75 +124,79 @@ class _ThemeStudioJsonSheetState extends State<ThemeStudioJsonSheet> with FieldP
                   ? 'This theme keeps its ID "${c.pack.id}"; the ID here is ignored.'
                   : '正在编辑已有主题，ID 仍然是「${c.pack.id}」，这里写的 ID 不会生效。')
             : (english ? 'Looks good.' : '格式没问题。'));
-    return Column(
-      children: [
-        SheetHeader(
-          english ? 'Edit as JSON' : '直接编辑 JSON',
-          actions: [
-            SheetIconButton(
-              key: const ValueKey('theme-json-copy'),
-              icon: AppIcons.copy,
-              tooltip: english ? 'Copy' : '复制',
-              onPressed: _copy,
-            ),
-            SheetIconButton(
-              key: const ValueKey('theme-json-paste'),
-              icon: AppIcons.paste,
-              tooltip: english ? 'Paste' : '粘贴',
-              onPressed: _paste,
-            ),
-          ],
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextField(
-              key: const ValueKey('theme-json-field'),
-              controller: _text,
-              focusNode: _focus,
-              onChanged: (text) => setState(() => _check(text)),
-              expands: true,
-              maxLines: null,
-              textAlignVertical: TextAlignVertical.top,
-              keyboardType: TextInputType.multiline,
-              autocorrect: false,
-              enableSuggestions: false,
-              // Curly quotes and long dashes are not JSON.
-              smartQuotesType: SmartQuotesType.disabled,
-              smartDashesType: SmartDashesType.disabled,
-              style: AppType.mono(size: 12.5),
-            ),
-          ),
-        ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-          child: Row(
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _errorAt == null ? null : _goToError,
-                  child: Text(
-                    status,
-                    key: const ValueKey('theme-json-status'),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: _error != null ? scheme.error : scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
+    return DiscardGuard(
+      listenable: _text,
+      isDirty: () => _text.text != _initial,
+      child: Column(
+        children: [
+          SheetHeader(
+            english ? 'Edit as JSON' : '直接编辑 JSON',
+            actions: [
+              SheetIconButton(
+                key: const ValueKey('theme-json-copy'),
+                icon: AppIcons.copy,
+                tooltip: english ? 'Copy' : '复制',
+                onPressed: _copy,
               ),
-              const SizedBox(width: 12),
-              FilledButton(
-                key: const ValueKey('theme-json-apply'),
-                onPressed: _parsed == null ? null : _apply,
-                child: Text(english ? 'Apply' : '应用'),
+              SheetIconButton(
+                key: const ValueKey('theme-json-paste'),
+                icon: AppIcons.paste,
+                tooltip: english ? 'Paste' : '粘贴',
+                onPressed: _paste,
               ),
             ],
           ),
-        ),
-      ],
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                key: const ValueKey('theme-json-field'),
+                controller: _text,
+                focusNode: _focus,
+                onChanged: (text) => setState(() => _check(text)),
+                expands: true,
+                maxLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                keyboardType: TextInputType.multiline,
+                autocorrect: false,
+                enableSuggestions: false,
+                // Curly quotes and long dashes are not JSON.
+                smartQuotesType: SmartQuotesType.disabled,
+                smartDashesType: SmartDashesType.disabled,
+                style: AppType.mono(size: 12.5),
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _errorAt == null ? null : _goToError,
+                    child: Text(
+                      status,
+                      key: const ValueKey('theme-json-status'),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: _error != null ? scheme.error : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FilledButton(
+                  key: const ValueKey('theme-json-apply'),
+                  onPressed: _parsed == null ? null : _apply,
+                  child: Text(english ? 'Apply' : '应用'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

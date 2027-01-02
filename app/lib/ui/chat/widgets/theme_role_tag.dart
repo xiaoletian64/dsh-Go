@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import '../../../themes/theme_library.dart' show themeAvatarDecodeWidth;
 import '../../theme/theme.dart';
 
-/// The pack's label and 24dp avatar for one side of the chat, 4 above the
+/// The pack's label and avatar for one side of the chat, 4 above the
 /// message: the avatar on the outer edge, the label beside it. Null (no room
 /// taken) when the pack sets neither; a built-in pack has no image folder,
 /// so it never draws an avatar.
-Widget? themeRoleTag(BuildContext context, DshThemeStyle style, {required bool user}) {
+Widget? themeRoleTag(BuildContext context, DshThemeStyle style, {required bool user, double avatarSize = 24}) {
   final components = style.components;
   final label = style.localized(user ? components.userLabel : components.assistantLabel);
   final avatarName = user ? components.userAvatar : components.assistantAvatar;
@@ -21,8 +21,8 @@ Widget? themeRoleTag(BuildContext context, DshThemeStyle style, {required bool u
           child: Image.file(
             avatarFile,
             key: style.assetKey(avatarName!),
-            width: 24,
-            height: 24,
+            width: avatarSize,
+            height: avatarSize,
             cacheWidth: themeAvatarDecodeWidth,
             fit: BoxFit.cover,
             errorBuilder: (_, _, _) => const SizedBox.shrink(),

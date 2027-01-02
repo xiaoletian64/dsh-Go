@@ -115,6 +115,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('sandbox links use the current session preview and rejected paths explain the failure', (tester) async {
+    final observer = _Routes();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLightTheme(),
+        navigatorObservers: [observer],
+        home: const Scaffold(
+          body: MarkdownImageScope(
+            sessionId: 'session',
+            child: MarkdownBody(text: '[PDF](sandbox:/mnt/data/report.pdf)', selectable: false),
+          ),
+        ),
+      ),
+    );
+    final tap = tester.widget<GptMarkdown>(find.byType(GptMarkdown)).onLinkTap!;
+    final count = observer.pushed.length;
+    tap('sandbox://other-host/mnt/data/report.pdf', 'PDF');
+    await tester.pump();
+    expect(observer.pushed.length, count);
+    expect(find.byType(SnackBar), findsOneWidget);
+    tap('sandbox:/mnt/data/report.pdf', 'PDF');
+    expect(observer.pushed.length, count + 1);
+    final route = observer.pushed.last as MaterialPageRoute<void>;
+    final page = route.builder(tester.element(find.byType(MarkdownBody))) as ArtifactPreviewPage;
+    expect(page.sessionId, 'session');
+    expect(page.artifact.path, '/mnt/data/report.pdf');
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('unscoped Markdown does not borrow another conversation', (tester) async {
     final observer = _Routes();
     await tester.pumpWidget(
@@ -126,6 +156,7 @@ void main() {
     );
     final count = observer.pushed.length;
     tester.widget<GptMarkdown>(find.byType(GptMarkdown)).onLinkTap!('a.js', 'file');
+    tester.widget<GptMarkdown>(find.byType(GptMarkdown)).onLinkTap!('sandbox:/mnt/data/report.pdf', 'PDF');
     expect(observer.pushed.length, count);
     expect(tester.takeException(), isNull);
   });

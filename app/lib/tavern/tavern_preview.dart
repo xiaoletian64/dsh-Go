@@ -75,6 +75,9 @@ class PreviewTavern implements Tavern, TavernPreview {
   }
 
   @override
+  Future<List<TavernCardStorage>> characterStorage() async => [for (final card in _characterList()) (character: card, bytes: 0)];
+
+  @override
   Stream<List<TavernCharacter>> watchCharacters() => _watch(_characterList);
 
   @override
@@ -1095,6 +1098,13 @@ class PreviewTavern implements Tavern, TavernPreview {
     chat.changes.add(null);
   }
 
+  @override
+  Future<void> editReasoning(String chatId, String nodeId, String text) async {
+    final chat = _chats[chatId]!;
+    chat.nodes[nodeId]!.reasoning = text.isEmpty ? null : text;
+    chat.changes.add(null);
+  }
+
   /// What each deletion took, by its undo token, as the engine keeps them
   /// for as long as it is open.
   final _deletions = <String, ({String chatId, _Taken taken})>{};
@@ -1339,6 +1349,9 @@ class PreviewTavern implements Tavern, TavernPreview {
   /// none to rejoin.
   @override
   Stream<TavernEvent> resumeTurn(String chatId) => const Stream.empty();
+
+  @override
+  Future<TavernInspectionCleanup> cleanupInspectionPrompts() async => (removed: 0, freedBytes: 0, compacted: true);
 
   @override
   Future<TavernBackupInfo> backup(String destinationPath) async =>

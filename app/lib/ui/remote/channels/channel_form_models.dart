@@ -13,6 +13,7 @@
 // ```
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dsh_client/dsh_client.dart' hide SettingsSection;
 import 'package:flutter/material.dart';
@@ -22,7 +23,7 @@ import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/model_channels_state.dart';
 import '../../common/capsule_chip.dart';
-import '../../providers/provider_form_page.dart' show showModelPicker;
+import '../../providers/provider_form_page.dart' show discoveredModelSummary, showModelPicker;
 import '../../providers/provider_widgets.dart';
 import '../../settings/settings_widgets.dart';
 import '../../theme/app_icons.dart';
@@ -57,7 +58,7 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
   final _typed = TextEditingController();
 
   /// What the service listed last; null before it was asked.
-  List<String>? _listed;
+  ChannelModelCatalog? _listed;
   String? _listFailure;
   var _listing = false;
 
@@ -83,16 +84,49 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
   /// Host fall back to the saved channel's.
   Map<String, String> get _headers => ChannelDraft.pairsOf(_draft.headers);
 
-  bool get _canAsk => _draft.badEndpoint == null && (_credentials.key != null || _credentials.channelId != null);
+  // A host reply belongs to the address and credentials it was asked with.
+  Object get _connection => (jsonEncode(_draft.endpointMap), _credentials, _draft.authHeader, jsonEncode(_headers));
+  String? get _probeModel => _draft.slotMap['default'] ?? _draft.models.firstOrNull;
+
+  // Editing back to the same address can start a second request before the first returns.
+  ({Object source, Object request})? _listedFor;
+  ({Object source, Object request})? _testedFor;
+
+  @override
+  void didUpdateWidget(ChannelModelsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final connection = _connection;
+    if (_listedFor != null && _listedFor!.source != connection) {
+      _listedFor = null;
+      _listing = false;
+      _listed = null;
+      _listFailure = null;
+    }
+    if (_testedFor != null && _testedFor!.source != (connection, _probeModel)) {
+      _testedFor = null;
+      _probing = false;
+      _probe = null;
+      _probeFailure = null;
+    }
+  }
+
+  String? get _requestError {
+    if (_draft.keyError case final error?) return error;
+    if (_draft.badEndpoint != null || (_credentials.key == null && _credentials.channelId == null)) {
+      return context.l10n.channelNeedsAddressAndKey;
+    }
+    return null;
+  }
 
   Future<void> _list() async {
-    final l10n = context.l10n;
-    if (!_canAsk) {
-      setState(() => _listFailure = l10n.channelNeedsAddressAndKey);
+    final source = _listedFor = (source: _connection, request: Object());
+    if (_requestError case final error?) {
+      setState(() => _listFailure = error);
       return;
     }
     setState(() {
       _listing = true;
+      _listed = null;
       _listFailure = null;
     });
     final (:key, :channelId) = _credentials;
@@ -100,14 +134,14 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
       final listed = await ref
           .read(modelChannelActionsProvider)
           .models(_draft.endpointMap, key: key, channelId: channelId, authHeader: _draft.authHeader, headers: _headers);
-      if (!mounted) return;
+      if (!mounted || _listedFor != source) return;
       setState(() {
         _listing = false;
         _listed = listed;
       });
-      await _choose();
+      if (widget.enabled) await _choose();
     } on DshException catch (error) {
-      if (mounted) {
+      if (mounted && _listedFor == source) {
         setState(() {
           _listing = false;
           _listFailure = error.message;
@@ -117,29 +151,45 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
   }
 
   Future<void> _choose() async {
+    final source = _listedFor;
     final before = _draft.models;
+    final details = {..._draft.modelDetails};
+    if (_listed case final catalog?) {
+      // The latest declaration replaces the old one, even if the service
+      // now lists only an ID. Keep saved entries outside this response.
+      for (final id in catalog.models) {
+        details.remove(id);
+      }
+      details.addAll(catalog.modelDetails);
+    }
     final chosen = await showModelPicker(
       context,
       // What was typed by hand stays choosable.
       candidates: [
-        for (final id in {...before, ...?_listed}) DiscoveredModel(id: id),
+        for (final id in {...before, ...?_listed?.models}) details[id] ?? DiscoveredModel(id: id),
       ],
       added: const {},
       picked: {...before},
+      unlisted: _listed == null ? const {} : before.toSet().difference(_listed!.models.toSet()),
       confirmLabel: context.l10n.modelChannelModelsUse,
     );
-    if (chosen == null || !mounted) return;
-    final ids = [for (final model in chosen) model.id];
+    if (chosen == null || !mounted || !widget.enabled || source != _listedFor) return;
+    final ids = [for (final model in chosen.models) model.id];
     // What was chosen before keeps its place, so the default stays first.
-    _draft.edit(() => _draft.models = [...before.where(ids.contains), ...ids.where((id) => !before.contains(id))]);
+    _draft.edit(() {
+      _draft.models = [...before.where(ids.contains), ...ids.where((id) => !before.contains(id))];
+      _draft.modelDetails = {for (final id in ids) id: ?details[id]};
+      final primary = _draft.slotMap['default'];
+      if (before.contains(primary) && !ids.contains(primary)) _draft.slots['default']!.clear();
+    });
     widget.onModelsEdited();
   }
 
   void _addTyped() {
-    final names = [
+    final names = {
       for (final part in _typed.text.split(RegExp(r'[,，\s]+')))
-        if (part.trim().isNotEmpty && !_draft.models.contains(part.trim())) part.trim(),
-    ];
+        if (part.isNotEmpty && !_draft.models.contains(part)) part,
+    };
     _typed.clear();
     if (names.isEmpty) return;
     Feel.tick();
@@ -149,11 +199,13 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
 
   Future<void> _test() async {
     final l10n = context.l10n;
+    final source = _testedFor = (source: (_connection, _probeModel), request: Object());
     final endpoint = _draft.endpoints.where((e) => e.url.text.trim().isNotEmpty || e.protocol == 'gemini').firstOrNull;
-    if (endpoint == null || !_canAsk) {
+    final error = _requestError;
+    if (endpoint == null || error != null) {
       setState(() {
         _probe = null;
-        _probeFailure = l10n.channelNeedsAddressAndKey;
+        _probeFailure = error ?? l10n.channelNeedsAddressAndKey;
       });
       return;
     }
@@ -171,18 +223,18 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
             protocol: endpoint.protocol,
             baseUrl: endpoint.url.text.trim(),
             key: key,
-            model: _draft.models.firstOrNull ?? _draft.slotMap['default'],
+            model: _probeModel,
             authHeader: _draft.authHeader,
             headers: _headers,
           );
-      if (!mounted) return;
+      if (!mounted || _testedFor != source) return;
       result.ok ? Feel.finished() : Feel.thud();
       setState(() {
         _probing = false;
         _probe = result;
       });
     } on DshException catch (error) {
-      if (mounted) {
+      if (mounted && _testedFor == source) {
         setState(() {
           _probing = false;
           _probeFailure = error.message;
@@ -265,15 +317,24 @@ class _ChannelModelsSectionState extends ConsumerState<ChannelModelsSection> {
                           CapsuleChoiceChip(
                             key: ValueKey('channel-model-$id'),
                             label: id,
-                            selected: id == models.first,
+                            selected: id == _probeModel,
                             onSelected: () {
-                              if (!enabled || id == models.first) return;
-                              _draft.edit(() => _draft.models = [id, ...models.where((each) => each != id)]);
+                              if (!enabled || id == _probeModel) return;
+                              _draft.edit(() {
+                                _draft.models = [id, ...models.where((each) => each != id)];
+                                if (_draft.slotMap.containsKey('default')) _draft.slots['default']!.text = id;
+                              });
                             },
                           ),
                       ],
                     ),
             ),
+            if (_draft.modelDetails[_probeModel] case final detail?)
+              Text(
+                '${l10n.channelModelDeclared} · ${discoveredModelSummary(l10n, detail)}',
+                key: const ValueKey('channel-model-details'),
+                style: quiet,
+              ),
             FormFieldBlock(
               label: l10n.channelProbeTitle,
               trailing: FormSmallButton(

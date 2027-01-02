@@ -2,18 +2,30 @@
 // beside them, the shortcuts at its foot.
 // Everything else about a conversation is on the page behind its title.
 
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/account_state.dart' show accountBrowserProvider;
+import '../../state/android_features.dart' show operatingSystemProvider;
+import '../../state/host_display_order.dart';
+import '../../state/hosts_state.dart';
 import '../../state/quick_panel_state.dart';
+import '../../state/settings_state.dart';
+import '../common/brief_notice.dart';
 import '../common/segmented_pill.dart';
 import '../shell/drawer/drawer_destination.dart';
 import '../shell/quick_panel.dart';
 import '../terminal/terminal_page.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../web/web_navigation.dart';
+import '../web/web_view_page.dart';
+import '../workspace/text_prompt.dart';
 import 'conversation_overview.dart' show openConversationTab;
 import 'conversation_panes.dart';
 
@@ -36,6 +48,10 @@ class ConversationPluginController extends Notifier<String?> {
 
 final conversationPluginProvider = NotifierProvider<ConversationPluginController, String?>(
   ConversationPluginController.new,
+);
+
+final conversationPluginOrderProvider = NotifierProvider<HostDisplayOrder, List<String>>(
+  () => HostDisplayOrder('plugin_panel_order', keepMissing: true),
 );
 
 class ConversationPanel extends ConsumerWidget {
@@ -67,6 +83,7 @@ class ConversationPanel extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: 4),
+              const BrowserPanelKey(),
               PanelKey(
                 key: const ValueKey('pane-terminal'),
                 icon: AppIcons.terminal,
@@ -86,6 +103,8 @@ class ConversationPanel extends ConsumerWidget {
           // Not the chat's scroll controller, which a tap on the status bar goes to.
           child: PrimaryScrollController.none(
             child: AnimatedSwitcher(
+              // Stop exposing the old conversation's plugin actions immediately.
+              key: ValueKey((ref.watch(activeHostProvider), sessionId)),
               duration: AppMotion.of(context, AppMotion.quick),
               child: KeyedSubtree(
                 key: ValueKey('$sessionId/$section'),
@@ -114,18 +133,31 @@ class PanelShortcuts extends StatelessWidget {
     final l10n = context.l10n;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-      // Every shortcut ticked on a narrow phone doesn't fit on one line.
-      child: Wrap(
-        alignment: WrapAlignment.spaceEvenly,
-        children: [
-          for (final destination in destinations)
-            PanelKey(
-              key: ValueKey('quick-panel-${destination.name}'),
-              icon: destination.icon,
-              label: destination.label(l10n),
-              onTap: () => onOpen(destination),
-            ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Balance the rows instead of leaving one shortcut by itself.
+          final capacity = math.max(1, constraints.maxWidth ~/ PanelKey.size);
+          final rows = (destinations.length / capacity).ceil();
+          int start(int row) => (row * destinations.length / rows).ceil();
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var row = 0; row < rows; row++)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (final destination in destinations.getRange(start(row), start(row + 1)))
+                      PanelKey(
+                        key: ValueKey('quick-panel-${destination.name}'),
+                        icon: destination.icon,
+                        label: destination.label(l10n),
+                        onTap: () => onOpen(destination),
+                      ),
+                  ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -143,10 +175,11 @@ class _Plugins extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final panes = ConversationPane.pluginsFor(ref, sessionId);
+    final available = ConversationPane.pluginsFor(ref, sessionId);
+    final panes = inDisplayOrder(available, ref.watch(conversationPluginOrderProvider), (p) => p.id);
     if (panes.isEmpty) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -172,31 +205,53 @@ class _Plugins extends ConsumerWidget {
     final picked = ref.watch(conversationPluginProvider);
     final pane = panes.where((p) => p.id == picked).firstOrNull ?? panes.first;
     final body = KeyedSubtree(key: ValueKey('$sessionId/${pane.id}'), child: pane.build(sessionId));
-    if (panes.length == 1) return body;
+    // Adding the status chip must not remount a form in the existing panel.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Row(
-            children: [
-              for (final p in panes) ...[
-                PanelChip(
-                  key: ValueKey('pane-${p.id}'),
-                  icon: p.icon,
-                  label: p.label(),
-                  selected: p.id == pane.id,
-                  onTap: () {
-                    Feel.tick();
-                    ref.read(conversationPluginProvider.notifier).select(p.id);
-                  },
-                ),
-                if (p != panes.last) const SizedBox(width: 6),
-              ],
-            ],
+        if (panes.length > 1)
+          SizedBox(
+            height: 40,
+            child: ReorderableListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 0, 10, 8),
+              buildDefaultDragHandles: false,
+              itemCount: panes.length,
+              onReorderStart: (_) => Feel.press(),
+              onReorderItem: (from, to) {
+                if (from == to) return;
+                // The default first panel can move without switching its body.
+                ref.read(conversationPluginProvider.notifier).select(pane.id);
+                final ids = panes.map((p) => p.id).toList();
+                ids.insert(to, ids.removeAt(from));
+                unawaited(ref.read(conversationPluginOrderProvider.notifier).save(ids));
+              },
+              itemBuilder: (context, i) {
+                final p = panes[i];
+                return ReorderableDelayedDragStartListener(
+                  key: ValueKey('panel-chip|${p.id}'),
+                  index: i,
+                  child: Tooltip(
+                    message: l10n.shellDragToReorder,
+                    triggerMode: TooltipTriggerMode.manual,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: PanelChip(
+                        key: ValueKey('pane-${p.id}'),
+                        icon: p.icon,
+                        label: p.label(),
+                        selected: p.id == pane.id,
+                        onTap: () {
+                          Feel.tick();
+                          ref.read(conversationPluginProvider.notifier).select(p.id);
+                        },
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
-        ),
         Expanded(child: body),
       ],
     );
@@ -250,8 +305,55 @@ class PanelChip extends StatelessWidget {
   }
 }
 
+/// A user-opened browser tab, independent of the host and its agent tools.
+class BrowserPanelKey extends ConsumerWidget {
+  const BrowserPanelKey({super.key});
+
+  Future<void> _open(BuildContext context, WidgetRef ref) async {
+    final l10n = context.l10n;
+    final address = await showTextPrompt(
+      context,
+      title: l10n.agentCmdBrowser,
+      hint: l10n.engineFieldHttpUrlHint,
+      keyboardType: TextInputType.url,
+      confirm: l10n.commonOpen,
+      mono: true,
+      validate: (value) => sidebarBrowserUrl(value) == null ? l10n.stateProviderUrlInvalid : null,
+    );
+    if (address == null || !context.mounted) return;
+    final url = Uri.parse(address);
+    final settings = ref.read(settingsProvider);
+    if (settings.sidebarBrowser && hasSidebarWebView(ref.read(operatingSystemProvider))) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => WebViewPage(
+            url: url,
+            title: l10n.agentCmdBrowser,
+            sidebarBrowser: true,
+            allowOpenExternal: true,
+            hybridComposition: settings.webHybridComposition,
+          ),
+        ),
+      );
+      return;
+    }
+    if (!await ref.read(accountBrowserProvider).open(url) && context.mounted) {
+      showBriefNotice(context, l10n.engineAccountBrowserFailed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => PanelKey(
+    icon: AppIcons.browser,
+    label: context.l10n.agentCmdBrowser,
+    onTap: () => unawaited(_open(context, ref)),
+  );
+}
+
 /// A key in the panel's head or foot: a glyph, named by its tooltip.
 class PanelKey extends StatelessWidget {
+  static const size = 40.0;
+
   const PanelKey({super.key, required this.icon, required this.label, required this.onTap});
 
   final IconData icon;
@@ -271,7 +373,10 @@ class PanelKey extends StatelessWidget {
         child: InkResponse(
           onTap: onTap,
           radius: 22,
-          child: SizedBox.square(dimension: 40, child: Icon(icon, size: 20, color: colors.onSurfaceVariant)),
+          child: SizedBox.square(
+            dimension: size,
+            child: Icon(icon, size: 20, color: colors.onSurfaceVariant),
+          ),
         ),
       ),
     );

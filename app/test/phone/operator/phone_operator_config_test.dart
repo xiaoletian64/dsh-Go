@@ -64,6 +64,10 @@ PhoneOperatorModel? _at(
 }
 
 void main() {
+  test('a Vertex profile is never reused as an OpenAI phone endpoint', () {
+    expect(phoneOperatorEndpoint(ProviderApi.googleVertex, 'https://aiplatform.googleapis.com/v1'), isNull);
+  });
+
   test('selects the lowest catalog effort when off is unavailable', () {
     const spec = ProviderModelSpec(
       id: 'custom-model',

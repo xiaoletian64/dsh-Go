@@ -75,7 +75,7 @@ class PhoneAndroidShellTest {
     }
 
     private fun parse(command: Any?, extra: Map<String, Any?> = emptyMap()) =
-        PhoneAndroidShell.parse(Args(mapOf("command" to command) + extra))
+        (PhoneAndroidShell.parse(Args(mapOf("command" to command) + extra)) as? Either.Right)?.value
 
     @Test fun parserPreservesTheEntireCommandAndUsesBoundedDefaultTimeout() {
         val command = " \tprintf '%s\n' 'a;b'\r\nprintf done\n "
@@ -89,7 +89,7 @@ class PhoneAndroidShellTest {
     @Test fun commandRequiresARealNonblankStringAndOnlyDocumentedKeys() {
         for (command in listOf(null, true, 1, 1L, listOf("id"), "", " \t\r\n"))
             assertNull("must reject command=$command", parse(command))
-        assertNull(PhoneAndroidShell.parse(Args(emptyMap())))
+        assertTrue(PhoneAndroidShell.parse(Args(emptyMap())) is Either.Left)
         for (key in listOf("backend", "uid", "background", "screen", "max_output_bytes", "confirm"))
             assertNull("must reject extra key $key", parse("id", mapOf(key to null)))
     }
@@ -118,12 +118,43 @@ class PhoneAndroidShellTest {
         assertNotNull(parse("printf a\t\r\nprintf b\n"))
     }
 
+    @Test fun argumentErrorsDistinguishFieldsWithoutDisclosingValues() {
+        Fixture().use { f ->
+            fun rejected(command: String, reason: String, extra: Map<String, Any?> = emptyMap()) {
+                val out = f.call(command, extra)
+                assertTrue(out.isError)
+                val result = Json.parse(out.text) as Map<*, *>
+                assertEquals("invalidArguments", result["errorCode"])
+                assertEquals(reason, result["argumentIssue"])
+                assertEquals(false, result["started"])
+                assertNull(result["backend"])
+                assertFalse(out.text.contains("private-marker"))
+            }
+            rejected("private-marker", "unexpectedField", mapOf("private-marker" to 1))
+            rejected("private-marker", "timeout_ms", mapOf("timeout_ms" to null))
+            rejected("private-marker", "timeout_ms", mapOf("timeout_ms" to "30000"))
+            rejected("private-marker\u200e", "command")
+            rejected("private-marker".repeat(200), "command")
+            assertTrue(f.asks.isEmpty())
+            assertEquals(0, f.executorCalls)
+        }
+    }
+
+    @Test fun dollarSignsInTheStringAreDataToTheArgumentParser() {
+        for (command in listOf("echo \$id", "echo \$(echo ok)"))
+            assertEquals(command, checkNotNull(parse(command)).command)
+    }
+
     @Test fun invalidArgumentsNeverReachBackendOrConfirmation() {
         Fixture().use { f ->
             for (extra in listOf(mapOf("timeout_ms" to "100"), mapOf("timeout_ms" to null), mapOf("uid" to 0))) {
-                val out = f.call(extra = extra)
+                val out = f.call("private-command-marker", extra)
                 assertTrue(out.isError)
-                assertEquals("invalidArguments", (Json.parse(out.text) as Map<*, *>)["errorCode"])
+                val result = Json.parse(out.text) as Map<*, *>
+                assertEquals("invalidArguments", result["errorCode"])
+                val hint = result["argumentHint"] as? String
+                assertTrue(hint?.contains("command") == true && hint.contains("timeout_ms"))
+                assertFalse(out.text.contains("private-command-marker"))
             }
             assertEquals(0, f.executorCalls)
             assertTrue(f.asks.isEmpty())
@@ -213,13 +244,46 @@ class PhoneAndroidShellTest {
         }
     }
 
+    @Test fun missingShizukuReportsTheSetupChoicesWithoutRetryingOnAnotherBackend() {
+        Fixture().use { f ->
+            f.result = PhoneAndroidShell.failure("shizukuMissing") + ("backend" to "shizuku")
+            val out = f.call()
+            val result = Json.parse(out.text) as Map<*, *>
+            assertTrue(out.isError)
+            assertEquals("shizukuMissing", result["errorCode"])
+            assertEquals("shizuku", result["backend"])
+            assertEquals(false, result["started"])
+            val message = result["message"] as? String
+            assertTrue(message?.contains("Shizuku") == true && message.contains("ADB") && message.contains("Root"))
+            assertEquals(1, f.executorCalls)
+        }
+    }
+
+    @Test fun aServiceBindTimeoutDoesNotClaimThatACommandTimedOutAfterLaunch() {
+        Fixture().use { f ->
+            f.result = PhoneAndroidShell.failure("shizukuBindTimeout") + ("backend" to "shizuku")
+            val out = f.call()
+            val result = Json.parse(out.text) as Map<*, *>
+            assertTrue(out.isError)
+            assertEquals("shizukuBindTimeout", result["errorCode"])
+            assertEquals(false, result["started"])
+            assertEquals(false, result["timedOut"])
+            assertEquals(false, result["cancelled"])
+            assertTrue(result["message"].toString().contains("用户服务"))
+            assertEquals(1, f.executorCalls)
+        }
+    }
+
     @Test fun unavailableConfirmationIsNotReportedAsAUserDenial() {
         for (available in listOf(false, true)) Fixture().use { f ->
             f.gateAvailable = available
             f.decision = Decision.UNAVAILABLE
             val out = f.call()
             assertTrue(out.isError)
-            assertEquals("confirmationUnavailable", (Json.parse(out.text) as Map<*, *>)["errorCode"])
+            val result = Json.parse(out.text) as Map<*, *>
+            assertEquals("confirmationUnavailable", result["errorCode"])
+            assertEquals(false, result["started"])
+            assertTrue((result["message"] as? String)?.contains("未执行") == true)
             assertEquals(0, f.dispatches)
         }
         Fixture().use { f ->

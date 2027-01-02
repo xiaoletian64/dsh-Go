@@ -3,8 +3,44 @@ package io.github.ccch1mneyyy.dsh_app.phone.skydive
 import android.content.pm.ServiceInfo
 import org.junit.Assert.*
 import org.junit.Test
+import org.webrtc.audio.AudioDeviceModule
 
 class SkydiveVoiceControlTest {
+    private class VoiceDevice(val fail: String? = null) : AudioDeviceModule {
+        val calls = mutableListOf<String>()
+        override fun getNative(handle: Long): Long = error("not needed")
+        override fun release() { calls += "release" }
+        override fun setSpeakerMute(mute: Boolean) {
+            calls += "speaker:$mute"
+            check(fail != "speaker")
+        }
+        override fun setMicrophoneMute(mute: Boolean) {
+            calls += "mic:$mute"
+            check(fail != "mic")
+        }
+    }
+
+    @Test fun reconnectRestoresInputAndOutputIndependentlyBeforeNegotiation() {
+        for (micMuted in listOf(true, false)) {
+            for (speakerMuted in listOf(true, false)) {
+                val device = VoiceDevice()
+                SilentAudioDeviceFactory.configureVoiceDevice(device, micMuted, !speakerMuted)
+                assertEquals(listOf("mic:$micMuted", "speaker:$speakerMuted"), device.calls)
+            }
+        }
+    }
+
+    @Test fun rejectedMuteReleasesTheUnownedDeviceAndAbortsSetup() {
+        for (fail in listOf("mic", "speaker")) {
+            val device = VoiceDevice(fail)
+            assertThrows(IllegalStateException::class.java) {
+                SilentAudioDeviceFactory.configureVoiceDevice(device, startMuted = true, voicePlayback = true)
+            }
+            val beforeFailure = if (fail == "mic") listOf("mic:true") else listOf("mic:true", "speaker:false")
+            assertEquals(beforeFailure + "release", device.calls)
+        }
+    }
+
     @Test fun validateStartParamsBlocksVoiceWithoutMicPermissionAndAllowsEmptyPromptForLiveVoice() {
         val base = SkydiveController.StartParams(
             accessToken = "tok-secret",

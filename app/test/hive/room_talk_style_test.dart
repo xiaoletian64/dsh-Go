@@ -7,6 +7,7 @@ import 'package:dsh_app/ui/hive/hive_recipient.dart';
 import 'package:dsh_app/ui/hive/room_entries.dart';
 import 'package:dsh_app/ui/hive/room_page.dart';
 import 'package:dsh_app/ui/hive/room_talk.dart';
+import 'package:dsh_client/dsh_client.dart' show RoomRecord;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -59,6 +60,55 @@ Finder _said(String line) =>
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('clock skew must not make completion counts go backwards', () {
+    final model = HiveModel.of(hiveSampleTalk(skew: true));
+    final room = model.room('r4')!;
+    final finished = roomEntries(room, model.events).whereType<RoomFinished>();
+    expect(finished.map((entry) => entry.task.id), ['x1', 'x2']);
+    expect(finished.first.event.time, greaterThan(finished.last.event.time));
+    expect(finished.map((entry) => entry.count), [1, 2]);
+    expect(room.latestTasksFirst.where((task) => task.made.isNotEmpty).map((task) => task.id), ['x2', 'x1']);
+  });
+
+  test('#4548 archived reports stay visible without advancing the next board', () {
+    final sources = hiveSampleTalk(more: 4);
+    final log = sources.last.view.rooms['r4']!;
+    void put(int clock, Map<String, Object?> body) {
+      log.know(
+        RoomRecord.fromJson({
+          'id': '$clock.pc.$clock',
+          'at': [clock, 'pc'],
+          'time': hiveNow + clock,
+          'by': 'claude',
+          ...body,
+        })!,
+      );
+    }
+
+    put(100, {
+      'boardCleared': {
+        'ids': ['x1', 'x2', 'x3'],
+      },
+    });
+    put(101, {
+      'add': {'id': 'x4', 'title': 'First'},
+    });
+    put(102, {
+      'add': {'id': 'x5', 'title': 'Second'},
+    });
+    put(103, {
+      'task': 'x4',
+      'on': '101.pc.101',
+      'change': {'state': 'done', 'who': 'claude'},
+    });
+
+    final model = HiveModel.of(sources), room = model.room('r4')!;
+    final finished = roomEntries(room, model.events).whereType<RoomFinished>();
+    expect(finished.map((entry) => entry.task.id), ['x1', 'x2', 'x3', 'x4']);
+    expect(finished.first.task.made.single.path, 'notes/export-profile.md');
+    expect(finished.map((entry) => (entry.count, entry.total)), [(0, 0), (0, 0), (0, 0), (1, 2)]);
+  });
 
   test('who speaks to whom is said again once either changes, and answers keep to what they answer', () {
     final container = ProviderContainer(overrides: [hiveSourcesProvider.overrideWith((ref) => hiveSample())]);

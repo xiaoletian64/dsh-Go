@@ -15,6 +15,7 @@ for (const [scenario, fileLimit, expected] of [
   ['normal', null, 'done'],
   ['local-storage-failure', 8192, 'storage'],
   ['index-storage-failure', null, 'storage'],
+  ['inspect-storage-failure', null, 'storage'],
   ['stage-rename-storage-failure', null, 'storage'],
   ['query-outage', null, 'remote_may_continue'],
   ['terminal-failed', null, 'generation_failed'],
@@ -45,6 +46,10 @@ for (const [scenario, fileLimit, expected] of [
     }
     if (scenario === 'stage-rename-storage-failure') {
       assert.equal(value.stageRenameFailures, 1);
+      assert.equal(value.downloadRequests, 1);
+    }
+    if (scenario === 'inspect-storage-failure') {
+      assert.equal(value.inspectFailures, 1);
       assert.equal(value.downloadRequests, 1);
     }
     if (fileLimit !== null) {

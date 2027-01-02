@@ -48,6 +48,7 @@ export class PeerHiveTunnel extends EventEmitter {
   #pendingRpcs = new Map(); // requestId -> { resolve, reject, timer }
   #watchStreamId = null;
   #remoteNodeId = null;
+  #roomTextLink = null;
   #link = null;
   #earlyFrames = [];
   #outgoingFrames = [];
@@ -79,6 +80,7 @@ export class PeerHiveTunnel extends EventEmitter {
   get hostIdentityKey() { return this.#hostIdentityKey; }
   get describe() { return this.#describe; }
   get remoteNodeId() { return this.#remoteNodeId; }
+  get roomTextLink() { return this.#roomTextLink; }
   get closed() { return this.#closed; }
 
   #assertOpen() {
@@ -565,6 +567,7 @@ export class PeerHiveTunnel extends EventEmitter {
     try {
       try {
         await openWatch({ args: { request: { node: this.#hub.node.id, hiveOnly: true } } });
+        if (caps.includes('dsh.go.hive.room-text.v1')) this.#roomTextLink = uuidV7();
       } catch (err) {
         const msg = String(err?.message ?? '');
         // Unmodified upstream plugin Hosts enforce `.strict()` on `{ node }` and reject `hiveOnly`;
@@ -590,6 +593,16 @@ export class PeerHiveTunnel extends EventEmitter {
     this.#remoteNodeId = remoteNodeId;
     this.#link = this.#hub.node.link(remoteNodeId, frame => this.#queueOutgoing(frame));
     for (const frame of this.#earlyFrames.splice(0)) this.#deliverInboundFrame(frame);
+  }
+
+  async sendRoomText({ room, text, to }) {
+    this.#assertOpen();
+    if (!this.#roomTextLink) throw new RemoteApiError('FORBIDDEN', 'Room text unavailable.');
+    // This is a write. Never feed it to the frame pump or replay after a lost reply.
+    const result = await this.#rpcCall('dsh.go.hive.room-text', {
+      from: this.#hub.node.id, node: this.#remoteNodeId, room, text, to,
+    });
+    if (result?.sent !== true) throw new RemoteApiError('INVALID_MESSAGE', 'Room send was not confirmed.');
   }
 
   #deliverInboundFrame(frame) {

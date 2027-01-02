@@ -140,6 +140,45 @@ void main() {
     }
   });
 
+  test('#4092 editing the latest message does not decode old usage or copy unrelated inspections', () async {
+    final h = await ScriptFixture.open();
+    final character = await h.card('Long history');
+    final chat = await h.emptyChat(character);
+    final context = await h.context(chat, characterId: character);
+    await h.bridge.createChatMessages(context.id, [
+      TavernScriptMessageDraft(role: TavernScriptRole.assistant, message: 'previous', data: {'turn': 1}),
+      TavernScriptMessageDraft(role: TavernScriptRole.user, message: 'latest', data: {'turn': 2}),
+    ]);
+    final rows = (await h.bridge.snapshot(context.id)).messages;
+    final older = rows.first.ref.nodeId, latest = rows.last.ref.nodeId;
+    final large = 'x' * (1024 * 1024);
+    h.inspect((db) {
+      db.execute(r"UPDATE nodes SET extra = json_set(extra, '$.dshgo.inspection.source', ?) WHERE id IN (?, ?)", [
+        large,
+        older,
+        latest,
+      ]);
+      // A legacy counter unrelated to this edit must never enter the write path.
+      db.execute("UPDATE nodes SET usage = '{' WHERE id = ?", [older]);
+    }, writable: true);
+    await h.bridge.setChatMessages(context.id, [
+      TavernScriptMessagePatch(ref: rows.last.ref, fields: {'message': 'edited'}),
+    ], options: const TavernScriptWriteOptions(refresh: TavernScriptRefresh.none));
+    final after = (await h.bridge.snapshot(context.id)).messages;
+    expect(after.map((row) => row.message), ['previous', 'edited']);
+    expect(after.map((row) => row.data?['turn']), [1, 2]);
+    expect(after.map((row) => row.ref.nodeId), [older, latest]);
+    h.inspect((db) {
+      final result = db.select(
+        r"SELECT usage, json_extract(extra, '$.dshgo.inspection.source') AS source FROM nodes WHERE id IN (?, ?) ORDER BY seq",
+        [older, latest],
+      );
+      expect(result.first['usage'], '{');
+      expect(result, hasLength(2));
+      expect(result.every((row) => row['source'] == large), isTrue);
+    });
+  });
+
   test('message-only cache updates retain detached snapshots and send only changed rows', () async {
     final h = await ScriptFixture.open();
     final character = await h.card('Cached rows', description: 'Unchanged authority');

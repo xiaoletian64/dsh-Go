@@ -4,6 +4,7 @@
 No hardlink clone or lifecycle scripts. Partial failures are kept for diagnosis.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -75,31 +76,45 @@ def main():
     environment['PATH'] = str(args.node.resolve().parent) + os.pathsep + environment.get('PATH', '')
     commands = []
 
-    def run(name, command, directory):
+    def exec_cmd(name, command, directory):
         result = subprocess.run(command, cwd=directory, env=environment, capture_output=True, text=True)
         (output / (name + '.stdout')).write_text(result.stdout)
         (output / (name + '.stderr')).write_text(result.stderr)
-        commands.append({'argv': list(map(str, command)), 'cwd': str(directory), 'exitCode': result.returncode})
+        return {'argv': list(map(str, command)), 'cwd': str(directory), 'exitCode': result.returncode}, result.stdout.strip()
+
+    def run(name, command, directory):
+        entry, out = exec_cmd(name, command, directory)
+        commands.append(entry)
         (output / 'commands.json').write_bytes(encoded(commands))
-        if result.returncode:
+        if entry['exitCode']:
             raise ValueError(f'{name} failed; original stdout/stderr preserved')
-        return result.stdout.strip()
+        return out
 
     if run('node-version', [str(args.node), '--version'], output) != 'v' + config['nodeVersion']:
         raise ValueError('Node version differs from the fixed composition recipe')
     if run('npm-version', [str(args.npm), '--version'], output) != config['installation']['npmVersion']:
         raise ValueError('npm version differs from the fixed composition recipe')
-    for name, source in [('dsh', repo / 'runtime/locks' / ('dsh-' + config['dshVersion'])),
-                         ('process', repo / 'runtime/ohos/process'),
-                         ('bridge', repo / 'runtime/bridge/dsh-go-bridge')]:
+    specs = [('dsh', repo / 'runtime/locks' / ('dsh-' + config['dshVersion'])),
+             ('process', repo / 'runtime/ohos/process'),
+             ('bridge', repo / 'runtime/bridge/dsh-go-bridge')]
+    for name, source in specs:
         prefix = output / name
         prefix.mkdir()
         for filename in ('package.json', 'package-lock.json'):
             shutil.copyfile(source / filename, prefix / filename)
-        command = [str(args.npm), *config['installation']['arguments'], '--cache', str(args.cache)]
-        if args.offline:
-            command.append('--offline')
-        run(name + '-npm-ci', command, prefix)
+    npm_cmd = [str(args.npm), *config['installation']['arguments'], '--cache', str(args.cache)]
+    if args.offline:
+        npm_cmd.append('--offline')
+    # Run the three independent npm ci installs concurrently, recording commands.json in fixed order.
+    with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+        futures = [(name, pool.submit(exec_cmd, name + '-npm-ci', npm_cmd, output / name)) for name, _ in specs]
+        results = [(name, fut.result()[0]) for name, fut in futures]
+    for name, entry in results:
+        commands.append(entry)
+    (output / 'commands.json').write_bytes(encoded(commands))
+    for name, entry in results:
+        if entry['exitCode']:
+            raise ValueError(f'{name}-npm-ci failed; original stdout/stderr preserved')
     run('ohos-patches', ['python3', '-I', '-B', str(repo / 'runtime/lib/rtbuild.py'), 'patch-dsh',
         '--prefix', str(output / 'dsh'), '--dsh-version', config['dshVersion'], '--target', 'ohos',
         '--out', str(output / 'patch-results.json'), '--target-report', str(output / 'target-report.json')], repo)
@@ -108,8 +123,11 @@ def main():
     for filename in ('index.cjs', 'package.json'):
         shutil.copyfile(repo / 'runtime/ohos/native/hap-loader' / filename, helper / filename)
     shutil.copyfile(repo / 'LICENSE', helper / 'LICENSE')
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        file_futures = {name: pool.submit(prefix_files, output / name) for name in ('dsh', 'process', 'bridge')}
+        files_map = {name: file_futures[name].result() for name in ('dsh', 'process', 'bridge')}
     receipt = {'schema': 1, 'nodeVersion': config['nodeVersion'], 'installation': config['installation'],
-               'files': {name: prefix_files(output / name) for name in ('dsh', 'process', 'bridge')}}
+               'files': files_map}
     (output / 'prepared-inputs.json').write_bytes(encoded(receipt))
     print(json.dumps({'status': 'PREPARED', 'receiptSha256': digest(encoded(receipt)),
                       'dshFiles': len(receipt['files']['dsh']), 'processFiles': len(receipt['files']['process']),

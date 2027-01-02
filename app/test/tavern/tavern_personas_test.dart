@@ -154,7 +154,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-persona-delete')));
     await tester.pumpAndSettle();
     expect(find.text('删除「阿遥」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
 
     expect(find.byType(TavernPersonaEditPage), findsNothing);

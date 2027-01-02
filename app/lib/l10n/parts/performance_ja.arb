@@ -13,7 +13,7 @@
   "performanceAnimations": "画面アニメーション",
   "performanceSystemMotion": "システムのアニメーション削除設定にも従います",
   "performanceFluid": "フルイドモーション",
-  "performanceFluidHint": "弾むような反発、タップ時の光彩、カードから画面への展開。バッテリー消費はほとんど増えません",
+  "performanceFluidHint": "バウンス、押した時の光、カードの展開",
   "performanceMotionDetails": "モーション詳細",
   "performanceMotionDetailsHint": "段階的ぼかし、シマー、テキスト演出を個別に設定",
   "performanceProgressiveBlur": "段階的エッジぼかし",
@@ -29,9 +29,15 @@
   "performanceRefresh": "リフレッシュレート",
   "performanceRefreshMax": "最大",
   "performanceRefreshSystem": "システム",
-  "performanceRefreshHint": "自動：描画中のみ最大リフレッシュレートを使い、静止時はシステムに戻します。システム：すべてシステムに任せます。",
-  "performanceRefreshHintOhos": "自動：アニメーションやスクロール時のみ最大リフレッシュレートを使い、静止時はシステムに戻します。最大：常に最大（消費電力と発熱が増えます）。システム：追加の要求を行いません。",
+  "performanceRefreshHint": "自動：動作中は最高、停止後はシステムに任せます",
+  "performanceRefreshHintOhos": "自動：動作中は最高、停止後はシステムに任せます。常に最高は電池消費と発熱が増えます。",
   "performanceFrameCache": "フレームキャッシュ",
   "performanceFrameCacheHint": "描画がより滑らかになりますが、タッチ応答がわずかに遅れます",
-  "searchKwRefreshRate": "リフレッシュレート 高リフレッシュ 120Hz 90Hz 滑らか"
+  "searchKwRefreshRate": "リフレッシュレート 高リフレッシュ 120Hz 90Hz 滑らか",
+  "performanceKeepScreenOn": "タスク実行中は画面を点灯したままにする",
+  "performanceKeepScreenOnHint": "実行中のチャットやバックグラウンド画面を見ている間は消灯しません",
+  "performanceSlowConnect": "ローカルエンジンの接続待機時間を延長",
+  "performanceSlowConnectHint": "低速で再試行が続く場合に。エンジンの再起動後に有効",
+  "performanceEngineHeapCap": "ローカルエンジンのヒープ上限 (MiB)",
+  "performanceEngineHeapHint": "次回起動時に有効。低すぎると長いチャットが中断することがあります。"
 }

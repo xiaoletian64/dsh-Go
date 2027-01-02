@@ -7,8 +7,10 @@ import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/companion/companion_drawer_row.dart';
 import 'package:dsh_app/ui/shell/session_search_page.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_app/ui_config/ui_config.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +21,7 @@ import '../plugins/support/fake_plugin_host.dart';
 import '../shell/golden_harness.dart';
 import '../state/read_list_refresh_test.dart'
     show SwitchConnection, SwitchWorkspaces, SwitchWorkspacePrefs, switchConnectionProvider;
+import '../ui_config/support.dart' show FakeUiSource;
 
 Map<String, Object?> _row(String id, {String? parent, String? title}) => {
   'sessionId': id,
@@ -43,10 +46,7 @@ class _Host extends FakePluginCarrier implements SessionListCarrier {
   Completer<void>? hold;
 
   @override
-  Set<String> get peerCapabilities => {
-    if (events) 'remote.session.events.v1',
-    SessionArchiveFilter.capability,
-  };
+  Set<String> get peerCapabilities => {if (events) 'remote.session.events.v1', SessionArchiveFilter.capability};
 
   @override
   Future<RpcResult> callSessionList(SessionArchiveFilter archivedFilter) async {
@@ -65,7 +65,12 @@ Future<HostConnection> _connect(_Host host) async {
   return fakeHost(client, kind: HostKind.relay);
 }
 
-Future<ProviderContainer> _mount(WidgetTester tester, _Host host, ValueNotifier<bool> visible) async {
+Future<ProviderContainer> _mount(
+  WidgetTester tester,
+  _Host host,
+  ValueNotifier<bool> visible, {
+  FakeUiSource? ui,
+}) async {
   // Pumping the drawer does not deliver Android's initial foreground event.
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   usePhoneSurface(tester);
@@ -81,13 +86,16 @@ Future<ProviderContainer> _mount(WidgetTester tester, _Host host, ValueNotifier<
         ),
       ),
       overrides: [
+        if (ui != null) uiConfigSourceBuilderProvider.overrideWithValue((ref, host) => ui),
         activeHostProvider.overrideWithBuild((ref, _) => const HostRef.relay('fake-host')),
         switchConnectionProvider.overrideWith(() => SwitchConnection(connection)),
         activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
         readListIdentityProvider.overrideWithValue(null),
         hostLinkProvider.overrideWith((ref, host) => null),
         hostNameProvider.overrideWith((ref, host) => 'Studio'),
-        localRuntimeProvider.overrideWith(() => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus))),
+        localRuntimeProvider.overrideWith(
+          () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
+        ),
         settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
         workspacesProvider.overrideWith(
           () => SwitchWorkspaces(const WorkspacesState(status: WorkspacesStatus.ready, archivedSessionIds: ['old'])),
@@ -103,6 +111,20 @@ Future<ProviderContainer> _mount(WidgetTester tester, _Host host, ValueNotifier<
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('a remote ui.json can hide and restore just the companion row', (tester) async {
+    final ui = FakeUiSource();
+    await _mount(tester, _Host(), ValueNotifier(true), ui: ui);
+    expect(find.byType(CompanionDrawerRow), findsOneWidget);
+    ui.text('{"version":1,"hide":["companionRow"]}');
+    await tester.pumpAndSettle();
+    expect(find.byType(CompanionDrawerRow), findsNothing);
+    expect(find.byType(SessionSearchBar), findsOneWidget);
+    ui.text('{"version":1}');
+    await tester.pumpAndSettle();
+    expect(find.byType(CompanionDrawerRow), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('only a visible foreground drawer polls; a slow read cannot overlap the next tick', (tester) async {
     final host = _Host();

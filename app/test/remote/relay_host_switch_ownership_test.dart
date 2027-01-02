@@ -1,10 +1,11 @@
 // Real app selection/provider lifecycle, SDK, Noise and loopback WebSockets.
-// Only delivery of the first raw Control socket is gated. No timer or sleep
+// Only delivery of one selected raw Control socket is gated. No timer or sleep
 // triggers the switch; the guard below only bounds a broken test.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/remote/link_status.dart' show RelayPath;
 import 'package:dsh_app/remote/relay/dsh_remote_backend.dart';
 import 'package:dsh_app/remote/relay/network_route.dart';
 import 'package:dsh_app/remote/relay/relay_backend.dart';
@@ -105,13 +106,17 @@ class _FirstControlGate {
   final delivered = Completer<_ObservedSocket>();
   final sockets = <_ObservedSocket>[];
   int calls = 0;
+  int? blockAt = 0;
+  int? failAt;
 
   void release() {
     if (!_release.isCompleted) _release.complete();
   }
 
   Future<WebSocket> connect(Uri url, Duration timeout) async {
-    final first = calls++ == 0;
+    final attempt = calls++;
+    if (attempt == failAt) throw const SocketException('synthetic dial failure');
+    final first = attempt == blockAt;
     if (first) {
       entered.complete();
       await _release.future;
@@ -219,6 +224,68 @@ void main() {
   _LoopbackBinding();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('transport settings apply on reconnect, including direct to Relay without TURN', () async {
+    final server = await FakeRemoteServer.start();
+    addTearDown(() => server.close().timeout(_guard));
+    server.webrtc = true;
+    server.iceServers = [
+      {
+        'urls': ['turn:turn.example:3478'],
+      },
+    ];
+    final network = FakeRtcNetwork();
+    final host = await FakeRemoteHost.start(server)
+      ..webrtc = true
+      ..rtcNetwork = network;
+    addTearDown(() => host.close().timeout(_guard));
+    await host.goOffline();
+    await host.goOnline();
+    var policy = RemoteTransportPreference.turnFirst;
+    var cellular = false;
+    RemoteNetworkRoute? networkRoute;
+    final backend = DshRemoteRelayBackend(
+      secrets: app_secrets.MemorySecretStore(),
+      serverUrl: server.url,
+      peerConnector: network.connector,
+      loadTransportPreference: () async => (mode: policy, cellularRelay: cellular),
+      resolveNetworkRoute: () async => networkRoute ?? (throw StateError('No network probe available')),
+    );
+    addTearDown(() => backend.close().timeout(_guard));
+    await backend.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password);
+    final target = (await backend.listHosts()).single;
+    backend.approveHost(target);
+    final first = await backend.connectHost(target).timeout(_guard);
+    expect(network.policies, [remote.RemoteIceTransportPolicy.relay]);
+    expect(backend.pathOf(first), RelayPath.turn);
+    policy = RemoteTransportPreference.relayOnly;
+    await backend.disconnectHost(target.id, client: first);
+    final second = await backend.connectHost(target).timeout(_guard);
+    expect(network.policies, hasLength(1));
+    expect(backend.pathOf(second), RelayPath.relay);
+
+    // TURN is available. A failed direct attempt goes straight to Relay.
+    network.policyOutcomes[remote.RemoteIceTransportPolicy.all] = FakeRtcOutcome.fail;
+    policy = RemoteTransportPreference.skipTurn;
+    await backend.disconnectHost(target.id, client: second);
+    final third = await backend.connectHost(target).timeout(_guard);
+    expect(network.policies, [remote.RemoteIceTransportPolicy.relay, remote.RemoteIceTransportPolicy.all]);
+    expect(backend.pathOf(third), RelayPath.relay);
+
+    // Cellular has its own override. Wi-Fi retains the selected TURN policy.
+    policy = RemoteTransportPreference.turnFirst;
+    cellular = true;
+    networkRoute = RemoteNetworkRoute.remote;
+    await backend.disconnectHost(target.id, client: third);
+    final mobile = await backend.connectHost(target).timeout(_guard);
+    expect(network.policies, hasLength(2));
+    expect(backend.pathOf(mobile), RelayPath.relay);
+    networkRoute = RemoteNetworkRoute.local;
+    await backend.disconnectHost(target.id, client: mobile);
+    final wifi = await backend.connectHost(target).timeout(_guard);
+    expect(network.policies, hasLength(3));
+    expect(backend.pathOf(wifi), RelayPath.turn);
+  });
+
   test('network kicks probe a healthy data plane instead of replacing it on route changes', () async {
     final server = await FakeRemoteServer.start();
     addTearDown(() => server.close().timeout(_guard));
@@ -274,11 +341,93 @@ void main() {
       expect(network.clients.single.closed, isFalse);
       expect(await client.listSessions().timeout(_guard), isEmpty);
     }
+    // The mux publishes ready before the carrier's asynchronous state reaches
+    // the UI. A network kick or a late tap must not tear the new tunnel down.
+    final ready = client.mux.generations.first;
+    carrier.reconnect();
+    final generation = await ready.timeout(_guard);
+    expect(link.status.phase, HostLinkPhase.reconnecting);
+    final reopening = link.open();
+    link.kick();
+    link.retry();
+    expect(await reopening.timeout(_guard), same(client));
+    expect(client.mux.generation, same(generation));
+    expect(await client.listSessions().timeout(_guard), isEmpty);
+
+    // An actual peer loss still reaches the app with its own safe diagnosis.
+    final lost = link.statuses.firstWhere((s) => s.phase == HostLinkPhase.reconnecting && s.error != null);
+    network.clients.last.handlers.onClosed('DataChannel closed');
+    final status = await lost.timeout(_guard);
+    expect(status.error!.diagnosticCode?.name, 'remoteDataChannelClosed');
+    expect(status.error!.retryable, isTrue);
     expect(server.protocolErrors, isEmpty);
   });
 
   for (final attach in [false, true]) {
     final mode = attach ? 'relay.attach' : 'control relay';
+    test('$mode: retry works while the first Remote client is still reconnecting', () async {
+      final fixture = await _Fixture.start(attach: attach);
+      final gate = fixture.gate
+        ..failAt = 0
+        ..blockAt = 1;
+      final container = fixture.container;
+      final a = fixture.hostA;
+      await fixture.select(a);
+      await gate.entered.future.timeout(_guard);
+      await container.pump();
+      final old = fixture.backend.account.clientForHost(a.id)!;
+      // The mux has never received ready, even though the second dial is in progress.
+      expect(old.mux.state, DshConnectionState.connecting);
+      expect(old.remoteCarrier!.lastFailure?.retryable, isTrue);
+      expect(container.read(remoteConnectionProvider(a)).isLoading, isTrue);
+      expect(container.read(hostLinkProvider(a))!.status.phase, HostLinkPhase.reconnecting);
+      container.read(remoteConnectionProvider(a).notifier).retry();
+      await container.pump();
+      final fresh = await fixture.ready(a);
+      expect(fresh.client, isNot(same(old)));
+      expect(old.remoteCarrier!.isClosed, isTrue);
+      gate.release();
+      final late = await gate.delivered.future.timeout(_guard);
+      await late.closeInvoked.future.timeout(_guard);
+      expect(late.frameTypes, isEmpty);
+      expect((await fresh.client.listSessions()).single.sessionId, 'session-a');
+      expect(fixture.server.protocolErrors, isEmpty);
+    });
+
+    test('$mode: retry replaces a stalled reconnect on A without dropping online B', () async {
+      final fixture = await _Fixture.start(attach: attach);
+      final gate = fixture.gate..blockAt = null;
+      final container = fixture.container;
+      final a = fixture.hostA;
+      final b = fixture.hostB;
+      final other = container.listen(remoteConnectionProvider(b), (_, _) {});
+      addTearDown(other.close);
+      final online = await fixture.ready(b);
+      await fixture.select(a);
+      final old = await fixture.ready(a);
+      final carrier = old.client.remoteCarrier!;
+      gate.blockAt = gate.calls;
+      carrier.reconnect();
+      await gate.entered.future.timeout(_guard);
+      await container.pump();
+      expect(old.client.mux.state, DshConnectionState.reconnecting);
+      expect(old.client.mux.waitingToRetry, isFalse);
+      expect(container.read(hostLinkProvider(a))!.status.phase, HostLinkPhase.reconnecting);
+      container.read(remoteConnectionProvider(a).notifier).retry();
+      await container.pump();
+      final fresh = await fixture.ready(a);
+      expect(fresh.client, isNot(same(old.client)));
+      expect(carrier.isClosed, isTrue);
+      gate.release();
+      final late = await gate.delivered.future.timeout(_guard);
+      await late.closeInvoked.future.timeout(_guard);
+      expect(late.frameTypes, isEmpty);
+      expect(fixture.backend.account.clientForHost(b.id), same(online.client));
+      expect((await online.client.listSessions()).single.sessionId, 'session-b');
+      expect((await fresh.client.listSessions()).single.sessionId, 'session-a');
+      expect(fixture.server.protocolErrors, isEmpty);
+    });
+
     test('$mode: switching A to B retires the late A socket before hello', () async {
       final fixture = await _Fixture.start(attach: attach);
       await fixture.select(fixture.hostA);
@@ -326,18 +475,46 @@ void main() {
       expect(fixture.server.protocolErrors, isEmpty);
     });
 
-    test('$mode: a current pending socket still sends hello and becomes usable', () async {
+    test('$mode: a directory rename during the handshake reaches the first connection', () async {
       final fixture = await _Fixture.start(attach: attach);
+      fixture.server.requests.clear();
       await fixture.select(fixture.hostA);
       await fixture.gate.entered.future.timeout(_guard);
+      expect(fixture.server.requests, isNot(contains('GET /api/v1/devices/${fixture.hostB.id}')));
+      fixture.server.devices[fixture.hostA.id]!.descriptor['name'] = 'Renamed during login';
+      final account = await fixture.container.read(relayAccountProvider.future);
+      expect(account.hostById(fixture.hostA.id)?.name, 'Renamed during login');
       fixture.gate.release();
       final current = await fixture.ready(fixture.hostA);
+      expect(current.name, 'Renamed during login');
+      expect(fixture.backend.account.activeClient, same(current.client));
+    });
+
+    test('$mode: a current pending socket still sends hello and becomes usable', () async {
+      final fixture = await _Fixture.start(attach: attach);
+      fixture.server.requests.clear();
+      await fixture.select(HostRef.relay(fixture.hostA.id, name: 'Stale label'));
+      await fixture.gate.entered.future.timeout(_guard);
+      expect(fixture.server.requests, contains('GET /api/v1/devices'));
+      expect(fixture.server.requests, contains('GET /api/v1/devices/${fixture.hostA.id}'));
+      expect(fixture.server.requests, isNot(contains('GET /api/v1/devices/${fixture.hostB.id}')));
+      fixture.gate.release();
+      final current = await fixture.ready(fixture.hostA);
+      expect(current.name, 'A');
       final socket = await fixture.gate.delivered.future.timeout(_guard);
       expect(socket.frameTypes.where((type) => type == 'hello'), hasLength(1));
       expect(socket.closeCalls, 0);
       expect(fixture.backend.account.activeClient, same(current.client));
       expect(current.client.mux.state, DshConnectionState.connected);
       expect((await current.client.listSessions()).map((session) => session.sessionId), ['session-a']);
+
+      // Opening the full directory later can still refresh the connection's label.
+      fixture.server.devices[fixture.hostA.id]!.descriptor['name'] = 'Renamed A';
+      await fixture.container.read(relayAccountProvider.future);
+      await fixture.container.pump();
+      final updated = fixture.container.read(activeConnectionProvider).requireValue!;
+      expect(updated.name, 'Renamed A');
+      expect(updated.client, same(current.client));
       expect(fixture.server.protocolErrors, isEmpty);
     });
   }

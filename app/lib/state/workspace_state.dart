@@ -10,8 +10,10 @@ import 'dart:typed_data';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'agent_workspace.dart';
 import 'chat_state.dart';
 import 'connection_state.dart';
+import 'hosts_state.dart' show HostKind;
 import 'sessions_state.dart';
 
 /// The Host calls behind the 文件 page and the file previews. [path] is
@@ -62,8 +64,20 @@ class ClientWorkspaceSource implements WorkspaceSource {
   Future<List<FileReferenceCandidate>> search(String query) => client.fileReferences(sessionId, query);
 }
 
+class _AgentWorkspaceSource extends ClientWorkspaceSource {
+  _AgentWorkspaceSource(super.client, super.sessionId);
+
+  // User-driven refresh only. The agent channel has no directory watch.
+  @override
+  Stream<DshWorkspaceWatchFrame> watch(String path) => const Stream.empty();
+}
+
 /// Workspace access for one conversation; null while not connected.
 final workspaceSourceProvider = Provider.autoDispose.family<WorkspaceSource?, String>((ref, sessionId) {
+  if (isAgentWorkspace(sessionId)) {
+    final client = ref.watch(agentWorkspaceProvider(sessionId))?.connection.client;
+    return client == null ? null : _AgentWorkspaceSource(client, sessionId);
+  }
   final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
   return client == null ? null : ClientWorkspaceSource(client, sessionId);
 });
@@ -71,6 +85,7 @@ final workspaceSourceProvider = Provider.autoDispose.family<WorkspaceSource?, St
 /// The conversation's working directory — the root the Host lists — when the
 /// app knows it. Null: paths stay relative to it, which the Host resolves.
 final workspaceRootProvider = Provider.autoDispose.family<String?, String>((ref, sessionId) {
+  if (isAgentWorkspace(sessionId)) return ref.watch(agentWorkspaceProvider(sessionId))?.root;
   // Only what the app already has is asked: starting the conversation list
   // or a chat here would open the Host's streams.
   final listed = ref.exists(sessionsProvider)
@@ -83,6 +98,41 @@ final workspaceRootProvider = Provider.autoDispose.family<String?, String>((ref,
 });
 
 String _trimSlash(String path) => path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+
+/// Paths only. Reopening always reads through the current workspace source,
+/// including if a file was changed or removed while the chat was open.
+typedef WorkspaceVisit = ({String sessionId, String? root, String relative});
+
+final workspaceVisitsProvider = NotifierProvider<WorkspaceVisits, List<WorkspaceVisit>>(WorkspaceVisits.new);
+
+class WorkspaceVisits extends Notifier<List<WorkspaceVisit>> {
+  @override
+  List<WorkspaceVisit> build() {
+    ref.watch(activeConnectionProvider.select((active) => active.asData?.value?.client));
+    return const [];
+  }
+
+  void opened(WorkspaceVisit visit) {
+    state = [visit, ...state.where((v) => v != visit).take(4)];
+  }
+
+  void clear(String sessionId) {
+    state = [
+      for (final v in state)
+        if (v.sessionId != sessionId) v,
+    ];
+  }
+}
+
+final recentWorkspaceFilesProvider = Provider.autoDispose.family<List<WorkspaceVisit>, String>((ref, sessionId) {
+  final visits = ref.watch(workspaceVisitsProvider);
+  if (visits.isEmpty) return const [];
+  final root = ref.watch(workspaceRootProvider(sessionId));
+  return [
+    for (final v in visits)
+      if (v.sessionId == sessionId && v.root == root) v,
+  ];
+});
 
 // ── Paths ───────────────────────────────────────────────────────────────────
 
@@ -225,6 +275,28 @@ class WorkspaceDir {
 
 /// (conversation, folder relative to the workspace root).
 typedef WorkspaceDirKey = (String sessionId, String rel);
+
+/// Creation uses the Host's directory picker, which takes an absolute
+/// parent. Only offer it in a directory the workspace service could list.
+typedef WorkspaceFolderTarget = ({DshClient client, String path});
+
+final workspaceFolderTargetProvider = FutureProvider.autoDispose.family<WorkspaceFolderTarget?, WorkspaceDirKey>((
+  ref,
+  key,
+) async {
+  final (sessionId, rel) = key;
+  if (isAgentWorkspace(sessionId)) return null;
+  final root = ref.watch(workspaceRootProvider(sessionId));
+  final host = ref.watch(activeConnectionProvider).asData?.value;
+  if (root == null || host == null || !host.client.canCreateDirectories) return null;
+  if (!ref.watch(workspaceDirProvider(key).select((dir) => dir.loaded && dir.error == null))) return null;
+  final path = workspaceHostPath(root, rel);
+  if (host.kind == HostKind.relay) {
+    final level = await host.client.browseDirectory(path);
+    if (!level.canCreateDirectory) return null;
+  }
+  return (client: host.client, path: path);
+});
 
 /// Files whose times are looked up per listing (the rest show size only).
 const workspaceTimedFiles = 120;
@@ -376,12 +448,14 @@ class WorkspaceDirController extends Notifier<WorkspaceDir> {
           clearError: true,
           refreshing: false,
           times: {
-            for (final MapEntry(:key, :value) in state.times.entries)
-              if (names.contains(key)) key: value,
+            if (source is! _AgentWorkspaceSource)
+              for (final MapEntry(:key, :value) in state.times.entries)
+                if (names.contains(key)) key: value,
+            for (final entry in entries) entry.name: ?entry.modifiedAt,
           },
         ),
       );
-      unawaited(_readTimes(source, entries, generation));
+      if (source is! _AgentWorkspaceSource) unawaited(_readTimes(source, entries, generation));
     } catch (error) {
       if (!ref.mounted || generation != _generation) return;
       _set(state.copyWith(error: error, refreshing: false));
@@ -423,7 +497,12 @@ class WorkspaceDirController extends Notifier<WorkspaceDir> {
   static bool _same(List<DshWorkspaceEntry> a, List<DshWorkspaceEntry> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].name != b[i].name || a[i].type != b[i].type || a[i].size != b[i].size) return false;
+      if (a[i].name != b[i].name ||
+          a[i].type != b[i].type ||
+          a[i].size != b[i].size ||
+          a[i].modifiedAt != b[i].modifiedAt) {
+        return false;
+      }
     }
     return true;
   }

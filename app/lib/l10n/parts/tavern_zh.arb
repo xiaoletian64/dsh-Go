@@ -2,7 +2,7 @@
   "tavernTitle": "酒馆",
   "tavernImport": "导入",
   "tavernEmptyTitle": "还没有角色",
-  "tavernEmptyMessage": "挑一张角色卡入座，或把 DeepSeek 里的旧对话接过来",
+  "tavernEmptyMessage": "导入一张角色卡，或接回 DeepSeek 的旧对话",
   "tavernContinue": "继续",
   "tavernCharacters": "角色",
   "tavernImported": "已导入「{name}」",
@@ -68,14 +68,14 @@
   "tavernDeleteFrom": "删除这条及以后",
   "tavernPrevious": "上一个回答",
   "tavernNext": "下一个回答",
-  "tavernErrorNoKey": "先在酒馆设置里配好模型：填 DeepSeek API Key，或加一个渠道",
+  "tavernErrorNoKey": "还没配模型，去酒馆设置里填 Key 或加渠道",
   "tavernKeyMissing": "还没配模型：填 DeepSeek Key，或加一个渠道",
   "tavernKeyMissingAction": "去配置",
   "tavernErrorBadKey": "API Key 不对，去设置里检查一下",
   "tavernErrorBusy": "模型现在有点忙，稍后再试",
   "tavernErrorNetwork": "连不上，检查网络后重试",
   "tavernErrorTooLong": "对话太长了，超出了模型的上下文",
-  "tavernCutShort": "撞到回复字数上限了。可以直接「接着写」，或在预设里把上限调大。",
+  "tavernCutShort": "到字数上限了，可以接着写，或在预设里调大。",
   "tavernFiltered": "回复有一部分被内容过滤拦下了。",
   "tavernErrorBalance": "DeepSeek 账户余额不足，充值后再试",
   "tavernErrorParameters": "模型不接受这次请求的参数",
@@ -115,7 +115,6 @@
       }
     }
   },
-  "tavernDeleteFromMessage": "从这条到最新的消息（含备选和分支）会一并永久删除，无法找回。",
   "tavernSwitchedBranch": "切到了另一条分支",
   "tavernUndo": "撤销",
   "tavernSettingsDisplay": "显示",
@@ -136,7 +135,7 @@
       }
     }
   },
-  "tavernPresetDeleteMessage": "用它的对话会改用默认预设。删除后就找不回来了。",
+  "tavernPresetDeleteMessage": "用它的对话会改用默认预设，删除后无法恢复。",
   "tavernPresetImported": "已导入「{name}」",
   "@tavernPresetImported": {
     "placeholders": {
@@ -165,7 +164,7 @@
     }
   },
   "tavernPresetNotText": "这个文件不是文本",
-  "tavernPresetsEmptyMessage": "支持导入 SillyTavern 预设 JSON 或 dsh-preset-enhance 分享包。",
+  "tavernPresetsEmptyMessage": "支持 SillyTavern 预设和 dsh-preset-enhance 分享包",
   "tavernPresetEnvelope": "分享包",
   "tavernPresetCount": "{count} 个",
   "tavernRegex": "正则",
@@ -245,7 +244,7 @@
   "tavernPresetParams": "参数",
   "tavernPresetPrompts": "提示词（按发送顺序）",
   "tavernPresetMarker": "占位",
-  "tavernPresetPromptsEmpty": "这个预设没写提示词顺序，发送时用 SillyTavern 的默认顺序。",
+  "tavernPresetPromptsEmpty": "没写提示词顺序，按 SillyTavern 默认顺序发送。",
   "tavernReport": "导入体检",
   "tavernVerdictUsable": "能用",
   "tavernVerdictPartial": "部分能用",
@@ -297,7 +296,7 @@
   "tavernMaxContext": "上下文上限",
   "tavernMaxReply": "回复上限",
   "tavernTemperature": "温度",
-  "tavernGenerationNote": "上下文越长记性越好，但每轮也越贵（单位 token）。这里改默认预设，自带预设的对话不受影响。",
+  "tavernGenerationNote": "上下文越长，记得越多，每轮也越贵（单位 token）。只影响默认预设。",
   "tavernLayout": "排版",
   "tavernLayoutBubble": "气泡",
   "tavernLayoutNovel": "小说",
@@ -341,7 +340,7 @@
   "tavernFieldSystemPrompt": "系统提示",
   "tavernFieldPostHistory": "历史后指令",
   "tavernFieldNotesNote": "写给看卡的人，不发给模型。",
-  "tavernEditKeeps": "卡里另有 {count} 项不支持编辑（世界书、扩展等），保存时原样保留，不影响已有对话。",
+  "tavernEditKeeps": "另有 {count} 项在这里改不了，保存时原样保留。",
   "@tavernEditKeeps": {
     "placeholders": {
       "count": {
@@ -354,7 +353,7 @@
   "tavernPersona": "人设",
   "tavernPersonaNew": "新建人设",
   "tavernPersonasEmpty": "还没有人设",
-  "tavernPersonasEmptyMessage": "人设就是你在故事里的身份——填个名字和简介，角色就知道你是谁。",
+  "tavernPersonasEmptyMessage": "写个名字和简介，角色就知道你是谁",
   "tavernPersonasNote": "长按可设为默认或删除",
   "tavernPersonaUnsetDefault": "不再作为默认",
   "tavernPersonaSetDefault": "设为默认人设",
@@ -366,7 +365,7 @@
       }
     }
   },
-  "tavernPersonaDeleteMessage": "用它的对话会改用默认人设，已经写下的内容不变。",
+  "tavernPersonaDeleteMessage": "用它的对话会改用默认人设，已写的内容不变。",
   "tavernPersonaEdit": "编辑人设",
   "tavernPersonaPickAvatar": "换头像",
   "tavernPersonaRemoveAvatar": "去掉头像",
@@ -394,7 +393,7 @@
   "tavernLibraryNone": "无",
   "tavernFieldName": "名字",
   "tavernOpenFailed": "酒馆没能打开",
-  "tavernOpenFailedMessage": "酒馆数据没能打开，先重试一下；还不行就重启 App。",
+  "tavernOpenFailedMessage": "酒馆数据没能打开。再试一次，还不行就重启 App。",
   "tavernExportPng": "导出角色卡（PNG）",
   "tavernExportPngSubtitle": "SillyTavern 等酒馆都能导入",
   "tavernExportJson": "导出为 JSON",
@@ -403,7 +402,7 @@
   "tavernInspectMenu": "看看发了什么",
   "tavernInspectLatest": "上一回合发了什么",
   "tavernInspectNone": "这条没有记录",
-  "tavernInspectNoneMessage": "开场白、接上引擎之前的消息和示例回复没有检视记录。",
+  "tavernInspectNoneMessage": "开场白和早期消息没有检视记录",
   "tavernInspectSummary": "概况",
   "tavernInspectKind": "类型",
   "tavernTurnSend": "发送",
@@ -527,6 +526,7 @@
   "tavernExportChatFailed": "没能导出这段对话",
   "tavernLorebook": "世界书",
   "tavernLorebookSubtitle": "卡里自带的条目",
+  "tavernLorebookSearch": "搜索条目名称、关键词和正文",
   "tavernLorebookEntries": "{count} 条",
   "@tavernLorebookEntries": {
     "placeholders": {
@@ -535,7 +535,7 @@
       }
     }
   },
-  "tavernLorebookNote": "对话里提到关键词时，对应条目会带进提示词；「常驻」的每次都带。",
+  "tavernLorebookNote": "聊到关键词时带上对应条目，「常驻」的每次都带。",
   "tavernLorebookKeys": "关键词：{keys}",
   "@tavernLorebookKeys": {
     "placeholders": {
@@ -545,8 +545,6 @@
     }
   },
   "tavernLorebookConstant": "常驻",
-  "tavernLorebookOff": "已关",
-  "tavernLorebookEmpty": "这张卡没有世界书",
   "tavernImportFromFile": "从文件导入",
   "tavernImportFromFileSubtitle": "角色卡、预设、世界书等，自动识别",
   "tavernImportFromLink": "从链接导入",
@@ -561,11 +559,11 @@
       }
     }
   },
-  "tavernLinkIsPage": "这是网页不是卡文件。Chub / RisuRealm 角色页可直接贴，其他站请找到「下载」拿 .png 或 .json 直链。",
+  "tavernLinkIsPage": "这是网页，不是卡文件。请贴 .png 或 .json 的下载链接。",
   "tavernLinkSiteMissing": "站上没有这个角色，可能删了或没公开",
   "tavernQuickReplies": "快速回复",
   "tavernQuickRepliesEmpty": "还没有快速回复",
-  "tavernQuickRepliesNote": "显示在输入框上方：单击直接发送，长按先填入输入框修改。",
+  "tavernQuickRepliesNote": "点按直接发送，长按填入输入框",
   "tavernQuickReplyAdd": "加一条",
   "tavernQuickReplyHint": "比如：*环顾四周，看有没有别人*",
   "tavernQuickReplyCount": "{count} 条",
@@ -658,7 +656,7 @@
   },
   "tavernStorybookSave": "存到相册",
   "tavernStorybookShare": "分享长图",
-  "tavernStorybookEarlier": "前面还有 {count} 句没放进图里，整段请导出电子书。",
+  "tavernStorybookEarlier": "前面还有 {count} 句没放进图里，完整内容请导出电子书。",
   "@tavernStorybookEarlier": {
     "placeholders": {
       "count": {
@@ -693,7 +691,7 @@
   "tavernLive2dImported": "导入好了，切到视觉小说排版就能看到她。",
   "tavernLive2dReplace": "换一个",
   "tavernLive2dRemove": "去掉 Live2D 形象",
-  "tavernLive2dNoRuntime": "手机还没装 Live2D 运行库，先去伙伴小屋装个形象或导完整素材包吧。",
+  "tavernLive2dNoRuntime": "还没有 Live2D 运行库，先去伙伴小屋装一个形象。",
   "tavernTextSize": "正文字号",
   "tavernTextSmall": "小",
   "tavernTextMedium": "中",
@@ -714,6 +712,8 @@
   "tavernTextNormal": "中",
   "tavernTextFast": "快",
   "tavernTextInstant": "立即",
+  "tavernVnHoldPage": "视觉小说发送后留在当前页",
+  "tavernVnHoldPageHint": "翻页继续阅读，或点「跳过」看最新消息",
   "tavernVnAuto": "自动",
   "tavernVnSkip": "跳过",
   "tavernStage": "舞台",
@@ -736,16 +736,16 @@
   "tavernAudioAllow": "让角色卡播放",
   "tavernAudioAdd": "加一首背景音乐",
   "tavernAudioAddTitle": "背景音乐的链接",
-  "tavernAudioAddNote": "填音频直链（mp3、ogg 等），加入本局背景音乐列表。",
+  "tavernAudioAddNote": "填音频直链（mp3、ogg 等）",
   "tavernAudioAddConfirm": "加入",
   "tavernAudioAddInvalid": "要以 http:// 或 https:// 开头",
   "tavernStageState": "状态",
   "tavernStageDirector": "导演",
   "tavernStageTurn": "本回合",
   "tavernStageStateEmpty": "这张卡还没有状态",
-  "tavernStageStateNote": "卡里定义了状态，好感、属性、背包等就会显示在这里。",
+  "tavernStageStateNote": "卡里定义的好感、属性、背包会显示在这里",
   "tavernStageDirectorEmpty": "导演还没上场",
-  "tavernStageDirectorNote": "导演会读剧情，给下一回合留提示，并在输入框上方给出三条建议。",
+  "tavernStageDirectorNote": "读剧情，给下一回合留提示，再给你三条建议。",
   "tavernStageTurnNone": "还没有可看的回合",
   "tavernStageTokensIn": "提示词",
   "tavernStageCache": "缓存命中",
@@ -775,14 +775,14 @@
     }
   },
   "tavernLorebookChatNote": "只对这段对话。「全局」的对所有对话都生效。",
-  "tavernLorebookCharacterNote": "这个角色的每段对话都会用，卡自带的世界书照常一起用。",
+  "tavernLorebookCharacterNote": "这个角色的所有对话都会用到",
   "tavernLorebookPersonaNote": "你用这个人设时，每段对话都会用。",
   "tavernLorebookPickEmpty": "资源库里还没有世界书",
   "tavernLorebookOpenLibrary": "去资源库导入",
   "tavernLorebookMissing": "已删除的世界书",
   "tavernLorebookMissingSubtitle": "还绑着，生成时会跳过；关掉就解除",
   "tavernPresetOrder": "调整顺序",
-  "tavernPresetOrderNote": "拖右侧把手排序。提示词按此顺序发出，关闭的项留在原位。",
+  "tavernPresetOrderNote": "拖右侧把手排序，按此顺序发送",
   "tavernPresetPromptOff": "已关",
   "tavernPrefill": "预填充",
   "tavernPrefillOn": "回复从这段开头",
@@ -792,7 +792,7 @@
   "tavernPrefillTarget": "放在",
   "tavernPrefillContent": "正文",
   "tavernPrefillReasoning": "思考",
-  "tavernPrefillNote": "选「思考」仅在开思考时生效，否则放进正文；「接着写」不用预填。",
+  "tavernPrefillNote": "「思考」要开着思考才生效；「接着写」不用预填。",
   "tavernPresetPromptEmpty": "空着",
   "tavernThinkingSeconds": "{seconds} 秒",
   "@tavernThinkingSeconds": {
@@ -810,10 +810,10 @@
       }
     }
   },
-  "tavernDeleteFromUndoable": "从这条到最新一条，连同它们的备选回复和分支。删完几秒内可以撤销。",
+  "tavernDeleteFromUndoable": "这条到最新一条，连同分支都会删除，几秒内可撤销。",
   "tavernUndoFailed": "没能撤销",
   "tavernShowUsage": "每条回复下显示用量和费用",
-  "tavernShowUsageSubtitle": "显示输入/输出 token；DeepSeek 模型额外按官方分时价估算费用",
+  "tavernShowUsageSubtitle": "显示 token；DeepSeek 模型另估费用",
   "tavernUsageLine": "输入 {input} · 输出 {output}",
   "@tavernUsageLine": {
     "placeholders": {
@@ -861,7 +861,7 @@
     }
   },
   "tavernCostAlert": "单回合费用提醒",
-  "tavernCostAlertSubtitle": "单轮按 DeepSeek 官方价估算超过此线时在输入框上方提醒（其他模型不估）",
+  "tavernCostAlertSubtitle": "单轮估算费用超过时提醒，仅 DeepSeek 模型",
   "tavernCostAlertOff": "关",
   "tavernCostAlertNotice": "这一回合{cost}，超过了提醒线 {line}",
   "@tavernCostAlertNotice": {
@@ -876,7 +876,7 @@
   },
   "tavernSearchChat": "在对话里搜索",
   "tavernSearchChatHint": "一句话、一个词",
-  "tavernSearchChatIdle": "搜索本局全部分支和隐藏消息（不搜思考过程），点结果看全文。",
+  "tavernSearchChatIdle": "搜索所有分支和隐藏消息",
   "tavernSearchChatNone": "没有找到「{query}」",
   "@tavernSearchChatNone": {
     "placeholders": {
@@ -895,17 +895,17 @@
   },
   "tavernDeleteOne": "只删这一条",
   "tavernDeleteOneTitle": "只删除这一条消息？",
-  "tavernDeleteOneMessage": "后面的消息都留着，接到它前面那条上。这样删除不能撤销。",
+  "tavernDeleteOneMessage": "后面的消息会保留。不能撤销。",
   "tavernLorebookAdd": "加一条",
-  "tavernLorebookStart": "这张卡还没有世界书。加一条，聊到关键词时自动把设定带给模型。",
+  "tavernLorebookStart": "还没有世界书。加一条，聊到关键词时自动带上设定。",
   "tavernLorebookEntryNew": "新条目",
   "tavernLorebookEntryEdit": "编辑条目",
   "tavernLorebookFieldName": "条目名",
   "tavernLorebookFieldNameHelp": "只给你看，方便找；不发给模型。",
   "tavernLorebookFieldKeys": "关键词",
-  "tavernLorebookFieldKeysHelp": "对话里出现其中任何一个，就把内容带进提示词。用逗号隔开。",
+  "tavernLorebookFieldKeysHelp": "出现任意一个就带上，用逗号隔开",
   "tavernLorebookFieldSecondary": "次关键词",
-  "tavernLorebookFieldSecondaryHelp": "填了的话，再按下面「次关键词怎么算」筛一遍才带进去。",
+  "tavernLorebookFieldSecondaryHelp": "再按下面的规则筛一遍，可留空",
   "tavernLorebookFieldContent": "内容",
   "tavernLorebookFieldConstantSubtitle": "不管有没有提到关键词，每次都带上",
   "tavernLorebookFieldEnabled": "启用",
@@ -930,10 +930,10 @@
   "tavernNarrate": "以旁白身份发",
   "tavernSendFailed": "没能发出去",
   "tavernStateVariables": "变量",
-  "tavernStateVariablesNote": "宏（如 {{setvar}}）记下的变量，到当前这条为止。点一项可查看或修改。",
+  "tavernStateVariablesNote": "宏（如 {{setvar}}）记下的变量，点一项可修改。",
   "tavernData": "数据",
   "tavernBackup": "备份整个酒馆",
-  "tavernBackupSubtitle": "角色卡、对话、预设、世界书、人设和设置，打成一个 zip",
+  "tavernBackupSubtitle": "全部数据打成一个 zip",
   "tavernBackingUp": "正在备份…",
   "tavernBackedUp": "备份好了：{count} 个文件，{size}",
   "@tavernBackedUp": {
@@ -957,7 +957,7 @@
   "tavernRestore": "从备份恢复",
   "tavernRestoreSubtitle": "用一份备份替换现在的酒馆",
   "tavernRestoreTitle": "用这份备份替换现在的酒馆？",
-  "tavernRestoreMessage": "备份将覆盖当前全部角色、对话、预设和设置（建议先备份留底）。备份损坏时不会动现有数据。",
+  "tavernRestoreMessage": "现在的角色、对话、预设和设置都会被覆盖，无法撤销。",
   "tavernRestoreAction": "恢复",
   "tavernRestoring": "正在恢复…",
   "tavernRestored": "恢复好了：{count} 个文件",
@@ -980,7 +980,7 @@
   "tavernLoreTestTitle": "测一下世界书",
   "tavernLoreTestInput": "说一句话",
   "tavernLoreTestHint": "比如你希望它带出某一条时会说的话",
-  "tavernLoreTestNote": "仅测这一句加常驻条目（不计历史、粘性与冷却），不调用模型。",
+  "tavernLoreTestNote": "只测这一句和常驻条目，不调用模型",
   "tavernLoreTestHits": "会带进提示词的（{count}）",
   "@tavernLoreTestHits": {
     "placeholders": {
@@ -1029,7 +1029,7 @@
     }
   },
   "tavernBranches": "分支",
-  "tavernBranchesNote": "每行是一段直线剧情，缩进行是从上一行末尾岔出的分支。点击切换或改名，非当前分支可删。",
+  "tavernBranchesNote": "缩进的行是岔出去的分支。点一行可切换或改名。",
   "tavernBranchesEmpty": "这段对话还没有消息。",
   "tavernBranchCount": "{count} 条",
   "@tavernBranchCount": {
@@ -1064,7 +1064,7 @@
     }
   },
   "tavernCardTheme": "用卡自带的样式",
-  "tavernCardThemeSubtitle": "卡里写的强调色、名字颜色、默认排版和背景；关掉就都按这里的设置",
+  "tavernCardThemeSubtitle": "用卡自带的颜色、排版和背景",
   "tavernShelfSort": "排序",
   "tavernShelfOrderRecent": "最近聊过",
   "tavernShelfOrderName": "名字",
@@ -1119,7 +1119,7 @@
       }
     }
   },
-  "tavernGenerationPresetNote": "新对话默认用「{name}」，上下文、回复长度和温度去该预设里改；自带预设的对话不受影响。",
+  "tavernGenerationPresetNote": "新对话用「{name}」，长度和温度在该预设里改。",
   "@tavernGenerationPresetNote": {
     "placeholders": {
       "name": {
@@ -1127,13 +1127,45 @@
       }
     }
   },
+  "tavernPromptLimit": "自动清理新请求详情",
+  "tavernPromptLimitHint": "每段对话只留最近两次的完整请求",
+  "tavernPromptCleanup": "清理旧请求详情",
+  "tavernPromptCleanupTitle": "清理旧请求详情？",
+  "tavernPromptCleanupHint": "每段对话只留最近两次，释放空间",
+  "tavernPromptCleanupConfirm": "每段对话只留最近两次，更早的永久删除。聊天内容不受影响。",
+  "tavernPromptCleaning": "正在清理请求详情并压缩数据库…",
+  "tavernPromptCleaned": "已清理 {count} 条请求详情，释放 {size}",
+  "@tavernPromptCleaned": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "tavernPromptCompactFailed": "已清理 {count} 条，但空间没能释放。腾出些空间再试一次。",
+  "@tavernPromptCompactFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "tavernPromptCleanupBusy": "酒馆正忙，请等生成或备份结束后再清理",
+  "tavernPromptCleanupFailed": "没能清理请求详情，请稍后重试",
+  "tavernPromptMissing": "未保留完整提示词",
+  "tavernCardStorage": "管理角色卡存储",
+  "tavernCardStorageFileFailed": "读不了角色卡文件。检查存储空间，文件损坏就从备份恢复。",
+  "tavernCardStorageHint": "从大到小排列，可直接删除",
   "tavernStorage": "存储占用",
   "tavernStorageCounting": "正在计算…",
   "tavernStorageCharacters": "角色卡",
   "tavernStorageChats": "对话、预设和人设",
   "tavernStorageLive2d": "Live2D 形象",
   "tavernStorageOther": "背景图、世界书、正则和设置",
-  "tavernStorageNote": "全部数据只存在本机，换机或卸载前记得先「备份整个酒馆」。",
+  "tavernStorageNote": "数据只存在本机，换机或卸载前先备份。",
   "tavernDefaultPresetEmpty": "在 资源库 › 预设 里导入以后，就能换成别的。",
   "tavernQuickRepliesAdded": "加了 {count} 条快速回复",
   "@tavernQuickRepliesAdded": {
@@ -1194,16 +1226,16 @@
     }
   },
   "tavernIslands": "消息里的网页",
-  "tavernIslandsSubtitle": "把卡里的 HTML/样式（状态栏、面板）放进独立网页渲染；关掉按纯文本显示",
+  "tavernIslandsSubtitle": "显示卡里的状态栏、面板等网页内容",
   "tavernSettingsSafety": "安全",
   "tavernIslandNoScripts": "网页里不运行卡的脚本",
   "tavernSPresetExternal": "让预设自己加载 SPreset",
-  "tavernSPresetExternalSubtitle": "默认用内置 SPreset，不加载外部脚本；开启后改用预设自带源",
-  "tavernIslandNoScriptsSubtitle": "卡自带的 JavaScript 不运行；要靠脚本动起来的状态栏会停住",
+  "tavernSPresetExternalSubtitle": "从预设写的地址加载脚本，默认用内置的",
+  "tavernIslandNoScriptsSubtitle": "不运行卡里的 JavaScript，部分状态栏会停住",
   "tavernIslandOffline": "网页不联网",
-  "tavernIslandOfflineSubtitle": "只用卡里自带的图片和字体，不从网上加载任何东西",
+  "tavernIslandOfflineSubtitle": "不从网上加载任何内容",
   "tavernSessionUsage": "本局用量",
-  "tavernSessionUsageNote": "当前分支 {count} 条回复的合计，换掉的备选不算",
+  "tavernSessionUsageNote": "当前分支 {count} 条回复，不含换掉的备选",
   "@tavernSessionUsageNote": {
     "placeholders": {
       "count": {
@@ -1212,7 +1244,7 @@
     }
   },
   "tavernSessionUsageNone": "还没有模型报告过用量",
-  "tavernSessionUsageCost": "约 {usd}（按 DeepSeek 官方峰谷价估算；法定节假日全天低谷，估算会略偏高）",
+  "tavernSessionUsageCost": "约 {usd}（DeepSeek 官方价估算）",
   "@tavernSessionUsageCost": {
     "placeholders": {
       "usd": {
@@ -1228,7 +1260,7 @@
       }
     }
   },
-  "tavernSessionUsageUnpriced": "{count} 条回复用的模型不在价目表里，没算进费用",
+  "tavernSessionUsageUnpriced": "{count} 条回复没有价格，未计入",
   "@tavernSessionUsageUnpriced": {
     "placeholders": {
       "count": {
@@ -1269,8 +1301,8 @@
   "tavernRegexTestReplace": "替换为",
   "tavernRegexTestInput": "一段文字",
   "tavernRegexTestHint": "粘一段回复进来试试",
-  "tavernRegexTestNote": "仅在本机试跑这条规则（忽略作用域与开关），不调用模型。",
-  "tavernRegexTestMacros": "{{char}} 这类宏这里不展开，照字面算。",
+  "tavernRegexTestNote": "在本机试这一条规则，不调用模型",
+  "tavernRegexTestMacros": "{{char}} 这类宏按原文处理",
   "tavernRegexTestNone": "没有匹配，原样不变",
   "tavernRegexTestResult": "替换后（{count} 处）",
   "@tavernRegexTestResult": {
@@ -1288,7 +1320,7 @@
       }
     }
   },
-  "tavernStateNote": "到当前这条消息为止。点一项可查看或修改，改动随这条消息回退。",
+  "tavernStateNote": "点一项可修改，改动会随这条消息回退。",
   "tavernStatePreview": "还没有记录，下面是初始值。",
   "tavernStateChanged": "变了",
   "tavernStateHidden": "剧透 · 点开看",
@@ -1308,9 +1340,11 @@
     }
   },
   "tavernDirectorAuto": "自动导演",
-  "tavernDirectorAutoNote": "只对这段对话。每隔几个回合多请求一次模型，会多用一些额度。",
+  "tavernDirectorAutoNote": "每隔几回合多请求一次模型，会多花一些额度。",
   "tavernDirectorRun": "让导演想一想",
   "tavernDirectorRunning": "导演在想…",
+  "tavernDirectorInjectBeat": "让下一拍影响回复",
+  "tavernDirectorInjectBeatNote": "关掉后，下一拍只给你看，不发给模型。",
   "tavernDirectorBeat": "下一拍",
   "tavernDirectorSuggestions": "你可以…",
   "tavernDirectorSuggestionsNote": "点一条放进输入框",
@@ -1346,7 +1380,7 @@
   "tavernStateSearch": "搜变量",
   "tavernStateNoMatch": "没有符合的",
   "tavernRuns": "后台记录",
-  "tavernRunsNote": "记录状态变动、导演、卡事件与剧情运行日志（最新在上，最多 100 条），点一条看详情。",
+  "tavernRunsNote": "最近 100 条运行记录，点一条看详情",
   "tavernRunsEmpty": "还没有记录",
   "tavernRunsEmptyMessage": "改了状态，或者导演跑过以后，会记在这里。",
   "tavernRunUser": "你改的",
@@ -1378,7 +1412,7 @@
       }
     }
   },
-  "tavernInspectCacheMiss": "从这段起约 {tokens} tokens 未命中缓存（前面与上轮相同），多半是靠前的世界书变了。",
+  "tavernInspectCacheMiss": "首个差异之后约 {tokens} tokens，可能用不上缓存（本机估算）",
   "@tavernInspectCacheMiss": {
     "placeholders": {
       "tokens": {
@@ -1386,7 +1420,7 @@
       }
     }
   },
-  "tavernInspectCacheBreak": "缓存从这里断开",
+  "tavernInspectCacheBreak": "从这里起与上一回合不同",
   "tavernPaletteSt": "ST",
   "tavernStTheme": "ST 主题：{name}",
   "@tavernStTheme": {
@@ -1396,11 +1430,11 @@
       }
     }
   },
-  "tavernStThemeNote": "配色选「ST」时，对话引号和 *动作* 用它的颜色；对比度太低会自动调清。",
+  "tavernStThemeNote": "配色选「ST」时，引号和 *动作* 用它的颜色",
   "tavernStThemeImport": "导入 ST 主题",
-  "tavernStThemeImportNote": "从 SillyTavern 导出的主题文件里取引号和斜体的颜色，和它的自定义 CSS。",
+  "tavernStThemeImportNote": "读取 SillyTavern 主题里的颜色和自定义 CSS",
   "tavernStThemeCss": "用它的自定义 CSS",
-  "tavernStThemeCssSubtitle": "配色选「ST」时套用到整页画布，覆盖默认样式；排版乱了关掉就行，颜色还在。",
+  "tavernStThemeCssSubtitle": "用在整页画布上，排版乱了就关掉",
   "tavernStThemeRemove": "移除",
   "tavernStThemeImported": "换成了 ST 主题「{name}」的配色",
   "@tavernStThemeImported": {
@@ -1427,7 +1461,7 @@
   "tavernPromptRelative": "按顺序",
   "tavernPromptInChat": "对话中",
   "tavernPromptDepth": "深度",
-  "tavernPromptDepthNote": "插到倒数第 {depth} 条消息前（0 为最末尾），同 ST 的「对话中」。",
+  "tavernPromptDepthNote": "插到倒数第 {depth} 条消息前，0 为最末尾",
   "@tavernPromptDepthNote": {
     "placeholders": {
       "depth": {
@@ -1445,7 +1479,7 @@
     }
   },
   "tavernPromptOrder": "同深度的先后",
-  "tavernPromptOrderNote": "同一深度有几条时，数字小的在前（默认 100）。",
+  "tavernPromptOrderNote": "同一深度时，数字小的在前",
   "tavernPromptForbid": "不让角色卡覆盖",
   "tavernPromptForbidMain": "角色卡自带的系统提示词不会替换这一条。",
   "tavernPromptForbidJailbreak": "角色卡自带的历史后指令不会替换这一条。",
@@ -1469,10 +1503,10 @@
   "tavernLoreNo": "否",
   "tavernLorePosDepth": "按深度",
   "tavernLibraryBookOpen": "看条目、改条目",
-  "tavernLibraryBookNote": "改动写回这本书；绑定了它的地方，下一回合就用新内容。",
+  "tavernLibraryBookNote": "改动写回这本书，用到它的对话下一回合生效。",
   "tavernBranchDelete": "删掉这条分支",
   "tavernBranchDeleteTitle": "删掉这条分支？",
-  "tavernBranchDeleteMessage": "将删除此分支及子分支共 {count} 条消息，几秒内可撤销，不影响当前主线。",
+  "tavernBranchDeleteMessage": "这个分支和子分支共 {count} 条消息会删除，几秒内可撤销。",
   "@tavernBranchDeleteMessage": {
     "placeholders": {
       "count": {
@@ -1541,7 +1575,7 @@
   "tavernRegexPhaseDisplay": "只改显示",
   "tavernRegexPhasePrompt": "只改发出",
   "tavernRegexPhaseBoth": "显示和发出",
-  "tavernRegexPhaseNote": "原文：改写存下的消息；只改显示：存档不变；只改发出：只改发给模型的那份",
+  "tavernRegexPhaseNote": "原文会改写存下的消息；只改显示和只改发出都不动存档",
   "tavernRegexMinDepth": "最浅",
   "tavernRegexMaxDepth": "最深",
   "tavernRegexDepthHelp": "空着就是不限；0 是最新一条",
@@ -1567,11 +1601,11 @@
   },
   "tavernCardScriptsHintAction": "打开",
   "tavernRender": "显示方式",
-  "tavernRenderSubtitle": "仅管此角色单人聊。状态栏/美化需选网页或画布，卡脚本仅在画布运行",
+  "tavernRenderSubtitle": "单人聊用。状态栏选网页，卡脚本选画布",
   "tavernRenderText": "文字",
   "tavernRenderIslands": "消息网页",
   "tavernRenderCanvas": "整页画布",
-  "tavernCanvasSubtitle": "整局放进一张 ST 结构网页，样式可跨消息生效并运行卡脚本（不想跑脚本就开上方禁用项）。视觉小说不用它。",
+  "tavernCanvasSubtitle": "整局画成一张 ST 网页，可运行卡脚本",
   "tavernCanvasReloaded": "画面重新加载了",
   "tavernLowPower": "省电渲染",
   "tavernLowPowerSubtitle": "去掉卡片网页里的模糊和循环动画，手机更流畅",
@@ -1604,10 +1638,10 @@
   "tavernGroupRandom": "随机",
   "tavernGroupManual": "手动",
   "tavernGroupDirector": "导演",
-  "tavernGroupNaturalNote": "像 SillyTavern：被点到名的先说，其余看各自的话多话少",
+  "tavernGroupNaturalNote": "点到名的先说，其余看各自的话多话少",
   "tavernGroupListOrderNote": "每轮按名单从头轮一遍（静音的跳过）。",
   "tavernGroupRandomNote": "每轮随机挑一个这轮还没说过的人。",
-  "tavernGroupManualNote": "谁也不自己开口；点输入框上面的名字，让谁说谁说。",
+  "tavernGroupManualNote": "点输入框上面的名字，让谁说谁说",
   "tavernGroupDirectorNote": "由导演按剧情点名下一位。",
   "tavernGroupPickTwo": "至少选两个角色",
   "tavernGroupCreate": "建群（{count} 人）",
@@ -1626,7 +1660,6 @@
       }
     }
   },
-  "tavernGroupTag": "群",
   "tavernGroupMemberCount": "{count} 人",
   "@tavernGroupMemberCount": {
     "placeholders": {
@@ -1652,7 +1685,7 @@
   "tavernGroupTalkativeness": "话多话少",
   "tavernGroupTalkativenessNote": "「自然」轮流时，越高越容易开口。",
   "tavernGroupHelperModel": "用辅助模型",
-  "tavernGroupHelperModelNote": "适合配角：自动模式在 DeepSeek 用 Flash（不思考），其他渠道用主模型。",
+  "tavernGroupHelperModelNote": "适合配角。自动：DeepSeek 用 Flash，其他用主模型",
   "tavernGroupMoveUp": "往前挪",
   "tavernGroupMoveDown": "往后挪",
   "tavernGroupRemove": "移出群聊",
@@ -1759,7 +1792,7 @@
   "tavernToolPolicyModeAsk": "先问我",
   "tavernToolPolicyModeAuto": "自动",
   "tavernToolPolicyDiagnostics": "设置里有一部分读不懂，对应的工具先关着",
-  "tavernToolPolicyNote": "仅在 DeepSeek 且关闭思考时生效，改后下轮起效；角色卡也可单独关掉。",
+  "tavernToolPolicyNote": "需用 DeepSeek 并关闭思考，下一轮生效。",
   "tavernToolPolicyFailed": "没改成：{detail}",
   "@tavernToolPolicyFailed": {
     "placeholders": {
@@ -1853,7 +1886,7 @@
       }
     }
   },
-  "tavernToolFailBudget": "本轮工具调用次数用完了，停在这里；已掷的骰子照算。",
+  "tavernToolFailBudget": "本轮工具次数用完了，已掷的骰子有效。",
   "tavernToolFailBatch": "模型一次要用的工具太多，这一批没有执行",
   "tavernToolFailProtocol": "模型给的工具调用格式不对，没有执行",
   "tavernToolFailSnapshot": "这个模型的回复没法接着用工具，停在这里",
@@ -1902,7 +1935,7 @@
   "tavernChannelDeepSeekNote": "用 App 里填的 DeepSeek Key",
   "tavernChannelAdd": "添加渠道",
   "tavernChannelEdit": "编辑渠道",
-  "tavernChannelsNote": "支持任意 OpenAI 兼容服务（中转站、OpenRouter、本地模型等）。Key 仅存在手机安全存储里；费用估算仅支持 DeepSeek 官方价，其他渠道只记 token。",
+  "tavernChannelsNote": "支持 OpenAI 兼容服务。Key 存在本机安全存储里。",
   "tavernChannelName": "名称",
   "tavernChannelNameHint": "不填就用网址",
   "tavernChannelBaseUrlInvalid": "要以 http:// 或 https:// 开头",
@@ -1910,7 +1943,7 @@
   "tavernChannelKeyKept": "已存了 Key，不填就保持原样",
   "tavernChannelFetchModels": "获取列表",
   "tavernChannelFetching": "获取中…",
-  "tavernChannelFetchFailed": "没拿到模型列表（{detail}），直接填模型名也行",
+  "tavernChannelFetchFailed": "没拿到模型列表（{detail}），可以直接填模型名",
   "@tavernChannelFetchFailed": {
     "placeholders": {
       "detail": {
@@ -1924,7 +1957,7 @@
   "tavernChannelPickModel": "选模型",
   "tavernChannelSearchModels": "搜索模型",
   "tavernChannelDeepSeekApi": "按 DeepSeek 接口发送",
-  "tavernChannelDeepSeekApiNote": "启用 DeepSeek 续写与思考开关，仅对官方或原样转发的中转站开启。",
+  "tavernChannelDeepSeekApiNote": "官方或原样转发的服务才开，支持续写和思考开关",
   "tavernChannelDelete": "删除渠道",
   "tavernChannelDeleteTitle": "删除「{name}」？",
   "@tavernChannelDeleteTitle": {
@@ -1934,7 +1967,7 @@
       }
     }
   },
-  "tavernChannelDeleteMessage": "它的 Key 也会一起删掉。正在用它的话，换回 DeepSeek 官方。",
+  "tavernChannelDeleteMessage": "Key 会一起删除。正在用它的对话换回 DeepSeek 官方。",
   "tavernChannelCopyFromApp": "从 App 的渠道复制",
   "tavernSetupDeepSeek": "填 DeepSeek API Key",
   "tavernSetupChannelNote": "第三方、中转站或自己电脑上的模型",
@@ -1976,12 +2009,12 @@
   "tavernFrequencyPenalty": "频率惩罚",
   "tavernPresetSampling": "采样",
   "tavernChannelHeaders": "请求头（可选）",
-  "tavernChannelHeadersNote": "每行一个，写成「名称: 值」。和 Key 一样存在这台手机的安全存储里。",
+  "tavernChannelHeadersNote": "每行一个，写成「名称: 值」",
   "tavernChannelHeadersInvalid": "每行写成「名称: 值」",
   "tavernAuxiliary": "辅助模型",
   "tavernAuxiliaryNote": "导演、群聊选人、秘密这些后台请求用它",
   "tavernAuxiliaryAuto": "自动",
-  "tavernAuxiliaryAutoNote": "跟着主渠道：DeepSeek 用 Flash，其他渠道用同一个模型",
+  "tavernAuxiliaryAutoNote": "DeepSeek 用 Flash，其他渠道用同一个模型",
   "tavernAuxiliaryDeepSeek": "DeepSeek Flash",
   "tavernChannelKeyClear": "清除",
   "tavernChannelKeyCleared": "Key 会在保存时清除",
@@ -1990,7 +2023,7 @@
   "tavernDraftsForCard": "用 AI 改这张卡",
   "tavernDraftsEmpty": "还没有草稿",
   "tavernDraftsEmptyOwn": "新建一份草稿，告诉 AI 想怎么改这张卡。",
-  "tavernDraftsEmptyAll": "从角色页开一份草稿，或者从文件起稿：文件先当草稿，不会直接导入。",
+  "tavernDraftsEmptyAll": "从角色页开一份，或从文件起稿",
   "tavernDraftNew": "新草稿",
   "tavernDraftFromFile": "从文件起稿",
   "tavernDraftSeedUnsupported": "{name} 不是角色卡或世界书，没法起稿",
@@ -2068,7 +2101,7 @@
       }
     }
   },
-  "tavernDraftUnconfirmed": "写入结果还没确认。先别重复点，过一会儿看历史版本里有没有。",
+  "tavernDraftUnconfirmed": "还没确认是否写入，过会儿到历史版本里看看。",
   "tavernDraftApplyUnknown": "没收到结果（{reason}），再点一次会接着同一次操作",
   "@tavernDraftApplyUnknown": {
     "placeholders": {
@@ -2077,7 +2110,7 @@
       }
     }
   },
-  "tavernDraftBehind": "「{name}」起草后又被改过了，按最新版本继续并重新核对改动吧。",
+  "tavernDraftBehind": "「{name}」起草后又改过了，请按最新版本核对改动。",
   "@tavernDraftBehind": {
     "placeholders": {
       "name": {
@@ -2116,7 +2149,7 @@
   },
   "tavernDraftHistory": "历史版本",
   "tavernDraftHistoryEmpty": "还没有记下的版本",
-  "tavernDraftHistoryNote": "回退会另存为新版，后续版本都在，图片和对话不受影响。",
+  "tavernDraftHistoryNote": "回退会另存为新版本，之后的版本都在",
   "tavernDraftVersion": "第 {n} 版",
   "@tavernDraftVersion": {
     "placeholders": {
@@ -2146,7 +2179,7 @@
   },
   "tavernDraftRestoreMoved": "这期间又改过了，刷新后再试",
   "tavernDraftPrompt": "用草稿看提示词",
-  "tavernDraftPromptSubtitle": "把勾选的改动放进去，看下一轮会发什么；什么都不发送",
+  "tavernDraftPromptSubtitle": "看看带上这些改动后，下一轮会发什么",
   "tavernDraftPromptFrom": "接着哪段对话",
   "tavernDraftPromptFirst": "新对话的第一句",
   "tavernDraftPromptText": "下一句（可不填）",
@@ -2167,7 +2200,7 @@
     }
   },
   "tavernDraftTrial": "试玩",
-  "tavernDraftTrialSubtitle": "用草稿在一段临时对话里聊几句，真实对话不受影响",
+  "tavernDraftTrialSubtitle": "开一段临时对话试聊，不影响真实对话",
   "tavernDraftTrialNote": "会真的请求模型，按实际用量计费；最多四句。",
   "tavernDraftTrialLine": "第 {n} 句",
   "@tavernDraftTrialLine": {
@@ -2221,7 +2254,7 @@
   },
   "tavernDeepSeekTaking": "正在接回…",
   "tavernDeepSeekNotExport": "这不是 DeepSeek 导出的对话",
-  "tavernDeepSeekNotExportMessage": "要选在 DeepSeek 里导出全部历史对话后得到的那个 ZIP",
+  "tavernDeepSeekNotExportMessage": "请选 DeepSeek「导出全部历史对话」得到的 ZIP",
   "tavernDeepSeekFailed": "没接回来，再试一次",
   "tavernDeepSeekTaken": "接回了 {count} 段，其余的在对话列表里",
   "@tavernDeepSeekTaken": {
@@ -2239,5 +2272,12 @@
         "type": "String"
       }
     }
-  }
+  },
+  "tavernEditReasoning": "编辑思考",
+  "tavernBackgroundBlur": "模糊背景图",
+  "tavernInspectHistoryLost": "这一回合没带对话历史。检查预设的历史设置和上下文长度。",
+  "tavernInspectCacheShorter": "只保留了上一回合的开头",
+  "tavernExcludeCacheWindow": "沿用上一回合的缓存窗口",
+  "tavernExcludeCacheTrim": "为缓存窗口预留空间",
+  "tavernLive2dLoadFailed": "Live2D 加载失败，暂时显示静态形象。"
 }

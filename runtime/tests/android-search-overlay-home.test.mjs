@@ -9,7 +9,7 @@ import { createPaths } from '../direct/paths.mjs';
 
 const base = join(resolve(process.env.DSH_PREFIX), 'node_modules/@deepseek-ai');
 const load = (name, file = 'index') => import(pathToFileURL(join(base, name, 'lib', file + '.js')));
-const { parseEntryYaml } = await load('cordis-plugin-include');
+const { applyEntryPatches, parseEntryYaml } = await load('cordis-plugin-include');
 const { interpolate } = await load('cordis-plugin-loader');
 const { dshHomePath } = await load('dsh-home-paths');
 const source = await readFile(new URL('../../app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime/SessionSearchGuest.kt', import.meta.url), 'utf8');
@@ -58,4 +58,17 @@ test('Android search overlay keeps the guest path and follows the physical Direc
   } finally {
     db.close();
   }
+});
+
+test('the optional session_search tool opens the Android index too, without changing other hosts', async () => {
+  const bundle = async name => parseEntryYaml(await readFile(join(base, name, 'cordis.patch.yml'), 'utf8'));
+  const layers = await Promise.all(['dsh-base', 'dsh-web-app', 'dsh-experimental-session-search'].map(bundle));
+  const { data } = applyEntryPatches([], [...layers.flat(), ...patch]);
+  const group = data.find(row => row.id === 'optional-session-search');
+  const tool = group.config.find(row => row.id === 'optional-session-query-sqlite');
+  const drawer = data.find(row => row.id === 'session-query-sqlite');
+  const config = (row, env) => interpolate({ process: { env }, dshHomePath: file => '/device/.dsh/' + file }, row.config);
+  assert.deepEqual(config(tool, {}), { path: ':memory:', openAt: 'first-search' });
+  const android = { DSH_GO_RUNTIME_ROOT: '/device' };
+  assert.deepEqual(config(tool, android), config(drawer, android));
 });

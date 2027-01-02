@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { AgentHub } from '../agent-host/lib/agents/hub.js';
 
 function fakeModule() {
@@ -60,6 +61,20 @@ test("sessions agents open for each other start with the person's picks, also af
   assert.deepEqual(fake.set, [['claude', 'model', 'opus'], ['claude', 'mode', 'acceptEdits']]);
 });
 
+test('#4550 #4607 old agy paths are resolved before evicting another conversation', async t => {
+  const project = mkdtempSync(join(tmpdir(), '工作 目录'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const fake = fakeModule();
+  fake.module.ACP_PRESETS = [{ key: 'agy', label: 'Antigravity' }];
+  const hub = hubs(t)(fake, { maxLive: 1 });
+  const first = await hub.start({ backendId: 'codex', target: { kind: 'create', cwd: project } });
+  const resume = cwd => hub.start({ backendId: 'acp:agy', target: { kind: 'resume', sessionId: 'saved', cwd } });
+  await assert.rejects(resume(join(project, 'gone')), { code: 'cwd-unavailable' });
+  assert.equal(hub.liveSessions()[0].key, first);
+  const key = await resume(pathToFileURL(project).pathname);
+  assert.equal(hub.liveSessions().find(row => row.key === key).cwd, project);
+});
+
 test('an evicted acp:agy/<uuid> session remains readable and resumable by address via peers', async t => {
   const events = new Map(), sessions = new Map(), resumedTargets = [], submitted = [];
   let next = 0;
@@ -109,7 +124,7 @@ test('an evicted acp:agy/<uuid> session remains readable and resumable by addres
     useClaudeSdkModule() {}, closeAllCodexHubs() {},
   };
   const hub = hubs(t)({ module }, { peers: [], maxLive: 2 });
-  const agy = await hub.start({ backendId: 'acp:agy', target: { kind: 'create', cwd: '/proj-a' } });
+  const agy = await hub.start({ backendId: 'acp:agy', target: { kind: 'create', cwd: tmpdir() } });
   await hub.submit(agy, { text: 'initial check', clientMessageId: 'c1' }, 'turn');
   await new Promise(resolve => setImmediate(resolve));
   const dsh = await hub.start({ backendId: 'acp:dsh', target: { kind: 'create', cwd: '/proj-b' } });
@@ -122,7 +137,7 @@ test('an evicted acp:agy/<uuid> session remains readable and resumable by addres
   assert.match(await hub.peers.call(dsh, 'read', { from: agy }), /#c1 asked: initial check\n\n#a-1 said: reply from acp:agy\/uuid-1/);
   assert.match(await hub.peers.call(dsh, 'send', { to: agy, message: 'ping evicted agy' }), new RegExp(`is with Antigravity \\(${agy}\\)`));
   assert.match(await hub.peers.call(dsh, 'wait'), /reply from acp:agy\/uuid-1/);
-  assert.deepEqual(resumedTargets, [['acp:agy', 'uuid-1', '/proj-a']], 'resumes in the evicted session original cwd, not caller cwd');
+  assert.deepEqual(resumedTargets, [['acp:agy', 'uuid-1', tmpdir()]], 'resumes in the evicted session original cwd, not caller cwd');
   // Claude saved-only session falls back to catalog.preview without starting a live process.
   assert.equal(await hub.peers.call(dsh, 'read', { from: 'claude/disk-only' }), '#u1 asked: from disk');
   await assert.rejects(hub.peers.call(dsh, 'read', { from: 'acp:agy/never-existed' }), /there is no conversation acp:agy\/never-existed/);
@@ -313,6 +328,7 @@ test('maxLive=2 parks idle A for 3-hop A -> B -> C and resumes A, while failing 
 test('ACP queued delivery discarded on cancel triggers peers.dropped and rolls back room.told', async t => {
   const listenersByKey = new Map(), sessions = new Map();
   let submitCount = 0;
+  const prompts = [];
   const makeAcp = (id, label) => ({
     id, descriptor: { label }, detect: async () => ({ installed: true, auth: 'ok', version: '1.0.0' }),
     async open(target) {
@@ -325,6 +341,7 @@ test('ACP queued delivery discarded on cancel triggers peers.dropped and rolls b
         history: async () => [],
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         submit: async input => {
+          prompts.push(input.text);
           submitCount += 1;
           session.status = 'running';
           setImmediate(() => {
@@ -357,8 +374,10 @@ test('ACP queued delivery discarded on cancel triggers peers.dropped and rolls b
   };
   const hub = hubs(t)({ module }, { peers: [], maxLive: 2 });
   const roomId = await hub.rooms.open({ title: 'ACP queue drop', agents: ['acp:agy'], cwd: '/work', text: 'first turn' });
-  for (let i = 0; i < 50 && !sessions.has('acp:agy/s1'); i++) await new Promise(r => setTimeout(r, 10));
-  await new Promise(r => setTimeout(r, 20));
+  for (let i = 0; i < 50 && !prompts.length; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(prompts.length, 1, 'the opening message reaches the ACP backend without a second message');
+  assert.match(prompts[0], /first turn/);
+  await new Promise(resolve => setImmediate(resolve));
   const key = 'acp:agy/s1';
   // Finish turn 1 cleanly so the ACP session is idle.
   sessions.get(key).status = 'idle';

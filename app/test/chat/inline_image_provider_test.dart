@@ -24,6 +24,44 @@ Future<Uint8List> png(int width, int height) async {
 }
 
 void main() {
+  // Two one-pixel frames, 20 ms each, set to loop forever.
+  for (final (format, data) in const [
+    (
+      'GIF',
+      'R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQAAgAAACwAAAAAAQABAAACAkQBACH5BAACAAAALAAAAAABAAEAAAICTAEAOw==',
+    ),
+    (
+      'WebP',
+      'UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAD/////AABBTk1GJgAAAAAAAAAAAAAAAAAAABQAAAJWUDhMDgAAAC8AAAAABxAR/Q9ERP8DQU5NRioAAAAAAAAAAAAAAAAAAAAUAAAAVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    ),
+  ]) {
+    testWidgets('an endlessly looping $format plays one cycle inline and remains animated in the viewer', (
+      tester,
+    ) async {
+      final source = MemoryImage(base64Decode(data));
+      final inline = inlineImageProvider(source, 1, null);
+      final counts = <int>[0, 0];
+      for (final (index, provider) in [inline, source].indexed) {
+        final stream = provider.resolve(ImageConfiguration.empty);
+        final listener = ImageStreamListener((image, _) {
+          counts[index]++;
+          image.dispose();
+        });
+        stream.addListener(listener);
+        addTearDown(() {
+          stream.removeListener(listener);
+          return provider.evict();
+        });
+      }
+      for (var i = 0; i < 50 && (counts[0] < 2 || counts[1] < 5); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(counts[1], greaterThan(4));
+      expect(counts[0], 2);
+    });
+  }
+
   test('inline decoding uses physical reading bounds and never requests upscaling', () {
     final source = MemoryImage(Uint8List(0));
     final resized = inlineImageProvider(source, 3, null) as ResizeImage;

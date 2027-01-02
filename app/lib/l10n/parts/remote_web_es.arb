@@ -5,7 +5,7 @@
   "remoteWebRefresh": "Actualizar inicio",
   "remoteWebBusy": "Hay demasiada demanda ahora mismo. Inténtalo más tarde.",
   "remoteWebPairingRequired": "La autorización de conexión ha caducado. Vuelve a conectar o emparejar el host.",
-  "remoteWebHostNotReady": "La versión web del host aún no está lista. Inicia DSH Web y actualiza el plugin Remote a la versión 0.6.6 o posterior.",
+  "remoteWebHostNotReady": "La versión web del host no está lista. Inicia DSH Web y actualiza el plugin Remote a 0.6.6 o posterior",
   "remoteWebReconnect": "Se perdió la conexión. Vuelve a conectar el host antes de abrirla.",
   "remoteWebUnsafeUrl": "No se pudo verificar la dirección web y se detuvo la apertura. Revisa la configuración del host.",
   "remoteWebExchangeRejected": "La verificación de acceso falló. Inténtalo de nuevo.",

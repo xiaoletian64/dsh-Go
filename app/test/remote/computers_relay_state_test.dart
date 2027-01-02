@@ -15,6 +15,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _PausedDeleteStore extends MemorySecretStore {
+  final deleting = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<void> delete(String key) async {
+    if (!deleting.isCompleted) {
+      deleting.complete();
+      await resume.future;
+    }
+    await super.delete(key);
+  }
+}
+
 class _FakeGatewaySession implements GatewaySession {
   _FakeGatewaySession(this.host);
 
@@ -202,6 +216,55 @@ void main() {
   });
 
   group('ComputersController relay token lifecycle', () {
+    for (final failed in [true, false]) {
+      test('removal with ${failed ? 'failed' : 'pending'} token deletion cannot affect re-pairing', () async {
+        final secrets = _PausedDeleteStore();
+        final key = X25519KeyPair.generate().publicKeyBase64Url;
+        final id = gatewayKeyHash(key);
+        final container = ProviderContainer(
+          overrides: [
+            secretStoreProvider.overrideWithValue(secrets),
+            gatewayDialerFactoryProvider.overrideWithValue(
+              (identity, device) => _RecordingDialer(
+                identity: identity,
+                name: device.name,
+                platform: device.platform,
+                onDial: (_, _) async => _FakeGatewaySession(
+                  GatewayHostInfo(name: 'PC', id: id, platform: 'windows', version: '2.1.0', token: 'session'),
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        GatewayPairLink link(String relay) =>
+            GatewayPairLink(key: key, secret: 'c2VjcmV0', name: 'PC', addresses: const [], relay: relay);
+        final computers = container.read(computersProvider.notifier);
+        await computers.pair(link('https://first.example'), relayToken: 'old');
+        container.read(activeHostProvider.notifier).select(HostRef.computer(id));
+        final removal = computers.remove(id);
+        await secrets.deleting.future;
+        final replacement = link('https://second.example');
+        if (failed) {
+          final reported = expectLater(removal, throwsStateError);
+          secrets.resume.completeError(StateError('storage unavailable'));
+          await reported;
+          expect(container.read(activeHostProvider), HostRef.local);
+          expect(container.read(computersProvider).byId(id), isNull);
+          await computers.pair(replacement);
+          expect(await computers.hasRelayToken(id), isFalse, reason: 'another relay must not inherit the old token');
+        } else {
+          final readded = computers.pair(replacement, relayToken: 'new');
+          await Future<void>.delayed(Duration.zero);
+          secrets.resume.complete();
+          await removal;
+          await readded;
+          expect(await secrets.read(ComputersController.relayTokenKey(id)), 'new');
+        }
+        expect(container.read(computersProvider).byId(id)?.relay, replacement.relay);
+      });
+    }
+
     test('saves relay token in SecretStore only, loads it on dial, and deletes it on remove', () async {
       final secrets = MemorySecretStore();
       final dialedTargets = <({GatewayTarget target, String? pair})>[];

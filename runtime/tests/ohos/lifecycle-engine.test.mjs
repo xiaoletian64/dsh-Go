@@ -1,22 +1,11 @@
-import test, { before, after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installPublication, publicationSymbol } from '../../ohos/publication/index.mjs';
+import './lifecycle-publication-fixture.mjs';
 import { engineFixture } from './lifecycle-engine-fixture.mjs';
 
-let privateHome;
-before(async () => {
-  privateHome = await fs.mkdtemp(join(tmpdir(), 'lifecycle-engine-home-'));
-  process.env.DSH_HOME = privateHome;
-  await installPublication();
-});
-after(async () => {
-  // The actual publication owner intentionally lives until process exit.
-  assert.equal(globalThis[publicationSymbol]?.pendingCount, 0);
-  await fs.rm(privateHome, { recursive: true, force: true });
-});
 async function fixture(t, options = {}) {
   const root = await fs.mkdtemp(join(tmpdir(), 'lifecycle-engine-'));
   const f = await engineFixture({ root, ...options });

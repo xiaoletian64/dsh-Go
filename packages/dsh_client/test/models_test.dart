@@ -263,6 +263,19 @@ void main() {
     });
   });
 
+  test('a malformed launch URL is rejected without throwing or losing the authority', () {
+    for (final address in [
+      'https://local.test:9999999999999999999999999/?token=bad',
+      'https://local.test:65536/?token=bad',
+      'https://local.test:0/?token=bad',
+      'http:///?token=bad',
+      'https://user@example.test/?token=bad',
+      'https://local.test/?token=%FF',
+    ]) {
+      expect(DshLaunchUrl.tryParse(address), isNull);
+    }
+  });
+
   test('DshLaunchUrl parses the dsh web line', () {
     final launch = DshLaunchUrl.tryParse('dsh web: http://127.0.0.1:3080/?token=abc_DEF-123')!;
     expect(launch.baseUri.toString(), 'http://127.0.0.1:3080');

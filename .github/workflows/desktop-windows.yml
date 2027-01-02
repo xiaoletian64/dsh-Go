@@ -1,0 +1,170 @@
+# The Linux tests cannot link WebView2 or exercise the Git Bash and PowerShell boundary.
+name: Desktop Windows
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &windows
+      - '.github/workflows/desktop-windows.yml'
+      - 'app/windows/**'
+      - 'app/lib/desktop/windows_*'
+      - 'app/lib/remote/ssh/windows_shell.dart'
+      - 'app/lib/remote/ssh/remote_bootstrap.dart'
+      - 'app/lib/remote/ssh/agent_host_link.dart'
+      - 'app/test/remote/agent_host_link_test.dart'
+      - 'app/test/remote/support/local_computer.dart'
+      - 'app/test/remote/remote_bootstrap_reuse_test.dart'
+      - 'tooling/desktop/*-plugins.ps1'
+      - 'runtime/agent-host/lib/dsh.js'
+      - 'runtime/agent-host/lib/agents/package-install.js'
+      - 'runtime/agent-host/lib/vendor/agent-backends/agent-backends.mjs'
+      - 'runtime/tests/agent-host-all-backends-channels.test.mjs'
+      - 'runtime/tests/agent-host-channel-token-read.test.mjs'
+      - 'runtime/tests/agent-host-dsh.test.mjs'
+      - 'runtime/tests/agent-host-acp-lifecycle.test.mjs'
+      - 'runtime/tests/agents-rooms-hardening.test.mjs'
+  push:
+    branches: [main]
+    paths: *windows
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  box:
+    if: >
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.draft == false)
+    uses: ./.github/workflows/linux-box.yml
+    with:
+      kind: win
+    secrets: inherit
+
+  build:
+    needs: box
+    name: Windows x64 runner and host
+    if: >
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.draft == false)
+    runs-on: ${{ needs.box.outputs.runner || 'windows-2022' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - name: Install Flutter
+        # The VM on the Linux box has this version on PATH.
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
+        env:
+          FLUTTER_VERSION: 3.47.7
+          FLUTTER_SHA256: c2c875da25a1a1448d18ee4e8f398b2f6fce888b4775d8f9130538e16d826cb4
+        run: |
+          $archive = "flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          curl.exe -fsSL --retry 3 -o $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FLUTTER_SHA256) { throw 'Flutter SDK checksum mismatch' }
+          # The Windows image has no unzip in Git Bash.
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $env:RUNNER_TEMP)
+          Remove-Item -LiteralPath $zip
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
+      - name: Windows process cleanup and managed CLI discovery
+        run: >-
+          node --test --test-concurrency=1 --test-name-pattern='^Windows (managed web|cmd wrapper|package-manager abort)'
+          runtime/tests/agent-host-dsh.test.mjs runtime/tests/agent-host-acp-lifecycle.test.mjs
+          runtime/tests/agents-rooms-hardening.test.mjs
+      - name: Check login journal reads, updates and session launch on NTFS
+        run: |
+          node --test runtime/tests/agent-host-channel-token-read.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test --test-name-pattern='^#4424 new Gemini' runtime/tests/agent-host-all-backends-channels.test.mjs
+      - name: Restore a backup on a case-insensitive file system
+        working-directory: packages/dsh_tavern
+        env:
+          PUB_HOSTED_URL: https://pub.flutter-io.cn
+        run: |
+          dart pub get --enforce-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dart test -r expanded -n 'case-colliding paths are rejected' test/t24_tavern_backup_test.dart
+      - name: Prepare Windows plugins
+        working-directory: app
+        run: |
+          & ../tooling/desktop/prepare-plugins.ps1 -Flutter flutter -App (Get-Location).Path
+          git diff --exit-code -- pubspec.lock
+      - name: PowerShell file transfer and Git Bash host probes
+        working-directory: app
+        env:
+          DSH_TEST_FONT_DIR: ${{ runner.temp }}
+        run: |
+          # The Flutter test harness loads all three faces even for real shell tests.
+          $otc = 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTC'
+          foreach ($weight in 'Light', 'Regular', 'Bold') {
+            $file = "NotoSansCJK-$weight.ttc"
+            Invoke-WebRequest "$otc/$file" -OutFile (Join-Path $env:DSH_TEST_FONT_DIR $file)
+          }
+          flutter test --no-pub -j 1 -r expanded --file-reporter json:windows-tests.json `
+            --name 'no Node on the computer|a file reaches a Windows computer whole|Windows (reuses|does not duplicate|cannot revive|host fails closed)|POSIX probe path accepts' `
+            test/remote/agent_host_link_test.dart test/remote/remote_bootstrap_reuse_test.dart
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Without Git Bash, the real-shell group does not register its tests.
+          $passed = Get-Content windows-tests.json | ConvertFrom-Json |
+            Where-Object { $_.type -eq 'testDone' -and !$_.hidden -and !$_.skipped -and $_.result -eq 'success' }
+          if (@($passed).Count -lt 8) { throw 'Expected both file transfer and real Git Bash tests to run' }
+      - name: Compile and link the Flutter runner with WebView2
+        working-directory: app
+        run: flutter build windows --debug --no-pub
+
+  # The setup and the zip a release ships, by hand on the release commit. GitHub's image has Inno Setup.
+  package:
+    name: Windows x64 release packages
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        env:
+          FLUTTER_VERSION: 3.47.7
+          FLUTTER_SHA256: c2c875da25a1a1448d18ee4e8f398b2f6fce888b4775d8f9130538e16d826cb4
+        run: |
+          $archive = "flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          curl.exe -fsSL --retry 3 -o $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FLUTTER_SHA256) { throw 'Flutter SDK checksum mismatch' }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $env:RUNNER_TEMP)
+          Remove-Item -LiteralPath $zip
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
+      - name: Build the setup and the portable zip
+        run: |
+          tooling/build-desktop.ps1 -Out dist
+          if (!(Test-Path dist/*-setup.exe)) { throw 'No setup: Inno Setup is missing on this image' }
+      - name: Install it silently and check the files
+        run: |
+          $setup = (Get-Item dist/*-setup.exe).FullName
+          $target = Join-Path $env:RUNNER_TEMP 'installed'
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$target" -PassThru
+          if (!$p.WaitForExit(180000)) { throw 'The setup did not finish' }
+          if ($p.ExitCode) { throw "The setup failed: $($p.ExitCode)" }
+          foreach ($file in 'dsh_go.exe', 'data/app.so', 'data/node/node.exe') {
+            if (!(Test-Path (Join-Path $target $file))) { throw "Missing after install: $file" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsh-go-windows-x64
+          path: dist/dsh-go-windows-x64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -139,11 +139,7 @@ class SafPathResolver(
                     }
                     SafNodeKind.SYMLINK -> {
                         countLink()
-                        target = posix.readlink(objectFile)
-                        // PRoot's intermediate names can be relative within its reserved pool.
-                        if (pool.kind == SafPoolKind.PROOT && target.startsWith(".l2s.") && '/' !in target) {
-                            target = "/root/.l2s/$target"
-                        }
+                        target = poolLinkTarget(objectFile, pool.kind)
                     }
                     else -> throw FileNotFoundException("Link object is not a regular file")
                 }
@@ -170,6 +166,36 @@ class SafPathResolver(
         }
         val file = host(resolved)
         return Walk(file, posix.lstat(file) ?: throw FileNotFoundException("Document does not exist"), poolLink, guest(resolved))
+    }
+
+    private fun poolLinkTarget(file: File, kind: SafPoolKind): String {
+        val target = posix.readlink(file)
+        // PRoot's intermediate names can be relative within its reserved pool.
+        return if (kind == SafPoolKind.PROOT && target.startsWith(".l2s.") && '/' !in target) {
+            "/root/.l2s/$target"
+        } else target
+    }
+
+    /** Follow PRoot's internal aliases, never a symlink back into the guest filesystem. */
+    internal fun regularPoolObject(link: File): File? {
+        val parent = guestSegments(link.parentFile.relativeTo(rootfs).invariantSeparatorsPath)
+        var target = posix.readlink(link)
+        repeat(maxLinks) { hop ->
+            val pool = try { poolTarget(target, parent) } catch (_: SecurityException) { null }
+            if (pool == null || hop > 0 && pool.kind != SafPoolKind.PROOT) return null
+            // During recovery the whole pool may have been lost. Treat its
+            // dangling aliases like absent objects, without masking I/O errors.
+            val file = try { poolFile(pool) } catch (_: FileNotFoundException) { return null }
+            when (posix.lstat(file)?.kind) {
+                SafNodeKind.REGULAR -> return file
+                SafNodeKind.SYMLINK -> {
+                    if (pool.kind != SafPoolKind.PROOT) return null
+                    target = poolLinkTarget(file, pool.kind)
+                }
+                else -> return null
+            }
+        }
+        return null
     }
 
     private data class Pool(val kind: SafPoolKind, val name: String)

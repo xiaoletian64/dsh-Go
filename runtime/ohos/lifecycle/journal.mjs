@@ -209,7 +209,9 @@ export async function openBoundaryJournal({ directory, lockExclusive, fs = nodeF
       } catch (cause) { throw corrupt('Reliable lifecycle result is unavailable', cause); }
       finally { await handle?.close(); }
     },
-    async flush() { await tail; check(); await file.sync(); },
+    // Both append paths sync the log before their queue entry completes.
+    // Join all queued writes and propagate failures without a second fsync.
+    async flush() { await tail; check(); },
     close() {
       if (closing) return closing;
       accepting = false;

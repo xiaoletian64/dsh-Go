@@ -43,7 +43,7 @@ async function openRuntime() {
       exit: code => { throw new Error(`unexpected CLI exit ${code}`); },
     }), pathToFileURL(join(prefix, 'node_modules/dsh/package.json')).href);
   } catch (error) { await close(); throw error; }
-  async function seed(id) {
+  async function seed(id, append) {
     const writer = new Context();
     try {
       await writer.plugin(SessionData).await();
@@ -52,6 +52,7 @@ async function openRuntime() {
       const data = await writer.sessionData.create(id, { cwd });
       const session = Session.fromData(data, { mode: 'create' });
       session.append('turn/start', { turn: 1 });
+      if (append) await append(session);
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
       try { await data.flush(); } finally { await data.close(); }
       const path = writer.sessionPersistence.locate(session.header).path;
@@ -84,7 +85,14 @@ async function openRuntime() {
     assert.equal(ctx.sessions.get(source.id), undefined);
     assert.equal(ctx.sessionProjectionCache.checkpointRowsForHeader(source.header), undefined);
   }
-  return { ctx, z, seed, list, point, define, scalar, unchanged, close };
+  async function live(id, exercise) {
+    const data = await ctx.sessionData.create(id, { cwd: root });
+    try {
+      const session = Session.fromData(data, { mode: 'create' });
+      await exercise(session, () => ctx.sessionController.listState.summaryFor(session));
+    } finally { await data.close(); }
+  }
+  return { ctx, z, seed, live, list, point, define, scalar, unchanged, close };
 }
 
 function observe(t, ids) {
@@ -108,6 +116,69 @@ function observe(t, ids) {
   });
   return counts;
 }
+
+test('live summaries advance only after a completed visible reply', options, async () => {
+  await runtime.live('live-reply-clock', async (session, summary) => {
+    const created = session.header.createdAt;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const reply = (turn, content, reason = 'completed', step = 1) => {
+      if (step === 1) session.append('turn/start', { turn });
+      session.append('step/start', { turn, step });
+      const message = session.append('assistant/message', {
+        turn, step, stream: [],
+        message: { role: 'assistant', id: 'answer-' + turn + '-' + step,
+          content: typeof content === 'string' ? [{ type: 'text', text: content }] : content,
+          source: { kind: 'model', provider: 'test', model: 'fixture' } },
+      }, { surfaceOp: 'append' });
+      session.append('step/end', { turn, step });
+      const open = summary();
+      assert.equal(open.updatedAt, created);
+      assert.equal('pendingReplyAt' in open.projections.values.sessionListMetadata, false);
+      if (reason) session.append('turn/end', { turn, reason: { kind: reason } });
+      return message.time;
+    };
+    reply(1, 'Mid-turn update', null);
+    reply(1, '   ', 'completed', 2);
+    assert.equal(summary().updatedAt, created);
+    reply(2, 'Cancelled', 'interrupted');
+    assert.equal(summary().updatedAt, created);
+    reply(3, [{ type: 'text', text: 'Working…' }, { type: 'tool-call', id: 'call', name: 'probe', arguments: '{}' }]);
+    assert.equal(summary().updatedAt, created);
+    const at = reply(4, 'Final answer');
+    assert.ok(at > created);
+    const completed = summary();
+    assert.equal(completed.updatedAt, at);
+    assert.equal(completed.projections.values.sessionListMetadata.lastPromptAt, null);
+    assert.equal(summary().updatedAt, at);
+  });
+});
+
+test('a finished proactive reply advances list activity once, without a new user prompt or extra reads', options, async t => {
+  const f = runtime;
+  let replyAt;
+  const source = await f.seed('scheduled-reply', async session => {
+    session.append('step/start', { turn: 1, step: 1 });
+    // This is a delivery to an existing session, not a human prompt.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const reply = session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: { role: 'assistant', id: 'reply', content: [{ type: 'text', text: 'Reminder.' }],
+        source: { kind: 'model', provider: 'test', model: 'fixture' } },
+    }, { surfaceOp: 'append' });
+    replyAt = reply.time;
+    session.append('step/end', { turn: 1, step: 1 });
+  });
+  const counts = observe(t, [source.id]);
+  const row = await f.list(source.id);
+  assert.ok(replyAt > source.header.createdAt);
+  assert.equal(row.updatedAt, replyAt);
+  assert.equal(row.projections.values.sessionListMetadata.lastPromptAt, null);
+  assert.equal(row.projections.values.sessionListMetadata.lastReplyAt, replyAt);
+  assert.deepEqual(await f.list(source.id), row);
+  assert.equal(counts.acquired, 1);
+  assert.equal(counts.released, 1);
+  await f.unchanged(source);
+});
 
 test('cold fallback returns only registered summary keys and does no excluded projection work', options, async t => {
   const f = runtime, source = await f.seed('summary-selection');

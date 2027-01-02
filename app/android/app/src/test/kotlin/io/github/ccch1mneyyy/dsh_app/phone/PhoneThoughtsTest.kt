@@ -37,6 +37,16 @@ class PhoneThoughtsTest {
         assertEquals('乙', kept.last())
     }
 
+    @Test fun aClipNeverStartsWithHalfOfACharacter() {
+        val suffix = "甲".repeat(PhoneThoughts.MAX_CHARS - 1)
+        for (character in listOf("e\u0301", "🐳")) {
+            PhoneThoughts.set("a", character + suffix)
+            assertEquals(suffix, PhoneThoughts.get("a"))
+            PhoneThoughts.set("a", "前" + character + suffix.drop(1))
+            assertEquals(character + suffix.drop(1), PhoneThoughts.get("a"))
+        }
+    }
+
     @Test fun onlyAHandfulOfConversationsAreKept() {
         for (i in 1..20) PhoneThoughts.set("s$i", "第 $i 个")
         // The newest always stays.

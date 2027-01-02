@@ -3,6 +3,7 @@ package io.github.ccch1mneyyy.dsh_app.pet
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Build
 import android.os.Handler
@@ -22,7 +23,8 @@ import kotlin.math.roundToInt
 /** User-initiated, unmarked capture. Nothing is uploaded or written to shared storage here. */
 internal object PetScreenshot {
     enum class Error { UNSUPPORTED, ACCESSIBILITY_REQUIRED, SECURE, BUSY, FAILED, TIMEOUT }
-    data class Result(val path: String? = null, val error: Error? = null)
+    class Ask(val target: AskTarget, val bytes: ByteArray, val thumbnail: Bitmap)
+    data class Result(val path: String? = null, val error: Error? = null, val ask: Ask? = null)
 
     private const val TIMEOUT_MS = 8_000L
     private const val SETTLE_MS = 120L
@@ -64,6 +66,26 @@ internal object PetScreenshot {
         worker.execute {
             runCatching { ScreenshotFiles.validate(cache, path)?.parentFile?.let(ScreenshotFiles::deleteSlot) }
         }
+    }
+
+    /** Only the bar owns the image from here. Closing it drops both the preview and the attachment. */
+    fun prepareAsk(context: Context, path: String, target: AskTarget, callback: (Result) -> Unit) {
+        val cache = context.cacheDir
+        worker.execute {
+            val result = try {
+                val bytes = readCapture(cache, path)
+                val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+                val preview = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
+                Result(ask = Ask(target, bytes, preview))
+            } catch (_: Exception) { Result(error = Error.FAILED) }
+            catch (_: OutOfMemoryError) { Result(error = Error.FAILED) }
+            main.post { callback(result) }
+        }
+    }
+
+    internal fun readCapture(cache: File, path: String): ByteArray {
+        val file = checkNotNull(ScreenshotFiles.validate(cache, path))
+        return try { file.readBytes() } finally { ScreenshotFiles.deleteSlot(file.parentFile!!) }
     }
 
     private fun start(capture: Capture) {

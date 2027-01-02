@@ -2,7 +2,7 @@
 // the limits, another host's copy of the record, and what goes away with a room.
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -294,7 +294,7 @@ test('a finished task lists the files it made: those that are there, and room-ma
   await s.settle();
   const [task] = s.room(id).board().values(), host = s.rooms.self;
   assert.equal(task.state, 'done');
-  assert.deepEqual(task.made, [
+  assert.deepEqual(task.made.map(({ path, size, host }) => ({ path, size, host })), [
     { path: 'out/report.md', size: 6, host },
     { path: join(outside, 'notes.txt'), size: 9, host },
     { path: 'big.bin', size: FILE_LIMITS.maxFileBytes + 1, host },
@@ -306,6 +306,24 @@ test('a finished task lists the files it made: those that are there, and room-ma
   const commands = createAgentCommands({ rooms: s.rooms }), ask = path => commands['room-made']({ room: id, task: task.id, path });
   const report = await ask('out/report.md');
   assert.deepEqual([report.name, report.mediaType, report.size, Buffer.from(report.data, 'base64').toString()], ['report.md', 'text/markdown', 6, '# done']);
+  const path = join(work, 'out', 'report.md');
+  const preview = path => commands['room-made']({ room: id, task: task.id, path, allowMetadata: true });
+  assert.equal(task.made[0].mtimeMs, (await stat(path)).mtimeMs);
+  assert.equal((await preview('out/report.md')).changed, undefined);
+  const large = await preview('big.bin');
+  assert.equal(large.size, FILE_LIMITS.maxFileBytes + 1);
+  assert.equal(large.data, undefined, 'metadata only, no bytes past the preview limit');
+  assert.equal(large.mtimeMs, Math.trunc(task.made[2].mtimeMs));
+  await assert.rejects(preview('secret.txt'), { code: 'not-found' });
+  await writeFile(path, '# next');
+  await utimes(path, 1700000000, 1700000000);
+  const updated = await preview('out/report.md');
+  assert.equal(updated.changed, true, 'a same-size replacement is still a change');
+  assert.equal(updated.mtimeMs, 1700000000000);
+  assert.equal(Buffer.from(updated.data, 'base64').toString(), '# next');
+  await writeFile(path, 'a different length');
+  await utimes(path, new Date(task.made[0].mtimeMs), new Date(task.made[0].mtimeMs));
+  assert.equal((await preview('out/report.md')).changed, true);
   const elsewhere = await ask(join(outside, 'notes.txt'));
   assert.deepEqual([elsewhere.mediaType, Buffer.from(elsewhere.data, 'base64').toString()], ['text/plain', 'elsewhere']);
   for (const path of ['secret.txt', '../work/secret.txt', 'big.bin', 'gone.md', 'out']) await assert.rejects(ask(path), { code: 'not-found' }, path);
@@ -323,4 +341,114 @@ test('a task finished without made has none', async t => {
   const id = await s.rooms.open({ agents: ['a'], cwd: tmpdir(), text: 'go' });
   await s.settle();
   assert.equal([...s.room(id).board().values()][0].made, undefined);
+});
+
+/** A finished task that made `listed`, in a folder with `files`; `read` is `room-made-read` on it. */
+async function finished(t, files, listed) {
+  const base = mkdtempSync(join(tmpdir(), 'room-read-')), work = join(base, 'work');
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  for (const [name, bytes] of Object.entries(files)) {
+    await mkdir(join(work, name, '..'), { recursive: true });
+    await writeFile(join(work, name), bytes);
+  }
+  const s = await stage(t, ['a'], async ({ text, call }) => {
+    if (!/opened a room/.test(text)) return 'PASS';
+    await call('work', { take: idOf(await call('work', { add: [{ title: 'make it' }] }), 'make it') });
+    await call('work', { done: 'made', made: listed });
+    return 'PASS';
+  });
+  const id = await s.rooms.open({ agents: ['a'], cwd: work, text: 'go' });
+  await s.settle();
+  const [task] = s.room(id).board().values(), commands = createAgentCommands({ rooms: s.rooms });
+  const read = (path, more) => commands['room-made-read']({ room: id, task: task.id, path, offset: 0, length: 1024, ...more });
+  return { base, work, task, read, commands, id };
+}
+const bytesOf = window => Buffer.from(window.data, 'base64');
+
+test('room-made-read: a file of any size in windows, each of one version of it', async t => {
+  const big = Buffer.alloc(FILE_LIMITS.maxFileBytes + 700_001, 'the quick brown fox '), step = 1024 * 1024;
+  const { work, task, read, commands, id } = await finished(t, { 'big.pdf': big, 'other.txt': 'not listed' }, ['big.pdf']);
+  const windows = [];
+  for (let offset = 0; offset < big.length; offset += step) windows.push(await read('big.pdf', { offset, length: step }));
+  assert.deepEqual(Buffer.concat(windows.map(bytesOf)), big);
+  assert.equal(new Set(windows.map(each => each.version)).size, 1);
+  const { data, version, ...first } = windows[0], { mtimeMs } = await stat(join(work, 'big.pdf'));
+  assert.deepEqual(first, { name: 'big.pdf', mediaType: 'application/pdf', size: big.length, mtimeMs: Math.trunc(mtimeMs), offset: 0 });
+  assert.equal(bytesOf(windows.at(-1)).length, big.length % step, 'the last one ends with the file');
+  for (const window of [{ offset: big.length }, { offset: big.length + 5 }, { length: 0 }]) {
+    const none = await read('big.pdf', window);
+    assert.deepEqual([none.data, none.size, none.version], ['', big.length, version]);
+  }
+  for (const wrong of [{ offset: -1 }, { offset: 0.5 }, { offset: '0' }, { offset: undefined }, { length: -1 }, { length: step + 1 }, { length: undefined }, { asset: 7 }, { room: undefined }]) {
+    await assert.rejects(read('big.pdf', wrong), { code: 'bad-request' }, JSON.stringify(wrong));
+  }
+  await assert.rejects(read('other.txt'), { code: 'not-found' });
+  await assert.rejects(read('big.pdf', { task: 'nope' }), { code: 'not-found' });
+
+  await writeFile(join(work, 'big.pdf'), big);
+  await utimes(join(work, 'big.pdf'), 1700000000, 1700000000);
+  const next = await read('big.pdf');
+  assert.notEqual(next.version, version, 'same size, another version');
+  assert.deepEqual([next.changed, next.mtimeMs], [true, 1700000000000]);
+  await assert.rejects(commands['room-made']({ room: id, task: task.id, path: 'big.pdf' }), { code: 'not-found' }, 'room-made keeps its limit');
+  const { host } = task.made[0];
+  task.made[0].host = 'elsewhere';
+  await assert.rejects(read('big.pdf'), { code: 'not-found' }, 'the bytes are on another host');
+  task.made[0].host = host;
+  await rm(join(work, 'big.pdf'));
+  await assert.rejects(read('big.pdf'), { code: 'not-found' });
+});
+
+test('room-made-read: a window is of the version it is told as, also while the file is written', async t => {
+  const { work, read } = await finished(t, { 'a.txt': 'AAAABBBB' }, ['a.txt']), path = join(work, 'a.txt');
+  const handle = await open(path), proto = Object.getPrototypeOf(handle), plain = proto.read;
+  await handle.close();
+  t.after(() => { proto.read = plain; });
+  let writes = 1, seconds = 1700000000;
+  proto.read = async function (...args) {
+    if (writes-- > 0) { await writeFile(path, 'CCCCDDDD'); await utimes(path, ++seconds, seconds); }
+    return plain.apply(this, args);
+  };
+  const window = await read('a.txt', { offset: 4, length: 4 });
+  assert.equal(bytesOf(window).toString(), 'DDDD');
+  assert.equal(window.version, `8-${seconds * 1000}`);
+  writes = Infinity;
+  await assert.rejects(read('a.txt', { length: 4 }), { code: 'file-changing' });
+});
+
+test('room-made-read: a page loads what a page is made of from its own folder, and nothing else', async t => {
+  const { base, work, read } = await finished(t, {
+    'site/index.html': '<link rel=stylesheet href=css/a.css>', 'site/css/a.css': 'body{}', 'site/img/pic.PNG': PNG, 'site/notes.md': '# site',
+    'site/.env': 'KEY=1', 'site/.git/config.json': '{}', 'site/id_rsa': 'key', 'site/server.py': 'secret', 'site/dir.css/x.css': 'x',
+    'site-evil/a.css': 'evil', 'up.css': 'up',
+  }, ['site/index.html', 'site/notes.md']);
+  const css = await read('site/index.html', { asset: 'css/a.css' });
+  assert.deepEqual([css.name, css.mediaType, css.size, css.changed, bytesOf(css).toString()], ['a.css', 'text/css', 6, undefined, 'body{}']);
+  assert.deepEqual(bytesOf(await read('site/index.html', { asset: 'img/pic.PNG' })), PNG);
+
+  const site = join(work, 'site');
+  await symlink(join(site, 'css', 'a.css'), join(site, 'same.css'));
+  assert.equal(bytesOf(await read('site/index.html', { asset: 'same.css' })).toString(), 'body{}', 'a link that stays inside');
+  await writeFile(join(base, 'outside.css'), 'outside');
+  await symlink(join(base, 'outside.css'), join(site, 'out.css'));
+  await symlink(join(work, 'site-evil'), join(site, 'evil'));
+  await symlink(join(site, '.env'), join(site, 'env.css'));
+  await symlink(join(site, 'server.py'), join(site, 'server.js'));
+  for (const asset of [
+    '', '.', '..', '../up.css', 'css/../css/a.css', './css/a.css', '../site-evil/a.css', 'css//a.css', '/css/a.css', join(site, 'css', 'a.css'), 'css\\a.css', 'css/a.css\0.png',
+    '.env', '.git/config.json', 'id_rsa', 'server.py', 'gone.css', 'css', 'dir.css',
+    'out.css', 'evil/a.css', 'env.css', 'server.js',
+  ]) await assert.rejects(read('site/index.html', { asset }), { code: 'not-found', message: 'this file is not on this host' }, asset);
+  await assert.rejects(read('site/notes.md', { asset: 'css/a.css' }), { code: 'not-found' }, 'only a page has assets');
+
+  // Swapped for a link between the check and the open: the first stat on the open file is after both.
+  const handle = await open(join(site, 'css', 'a.css')), proto = Object.getPrototypeOf(handle), plain = proto.stat;
+  await handle.close();
+  t.after(() => { proto.stat = plain; });
+  const outside = await open(join(base, 'outside.css'));
+  t.after(() => outside.close());
+  await writeFile(join(site, 'swap.css'), 'inside');
+  proto.stat = function (...args) { proto.stat = plain; return plain.apply(outside, args); };
+  await assert.rejects(read('site/index.html', { asset: 'swap.css' }), { code: 'not-found' }, 'open on another file than the one checked');
+  assert.equal(bytesOf(await read('site/index.html', { asset: 'swap.css' })).toString(), 'inside');
 });

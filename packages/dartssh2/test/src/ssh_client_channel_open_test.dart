@@ -10,6 +10,7 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:dartssh2/src/message/msg_channel.dart';
 import 'package:dartssh2/src/ssh_channel.dart';
 import 'package:dartssh2/src/ssh_channel_id.dart';
+import 'package:dartssh2/src/ssh_packet.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -50,6 +51,32 @@ void main() {
 
       await client.close();
       await expectation;
+    });
+
+    test('direct-tcpip requests shorter bursts without shrinking the window',
+        () async {
+      _disableRekeyBuffer(client);
+      final requests = <SSH_Message_Channel_Open>[];
+      socket.onWrite = (data) {
+        if (data[SSHPacket.headerLength] == SSH_Message_Channel_Open.messageId) {
+          requests.add(SSH_Message_Channel_Open.decode(
+            Uint8List.fromList(data.sublist(SSHPacket.headerLength)),
+          ));
+        }
+      };
+      final tunnel = reflect(client).invoke(
+        _clientSymbol('_openForwardLocalChannel'),
+        ['localhost', 0, '127.0.0.1', 8000],
+      ).reflectee as Future<SSHChannelController>;
+      client.handlePacket(_confirmation(0).encode());
+      await tunnel;
+      final session = _openSessionChannel(client);
+      client.handlePacket(_confirmation(1).encode());
+      await session;
+      socket.onWrite = null;
+      expect(requests.map((r) => r.channelType), ['direct-tcpip', 'session']);
+      expect(requests.map((r) => r.maximumPacketSize), [8192, 32768]);
+      expect(requests.first.initialWindowSize, requests.last.initialWindowSize);
     });
 
     test('registers a confirmed channel before dispatching following data',

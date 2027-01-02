@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone
 
+import io.github.ccch1mneyyy.dsh_app.phone.background.InputProbeDiagnostics
 import io.github.ccch1mneyyy.dsh_app.phone.selfcheck.TargetContract.FrameStage
 
 /** The actual local report: fixed values only, no owner, input, tree, image or exception text. */
@@ -24,6 +25,7 @@ internal class PhoneSelfCheckReport(val profile: Profile = Profile.PROBE_B) {
     enum class Reason(val wire: String) {
         BUSY("busy"), UNAVAILABLE("unavailable"), UNSUPPORTED("unsupported"),
         CANCELLED("cancelled"), RETIRED("retired"), PHONE_DISABLED("phoneDisabled"), LOCKED("locked"),
+        FOREGROUND_REQUIRED("foregroundRequired"), RECEIVER_UNAVAILABLE("receiverUnavailable"),
         CHANNEL_UNAVAILABLE("channelUnavailable"), UNSUPPORTED_PEER("unsupportedPeer"),
         INVALID_RESPONSE("invalidResponse"), CLEANUP_FAILED("cleanupFailed"),
         INVALID_ARGUMENTS("invalidArguments"), IDENTITY_CHANGED("identityChanged"),
@@ -53,6 +55,7 @@ internal class PhoneSelfCheckReport(val profile: Profile = Profile.PROBE_B) {
         val observed: Boolean = false,
         val reason: Reason? = null,
         val durationMs: Long? = null,
+        val probeFailure: InputProbeDiagnostics.Observation? = null,
     )
     // The coordinator's short lock owns this model, including serialization.
     private val steps = Stage.entries.associateWith {
@@ -248,7 +251,7 @@ internal class PhoneSelfCheckReport(val profile: Profile = Profile.PROBE_B) {
     /** Validate the actual fixed begin reply before accepting any display or delivery PASS. */
     fun acceptProbe(
         expectedOwner: String, owner: Any?, version: Any?, ok: Any?, displayReady: Any?,
-        injectOk: Any?, error: Any?, injectError: Any?, durationMs: Long,
+        injectOk: Any?, error: Any?, injectError: Any?, durationMs: Long, detail: Any? = null,
     ): Boolean {
         if (owner !is String || owner != expectedOwner || version !is Int || version != 1 || ok !is Boolean ||
             displayReady !is Boolean || injectOk != null && injectOk !is Boolean ||
@@ -266,6 +269,10 @@ internal class PhoneSelfCheckReport(val profile: Profile = Profile.PROBE_B) {
             else -> if (injectError != null) update(Stage.INPUT_PROBE, State.FAIL, true,
                 Reason.fromWire(injectError), durationMs)
             else update(Stage.INPUT_PROBE, State.NOT_RUN, false, Reason.fromWire(error))
+        }
+        val input = steps.getValue(Stage.INPUT_PROBE)
+        if (!ok && input.observed) {
+            steps[Stage.INPUT_PROBE] = input.copy(probeFailure = InputProbeDiagnostics.decode(detail as? String))
         }
         return true
     }
@@ -290,6 +297,9 @@ internal class PhoneSelfCheckReport(val profile: Profile = Profile.PROBE_B) {
         ).apply {
             step.reason?.let { put("reason", it.wire) }
             step.durationMs?.let { put("durationMs", it) }
+            step.probeFailure?.let {
+                put("probeFailure", mapOf("stage" to it.stage.wire, "type" to it.exceptionType, "elapsedMs" to it.elapsedMs))
+            }
         }
     }
 }

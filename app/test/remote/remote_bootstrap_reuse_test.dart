@@ -9,8 +9,14 @@ import 'package:dsh_app/remote/link_status.dart';
 import 'package:dsh_app/remote/ssh/remote_bootstrap.dart';
 import 'package:dsh_app/remote/ssh/remote_shell.dart';
 import 'package:dsh_app/remote/ssh/ssh_host_config.dart';
+import 'package:dsh_app/remote/ssh/ssh_link.dart';
+import 'package:dsh_app/remote/ssh/ssh_transport.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fake_ssh.dart';
+import 'support/local_computer.dart';
+import 'support/wait.dart';
 
 const _fakeDsh = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/dsh-args.txt"
@@ -72,15 +78,39 @@ class _TestShell implements RemotePlatformShell {
   }
 }
 
+// Drop SSH on demand, but execute the probe and forward HTTP/WebSocket for real.
+class _LocalTransport extends FakeTransport implements RemotePlatformShell {
+  _LocalTransport(this.shell, this.computer) : super(FakeRemote());
+
+  final _TestShell shell;
+  final LocalComputer computer;
+
+  @override
+  bool get windowsHost => shell.windowsHost;
+
+  @override
+  Future<RemoteExecResult> run(String script, {Duration timeout = const Duration(seconds: 30)}) =>
+      shell.run(script, timeout: timeout);
+
+  @override
+  Future<TunnelChannel> openTunnel(String host, int port) => computer.openTunnel(host, port);
+}
+
 enum _ProbeReply { valid303, valid302, status200, missingCookie, wrongCookie, unauthorized }
 
 class _FakeDshHttp {
   _FakeDshHttp._(this._server, this.expectedToken, this.reply);
 
   final HttpServer _server;
-  final String expectedToken;
+  String expectedToken;
   _ProbeReply reply;
   final List<String> requests = [];
+  int logins = 0;
+  String? activeCookie;
+  int? rejectNextUpgrade;
+  bool rejectUpgrades = false;
+  bool holdReady = false;
+  int stalled = 0;
 
   int get port => _server.port;
 
@@ -90,6 +120,46 @@ class _FakeDshHttp {
     server.listen((req) async {
       fake.requests.add('${req.method} ${req.uri}');
       final got = req.uri.queryParameters['token'];
+      if (got == null && fake.activeCookie != null && req.headers.value('cookie') == fake.activeCookie) {
+        if (fake.rejectNextUpgrade case final status?) {
+          fake.rejectNextUpgrade = null;
+          req.response.statusCode = status;
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/api/remote.mux') {
+          if (fake.rejectUpgrades) {
+            fake.stalled++;
+            req.response.statusCode = HttpStatus.serviceUnavailable;
+            await req.response.close();
+            return;
+          }
+          final socket = await WebSocketTransformer.upgrade(req);
+          socket.listen((data) {
+            final frame = jsonDecode(data as String) as Map;
+            if (frame['endpoint'] == r'$events') {
+              if (fake.holdReady) {
+                fake.stalled++;
+                return;
+              }
+              socket.add(
+                jsonEncode({
+                  'type': 'item',
+                  'streamId': frame['streamId'],
+                  'value': {
+                    'type': 'ready',
+                    'clientId': 'test',
+                    'host': {'home': '/home/test'},
+                  },
+                }),
+              );
+            }
+          });
+        } else {
+          await req.response.close();
+        }
+        return;
+      }
       if (req.method != 'GET' || got != fake.expectedToken) {
         req.response.statusCode = HttpStatus.unauthorized;
         await req.response.close();
@@ -98,7 +168,10 @@ class _FakeDshHttp {
       switch (fake.reply) {
         case _ProbeReply.valid303:
           req.response.statusCode = HttpStatus.seeOther;
-          req.response.headers.add('set-cookie', 'dsh-auth-1=ok; Path=/; HttpOnly');
+          fake.activeCookie = 'dsh-auth-1=session-${++fake.logins}';
+          req.response.headers
+            ..add('set-cookie', 'unrelated=ignored')
+            ..add('set-cookie', '${fake.activeCookie}; Path=/; HttpOnly');
         case _ProbeReply.valid302:
           req.response.statusCode = HttpStatus.found;
           req.response.headers.add('set-cookie', 'dsh-auth-2=ok; Path=/; HttpOnly');
@@ -245,6 +318,142 @@ void main() {
       File('${agentDshDir.path}/web.log').writeAsStringSync(logContent);
     }
 
+    void writeWindowsLaunch(int pid, String url) {
+      final dir = Directory('${home.path}/.dsh-app-remote')..createSync();
+      File('${dir.path}/web.pid').writeAsStringSync('$pid\n');
+      File('${dir.path}/web.st').writeAsStringSync('before-exec\n');
+      File('${dir.path}/web.cmd').writeAsStringSync(defaultDshLaunchCommand);
+      File('${dir.path}/web.log').writeAsStringSync('dsh web: $url\r\n');
+    }
+
+    test('Windows reuses a verified listener after the launcher exits without claiming its PID', () async {
+      final http = await _FakeDshHttp.start('still-serving');
+      addTearDown(http.close);
+      final stale = await deadPid();
+      writeWindowsLaunch(stale, 'http://127.0.0.1:${http.port}/?token=still-serving');
+      final windows = bootstrap(windowsHost: true);
+      for (var i = 0; i < 2; i++) {
+        final endpoint = await windows.ensureRunning();
+        expect(endpoint.reused, isTrue);
+        expect(endpoint.port, http.port);
+        expect(endpoint.token, 'still-serving');
+        expect(endpoint.managed, isFalse);
+        expect(endpoint.pid, isNull);
+      }
+      expect(await windows.stopManaged(stale), isFalse);
+      expect(File('${home.path}/dsh-args.txt').existsSync(), isFalse);
+      expect(http.requests, ['GET /?token=still-serving', 'GET /?token=still-serving']);
+    });
+
+    test('Windows reuses the probe login across SSH reconnects until the session expires', () async {
+      final http = await _FakeDshHttp.start('still-serving');
+      addTearDown(http.close);
+      writeWindowsLaunch(await deadPid(), 'http://127.0.0.1:${http.port}/?token=still-serving');
+      final shell = _TestShell(sh, windowsHost: true, environment: baseEnv);
+      late _LocalTransport transport;
+      final link = SshHostLink(
+        config: sampleSsh,
+        loadSecrets: () async => const SshSecrets(password: 'pw'),
+        transportFactory: (_, _) async => transport = _LocalTransport(shell, LocalComputer(home)),
+        retryFirstOpen: false,
+        tunnelProbeTimeout: const Duration(milliseconds: 1500),
+        backoff: Backoff(initial: const Duration(milliseconds: 10), maxAttempts: 2),
+      );
+      addTearDown(link.close);
+
+      Future<void> reconnect() async {
+        final connected = nextStatus(link, (s) => s.isConnected, what: 'SSH reconnected');
+        transport.drop();
+        await connected;
+      }
+
+      final original = await link.open();
+      expect(http.logins, 1);
+      expect(original.connection.cookie?.authority, '127.0.0.1:${http.port}');
+      await reconnect();
+      expect(await link.open(), same(original));
+      expect(http.logins, 1);
+      expect(original.mux.generation, isNotNull);
+
+      // Neither a temporary 503 nor a plain 200 is an authenticated upgrade.
+      for (final status in [HttpStatus.serviceUnavailable, HttpStatus.ok]) {
+        final before = original.mux.generation;
+        http.rejectNextUpgrade = status;
+        await reconnect();
+        expect(http.rejectNextUpgrade, isNull);
+        expect(await link.open(), same(original));
+        expect(original.mux.generation, isNotNull);
+        expect(original.mux.generation, isNot(same(before)));
+        expect(http.logins, 1);
+      }
+
+      // A prolonged upgrade failure or a socket with no ready frame must not
+      // mint another login or report a working connection after the timeout.
+      for (final reject in [true, false]) {
+        final before = http.stalled;
+        http.rejectUpgrades = reject;
+        http.holdReady = !reject;
+        final retry = nextStatus(
+          link,
+          (s) => s.phase != HostLinkPhase.reconnecting || s.attempt == 2,
+          what: reject ? 'retry after HTTP 503' : 'retry after missing ready',
+        );
+        transport.drop();
+        expect((await retry).phase, HostLinkPhase.reconnecting);
+        expect(http.stalled, greaterThan(before));
+        expect(http.logins, 1);
+        expect(link.currentClient, isNull);
+        expect(original.mux.generation, isNull);
+        final connected = nextStatus(link, (s) => s.isConnected, what: 'same login after recovery');
+        http.rejectUpgrades = http.holdReady = false;
+        await connected;
+        expect(await link.open(), same(original));
+        expect(original.mux.generation, isNotNull);
+        expect(http.logins, 1);
+      }
+
+      http.activeCookie = null;
+      await reconnect();
+      final refreshed = await link.open();
+      expect(refreshed, isNot(same(original)));
+      expect(http.logins, 2);
+
+      // A replacement listener can share the same port and accept the old
+      // cookie. The changed launch token still denotes a new process.
+      http.expectedToken = 'replacement';
+      writeWindowsLaunch(await deadPid(), 'http://127.0.0.1:${http.port}/?token=replacement');
+      await reconnect();
+      expect(await link.open(), isNot(same(refreshed)));
+      expect(link.endpoint?.token, 'replacement');
+      expect(http.logins, 3);
+      expect(File('${home.path}/dsh-args.txt').existsSync(), isFalse);
+    });
+
+    test('Windows does not duplicate a verified listener during launch or a command change', () async {
+      final http = await _FakeDshHttp.start('still-serving');
+      addTearDown(http.close);
+      final other = await startIdleProcess();
+      writeWindowsLaunch(other.pid, 'http://127.0.0.1:${http.port}/?token=still-serving');
+      final windows = bootstrap(windowsHost: true);
+      final different = bootstrap(windowsHost: true, command: '/custom/dsh web');
+      final refused = throwsA(isA<HostLinkError>().having((e) => e.kind, 'kind', HostLinkErrorKind.dshStartFailed));
+      await expectLater(windows.start(), refused);
+      await expectLater(different.ensureRunning(), refused);
+      await expectLater(windows.start(forceRestart: true), refused);
+      expect(File('${home.path}/dsh-args.txt').existsSync(), isFalse);
+      expect(other.kill(), isTrue, reason: 'the stale PID belonged to a different process');
+    });
+
+    test('Windows cannot revive a stale launch from the log alone when login fails', () async {
+      final http = await _FakeDshHttp.start('new-token');
+      addTearDown(http.close);
+      writeWindowsLaunch(await deadPid(), 'http://127.0.0.1:${http.port}/?token=old-token');
+      final probe = await bootstrap(windowsHost: true).probe();
+      expect(http.requests, ['GET /?token=old-token']);
+      expect(probe.reusable, isFalse);
+      expect(probe.pid, isNull);
+    });
+
     test('reuses live healthy agent-host dsh web without spawning a second instance', () async {
       final token = 'AbC.d_e~f-9';
       final http = await _FakeDshHttp.start(token, reply: _ProbeReply.valid303);
@@ -256,6 +465,8 @@ void main() {
       expect(endpoint.reused, isTrue);
       expect(endpoint.port, http.port);
       expect(endpoint.token, token);
+      expect(endpoint.loginCookie?.value, 'session-1');
+      expect(endpoint.loginCookie?.authority, '127.0.0.1:${http.port}');
       expect(endpoint.pid, proc.pid);
       expect(http.requests, contains('GET /?token=$token'));
       expect(File('${home.path}/dsh-args.txt').existsSync(), isFalse, reason: 'must not spawn a second dsh');
@@ -275,6 +486,7 @@ void main() {
 
       final probe = await bootstrap().probe();
       expect(probe.reusable, isTrue);
+      expect(probe.loginCookie?.name, 'dsh-auth-2');
       expect(probe.pid, proc.pid);
       expect(DshLaunchUrl.tryParse(probe.launchLine!)?.token, token);
     });

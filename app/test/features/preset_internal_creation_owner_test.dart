@@ -52,7 +52,7 @@ void main() {
           creates++;
           return creates == 1 ? createReply.future : {'sessionId': 'created-fallback'};
         };
-        carrier.handlers['commands/execute'] = (_) => {'commandId': 'permission', 'result': {'kind': 'success'}};
+        carrier.handlers['permissionPresets/set'] = (_) => {'currentValue': 'danger-full-access'};
         carrier.handlers['agentPresets/list'] = (_) => {
           'presets': [
             {'id': 'standard', 'order': 1, 'isDefault': true},
@@ -121,15 +121,15 @@ void main() {
               expect(retry['workspaceId'], isNull);
               expect(retry['cwd'], localWorkspaceDir);
             }
-            expect(carrier.argsOf('commands/execute'), isEmpty);
+            expect(carrier.argsOf('permissionPresets/set'), isEmpty);
           } else {
-            final permissions = carrier.argsOf('commands/execute');
+            final permissions = carrier.argsOf('permissionPresets/set');
             expect(permissions, hasLength(leave ? 0 : 1), reason: 'retired page must not start a permission mutation');
             if (!leave) {
-              expect(permissions.single['agentId'], 'created-a');
-              expect(permissions.single['line'], '/permission danger-full-access');
+              expect(permissions.single['request'], {'sessionId': 'created-a', 'preset': 'danger-full-access'});
             }
           }
+          expect(carrier.argsOf('commands/execute'), isEmpty);
           // Retain 938's external select/prompt ownership, not merely the new boundary.
           expect(carrier.argsOf('agentPresets/select'), hasLength(leave ? 0 : 1));
           expect(carrier.argsOf('session/prompt'), hasLength(leave ? 0 : 1));

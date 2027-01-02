@@ -30,6 +30,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../l10n/l10n.dart';
 import '../../../performance/performance_state.dart';
 import '../../../state/wallpaper_state.dart';
@@ -138,8 +139,8 @@ class _WallpaperSectionState extends ConsumerState<WallpaperSection> {
     final text = switch (problem) {
       null => l10n.wallpaperChanged,
       LaunchImportProblem.cancelled => null,
-      LaunchImportProblem.unavailable => l10n.wallpaperUnavailable,
-      // A picture over 15 MB; a clip over 30 (only where clips are taken).
+      LaunchImportProblem.unavailable => isDesktop ? l10n.launchPickerUnavailable : l10n.wallpaperUnavailable,
+      // A picture over 25 MB; a clip over 30 (only where clips are taken).
       LaunchImportProblem.tooLarge => l10n.wallpaperTooLarge,
       LaunchImportProblem.overLimit => l10n.wallpaperOverLimit,
       LaunchImportProblem.unsupported => videos ? l10n.wallpaperUnsupportedMedia : l10n.wallpaperUnsupported,

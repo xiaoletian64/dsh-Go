@@ -3,8 +3,11 @@
 // in place with a toggle back; failures keep the original with a retry.
 // Goldens: `flutter test --update-goldens test/agents/thinking_translate_test.dart`.
 
+import 'dart:async';
+
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/cot_translation_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/widgets/thinking_pill.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -37,13 +40,20 @@ const _translations = {
       '我应该在请求进行中禁用按钮，收到响应后再恢复。',
 };
 
+class _Host extends ActiveHostController {
+  @override
+  HostRef build() => HostRef.local;
+}
+
 class _Translator {
   final asked = <(String, String?, String)>[];
   bool fail = false;
+  Completer<String>? waiting;
 
   Future<String> call(String text, {required CotTranslationLimits limits, String? sessionId}) async {
     asked.add((text, sessionId, limits.targetFor(reasoningUiLanguage)));
     if (fail) throw StateError('offline');
+    if (waiting != null) return waiting!.future;
     return _translations[text] ?? text;
   }
 }
@@ -51,6 +61,8 @@ class _Translator {
 Widget _app(
   String reasoning, {
   bool streaming = false,
+  TranslationTarget? translateOnOpen,
+  bool expandByDefault = false,
   CotTranslationLimits? limits = _limits,
   _Translator? translator,
   Brightness brightness = Brightness.light,
@@ -61,7 +73,13 @@ Widget _app(
         padding: const EdgeInsets.all(16),
         child: Align(
           alignment: Alignment.topLeft,
-          child: ThinkingPill(reasoning: reasoning, active: streaming, streaming: streaming),
+          child: ThinkingPill(
+            reasoning: reasoning,
+            active: streaming,
+            streaming: streaming,
+            translateOnOpen: translateOnOpen,
+            expandByDefault: expandByDefault,
+          ),
         ),
       ),
     ),
@@ -69,6 +87,7 @@ Widget _app(
   brightness: brightness,
   overrides: [
     currentSessionProvider.overrideWith(() => FixedSession('s1')),
+    activeHostProvider.overrideWith(_Host.new),
     cotTranslationProvider.overrideWith((ref) async => limits),
     reasoningTranslatorProvider.overrideWithValue((translator ?? _Translator()).call),
   ],
@@ -95,6 +114,100 @@ Future<void> _translateAndFoldWhileStreaming(WidgetTester tester, _Translator tr
 
 void main() {
   setUpAll(loadTestFonts);
+
+  const target = (host: HostRef.local, sessionId: 's1');
+  testWidgets('opted-in taps translate once and preserve the choice to view original', (tester) async {
+    final translator = _Translator();
+    await tester.pumpWidget(_app(_english, translator: translator, translateOnOpen: target));
+    expect(translator.asked, isEmpty);
+    await _expand(tester);
+    expect(translator.asked.map((e) => e.$2), ['s1', 's1']);
+    await tester.tap(find.text('查看原文'));
+    await pumpFrames(tester);
+    await _expand(tester);
+    await _expand(tester);
+    expect(find.text('查看译文'), findsOneWidget);
+    expect(translator.asked, hasLength(2));
+  });
+
+  testWidgets('automatic expansion, different host and stale chat do not send reasoning', (tester) async {
+    final translator = _Translator();
+    await tester.pumpWidget(_app(_english, translator: translator, translateOnOpen: target, expandByDefault: true));
+    await pumpFrames(tester);
+    expect(find.text('翻译'), findsOneWidget);
+    await _expand(tester);
+    for (final stale in [
+      const (host: HostRef.ssh('other'), sessionId: 's1'),
+      const (host: HostRef.local, sessionId: 's2'),
+    ]) {
+      await tester.pumpWidget(_app(_english, translator: translator, translateOnOpen: stale));
+      await _expand(tester);
+      expect(find.text('翻译'), findsOneWidget);
+      await _expand(tester);
+    }
+    expect(translator.asked, isEmpty);
+  });
+
+  testWidgets('translation swaps whole paragraphs together and survives scrolling out of view', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final last = Completer<String>();
+    var calls = 0;
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: ListView.builder(
+            controller: scroll,
+            itemCount: 100,
+            itemBuilder: (_, index) =>
+                index == 3 ? const ThinkingPill(reasoning: _english) : SizedBox(height: 110, child: Text('row $index')),
+          ),
+        ),
+        overrides: [
+          currentSessionProvider.overrideWith(() => FixedSession('s1')),
+          cotTranslationProvider.overrideWith((ref) async => _limits),
+          reasoningTranslatorProvider.overrideWithValue((text, {required limits, sessionId}) async {
+            calls++;
+            return calls == 1 ? '第一段译文' : last.future;
+          }),
+        ],
+      ),
+    );
+    await _expand(tester);
+    await tester.tap(find.text('翻译'));
+    await pumpFrames(tester);
+    expect(calls, 2);
+    expect(find.textContaining('double taps'), findsOneWidget);
+    expect(find.textContaining('第一段译文'), findsNothing);
+    last.complete('第二段译文');
+    await pumpFrames(tester);
+    expect(find.textContaining('第一段译文'), findsOneWidget);
+    scroll.jumpTo(6200);
+    await pumpFrames(tester);
+    scroll.jumpTo(0);
+    await pumpFrames(tester);
+    expect(find.textContaining('第二段译文'), findsOneWidget);
+    expect(calls, 2);
+  });
+
+  testWidgets('the translated prefix stays visible while the final paragraph finishes', (tester) async {
+    final translator = _Translator();
+    await tester.pumpWidget(_app(_english, streaming: true, translator: translator));
+    await pumpFrames(tester);
+    await tester.tap(find.byType(ThinkingLabel));
+    await pumpFrames(tester);
+    await tester.tap(find.text('翻译'));
+    await pumpFrames(tester);
+    expect(find.textContaining('只发出一次请求'), findsOneWidget);
+    final last = translator.waiting = Completer<String>();
+    await tester.pumpWidget(_app(_english, translator: translator));
+    await pumpFrames(tester);
+    expect(find.textContaining('只发出一次请求'), findsOneWidget);
+    expect(find.textContaining('double taps'), findsNothing);
+    last.complete('最后一段');
+    await pumpFrames(tester);
+    expect(find.textContaining('最后一段'), findsOneWidget);
+  });
 
   testWidgets('translate, show the original, back to the translation', (tester) async {
     final translator = _Translator();
@@ -140,7 +253,7 @@ void main() {
         expect(translator.asked, hasLength(2));
         await tester.pumpWidget(_app(_complete, translator: translator));
         await pumpFrames(tester);
-        await _expand(tester);
+        expect(find.text('查看原文'), findsOneWidget);
       }
       expect(find.textContaining(_translations[_lastParagraph]!), findsOneWidget);
       expect(translator.asked.map((request) => request.$1), _complete.split('\n\n'));

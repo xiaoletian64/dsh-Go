@@ -83,6 +83,6 @@ void main() {
 
   testWidgets('a rule with macros says they are taken as written', (tester) async {
     await _openTry(tester, r'{"scriptName": "名字", "findRegex": "/{{char}}/g", "replaceString": "她"}');
-    expect(find.textContaining('不展开'), findsOneWidget);
+    expect(find.textContaining('按原文处理'), findsOneWidget);
   });
 }

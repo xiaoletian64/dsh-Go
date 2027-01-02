@@ -81,7 +81,7 @@ void main() {
       });
       final next = (await _loaded()).read(slimModeProvider);
       expect(next.hidden, {SlimFeature.tavern, SlimFeature.pets});
-      expect(next.modes, [AppMode.work, AppMode.companion]);
+      expect(next.modes, [AppMode.work, AppMode.companion, AppMode.bots]);
     });
 
     test('one switch at a time leaves the rest as they are', () async {
@@ -129,7 +129,12 @@ void main() {
   });
 
   group('模式', () {
-    testWidgets('a launch into 酒馆 put away opens 工作', (tester) async {
+    test('putting the optional modes away keeps only work in the switcher', () {
+    const slim = SlimModeState(hidden: {SlimFeature.companion, SlimFeature.tavern, SlimFeature.botMode});
+    expect(slim.modes, [AppMode.work]);
+  });
+
+  testWidgets('a launch into 酒馆 put away opens 工作', (tester) async {
       SharedPreferences.setMockInitialValues({
         AppModeController.key: 'tavern',
         SlimModeController.key: ['tavern'],

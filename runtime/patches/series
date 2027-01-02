@@ -7,6 +7,7 @@ dsh-plugin-manager.diff
 pi-ai.diff
 dsh-agent-preset.diff
 dsh-host-webserver.diff
+dsh-host-authentication-token.diff
 dsh-client-hmr.diff
 dsh-client-modules.diff
 schemastery.diff
@@ -24,9 +25,11 @@ dsh-storage-domain.diff
 dsh-storage-json.diff
 dsh-agent-loop.diff
 dsh-schedule.diff
+dsh-experimental-liveshare.diff
 dsh-session-auto-resume.diff
 dsh-session-persistence-jsonl.diff
 dsh-session-query-sqlite.diff
+dsh-experimental-session-search.diff
 dsh-session-query.diff
 dsh-session.diff
 dsh-workspace.diff
@@ -37,6 +40,7 @@ dsh-api-job-controller.diff
 dsh-jobs-local.diff
 dsh-mcp-resources.diff
 dsh-llm-pi-ai.diff
+dsh-vertex-express.diff
 dsh-agent-preset-registry.diff
 dsh-system-prompt.diff
 dsh-session-reference.diff
@@ -152,3 +156,5 @@ ohos/dsh.diff
 ohos/dsh-plugin-manager.diff
 ohos/dsh-deepseek-chat-import.diff
 ohos/dsh-file-reference-local.diff
+ohos/dsh-atomic-write.diff
+ohos/dsh-tool-registry-ptc.diff

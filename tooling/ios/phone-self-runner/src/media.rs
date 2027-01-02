@@ -7,7 +7,7 @@
 //! No global stopAll is sent. A preflight status check is not an atomic lock
 //! against a different controller starting a concurrent media session.
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,12 +208,13 @@ pub(crate) struct OwnedMedia {
     pending_start: bool,
     dirty: bool,
     client: Option<DisplayServiceClient<Box<dyn ReadWrite>>>,
+    status_client: Option<DisplayServiceClient<Box<dyn ReadWrite>>>,
     drains: Vec<Drain>,
 }
 impl OwnedMedia {
     pub(crate) fn new() -> Self {
         Self { state: State::Cold, session: uuid::Uuid::new_v4(), plans: Vec::new(), confirmed: Vec::new(),
-            pending_start: false, dirty: false, client: None, drains: Vec::new() }
+            pending_start: false, dirty: false, client: None, status_client: None, drains: Vec::new() }
     }
     pub(crate) fn uncertain(&self) -> bool { self.state == State::Preparing || self.pending_start || self.dirty }
     fn owned(&self, server: &Server) -> Result<Vec<Connection>, Failure> {
@@ -232,9 +233,16 @@ impl OwnedMedia {
         }
         Ok(owned)
     }
+    async fn status(&mut self, tunnel: &mut Tunnel) -> Result<Server, Failure> {
+        // Keep status reads independent of the stream owner and cleanup probes.
+        let value = crate::read_service(&mut self.status_client,
+            DisplayServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
+            DisplayServiceClient::get_media_stream_server_status).await.map_err(|_| SERVICE)?;
+        server(&value)
+    }
     pub(crate) async fn check_active(&mut self, tunnel: &mut Tunnel) -> Result<(), Failure> {
         if self.state != State::Ready { return Err(NOT_PREPARED); }
-        let current = status(tunnel).await?;
+        let current = self.status(tunnel).await?;
         let owned = self.owned(&current)?;
         if owned.len() != 2 || current.connections.len() != 2 || !current.running || !current.healthy
             || self.drains.iter().any(|drain| !drain.alive.load(Ordering::Acquire)) {
@@ -245,7 +253,7 @@ impl OwnedMedia {
     pub(crate) async fn prepare(&mut self, tunnel: &mut Tunnel, may_have_acted: &AtomicBool) -> Result<(), Failure> {
         if self.state == State::Ready { return self.check_active(tunnel).await; }
         if self.state != State::Cold { self.dirty = true; return Err(STOP_UNCONFIRMED); }
-        let current = status(tunnel).await?;
+        let current = self.status(tunnel).await?;
         if !current.connections.is_empty() { return Err(FOREIGN); }
         self.state = State::Preparing;
         self.client = Some(DisplayServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake).await.map_err(|_| SERVICE)?);
@@ -278,7 +286,7 @@ impl OwnedMedia {
         self.drains[0].feedback.send(Some(audio_connection)).map_err(|_| STREAM_LOST)?;
         // Recheck after audio, before video. This is still a best-effort guard,
         // not a cross-controller atomic acquisition primitive.
-        let current = status(tunnel).await?;
+        let current = self.status(tunnel).await?;
         if current.connections.len() != 1 || self.owned(&current)?.len() != 1 || !current.healthy { return Err(FOREIGN); }
         let our_ssrc = uuid::Uuid::new_v4().as_u128() as u32;
         let offer = build_screen_video_offer(&uuid::Uuid::new_v4().to_string().to_uppercase(), &call_info, our_ssrc).map_err(|_| PROTOCOL)?;
@@ -292,7 +300,7 @@ impl OwnedMedia {
         self.confirmed.push(video_connection.clone());
         self.pending_start = false;
         self.drains[1].feedback.send(Some(video_connection)).map_err(|_| STREAM_LOST)?;
-        let current = status(tunnel).await?;
+        let current = self.status(tunnel).await?;
         if !current.running || !current.healthy || current.connections.len() != 2 || self.owned(&current)?.len() != 2 { return Err(PROTOCOL); }
         self.state = State::Ready;
         Ok(())
@@ -324,6 +332,7 @@ impl OwnedMedia {
         if self.state == State::Done { return if self.dirty || self.pending_start { Err(STOP_UNCONFIRMED) } else { Ok(()) }; }
         let result = self.cleanup_remote(tunnel).await;
         self.client = None;
+        self.status_client = None;
         let drains = std::mem::take(&mut self.drains);
         for drain in &drains { drain.task.abort(); }
         for drain in drains { let _ = drain.task.await; }
@@ -343,10 +352,30 @@ impl Drop for OwnedMedia {
 // RTP is discarded, never decoded, logged, stored, or sent to the model. Small
 // RTCP receiver reports keep the negotiated media gate alive. Their packet
 // counters use only observed headers and have a bounded duplicate window.
+const MAX_LATE: u32 = 4096;
+// The inclusive window [highest - MAX_LATE, highest] spans 65 words. Tag
+// each word by its extended sequence block so large jumps need no clearing.
+const RECENT_WORDS: usize = MAX_LATE as usize / 64 + 1;
+struct RecentPackets([(u32, u64); RECENT_WORDS]);
+impl Default for RecentPackets {
+    fn default() -> Self { Self([(0, 0); RECENT_WORDS]) }
+}
+impl RecentPackets {
+    fn insert(&mut self, sequence: u32) -> bool {
+        let block = sequence / 64;
+        let word = &mut self.0[block as usize % RECENT_WORDS];
+        if word.0 != block { *word = (block, 0); }
+        let bit = 1_u64 << (sequence % 64);
+        if word.1 & bit != 0 { return false; }
+        word.1 |= bit;
+        true
+    }
+}
+
 #[derive(Default)]
 struct ReceiveStats {
     first: Option<u32>, highest: u32, received: u32,
-    recent: BTreeSet<u32>, order: VecDeque<u32>,
+    recent: RecentPackets,
     last_expected: u32, last_received: u32,
     sender_report: Option<(u32, Instant)>,
 }
@@ -358,11 +387,9 @@ impl ReceiveStats {
             else { self.highest.saturating_sub((self.highest as u16).wrapping_sub(sequence) as u32) }
         };
         if self.first.is_none() { self.first = Some(extended); self.highest = extended; }
-        if extended < self.first.unwrap() || self.highest.saturating_sub(extended) > 4096 || !self.recent.insert(extended) { return; }
+        if extended < self.first.unwrap() || self.highest.saturating_sub(extended) > MAX_LATE || !self.recent.insert(extended) { return; }
         self.highest = self.highest.max(extended);
         self.received = self.received.saturating_add(1);
-        self.order.push_back(extended);
-        if self.order.len() > 4096 { self.recent.remove(&self.order.pop_front().unwrap()); }
     }
     fn report(&mut self, connection: &Connection) -> Vec<u8> {
         let mut blocks = Vec::new();
@@ -388,28 +415,27 @@ async fn drain(socket: UdpSocketHandle, feedback: watch::Receiver<Option<Connect
     let mut timer = tokio::time::interval(Duration::from_millis(500));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut stats = ReceiveStats::default();
+    // Each socket has a single negotiated connection. Drain even before
+    // start returns, then stop borrowing the watch lock on every datagram.
+    let mut connection = None;
     loop {
-        tokio::select! {
-            packet = socket.recv() => {
-                let Ok(packet) = packet else { return; };
-                let connection = feedback.borrow().clone();
-                if let Some(connection) = connection {
-                    if packet.source_port != connection.sender_port { continue; }
-                    if is_rtcp(&packet.data) {
-                        if let Some(report) = SenderReport::parse_first(&packet.data) {
-                            if report.ssrc == connection.peer_ssrc { stats.sender_report = Some((report.ntp_middle, Instant::now())); }
-                        }
-                    } else if let Some(rtp) = RtpPacket::parse(&packet.data) {
-                        if rtp.ssrc == connection.peer_ssrc { stats.packet(rtp.sequence_number); }
-                    }
-                }
+        let packet = tokio::select! {
+            result = socket.recv() => match result { Ok(packet) => Some(packet), Err(_) => return },
+            _ = timer.tick() => None,
+        };
+        if connection.is_none() { connection = feedback.borrow().clone(); }
+        let Some(connection) = &connection else { continue; };
+        let Some(packet) = packet else {
+            if socket.send_to(connection.sender_port, stats.report(connection)).await.is_err() { return; }
+            continue;
+        };
+        if packet.source_port != connection.sender_port { continue; }
+        if is_rtcp(&packet.data) {
+            if let Some(report) = SenderReport::parse_first(&packet.data) {
+                if report.ssrc == connection.peer_ssrc { stats.sender_report = Some((report.ntp_middle, Instant::now())); }
             }
-            _ = timer.tick() => {
-                let connection = feedback.borrow().clone();
-                if let Some(connection) = connection {
-                    if socket.send_to(connection.sender_port, stats.report(&connection)).await.is_err() { return; }
-                }
-            }
+        } else if let Some(rtp) = RtpPacket::parse(&packet.data) {
+            if rtp.ssrc == connection.peer_ssrc { stats.packet(rtp.sequence_number); }
         }
     }
 }
@@ -483,6 +509,32 @@ mod tests {
         assert!(owner.owned(&changed_port).is_err());
         let changed_id = server(&server_fixture(vec![connection_fixture(owner.session, "audio", 40000, 8)])).unwrap();
         assert!(owner.owned(&changed_id).is_err());
+    }
+    #[test]
+    fn feedback_deduplicates_even_the_oldest_packet_at_the_window_edge() {
+        let mut stats = ReceiveStats::default();
+        for sequence in 0..=4096 { stats.packet(sequence); }
+        stats.packet(0);
+        assert_eq!(stats.received, 4097);
+        // A gap at the boundary can still be filled once. Older packets stay out.
+        stats.packet(4098);
+        stats.packet(8193);
+        for sequence in [4097, 4097, 4096, 4098] { stats.packet(sequence); }
+        assert_eq!(stats.received, 4100);
+    }
+    #[test]
+    fn feedback_reuses_sequence_numbers_after_wrap_without_forgetting_reordered_packets() {
+        let mut stats = ReceiveStats::default();
+        for round in 0..3 {
+            for n in (0..=u16::MAX).step_by(2) {
+                stats.packet(n + 1);
+                stats.packet(n);
+                stats.packet(n + 1);
+            }
+            // The first packet seen is 1. A preceding packet outside the session is ignored.
+            assert_eq!(stats.received, (round + 1) * 65536 - 1);
+            assert_eq!(stats.highest, stats.received);
+        }
     }
     #[test]
     fn feedback_tracks_actual_sequence_wrap_and_does_not_count_duplicates() {

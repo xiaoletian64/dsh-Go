@@ -204,6 +204,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a room backdrop keeps chat out of the opening wave but not the return', (tester) async {
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(navigatorKey: nav, home: screen('chat', Colors.white)));
+    nav.currentState!.push(
+      DistortionWaveRoute<void>(
+        openingColor: Colors.indigo,
+        builder: (_) => screen('room', Colors.blue),
+      ),
+    );
+    final stage = find.byType(WaveStage);
+    final backdrop = find.ancestor(
+      of: stage,
+      matching: find.byWidgetPredicate((w) => w is ColoredBox && w.color == Colors.indigo),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(backdrop, findsOneWidget);
+    expect(tester.widget<WaveStage>(stage).contentImage, isNull);
+    await tester.pumpAndSettle();
+    nav.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(backdrop, findsNothing);
+    expect(tester.widget<WaveStage>(stage).contentImage, isNotNull);
+    await tester.pumpAndSettle();
+    expect(find.text('chat').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('under reduced motion the route is a short crossfade', (tester) async {
     late NavigatorState navigator;
     await tester.pumpWidget(

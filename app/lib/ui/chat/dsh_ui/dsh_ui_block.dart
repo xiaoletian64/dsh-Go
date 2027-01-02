@@ -29,7 +29,7 @@ import '../../common/smooth_size.dart';
 /// | 闭合，能画 | 视图卡片 |
 ///
 /// 交互需要的上下文从 [DshUiScope] 读；没有就只读。
-class DshUiBlock extends StatefulWidget {
+class DshUiBlock extends StatelessWidget {
   const DshUiBlock({super.key, required this.source, this.streaming = false, this.closed = true});
 
   /// 围栏里的文字（已去掉光标哨兵）。
@@ -42,10 +42,25 @@ class DshUiBlock extends StatefulWidget {
   final bool closed;
 
   @override
-  State<DshUiBlock> createState() => _DshUiBlockState();
+  Widget build(BuildContext context) {
+    final scope = DshUiScope.maybeOf(context);
+    // A row can stay mounted while its answer changes. Only the same
+    // message may continue its partial rendering, edits and send receipts.
+    return _MessageBlock(key: ValueKey((scope?.sessionId, scope?.messageId)), block: this, scope: scope);
+  }
 }
 
-class _DshUiBlockState extends State<DshUiBlock> {
+class _MessageBlock extends StatefulWidget {
+  const _MessageBlock({required super.key, required this.block, required this.scope});
+
+  final DshUiBlock block;
+  final DshUiScope? scope;
+
+  @override
+  State<_MessageBlock> createState() => _DshUiBlockState();
+}
+
+class _DshUiBlockState extends State<_MessageBlock> {
   /// 这个块在本次显示中流式过：生成完时才播图表生长。翻历史不播。
   bool _sawStreaming = false;
   DshUiSkeleton? _skeleton;
@@ -63,6 +78,7 @@ class _DshUiBlockState extends State<DshUiBlock> {
 
   /// The finished part was shown as a card while streaming.
   bool _shownPartial = false;
+  String? _firstCompleteSource;
 
   String _scanned = '';
   DshUiPartial? _scan;
@@ -156,15 +172,17 @@ class _DshUiBlockState extends State<DshUiBlock> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final source = widget.source;
+    final block = widget.block;
+    final source = block.source;
+    final scope = widget.scope;
     final Widget child;
     final String key;
-    final streamed = !widget.closed && widget.streaming ? _streamingCard(source) : null;
+    final streamed = !block.closed && block.streaming ? _streamingCard(source) : null;
     if (streamed != null) {
       _sawStreaming = true;
       key = 'view';
       child = streamed;
-    } else if (!widget.closed && widget.streaming) {
+    } else if (!block.closed && block.streaming) {
       _sawStreaming = true;
       key = 'skeleton';
       final shape = guessDshUiShape(source);
@@ -172,7 +190,7 @@ class _DshUiBlockState extends State<DshUiBlock> {
       child = previous != null && previous.shape.title == shape.title && listEquals(previous.shape.parts, shape.parts)
           ? previous
           : DshUiSkeleton(shape: shape);
-    } else if (!widget.closed) {
+    } else if (!block.closed) {
       key = 'interrupted';
       child = DshUiFallback(source: source, message: l10n.viewUiIncomplete);
     } else {
@@ -183,11 +201,11 @@ class _DshUiBlockState extends State<DshUiBlock> {
         case DshUiParsed(:final view):
           key = 'view';
           // Also for a card without data: its timers and checklists keep their state.
-          final scope = DshUiScope.maybeOf(context);
+          if (_shownPartial) _firstCompleteSource ??= source;
           child = DshUiCard(
             // The same card the streamed part was drawn in: what is already
             // on screen stays put; only what is new arrives.
-            key: _shownPartial ? const ValueKey('card') : ValueKey(source),
+            key: _firstCompleteSource == source ? const ValueKey('card') : ValueKey(source),
             view: view,
             // A live card is rebuilt around its inputs once finished; what was
             // already shown must not grow in a second time.
@@ -203,7 +221,6 @@ class _DshUiBlockState extends State<DshUiBlock> {
           child = DshUiFallback(source: source, message: l10n.viewUiDialectInvalid);
         case DshUiInvalid(:final resendText):
           key = 'invalid';
-          final scope = DshUiScope.maybeOf(context);
           final send = scope?.onAskResend;
           final canSend = send != null && scope!.state.canAnswer && !_resent;
           child = DshUiFallback(

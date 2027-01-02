@@ -19,7 +19,7 @@ const integration = (name, run) => test(name, {
 }, run);
 const original = {
   cordis: '22507e8afba2c336732120c55ca7e41e9a1bba6fed727f7e01446a521b3ec243',
-  'cordis-plugin-loader': '7d434738dbbe5b12db22aba93aa7542a5a0031d1c5340a6e55f8a5547ad8178e',
+  'cordis-plugin-loader': '136a4989e9674cec848c3f05490fa01b0cf667e6512106abd30393207945cac7',
   'dsh-web': '3baf15a50bb0af333b2868ff7207ac9b271efaa42ed8f6ec9a2bbdf87d574200',
   'dsh-deepseek-auth': '1ffa573f7818e45866f66532dc9183f1379a1330ba94835db1ec5a5fdfa1e346',
   'dsh-deepseek-account': '23f282775261fc30c27c6283245f57a03db6bd2c0916ddc6dda2828e4c689742',
@@ -315,7 +315,13 @@ integration('0.3 synchronous fetch failure is an invocation and invalid controls
 
 integration('0.3 old prepared handles remain retired after the real plugin reloads', async t => {
   const f = await fixture(t), old = f.prepare({ kind: 'search', query });
-  await f.entry.fiber.dispose(); await f.entry.init(); await f.entry.fiber.await();
+  const before = f.entry.fiber.uid;
+  await f.entry.fiber.dispose();
+  assert.equal(f.entry.disabled, true, 'the loader marks an externally disposed plugin disabled');
+  assert.equal(f.ctx.web.prepareCompanionLookupCall, undefined);
+  await f.ctx.loader.update('lookup', { disabled: false });
+  await f.entry.fiber.await();
+  assert.notEqual(f.entry.fiber.uid, before, 'reload started a fresh plugin fiber');
   assert.throws(() => old.invoke(), { code: 'WEB_COMPANION_STALE' });
   await f.prepare({ kind: 'search', query }).invoke();
   assert.equal(f.fetches.length, 1); assert.equal(f.requests.length, 1);

@@ -1,4 +1,7 @@
 {
+  "agentInventoryAcpNote": "Только MCP-серверы от DSH Go; их состояние неизвестно",
+  "agentInventoryUnread": "Не считано",
+  "agentMcpSupplied": "Предоставлен",
   "agentInventoryGroup": "Расширения и инструкции",
   "agentInventoryMcp": "Серверы MCP",
   "agentInventorySkills": "Навыки и субагенты",

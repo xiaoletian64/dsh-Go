@@ -10,6 +10,7 @@ import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'update_sheet.dart';
+import 'update_source_sheet.dart';
 
 /// 设置 → 关于: 「检查更新」 (marked when a new version is waiting) and the
 /// daily automatic check switch. Plain rows, lined up with the [InfoRow]s.
@@ -27,18 +28,22 @@ class AppUpdateTiles extends ConsumerWidget {
     final controller = ref.read(appUpdateProvider.notifier);
     final tint = this.tint;
     final l10n = context.l10n;
+    final sources = ref.watch(updateSourcesProvider);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SettingsTile(
-          icon: tint == null ? null : AppIcons.checkUpdate,
-          tint: tint ?? 0,
-          spot: Spots.updateCheck,
-          value: _value(context, update),
-          onTap: update.check == UpdateCheckPhase.checking ? null : () => unawaited(checkForUpdates(context, ref)),
-          chevron: update.check != UpdateCheckPhase.checking,
-        ),
+        UpdateCheckTile(tint: tint),
         const SizedBox(height: 2),
+        if (update.flavor != null && !update.desktopInstaller && sources.canChooseSource) ...[
+          SettingsTile(
+            icon: tint == null ? null : AppIcons.download,
+            tint: tint ?? 0,
+            spot: Spots.updateSource,
+            subtitle: updateSourceLabel(context, sources, update.sourcePreference),
+            onTap: () => unawaited(showUpdateSources(context)),
+          ),
+          const SizedBox(height: 2),
+        ],
         SettingsSwitchTile(
           icon: tint == null ? null : AppIcons.autoUpdate,
           tint: tint ?? 0,
@@ -48,6 +53,27 @@ class AppUpdateTiles extends ConsumerWidget {
           onChanged: (v) => unawaited(controller.setAutoCheck(v)),
         ),
       ],
+    );
+  }
+}
+
+class UpdateCheckTile extends ConsumerWidget {
+  const UpdateCheckTile({super.key, this.tint, this.subtitle});
+
+  final int? tint;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final update = ref.watch(appUpdateProvider);
+    return SettingsTile(
+      icon: tint == null ? null : AppIcons.checkUpdate,
+      tint: tint ?? 0,
+      spot: Spots.updateCheck,
+      subtitle: subtitle,
+      value: _value(context, update),
+      onTap: update.check == UpdateCheckPhase.checking ? null : () => unawaited(checkForUpdates(context, ref)),
+      chevron: update.check != UpdateCheckPhase.checking,
     );
   }
 

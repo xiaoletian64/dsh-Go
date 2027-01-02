@@ -224,6 +224,56 @@ void main() {
     );
   }
 
+  test(
+    '#2748 a reply and the current-context menu share a pending manual fork at the same cut',
+    () => scenario(
+      (p) async {
+        final reply = p.state.items.whereType<AssistantChatItem>().single;
+        expect(p.chat.branchPointAfter(reply), 4);
+        p.a.hold.arm('session/fork');
+        final first = p.chat.branchAfter(reply);
+        await p.a.hold.received!.future;
+        final duplicate = p.chat.branchCurrent();
+        p.a.hold.finish();
+        expect((await first)?.sessionId, 'fork-A');
+        expect(await duplicate, isNull);
+        expect(p.a.forks, hasLength(1));
+        expect((await p.chat.branchCurrent())?.sessionId, 'fork-A');
+        expect(p.a.forks, hasLength(2));
+        expect(p.state.error, isNull);
+      },
+      truncated: false,
+      withReply: true,
+    ),
+  );
+
+  test(
+    'a current-context fork cannot select a child after the host changes and changes back',
+    () => scenario((p) async {
+      p.a.hold.arm('session/fork');
+      final pending = p.chat.branchCurrent();
+      await p.a.hold.received!.future;
+      await p.select(p.b);
+      await p.select(p.a);
+      p.a.hold.finish();
+      expect(await pending, isNull);
+      expect(p.a.forks, hasLength(1));
+      expect(p.b.forks, isEmpty);
+      expect(p.state.error, isNull);
+    }, truncated: false),
+  );
+
+  test(
+    'failure to fork the current context stays visible on the original host',
+    () => scenario((p) async {
+      p.a.failFork = true;
+      expect(await p.chat.branchCurrent(), isNull);
+      expect(p.a.forks, hasLength(1));
+      expect(p.state.error, isNotNull);
+      expect(p.b.forks, isEmpty);
+    }, truncated: false),
+  );
+
   for (final destination in ['B', 'ABA', 'offline']) {
     test(
       'a held prior-history page cannot continue a fork after $destination',

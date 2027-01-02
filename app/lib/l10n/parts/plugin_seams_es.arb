@@ -4,5 +4,8 @@
   "seamsOverlayNote": "Permanece sobre el chat y cede espacio si falta memoria",
   "seamsSidebarPage": "Entrada en barra lateral",
   "seamsSettingsPage": "Página de ajustes del plugin",
-  "seamsDetailPage": "Extensión de detalles del plugin"
+  "seamsDetailPage": "Extensión de detalles del plugin",
+  "seamsChatPages": "Mostrar el complemento web en las conversaciones",
+  "seamsChatPagesNote": "Si se desactiva, los chats ocultan las páginas de plugins",
+  "seamsOpenPluginPages": "Ver páginas de complementos"
 }

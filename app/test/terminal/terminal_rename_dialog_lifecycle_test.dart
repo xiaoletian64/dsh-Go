@@ -1,3 +1,4 @@
+import 'package:dsh_app/ui/common/liquid_pop.dart';
 import 'package:dsh_app/ui/terminal/terminal_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -38,7 +39,7 @@ Future<Duration> _openRename(WidgetTester tester, FakeTerminalBackend backend, {
   expect(field.enableSuggestions, isTrue);
   final route = ModalRoute.of(tester.element(find.byType(AlertDialog)))!;
   expect(route.animation!.status, AnimationStatus.completed);
-  if (fluid) expect(route.transitionDuration, AppMotion.popCurve.duration);
+  expect(route.transitionDuration, LiquidPop.duration);
   expect(route.reverseTransitionDuration, greaterThan(Duration.zero));
   return route.reverseTransitionDuration;
 }

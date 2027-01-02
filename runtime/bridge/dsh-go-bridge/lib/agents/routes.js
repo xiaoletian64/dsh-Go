@@ -12,8 +12,7 @@
 // After `link` the same socket also carries frames between the two nodes (hive/node.js):
 // they are arrays, so the two never mix.
 //
-// The hub belongs to the plugin (remote.js), which also serves it over Remote;
-// these routes borrow it, and closing them only closes their sockets.
+// These routes borrow the server or plugin hub. Closing them only closes their sockets.
 import { acceptUpgrade } from '../native/ws.js';
 import { AgentError } from './hub.js';
 import { agentString as str, createAgentCommands } from './commands.js';
@@ -185,7 +184,14 @@ export function serve(connection, hub) {
       const peer = str(message.node, 64);
       if (!peer) throw new AgentError('bad-request', 'node is required');
       // The reply names this node before its first frame goes out.
-      return { v: 1, node: hub.node.id, [SNAPSHOT]: { current: () => !closed, release() { link?.down(); link = hub.node.link(peer, push); } } };
+      return { v: 1, node: hub.node.id, [SNAPSHOT]: {
+        current: () => !closed,
+        release() {
+          link?.down();
+          link = hub.node.link(peer, push);
+          if (hub.peers) hub.rooms.look({ discover: true });
+        },
+      } };
     },
     detach(message) {
       const key = str(message.key, 1024) ?? '';

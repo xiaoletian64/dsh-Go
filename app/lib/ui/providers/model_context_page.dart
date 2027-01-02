@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/draft_store.dart' show chatDraftOwnerProvider;
 import '../../state/providers_state.dart';
 import '../../state/subscriptions_state.dart';
 import '../common/smooth_size.dart';
@@ -49,8 +50,9 @@ class ModelContextPage extends ConsumerStatefulWidget {
 }
 
 class _ModelContextPageState extends ConsumerState<ModelContextPage> {
+  late final _owner = ref.read(chatDraftOwnerProvider);
   late int? _context = widget.current?.contextWindow;
-  late final _text = TextEditingController(text: _context == null ? '' : formatTokens(_context!));
+  late final _text = TextEditingController(text: _context == null ? '' : editableTokenCount(_context!));
   String? _error;
   String? _formError;
   bool _saving = false;
@@ -73,7 +75,7 @@ class _ModelContextPageState extends ConsumerState<ModelContextPage> {
   void _pick(int preset) {
     setState(() {
       _context = _context == preset ? null : preset;
-      _text.text = _context == null ? '' : formatTokens(_context!);
+      _text.text = _context == null ? '' : editableTokenCount(_context!);
       _error = null;
       _formError = null;
     });
@@ -89,23 +91,36 @@ class _ModelContextPageState extends ConsumerState<ModelContextPage> {
     }
     final backend = ref.read(providerBackendProvider);
     if (backend == null) return;
-    // 保留这条覆盖上的其他字段（名称、输出上限……），只改上下文长度。
-    final next = (widget.current ?? const ModelOverride()).withContextWindow(value);
-    final profile = ref.read(subscriptionProfileProvider(widget.subscription)).value;
-    final last = (profile?.modelOverrides.length ?? 2) <= 1;
+    final route = widget.route;
+    final model = widget.modelId;
+    final original = widget.current?.contextWindow;
     setState(() {
       _saving = true;
       _formError = null;
     });
     try {
+      // 修改整条覆盖前重读最新版本，只合并用户编辑的上下文长度。
+      final settings = await backend.read();
+      if (settings == null) throw ProviderFailure(appL10n.stateProviderConflict);
+      final profile = settings.byRoute(route);
+      final current = profile?.modelOverrides[model] ?? const ModelOverride();
+      if (profile == null || current.contextWindow != original && current.contextWindow != value) {
+        throw ProviderFailure(appL10n.stateProviderConflict);
+      }
+      final next = current.withContextWindow(value);
       if (next.isEmpty) {
-        await backend.clearModelOverride(widget.route, widget.modelId, last: last);
+        await backend.clearModelOverride(
+          route,
+          model,
+          last: profile.modelOverrides.length <= 1,
+          expectedRevision: settings.revision,
+        );
       } else {
-        await backend.setModelOverride(widget.route, widget.modelId, next);
+        await backend.setModelOverride(route, model, next, expectedRevision: settings.revision);
       }
       if (!mounted) return;
       ref.invalidate(subscriptionProfileProvider(widget.subscription));
-      Navigator.of(context).pop();
+      closeProviderPage(context);
     } catch (error) {
       if (mounted) {
         setState(() => _formError = context.l10n.engineProviderSaveFailed(describeProviderError(error)));
@@ -118,6 +133,8 @@ class _ModelContextPageState extends ConsumerState<ModelContextPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final sameHost = ref.watch(chatDraftOwnerProvider) == _owner;
+    final error = sameHost ? _formError : l10n.engineSettingsHostChanged;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final scheme = theme.colorScheme;
@@ -180,11 +197,11 @@ class _ModelContextPageState extends ConsumerState<ModelContextPage> {
               duration: AppMotion.of(context, AppMotion.standard),
               curve: AppMotion.std,
               alignment: Alignment.topCenter,
-              child: _formError == null
+              child: error == null
                   ? const SizedBox(width: double.infinity)
                   : Padding(
                       padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-                      child: Text(_formError!, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
+                      child: Text(error, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
                     ),
             ),
             const SizedBox(height: FormBottomBar.height),
@@ -201,7 +218,7 @@ class _ModelContextPageState extends ConsumerState<ModelContextPage> {
           bottom: MediaQuery.viewInsetsOf(context).bottom,
           child: FormBottomBar(
             child: FilledButton(
-              onPressed: _saving ? null : _submit,
+              onPressed: _saving || !sameHost ? null : _submit,
               child: _saving
                   ? Row(
                       mainAxisSize: MainAxisSize.min,

@@ -20,7 +20,7 @@ const compiled = ts.transpileModule(readFileSync(source, 'utf8'), { compilerOpti
 const plain = value => Object.prototype.toString.call(value) === '[object Map]' ? Object.fromEntries(value) : value;
 const clone = value => JSON.parse(JSON.stringify(value));
 // StandardMessageCodec MAP decodes every nested Dart map as an ETS Map.
-const codecValue = value => Array.isArray(value) ? value.map(codecValue) :
+const codecValue = value => value instanceof Uint8Array ? value : Array.isArray(value) ? value.map(codecValue) :
   value !== null && typeof value === 'object' ? new Map(Object.entries(value).map(([k, v]) => [k, codecValue(v)])) : value;
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const host = JSON.stringify({ kind: 'local', id: 'local' });
@@ -89,8 +89,21 @@ function fixture(t, { directory, hooks = {}, launchWant = {} } = {}) {
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled.outputText, {
-    module, exports: module.exports, Map,
+    module, exports: module.exports, Map, Uint8Array,
     require(name) {
+      if (name === '@ohos.multimedia.image') return { default: {
+        PixelMapFormat: { RGBA_8888: 3 },
+        createImageSource(bytes) {
+          return {
+            async createPixelMap() {
+              const first = new Uint8Array(bytes)[0];
+              if (first !== 137) throw Error('invalid PNG');
+              return { first, async release() { calls.push('icon:released'); } };
+            },
+            async release() { calls.push('source:released'); },
+          };
+        },
+      } };
       if (name === '@ohos.notificationManager') return { default: notification };
       if (name === '@ohos.app.ability.wantAgent') return { default: {
         OperationType: { START_ABILITY: 1, SEND_COMMON_EVENT: 4 }, WantAgentFlags: { CONSTANT_FLAG: 4 },
@@ -228,6 +241,20 @@ const running = (extra = {}) => ({
 const live = (f, activity = running()) => f.call('live', { enabled: true, activity });
 const hasLive = f => f.active.has('0:dsh-chat:live');
 const ok = result => assert.equal(result.error, undefined, JSON.stringify(result));
+
+test('working notifications keep the pet on tap, with text fallback when the still cannot decode', async t => {
+  const f = fixture(t); f.attach();
+  const send = petPng => f.call('live', { enabled: true, activity: running(), petPng });
+  ok(await send(new Uint8Array([0, 137, 80, 78, 71]).subarray(1)));
+  assert.equal(f.published[0].tapDismissed, false);
+  assert.deepEqual(f.published[0].largeIcon, { first: 137 });
+  assert(f.calls.indexOf('icon:released') > f.calls.indexOf('publish:done'));
+  ok(await send(new Uint8Array([0])));
+  assert.equal(f.published[1].largeIcon, undefined);
+  assert.equal(f.published[1].content.normal.text, running().publicText);
+  assert.equal(f.calls.filter(c => c === 'source:released').length, 2);
+  assert.equal(f.active.size, 1);
+});
 
 // Status describes OS permission and the selected backend, not an active card.
 test('441 liveStatus reports ordinary capability without claiming Kit or display', async t => {

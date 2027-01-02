@@ -4,7 +4,9 @@
 # bundle left behind that test/support/bundle.dart does not put back. CI names
 # such files in a warning on the Flutter job.
 test/agents/lineage_test.dart
+test/chat/jump_hysteresis_test.dart
 test/chat/markdown_golden_test.dart
+test/chat/run_info_golden_test.dart
 test/phone/operator/phone_operator_bridge_test.dart
 test/plugins/native/composer_strip_lifecycle_test.dart
 test/providers/provider_model_test.dart

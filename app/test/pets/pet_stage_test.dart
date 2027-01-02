@@ -15,9 +15,12 @@ import 'package:dsh_app/pets/pet_prefs.dart';
 import 'package:dsh_app/pets/pet_sheets.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/pets/pet_state.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/widgets/auto_approve_pill.dart';
 import 'package:dsh_app/ui/pets/pet_bubble.dart';
 import 'package:dsh_app/ui/pets/pet_perch.dart';
 import 'package:dsh_app/ui/pets/pet_sprite.dart';
@@ -27,6 +30,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../agents/support.dart' show agentsOverrides, brokenId, sampleAgentSessions;
+import '../chat/support/harness.dart' show ChatHarness, pumpFrames;
 import 'support.dart';
 
 late TestClock clock;
@@ -222,6 +227,34 @@ void main() {
   });
 
   group('drag and keep-out', () {
+    testWidgets('#4192 the pet can be dragged across a narrow permission banner without tapping it', (tester) async {
+      usePhoneView(tester);
+      await warmSheets(tester, deepy, [deepy.animFor(PetStateName.idle), deepy.animations['react-drag']!]);
+      final harness = ChatHarness(
+        session: brokenId,
+        states: {brokenId: const ChatState(loading: false, autoApprove: true)},
+        extra: [
+          ...agentsOverrides(sampleAgentSessions()),
+          ...petOverrides(pack: deepy, clock: clock),
+        ],
+      );
+      await tester.pumpWidget(testApp(const ChatScreen(), overrides: harness.overrides));
+      await pumpFrames(tester, 12);
+      final button = find.byType(AutoApprovePill);
+      expect(petLayer(tester).perch, PerchKind.banner);
+      final y = tester.getRect(button).top;
+      final before = footX(tester, deepy);
+      await tester.dragFrom(hitBox(tester, deepy).center, const Offset(155, -18));
+      await pumpFrames(tester, 8);
+      expect(footX(tester, deepy) - before, greaterThan(125));
+      expect(footY(tester, deepy), closeTo(y, 0.5));
+      final chat = harness.controllers[brokenId]!;
+      expect(chat.autoApproveToggles, isEmpty);
+      await tester.tap(button);
+      await pumpFrames(tester, 4);
+      expect(chat.autoApproveToggles, [false]);
+    });
+
     testWidgets('dragged along: snaps onto the perch, the share is kept', (tester) async {
       await pumpPet(tester, warm: ['react-drag']);
       final start = footX(tester, deepy);
@@ -237,9 +270,40 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect((footY(tester, deepy) - composer.top).abs(), lessThanOrEqualTo(0.5));
+      expect(petLayer(tester).playing!.name, 'idle', reason: 'no drop in the stock pack');
       expect(footX(tester, deepy) - start, closeTo(100, 1));
       final share = container.read(petPrefsProvider).position;
       expect(share, closeTo((start + 100 - composer.left) / composer.width, 0.005));
+    });
+
+    testWidgets('#3581 a released drag plays one landing reaction, a tap or cancelled drag does not', (tester) async {
+      final pack = deepyWith({
+        'reactions': {'drag': 'react-drag', 'drop': 'react-left', 'drop2': 'react-right'},
+      });
+      await pumpPet(tester, pack: pack, warm: ['react-drag', 'react-left', 'react-right']);
+      await tester.tapAt(hitBox(tester, pack).center);
+      await tester.pump();
+      expect(petLayer(tester).playing!.name, 'idle');
+      for (final cancel in [true, false]) {
+        final gesture = await tester.startGesture(hitBox(tester, pack).center);
+        await gesture.moveBy(const Offset(40, -10));
+        await tester.pump();
+        expect(petLayer(tester).playing!.name, 'react-drag');
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        await tester.pump();
+        final name = petLayer(tester).playing!.name;
+        if (cancel) {
+          expect(name, 'idle');
+        } else {
+          expect(name, isIn(['react-left', 'react-right']));
+        }
+        await tester.pump(const Duration(seconds: 3));
+        expect(petLayer(tester).playing!.name, 'idle');
+      }
     });
 
     testWidgets('the jump-to-bottom key is a keep-out area', (tester) async {
@@ -589,6 +653,21 @@ void main() {
       expect((r.bottom - (head - PetBubbleMetrics.lift)).abs(), lessThanOrEqualTo(0.5));
       expect(r.left, greaterThanOrEqualTo(PetMetrics.bubbleMargin - 0.01));
       expect(r.height, PetBubbleMetrics.height);
+      final context = tester.element(find.byType(Composer));
+      final metrics = FixedScrollMetrics(
+        minScrollExtent: 0,
+        maxScrollExtent: 900,
+        pixels: 0,
+        viewportDimension: 480,
+        axisDirection: AxisDirection.down,
+        devicePixelRatio: 1,
+      );
+      ScrollStartNotification(metrics: metrics, context: context, dragDetails: DragStartDetails()).dispatch(context);
+      await tester.pump();
+      expect(bubble, findsNothing);
+      ScrollEndNotification(metrics: metrics, context: context).dispatch(context);
+      await tester.pump();
+      expect(bubble, findsOneWidget);
       await tester.tap(bubble);
       await tester.pump();
       expect(container.read(currentSessionProvider), 'other');

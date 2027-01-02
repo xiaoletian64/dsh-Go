@@ -86,6 +86,8 @@ test('shared agent modules match byte for byte between agent-host and bridge', (
     'agents/room-sync.js',
     'agents/room-view.js',
     'agents/rooms.js',
+    'agents/session-history.js',
+    'agents/workspace-files.js',
     'hive/feed.js',
     'hive/node.js',
     'hive/room.js',
@@ -255,7 +257,7 @@ test('room commands reject on disk errors without creating phantom rooms, publis
   await s.settle();
   assert.ok(readFileSync(log, 'utf8').includes(room));
   assert.deepEqual(hiveRoomIds(), [room]);
-  assert.deepEqual(roomFeedNames(), [`t/${room}`]);
+  assert.deepEqual(roomFeedNames(), [`t/${room}`, `t/${room}/recent`]);
 
   const [key] = s.sessions.keys();
   const recordsBefore = s.room(room).all().length;
@@ -277,7 +279,7 @@ test('room commands reject on disk errors without creating phantom rooms, publis
     await s.settle();
 
     assert.deepEqual(hiveRoomIds(), [room], 'failed work(title) must not index a phantom room');
-    assert.deepEqual(roomFeedNames(), [`t/${room}`], 'failed work(title) must not create a phantom feed');
+    assert.deepEqual(roomFeedNames(), [`t/${room}`, `t/${room}/recent`], 'failed work(title) must not create a phantom feed');
     assert.equal(s.room(room).all().length, recordsBefore, 'failed commands must not publish records to t/<room>');
     assert.deepEqual(s.said(room), saidBefore, 'failed say/post must not appear in room transcript');
     assert.deepEqual(s.tasks(room), tasksBefore, 'failed add/work must not appear on board');
@@ -432,6 +434,21 @@ test('a stale interrupt preserves the current follow-up queue', async t => {
   sessions[0].finish();
   await tick();
   assert.deepEqual(sessions[0].submitted, ['old', 'current', 'queued']);
+});
+
+test('legacy empty snapshots preserve model and effort, not permissions, and explicit resets still clear', async t => {
+  const { root, remove } = directory(); t.after(remove);
+  const defaults = new PeerDefaults(root);
+  await defaults.keep({ codex: { model: 'one', mode: 'full-access' }, claude: { model: 'two', effort: 'high' } });
+  await defaults.keep({ codex: null });
+  assert.deepEqual(await defaults.of('codex'), { model: 'one' });
+  await defaults.keep({ codex: { model: 'one', mode: 'full-access' } });
+  await defaults.keep({ codex: {}, claude: {} });
+  assert.deepEqual(await defaults.of('codex'), { model: 'one' });
+  assert.deepEqual(await new PeerDefaults(root).of('claude'), { model: 'two', effort: 'high' });
+  await defaults.keep({ codex: { model: 'new' }, claude: { reset: true } });
+  assert.deepEqual(await defaults.of('codex'), { model: 'new' });
+  assert.deepEqual(await defaults.of('claude'), {});
 });
 
 test('concurrent peer defaults survive restart and failed writes never become visible', async t => {

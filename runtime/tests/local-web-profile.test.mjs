@@ -44,6 +44,7 @@ async function fixture(t, mode, manifest) {
 import { initProfile, readProfileManifest, resolveProfileDir } from './opt/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js';
 import { PROFILE_TEMPLATES } from './opt/dsh/node_modules/@deepseek-ai/dsh-official-bundles/lib/index.js';
 import { writeFileSync } from 'node:fs';
+import { getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 const name = process.argv[2] === '--profile' ? process.argv[3] : 'web';
 if (process.argv[4] === '--from-default-profile') {
   const { initializeProfileFromDefault } = await import('./opt/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js');
@@ -51,6 +52,7 @@ if (process.argv[4] === '--from-default-profile') {
 } else initProfile(resolveProfileDir(name), PROFILE_TEMPLATES.web.bundles);
 readProfileManifest('dsh', resolveProfileDir(name));
 writeFileSync(new URL('./observed.json', import.meta.url), JSON.stringify(process.argv.slice(2)));
+writeFileSync(new URL('./attempt-timeout', import.meta.url), String(getDefaultAutoSelectFamilyAttemptTimeout()));
 console.log('profile ready');
 `);
   let command;
@@ -81,9 +83,9 @@ console.log('profile ready');
   return {
     root,
     manifestPath,
-    start(cache = '1') {
+    start(cache = '1', network = {}) {
       return spawnSync(...command, { encoding: 'utf8', timeout: 15000, env: {
-        ...process.env, DSH_HOME: home, DSH_GO_BOOT_CACHE: cache,
+        ...process.env, DSH_HOME: home, DSH_GO_BOOT_CACHE: cache, ...network,
         DSH_GO_DIRECT_MAIN: mode === 'direct' ? '1' : '0',
       } });
     },
@@ -127,6 +129,20 @@ test('safe startup keeps the official reset, then adds the bundle in the isolate
 });
 
 for (const mode of ['shim', 'direct']) {
+  test(`${mode}: allow slow TCP handshakes without overriding configured attempt timeouts`, async t => {
+    const f = await fixture(t, mode);
+    const timeout = () => readFile(join(f.root, 'attempt-timeout'), 'utf8');
+    const slow = { DSH_GO_SLOW_CONNECT: '1', NODE_OPTIONS: '' };
+    started(f.start('1', { DSH_GO_SLOW_CONNECT: '0', NODE_OPTIONS: '' }));
+    assert.equal(await timeout(), '250');
+    started(f.start('1', slow));
+    assert.equal(await timeout(), '2000');
+    for (const ms of ['800', '250']) {
+      started(f.start('0', { ...slow, NODE_OPTIONS: '--network-family-autoselection-attempt-timeout=' + ms }));
+      assert.equal(await timeout(), ms);
+    }
+  });
+
   test(`${mode}: an old profile gains the bundle once, including with the cache disabled`, async t => {
     const old = { name: 'old-web', dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } } };
     const f = await fixture(t, mode, old);

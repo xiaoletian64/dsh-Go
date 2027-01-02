@@ -31,6 +31,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'config/plugin_config_entries.dart';
 import 'plugin_detail_sheet.dart' show PluginHero;
+import 'plugin_description.dart';
 import 'plugin_widgets.dart';
 import 'voice_scribe_settings_page.dart';
 
@@ -47,7 +48,7 @@ enum _Scope { global, presets }
 
 /// Rows grouped for the page: problems first, then by bundle (Loader
 /// order), the version beside the bundle's name; components without a
-/// Chinese name go to [system] (shown folded). Pure for testing.
+/// display name go to [system] (shown folded). Pure for testing.
 ({List<(String title, List<InventoryItem> items)> groups, List<InventoryItem> system}) groupInventory(
   List<InventoryItem> items,
 ) {
@@ -123,7 +124,8 @@ class _PluginInventoryPageState extends ConsumerState<PluginInventoryPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final connected = ref.watch(activeConnectionProvider).value != null;
+    final connection = ref.watch(activeConnectionProvider).value;
+    final connected = connection != null && (!connection.isThisComputer || connection.hasDsh);
     final async = ref.watch(pluginInventoryProvider);
     final snapshot = async.value;
     final presets = snapshot?.inventory.presets ?? const <PresetPlugins>[];
@@ -186,7 +188,7 @@ class _PluginInventoryPageState extends ConsumerState<PluginInventoryPage> {
         SliverList.list(
           children: [
             if (!connected)
-              const FeatureOffline()
+              const DshFeatureOffline()
             else if (snapshot == null && async.hasError)
               FeatureMessage(
                 icon: AppIcons.error,
@@ -424,7 +426,7 @@ class InventorySheet extends ConsumerWidget {
                 ),
                 if (item.description case final description?) ...[
                   const SizedBox(height: 16),
-                  SelectableText(description, style: theme.textTheme.bodyMedium?.copyWith(height: 1.7)),
+                  PluginDescription(description),
                 ],
                 if (item.metaError case final error?) ...[
                   const SizedBox(height: 12),

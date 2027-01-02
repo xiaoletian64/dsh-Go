@@ -1,30 +1,49 @@
 {
   "fileSharingTitle": "Ubuntu directory sharing",
   "fileSharingWorkspaceTitle": "Share workspace directory",
-  "fileSharingWorkspaceHint": "Let external file managers or apps read and write /root/workspace while the engine runs.",
-  "fileSharingWorkspaceActive": "Enabled: SAF-compatible apps can access /root/workspace.",
+  "fileSharingWorkspaceHint": "Let other apps read and write /root/workspace",
+  "fileSharingWorkspaceActive": "On: other apps can read and write /root/workspace",
   "fileSharingRootMaintenanceTitle": "Ubuntu rootfs (maintenance mode)",
-  "fileSharingRootMaintenanceHint": "Advanced: stops the engine and locks startup so file managers can repair system libraries or config in rootfs.",
-  "fileSharingRootMaintenanceActive": "Maintenance mode active: engine startup is locked. Turn off when done.",
+  "fileSharingRootMaintenanceHint": "Stops the engine and opens all system files for repair. Mistakes can break startup",
+  "fileSharingRootMaintenanceActive": "The engine is locked. Turn this off when you’re done",
   "fileSharingOpenFilesTitle": "Open in file manager",
-  "fileSharingOpenFilesHint": "Exposed via Android SAF only; this directory will not appear over USB (MTP).",
+  "fileSharingOpenFilesHint": "Not visible on a computer over USB",
   "fileSharingWorking": "Working…",
-  "fileSharingEnableRootTitle": "Turn on Ubuntu rootfs maintenance mode?",
-  "fileSharingEnableRootBody": "This stops Ubuntu and the DSH engine completely and locks engine startup so external edits won't collide with a running container.\n\nThe full rootfs (including system libraries, scripts, and config) will be exposed to SAF file managers you authorize. Turn maintenance mode off right after repairs to resume starting the engine.",
-  "fileSharingEnableRootConfirm": "Stop engine and enable",
-  "fileSharingDisableRootTitle": "Turn off maintenance mode and resume",
+  "fileSharingEnableRootTitle": "Stop the engine and turn on maintenance mode?",
+  "fileSharingEnableRootBody": "File managers you allow can change every system file, and mistakes can break startup. The engine stays locked until you turn this off.",
+  "fileSharingEnableRootConfirm": "Stop and turn on",
   "fileSharingBannerTitle": "Ubuntu rootfs maintenance mode is on",
-  "fileSharingBannerBody": "Engine startup is locked while rootfs is exposed to external file managers. Turn it off once repairs are done.",
+  "fileSharingBannerBody": "The engine is locked. Turn off maintenance mode when you’re done, then start it.",
   "fileSharingBannerOpen": "Mount guide",
   "fileSharingBannerExitAndStart": "Exit and start engine",
-  "fileSharingBannerExitOnly": "Exit maintenance",
   "fileSharingMountGuideTitle": "How to mount DSH Go folders",
-  "fileSharingMountGuideBody": "Your system doesn't expose a built-in DocumentsUI picker (common on some custom Android ROMs). Mount manually with a SAF file manager:\n\n1. Open MT Manager or Material Files\n2. Choose \"Add local storage\" / \"Storage Access Framework\" in the sidebar\n3. Select the DSH Go workspace or rootfs entry to grant access\n\nNote: this folder won't appear over USB (MTP). Turning the switch off immediately revokes access for saved bookmarks.",
-  "fileSharingMountGuideEnableFirst": "Turn on Workspace sharing or Ubuntu rootfs maintenance mode first, then mount from your file manager.",
+  "fileSharingMountGuideBody": "Your system has no built-in way in, so add it in a file manager:\n\n1. Open MT Manager or Material Files\n2. Choose “Add local storage” in the sidebar\n3. Pick a folder under “DSH Go” and allow access\n\nAccess ends as soon as you turn sharing off.",
+  "fileSharingMountGuideEnableFirst": "Turn on one of the sharing switches above first.",
   "fileSharingFailureAction": "Rootfs maintenance",
   "fileSharingEngineLocked": "Rootfs maintenance mode (startup locked)",
   "fileSharingUnavailable": "Ubuntu directory sharing isn't supported in this version. Update the app.",
   "fileSharingSaveFailed": "Couldn't save directory sharing setting. Try again.",
-  "fileSharingErrorLocked": "Rootfs maintenance mode is on. Turn it off before starting the engine.",
-  "fileSharingErrorFailed": "Operation didn't finish. Check engine status and logs."
+  "fileSharingErrorLocked": "Maintenance mode is on. Turn it off to start the engine.",
+  "fileSharingErrorFailed": "Operation didn't finish. Check engine status and logs.",
+  "fileSharingBackupTitle": "Back up home directory",
+  "fileSharingBackupHint": "Saves /root as a ZIP, hidden files included",
+  "fileSharingBackupBody": "The ZIP isn’t encrypted and may hold chats, keys and sign-ins, so save it somewhere you trust. Until it’s done, don’t edit files or leave maintenance mode.",
+  "fileSharingBackupSaved": "Files backed up: {files}. Items skipped: {skipped}.",
+  "fileSharingBackupFailed": "The backup didn’t finish. Check free space, delete the partial ZIP and try again.",
+  "fileSharingBackupDestination": "Choose a location outside DSH Go shared folders.",
+  "fileSharingBackupUnavailable": "Couldn’t choose a location. Make sure maintenance mode is on, or copy the files in a file manager.",
+  "@fileSharingBackupSaved": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "fileSharingBackupDshOnly": "Back up only /root/.dsh",
+  "fileSharingBackupDshOnlyHint": "Chats, history and settings, without workspaces",
+  "fileSharingBackupAsk": "Back up the home folder?",
+  "fileSharingBackupConfirm": "Choose location"
 }

@@ -27,7 +27,6 @@
   "plugslotsMoreSettings": "更多插件设置",
   "plugslotsHeaderMore": "更多插件操作",
   "plugslotsQuickPanelSection": "插件快捷入口",
-  "plugslotsDrawerShortcuts": "插件快捷方式",
   "plugslotsTerminalToolbar": "插件命令",
   "plugslotsTerminalRunConfirmTitle": "在终端执行命令？",
   "plugslotsTerminalRunConfirmBody": "「{plugin}」想在 {cwd} 执行：\n{command}",
@@ -47,7 +46,6 @@
   "plugslotsTerminalRunAction": "执行",
   "plugslotsFilesActions": "插件文件操作",
   "plugslotsDiffActions": "插件差异操作",
-  "plugslotsArtifactsActions": "插件产物操作",
   "plugslotsWantsDiff": "「{plugin}」要读取这段差异",
   "@plugslotsWantsDiff": {
     "placeholders": {
@@ -77,7 +75,6 @@
       }
     }
   },
-  "plugslotsExternalAgentHint": "使用当前主机桥接提供的插件",
   "plugslotsAttachFailed": "没能附加来自「{plugin}」的文件",
   "@plugslotsAttachFailed": {
     "placeholders": {
@@ -128,10 +125,7 @@
       }
     }
   },
-  "plugslotsClearData": "清除插件数据",
-  "plugslotsClearDataDone": "已清除插件数据",
   "plugslotsThemesSection": "插件主题",
-  "plugslotsThemesEmpty": "暂无插件提供的主题",
   "plugslotsThemePreview": "预览",
   "plugslotsThemeApply": "应用主题",
   "plugslotsThemeSafeModeFallback": "安全模式下已暂时停用插件主题",
@@ -140,7 +134,7 @@
   "plugslotsCanvasUnavailable": "此平台暂不支持插件画布",
   "plugslotsCanvasFallbackAction": "改用原生面板",
   "plugslotsCanvasCrashed": "插件画布已停止响应",
-  "plugslotsCanvasCircuitOpen": "「{plugin}」画布多次异常，已暂时停用",
+  "plugslotsCanvasCircuitOpen": "「{plugin}」的画布连续出错，已停用",
   "@plugslotsCanvasCircuitOpen": {
     "placeholders": {
       "plugin": {
@@ -149,19 +143,11 @@
     }
   },
   "plugslotsCanvasOffline": "当前无法加载插件画布资源",
-  "plugslotsCanvasOpenLinkTitle": "打开外部链接 {host}？",
-  "@plugslotsCanvasOpenLinkTitle": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
   "plugslotsCanvasRetry": "重新载入",
   "marketFlagBeforeSend": "发送前检查消息",
-  "marketFlagBeforeSendBody": "声明了发送前拦截钩子，需你手动授权后才能读取或修改待发草稿",
+  "marketFlagBeforeSendBody": "可以读取和修改你要发送的内容，要你先授权",
   "marketFlagCanvas": "离线沙箱画布",
-  "marketFlagCanvasBody": "包含仅加载本地静态资源、无外网权限的自定义画布视图",
+  "marketFlagCanvasBody": "带有自定义画面，不能联网",
   "marketFeatureNativeCanvas": "离线画布",
   "marketFeatureNativeTheme": "外观主题",
   "marketFeatureNativeHooks": "事件钩子"

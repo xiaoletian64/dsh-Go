@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:dsh_app/voice/live_words.dart';
 import 'package:dsh_app/voice/streaming_asr.dart';
+import 'package:dsh_app/voice/streaming_pcm.dart';
 
 StreamingAsrDecoder _fakeDecoder(StreamingAsrModel model) {
   File(model.tokens).writeAsStringSync('${model.joiner}:loading\n', mode: FileMode.append);
@@ -63,6 +65,13 @@ Uint8List _pcm(int value) {
   return data.buffer.asUint8List();
 }
 
+class _Tap extends StreamingPcmCapture {
+  @override
+  Future<void> start(StreamingPcmSource source) async {}
+  @override
+  Future<void> stop() async {}
+}
+
 void main() {
   late Directory directory;
   late File log;
@@ -110,6 +119,38 @@ void main() {
       'one:close',
     ]);
     expect(asr.active, isFalse);
+  });
+
+  test('offline dictation flushes the last queued frame and keeps earlier endpoint results', () async {
+    final tap = _Tap();
+    addTearDown(tap.dispose);
+    final draft = <String>[];
+    final live = LiveWords(tap, asr, model(), StreamingPcmSource.dictation, draft.add);
+    await live.start();
+    await asr.feed(_pcm(1));
+    await asr.feed(_pcm(0));
+    await asr.feed(_pcm(2));
+    expect(draft.last, '1 2');
+    final pending = asr.feed(_pcm(3));
+    expect(await live.finish(), '1 2,3');
+    await pending;
+    expect(asr.active, isFalse);
+    expect(log.readAsLinesSync().last, 'one:close');
+  });
+
+  test('late teardown of the previous draft cannot stop or hear its replacement', () async {
+    final tap = _Tap();
+    addTearDown(tap.dispose);
+    final stale = <String>[];
+    final first = LiveWords(tap, asr, model(), StreamingPcmSource.dictation, stale.add);
+    final next = LiveWords(tap, asr, model(), StreamingPcmSource.dictation, (_) {});
+    await first.start();
+    await next.start();
+    await asr.feed(_pcm(1));
+    await first.stop();
+    expect(stale, isEmpty);
+    expect(asr.active, isTrue);
+    expect(await next.finish(), '1');
   });
 
   test('cancel during model loading drops queued frames and closes the model', () async {

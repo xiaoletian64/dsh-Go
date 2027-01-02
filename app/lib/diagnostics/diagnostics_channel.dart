@@ -58,6 +58,8 @@ const diagnosticVoiceStages = {
   'error',
   'call_started',
   'capture_started',
+  'call_mic_silenced',
+  'call_audio_focus',
   'utterance_ready',
   'recognizing',
   'recognized',
@@ -69,7 +71,7 @@ const diagnosticVoiceStages = {
   'call_ended',
   'failed',
 };
-const diagnosticVoiceBackends = {'deepseek', 'cloud', 'system', 'local', 'unknown'};
+const diagnosticVoiceBackends = {'deepseek', 'cloud', 'system', 'local', 'remote', 'unknown'};
 const diagnosticErrorTypes = {
   'StateError',
   'ArgumentError',
@@ -87,7 +89,33 @@ const diagnosticErrorTypes = {
   'UnsupportedError',
   'OtherError',
 };
-final _evidenceLocation = RegExp(r'^package:(?:dsh_app|flutter)/[A-Za-z0-9_/.-]{1,120}\.dart:[0-9]{1,7}:[0-9]{1,7}$');
+
+// Android ApplicationExitInfo.getReason() constants, separate from the
+// sub-process exit status. Newer platform codes remain available as numbers.
+const _exitReasons = {
+  0: 'UNKNOWN',
+  1: 'EXIT_SELF',
+  2: 'SIGNALED',
+  3: 'LOW_MEMORY',
+  4: 'CRASH',
+  5: 'CRASH_NATIVE',
+  6: 'ANR',
+  7: 'INITIALIZATION_FAILURE',
+  8: 'PERMISSION_CHANGE',
+  9: 'EXCESSIVE_RESOURCE_USAGE',
+  10: 'USER_REQUESTED',
+  11: 'USER_STOPPED',
+  12: 'DEPENDENCY_DIED',
+  13: 'OTHER',
+  14: 'FREEZER',
+  15: 'PACKAGE_STATE_CHANGE',
+  16: 'PACKAGE_UPDATED',
+};
+
+// AOT stack frames often have a line number without a source column.
+const diagnosticLocationPattern =
+    r'(?:package:(?:dsh_app|flutter)/[A-Za-z0-9_/.-]{1,120}\.dart:[0-9]{1,7}(?::[0-9]{1,7})?|aot:0x[0-9a-f]{1,16})';
+final _evidenceLocation = RegExp('^$diagnosticLocationPattern\$');
 
 /// Never accept exception bodies, audio, traces or arbitrary native strings.
 Map<String, Object?> diagnosticEvidenceFacts(Object? raw) {
@@ -136,12 +164,19 @@ Map<String, Object?> diagnosticEvidenceFacts(Object? raw) {
           for (final key in const ['reason', 'status', 'importance', 'pssKb', 'rssKb']) {
             if (row[key] is int) fields[key] = row[key];
           }
+          if (_exitReasons[fields['reason']] case final label?) fields['reasonName'] = label;
+          if (row['mainProcess'] is bool) fields['mainProcess'] = row['mainProcess'];
         }
       }
       final size = utf8.encode(jsonEncode(fields)).length + 1;
       if (size > remaining) break;
       remaining -= size;
       result.add(fields);
+    }
+    // Android reports newest first. Reports and other platforms keep the
+    // newest events at the end, where the compact summary takes its sample.
+    if (kind == 'processExits') {
+      result.sort((a, b) => (a['at'] as int).compareTo(b['at'] as int));
     }
     return result;
   }
@@ -180,7 +215,8 @@ class NativeDiagnostics {
 
   /// `manufacturer`, `brand`, `model`, `android`, `sdkInt`, `abis`,
   /// `memoryMb`, `freeStorageMb`, and `display` (`widthPx`, `heightPx`,
-  /// `density`, `densityDpi`, `fontScale`).
+  /// `density`, `densityDpi`, `fontScale` and optional Android refresh facts
+  /// `refreshMode`, `reportedHz`, `maxHz`, `requestedHz`, `beforeReleaseHz`).
   final Map<String, Object?> device;
 
   /// Summary of `assets/runtime/manifest.json`: versions, sizes, file count.
@@ -193,6 +229,9 @@ class NativeDiagnostics {
   final Map<String, Object?> evidence;
 }
 
+/// Bytes attributed to this app by Android. Cache is part of data.
+typedef AppStorage = ({int appBytes, int dataBytes, int cacheBytes, int? openDeletedBytes});
+
 /// MethodChannel `dsh/diagnostics`. Without the native side (tests, other
 /// platforms) it answers empty.
 class DiagnosticsChannel {
@@ -201,6 +240,52 @@ class DiagnosticsChannel {
 
   final MethodChannel channel;
   final String _imeSource;
+
+  /// For the Android storage card only. Never included in a diagnostic report.
+  Future<AppStorage?> appStorage() async {
+    try {
+      final raw = await channel.invokeMethod<Object?>('appStorage');
+      if (raw case {'appBytes': int app, 'dataBytes': int data, 'cacheBytes': int cache}) {
+        final held = raw['openDeletedBytes'];
+        return (
+          appBytes: app,
+          dataBytes: data,
+          cacheBytes: cache,
+          openDeletedBytes: held is int && held > 0 ? held : null,
+        );
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Android app process and visible local runtime memory, in KiB. Manual samples only.
+  Future<Map<String, int>> appProcessMemory() async {
+    try {
+      final raw = await channel.invokeMethod<Object?>('appProcessMemory');
+      if (raw is! Map) return const {};
+      return {
+        for (final key in const [
+          'pssKb',
+          'rssKb',
+          'javaHeapKb',
+          'nativeHeapKb',
+          'graphicsKb',
+          'codeKb',
+          'engineRssKb',
+          'helpersRssKb',
+        ])
+          if (raw[key] case final int kb when kb >= 0) key: kb,
+      };
+    } on MissingPluginException {
+      return const {};
+    } on PlatformException {
+      return const {};
+    }
+  }
 
   Future<void> recordVoiceStage(String stage, {String backend = 'unknown', int? code}) async {
     if (!diagnosticVoiceStages.contains(stage) || !diagnosticVoiceBackends.contains(backend)) return;

@@ -355,7 +355,8 @@ internal class ScriptedPhoneDriver(
         val since = begin(tool, element, action)
         val captured = if (waitPolicy == BenchmarkWaitPolicy.RUNTIME) {
             // Global keys have no dispatch capture in MainScreenDriver; do not borrow a stale screen.
-            val observations = ActionObservations(previous.frame.observation(), dispatchFrame?.observation())
+            val observations = ActionObservations(previous.frame.observation(), dispatchFrame?.observation(),
+                scrolled = action is PhoneAction.Scroll)
             waitCapture(since, observations.waitBaseline, 1_500, 300,
                 previousPoorTree = observations.previousPoorTree, unfinishedMs = 1_600)
         } else {

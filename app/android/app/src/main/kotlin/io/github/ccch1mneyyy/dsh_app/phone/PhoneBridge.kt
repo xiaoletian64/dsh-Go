@@ -42,11 +42,12 @@ import kotlin.concurrent.thread
 class PhoneBridge(
     private val server: McpServer,
     private val log: (String) -> Unit,
-    private val admit: (McpServer.Dispatch.Call) -> PhoneCallWork = { call -> PhoneCallWork({ call.run() }) },
+    private val admit: (McpServer.Dispatch.Call, Any) -> PhoneCallWork = { call, _ -> PhoneCallWork({ call.run() }) },
     private val admitEnd: (McpServer.Dispatch.RunEnd) -> EndWork = { EndWork(it.ack()) {} },
     private val skillWork: (McpServer.Dispatch.Skills) -> (() -> String) = { request ->
         { McpServer.error(request.id, McpServer.METHOD_NOT_FOUND, "Skill service unavailable") }
     },
+    private val relayClosed: (Any) -> Unit = {},
 ) {
     class EndWork(val reply: String, val finish: () -> Unit)
     @Volatile private var running = false
@@ -204,6 +205,7 @@ class PhoneBridge(
             return
         }
         thread(name = "dsh-phone-conn", isDaemon = true) {
+            val relay = Any()
             try {
                 timeout(HELLO_TIMEOUT_MS)
                 val hello = readLine(input, MAX_HELLO) ?: return@thread
@@ -246,7 +248,7 @@ class PhoneBridge(
                         is McpServer.Dispatch.Call -> {
                             // Admission and stop share the launch lock; queued work carries its epoch.
                             val invoke = synchronized(this@PhoneBridge) {
-                                if (current(token)) admit(d) else null
+                                if (current(token)) admit(d, relay) else null
                             } ?: break
                             // The timer commits a reply only. Socket writes stay on the existing
                             // pool; the original call body retains its resource/drain ownership.
@@ -260,6 +262,7 @@ class PhoneBridge(
                 open -= sock
                 runCatching { sock.close() }
                 slots.release()
+                relayClosed(relay)
             }
         }
     }

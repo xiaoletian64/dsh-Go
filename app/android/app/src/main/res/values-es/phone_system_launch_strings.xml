@@ -2,7 +2,7 @@
 <resources>
     <string name="phone_system_start_attempted">Se intentó %1$s. Comprueba la pantalla real; la respuesta del sistema no confirma que se completó.</string>
     <string name="phone_system_start_rejected">Se intentó %1$s, pero la llamada del sistema falló. Comprueba el estado real antes de reintentar.</string>
-    <string name="phone_system_review_notice">Comprueba si la acción original se completó. Si no, complétala tú y toca Continuar. DSH no volverá a enviar la solicitud original.</string>
+    <string name="phone_system_review_notice">Comprueba si la acción se completó. Si no, termínala tú y toca Continuar. DSH no la enviará de nuevo.</string>
     <string name="phone_system_review_unavailable">La revisión manual no está disponible. La solicitud original ya se intentó y no se repetirá; revisa la pantalla directamente.</string>
     <string name="phone_system_review_timeout">Se agotó el tiempo de revisión manual. El resultado real sigue siendo desconocido; compruébalo antes de pedir nada más.</string>
     <string name="phone_system_review_continued">Tocaste Continuar. Se usará la pantalla actual para comprobar el estado; no se reenvió la solicitud original.</string>

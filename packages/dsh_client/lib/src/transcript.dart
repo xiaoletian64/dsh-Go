@@ -7,6 +7,7 @@
 library;
 
 import 'dart:collection';
+import 'dart:convert';
 
 import 'goals_api.dart';
 import 'json.dart';
@@ -119,7 +120,9 @@ final class ToolChatItem extends ChatItem {
     this.seq,
     this.callSeq,
     this.phoneRunId,
+    this.subcalls = const [],
     this.resultParts = const [],
+    this.hasAgentImages = false,
     this.failure,
     this.approvalOutcome,
     this.pendingApproval,
@@ -138,7 +141,14 @@ final class ToolChatItem extends ChatItem {
   /// Null before dispatch or when an item is constructed without a call event.
   final int? callSeq;
   final String? phoneRunId;
+
+  /// Logged PTC children, in dispatch order. They are read-only details of
+  /// this call, not independent requests, approvals or native plugin cards.
+  final List<ToolChatItem> subcalls;
   final List<Part> resultParts;
+
+  /// The agent bridge serves this row's images separately, by image ID.
+  final bool hasAgentImages;
   final ToolFailure? failure;
   final ApprovalOutcome? approvalOutcome;
 
@@ -373,6 +383,23 @@ class ChatTranscript {
     return _items = LiveChatItems._(durable, tail);
   }
 
+  // The stream and the durable log can cross on reconnect. Apply the same
+  // rule as the commit path even when the commit arrived first. A retry of
+  // the same step started at or after the commit is still a new attempt.
+  bool _alreadyCommitted(int turn, int step, int startedAfterSeq) {
+    var seq = _log.lastKey();
+    while (seq != null && seq > startedAfterSeq) {
+      final event = _log[seq];
+      if (event
+          case AssistantMessageEvent(turn: final t, step: final s) ||
+              AssistantAttemptEvent(turn: final t, step: final s)) {
+        if (turn == t && step == s) return true;
+      }
+      seq = _log.lastKeyBefore(seq);
+    }
+    return false;
+  }
+
   /// Applies one event; returns `true` when [items] may have changed.
   bool apply(DshEvent event) {
     switch (event) {
@@ -390,7 +417,7 @@ class ChatTranscript {
         }
         _recomputeTitle();
         final active = event.activeAttempt;
-        if (active != null) {
+        if (active != null && !_alreadyCommitted(active.turn, active.step, active.startedAfterSeq)) {
           final draft = _Draft(active.attemptId, active.turn, active.step, active.startedAfterSeq);
           for (final timed in active.chunks) {
             draft.apply(timed.chunk);
@@ -425,6 +452,7 @@ class ChatTranscript {
         _logChanged(appended: appended ? event : null);
         return true;
       case AssistantStreamStarted():
+        if (_alreadyCommitted(event.turn, event.step, event.startedAfterSeq)) return false;
         _drafts[event.attemptId] = _Draft(event.attemptId, event.turn, event.step, event.startedAfterSeq);
         _items = null;
         return true;
@@ -494,6 +522,8 @@ class ChatTranscript {
     for (final e in page.events) {
       _log[e.seq] = e;
     }
+    // A stale attempt's commit may have fallen outside the first snapshot.
+    _drafts.removeWhere((_, d) => _alreadyCommitted(d.turn, d.step, d.startedAfterSeq));
     hasMoreHistory = page.hasMore;
     _recomputeTitle();
     _logChanged();
@@ -640,6 +670,7 @@ class _DurableFold {
     UserMessageEvent() => event.isHumanPrompt || showSyntheticUserMessages,
     AssistantMessageEvent() ||
     ToolCallEvent() ||
+    UnknownEvent(type: 'tool/ptc-dispatch-start' || 'tool/ptc-dispatch') ||
     ToolResultEvent(isSurfaceReplacement: false) ||
     ApprovalAskedEvent(callId: _?) ||
     ApprovalDecidedEvent() ||
@@ -687,16 +718,30 @@ class _DurableFold {
         final saidAt = screenLine ? asEpochMs(event.data['saidAtUtc']) : null;
         if (text.trim().isNotEmpty || reasoning.trim().isNotEmpty || event.interrupted) {
           final rowKey = 'm${event.turn}.${event.step}';
+          final phase = message.answerPhase;
+          final split = phase.start > 0;
+          if (split) {
+            items.add(
+              AssistantChatItem(
+                id: 'a${event.seq}#progress',
+                seq: event.seq,
+                time: saidAt ?? event.time,
+                text: text.substring(0, phase.start),
+                reasoning: reasoning,
+                model: message.source.model,
+              ),
+            );
+          }
           items.add(
             AssistantChatItem(
               id: 'a${event.seq}',
               rowKey: messageKeys.add(rowKey) ? rowKey : null,
               seq: event.seq,
               time: saidAt ?? event.time,
-              text: text,
-              reasoning: reasoning,
+              text: split ? text.substring(phase.start) : text,
+              reasoning: split ? '' : reasoning,
               interrupted: event.interrupted,
-              isFinalAnswer: message.isFinalAnswer,
+              isFinalAnswer: phase.isFinal,
               screenLine: screenLine,
               usage: event.usage,
               model: message.source.model,
@@ -714,6 +759,9 @@ class _DurableFold {
         if (event.name == 'mcp__phone__task') {
           builder.phoneRunId = event.phoneRunId;
         }
+      case UnknownEvent(type: 'tool/ptc-dispatch-start' || 'tool/ptc-dispatch'):
+        final owner = tools[event.data['rootCallId']];
+        if (owner != null && owner.name == 'run_code') owner.recordSubcall(event);
       case ToolResultEvent(isSurfaceReplacement: false):
         final referenced = callsBySeq[event.callSeq];
         if (referenced != null && referenced.callId != event.callId) break;
@@ -800,6 +848,57 @@ class _ToolBuilder {
   ToolChatItem? _item;
   ToolResultEvent? _itemResult;
 
+  // Start and finish carry the same identity and arguments. Updating a
+  // linked map keeps dispatch order when concurrent calls settle out of order.
+  Map<String, ({String parent, String name, String args, bool? failed, List<Part> parts})>? _dispatches;
+
+  void recordSubcall(UnknownEvent event) {
+    final data = event.data;
+    if (data case {'subCallId': final String id, 'parentCallId': final String parent, 'name': final String name}) {
+      if (id == callId) return;
+      final args = data['arguments'];
+      final content = data['content'];
+      (_dispatches ??= {})[id] = (
+        parent: parent,
+        name: name,
+        args: args is String ? args : jsonEncode(args ?? const {}),
+        failed: event.type == 'tool/ptc-dispatch-start' ? null : data['isError'] == true,
+        // Only project logged text. Do not turn metadata into interactive
+        // cards, resolve file references, or expose internal reasoning.
+        parts: [
+          if (content is String) TextPart(content),
+          for (final part in asListOrEmpty(content))
+            if (part case {'type': 'text', 'text': final String text}) TextPart(text),
+        ],
+      );
+      _item = null;
+    }
+  }
+
+  List<ToolChatItem> _subcalls() {
+    final dispatches = _dispatches;
+    if (dispatches == null) return const [];
+    final children = <String, List<String>>{};
+    dispatches.forEach((id, d) => (children[d.parent] ??= []).add(id));
+    ToolChatItem child(String id) {
+      final d = dispatches[id]!;
+      return ToolChatItem(
+        callId: id,
+        name: d.name,
+        arguments: d.args,
+        resultParts: d.parts,
+        status: switch (d.failed) {
+          true => ToolStatus.failed,
+          false => ToolStatus.succeeded,
+          null => turnEnded || result != null ? ToolStatus.cancelled : ToolStatus.running,
+        },
+        subcalls: children[id]?.map(child).toList(growable: false) ?? const [],
+      );
+    }
+
+    return children[callId]?.map(child).toList(growable: false) ?? const [];
+  }
+
   ToolChatItem build(ApprovalRequest? pending) {
     final result = this.result;
     final ToolStatus status;
@@ -836,6 +935,7 @@ class _ToolBuilder {
       seq: itemSeq,
       callSeq: callSeq,
       phoneRunId: phoneRunId,
+      subcalls: _subcalls(),
       resultParts: result?.message.parts ?? const [],
       failure: result?.failure,
       approvalOutcome: approvalOutcome,
@@ -1038,6 +1138,10 @@ class TraceUsage {
   );
 }
 
+/// Output deltas recorded by the Host for the committed attempt. A chunk
+/// may carry many tokens. No message content is retained here.
+typedef TraceStreamTiming = ({int chunks, DateTime first, DateTime last, DateTime? firstText});
+
 /// One timed span of a turn. Times are the Host's durable event timestamps;
 /// [end] is null while the span is still going on (nothing is invented for
 /// work in progress).
@@ -1054,6 +1158,7 @@ class TraceSpan {
     this.model,
     this.firstToken,
     this.lastToken,
+    this.streamTiming,
     this.retries = 0,
     this.retryFailures = const [],
     this.hasText = false,
@@ -1092,6 +1197,7 @@ class TraceSpan {
 
   /// Last streamed token, when recorded.
   final DateTime? lastToken;
+  final TraceStreamTiming? streamTiming;
   final int retries;
   final List<String> retryFailures;
   final bool hasText;
@@ -1325,7 +1431,7 @@ class _TurnTracer {
         stepStarts[step] = event.time;
         if (step > lastStep) lastStep = step;
       case AssistantAttemptEvent(:final step):
-        final first = _streamBounds(event.data['stream']).first;
+        final first = _streamBounds(event.data['stream'])?.first;
         if (first != null) {
           final known = attemptFirstToken[step];
           if (known == null || first.isBefore(known)) attemptFirstToken[step] = first;
@@ -1335,7 +1441,7 @@ class _TurnTracer {
       case AssistantMessageEvent(:final step, :final message):
         if (step > lastStep) lastStep = step;
         final bounds = _streamBounds(event.data['stream']);
-        var first = bounds.first;
+        var first = bounds?.first;
         final attempt = attemptFirstToken.remove(step);
         if (attempt != null && (first == null || attempt.isBefore(first))) first = attempt;
         final failures = retries.remove(step) ?? const [];
@@ -1350,7 +1456,8 @@ class _TurnTracer {
             provider: message.source.provider,
             model: message.source.model,
             firstToken: first,
-            lastToken: bounds.last,
+            lastToken: bounds?.last,
+            streamTiming: bounds,
             retries: failures.length,
             retryFailures: List.unmodifiable(failures.where((f) => f.isNotEmpty)),
             hasText: message.parts.any((p) => p is TextPart && p.text.trim().isNotEmpty),
@@ -1494,37 +1601,47 @@ class _TurnTracer {
   }
 }
 
-/// First and last token times of a stored assistant stream (the compact
-/// `AssistantStreamRecord[]` of `assistant/message` / `assistant/attempt`),
-/// without expanding every chunk.
-({DateTime? first, DateTime? last}) _streamBounds(Object? records) {
-  int? first;
-  int? last;
-  void see(int time) {
-    if (first == null || time < first!) first = time;
-    if (last == null || time > last!) last = time;
+/// Follow the Host's isTokenDelta rules without allocating a TimedChunk per
+/// fragment. Empty fragments still advance the packed stream clock.
+TraceStreamTiming? _streamBounds(Object? records) {
+  int? first, last, firstText;
+  var count = 0;
+  void see(int time, Object? fragment, {bool text = false, bool namedTool = false}) {
+    if (!namedTool && (fragment is! String || fragment.isEmpty)) return;
+    count++;
+    first ??= time;
+    last = time;
+    if (text && firstText == null && fragment is String && fragment.trim().isNotEmpty) firstText = time;
   }
 
   for (final record in asListOrEmpty(records)) {
     final map = asMapOrEmpty(record);
-    switch (asString(map['type'])) {
+    final type = map['type'];
+    switch (type) {
       case 'chunk':
-        final type = asString(asMapOrEmpty(map['chunk'])['type']);
-        if (type == 'text-delta' || type == 'reasoning-delta' || type == 'tool-call-delta') {
-          final time = asInt(map['time']);
-          if (time != null) see(time);
+        final chunk = asMapOrEmpty(map['chunk']);
+        final time = asInt(map['time']);
+        if (time == null) continue;
+        switch (chunk['type']) {
+          case 'text-delta' || 'reasoning-delta':
+            see(time, chunk['text'], text: chunk['type'] == 'text-delta');
+          case 'tool-call-delta':
+            see(time, chunk['argumentsDelta'], namedTool: chunk['name'] != null);
         }
       case 'text-chunks' || 'reasoning-chunks' || 'tool-call-chunks':
         final time0 = asInt(map['time0']);
-        if (time0 == null) break;
-        see(time0);
+        if (time0 == null) continue;
+        final tool = type == 'tool-call-chunks';
+        final parts = asListOrEmpty(map[tool ? 'args' : 'texts']);
+        final gaps = asListOrEmpty(map['dt']);
         var time = time0;
-        for (final dt in asListOrEmpty(map['dt'])) {
-          time += asInt(dt) ?? 0;
+        for (var i = 0; i < parts.length; i++) {
+          if (i > 0 && i <= gaps.length) time += asInt(gaps[i - 1]) ?? 0;
+          see(time, parts[i], text: type == 'text-chunks', namedTool: tool && map['name'] != null);
         }
-        see(time);
     }
   }
-  DateTime? at(int? ms) => ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
-  return (first: at(first), last: at(last));
+  if (count == 0) return null;
+  final at = DateTime.fromMillisecondsSinceEpoch;
+  return (chunks: count, first: at(first!), last: at(last!), firstText: firstText == null ? null : at(firstText!));
 }

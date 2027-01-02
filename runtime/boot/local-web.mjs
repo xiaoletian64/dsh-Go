@@ -3,7 +3,18 @@
 import './boot-cache.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
+import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { dirname, join } from 'node:path';
+
+// Opt in only for slow handshakes. Longer attempts can delay IPv4
+// fallback when IPv6 is unresponsive. Leave explicit Node flags alone.
+if (process.env.DSH_GO_SLOW_CONNECT === '1') {
+  const attemptFlag = '--network-family-autoselection-attempt-timeout';
+  if (getDefaultAutoSelectFamilyAttemptTimeout() === 250 &&
+      !process.env.NODE_OPTIONS?.includes(attemptFlag) && !process.execArgv.some(arg => arg.startsWith(attemptFlag))) {
+    setDefaultAutoSelectFamilyAttemptTimeout(2000);
+  }
+}
 
 const [{ initProfile, readProfileManifest, resolveProfileDir }, { PROFILE_TEMPLATES }, { withFileLock, writeFileAtomic }, { isMap, isSeq, parseDocument }] =
   await Promise.all([

@@ -17,14 +17,17 @@
 
 import 'dart:async';
 
+import 'package:dsh_client/dsh_client.dart' show HiveWatch;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/this_computer.dart';
 import '../../desktop/ui/file_drop_overlay.dart';
 import '../../l10n/l10n.dart';
 import '../../state/hive_state.dart';
 import '../../state/hive_talk_style.dart';
+import '../chat/widgets/notice_row.dart' show ErrorBanner;
 import '../common/empty_view.dart';
 import '../shell/page_frame.dart';
 import '../theme/theme.dart';
@@ -48,46 +51,58 @@ class RoomPage extends ConsumerStatefulWidget {
 
   final String room;
 
-  static Route<void> route(String room) => MaterialPageRoute<void>(
-    builder: (_) => HiveInFront(
-      room: room,
-      child: RoomPage(room: room),
-    ),
-  );
+  static Route<void> route(String room) => MaterialPageRoute<void>(builder: (_) => RoomPage(room: room));
 
   @override
   ConsumerState<RoomPage> createState() => _RoomPageState();
 }
 
-class _RoomPageState extends ConsumerState<RoomPage> {
-  late final Timer _clock;
+// Keep the same controls across layout changes, but never between rooms.
+class _RoomControls {
+  final draft = RoomDraft();
+  String? sendError;
+  final talk = GlobalKey(), side = GlobalKey<RoomSideSheetState>(), dial = GlobalKey();
+}
 
-  // They keep what they hold as the page goes from narrow to wide and back.
-  final _composer = GlobalKey<RoomComposerState>(), _talk = GlobalKey();
-  final _side = GlobalKey<RoomSideSheetState>(), _dial = GlobalKey();
-
-  /// Whom the next words are for: a seat; null: everybody.
-  String? _to;
+class _RoomPageState extends ConsumerState<RoomPage> with HiveVisibility<RoomPage> {
+  late String _selected = widget.room;
+  (HiveWatch, String)? _remembered;
+  Timer? _clock;
+  final _rooms = <(String, String, String?, Object?), _RoomControls>{};
+  late _RoomControls _controls;
+  RoomDraft get _draft => _controls.draft;
 
   @override
-  void initState() {
-    super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 10), (_) => setState(() {}));
+  void didUpdateWidget(RoomPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.room != oldWidget.room) _selected = widget.room;
+  }
+
+  @override
+  void onHiveVisibilityChanged() {
+    _clock?.cancel();
+    if (!hiveVisible) _remembered = null;
+    if (hiveVisible) _clock = Timer.periodic(const Duration(seconds: 10), (_) => setState(() {}));
   }
 
   @override
   void dispose() {
-    _clock.cancel();
+    _clock?.cancel();
+    for (final room in _rooms.values) {
+      room.draft.dispose();
+    }
     super.dispose();
   }
 
   void _sayTo(String? seat) {
-    setState(() => _to = seat);
-    _composer.currentState?.focus();
+    setState(() => _draft.to = seat);
+    _draft.composer.currentState?.focus();
   }
 
   void _left(String seat) {
-    if (_to == seat && mounted) setState(() => _to = null);
+    if (mounted && _draft.to == seat && _draft.text.isEmpty && _draft.files.isEmpty) {
+      setState(() => _draft.to = null);
+    }
   }
 
   /// Into [cell]'s own conversation, laid over this room: the room stays as it is to come back to.
@@ -96,37 +111,85 @@ class _RoomPageState extends ConsumerState<RoomPage> {
     unawaited(openHiveSession(ref, Navigator.of(context), model, cell, from: room.view.title));
   }
 
-  Future<void> _members(HiveModel model, HiveRoom room) async {
+  Future<void> _members(HiveRoom room) async {
+    final draft = _draft;
     final picked = await showRoomMembers(context, room: room, onSeatRemoved: _left);
-    if (picked == null || !mounted) return;
+    if (picked == null || !mounted || draft != _draft) return;
     if (picked.deleted) return unawaited(Navigator.of(context).maybePop());
-    if (picked.enter case final cell?) return _enter(model, room, cell);
+    if (picked.enter case final target?) return _enter(target.model, room, target.cell);
     _sayTo(picked.sayTo);
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => HiveInFront(room: _selected, child: _body(context));
+
+  Widget _body(BuildContext context) {
     final l10n = context.l10n, theme = Theme.of(context), size = MediaQuery.sizeOf(context);
-    final model = ref.watch(hiveProvider), room = model.room(widget.room), now = ref.read(hiveClockProvider)();
+    final model = ref.watch(hiveProvider), room = model.room(_selected), now = ref.read(hiveClockProvider)();
     if (room == null) {
       return AppPage.list(
         title: '',
         children: [EmptyView(title: l10n.agentSettingsUnavailable)],
       );
     }
-    final view = room.view, watch = room.source.watch, wide = size.width >= HivePage.wideMin;
+    final remote = remoteRoomWriter(ref, model, room);
+    final watch = room.source.watch, wide = size.width >= HivePage.wideMin;
+    // A Remote neighbour has no direct watch. Keep the draft through a
+    // tunnel reconnect, scoped to the account that selected the recipient.
+    final account = remote == null ? null : ref.read(thisComputerProvider).remoteAccount;
+    final owner = account == null
+        ? watch?.roomOwner
+        : (account.serverUrl, account.provider, account.account, account.hostDeviceId);
+    final scope = (room.source.view.id, room.id, remote?.id, owner);
+    _controls = _rooms.putIfAbsent(scope, _RoomControls.new);
+    if (hiveVisible && room.source.direct && watch != null && _remembered != (watch, room.id)) {
+      _remembered = (watch, room.id);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && hiveVisible && _remembered == (watch, room.id)) watch.preferRoom(room.id);
+      });
+    }
+    final tabs = model.rooms.length < 2
+        ? null
+        : _RoomTabs(
+            key: ValueKey((room.id, wide)),
+            rooms: model.rooms,
+            selected: room,
+            wide: wide,
+            onPick: (id) => setState(() => _selected = id),
+          );
     void enter(HiveCell cell) => _enter(model, room, cell);
+    void sendError(String? error) {
+      if (_controls.sendError != error) setState(() => _controls.sendError = error);
+    }
 
     final talk = Column(
       children: [
         Expanded(
-          child: RoomTalk(
-            key: _talk,
-            room: room,
-            model: model,
-            now: now,
-            style: ref.watch(hiveTalkStyleProvider),
-            onEnter: enter,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RoomTalk(
+                key: _controls.talk,
+                room: room,
+                model: model,
+                now: now,
+                style: ref.watch(hiveTalkStyleProvider),
+                onEnter: enter,
+              ),
+              // A bottom SnackBar covers the send key. Keep the error within
+              // the space left by the keyboard, file tray and room controls.
+              if (_controls.sendError case final error?)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SingleChildScrollView(
+                    child: ErrorBanner(
+                      message: l10n.roomFailed(error),
+                      maxLines: null,
+                      onDismiss: () => sendError(null),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         // What waits under the talk: work going on, what is held up, the line to write on.
@@ -152,7 +215,7 @@ class _RoomPageState extends ConsumerState<RoomPage> {
               style: theme.textTheme.labelMedium?.copyWith(color: DshColors.of(context).textTertiary),
             ),
           ),
-        if (watch != null)
+        if (watch != null || remote != null)
           Padding(
             padding: EdgeInsets.fromLTRB(
               12,
@@ -161,11 +224,12 @@ class _RoomPageState extends ConsumerState<RoomPage> {
               10 + (MediaQuery.viewInsetsOf(context).bottom > 0 ? 0 : MediaQuery.paddingOf(context).bottom),
             ),
             child: RoomComposer(
-              key: _composer,
+              draft: _draft,
               room: room,
               watch: watch,
-              to: view.seats[_to],
-              onEverybody: () => setState(() => _to = null),
+              remote: remote,
+              onEverybody: () => setState(() => _draft.to = null),
+              onSendError: sendError,
             ),
           ),
       ],
@@ -173,13 +237,13 @@ class _RoomPageState extends ConsumerState<RoomPage> {
 
     return DesktopDropOverlay(
       enabled: watch != null && room.source.view.attachments != null,
-      onDrop: (paths) => unawaited(_composer.currentState?.drop(paths)),
+      onDrop: (paths) => unawaited(_draft.composer.currentState?.drop(paths)),
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: dshSystemOverlay(theme.brightness),
         child: HiveBackdrop(
           child: RoomSideSheet(
-            key: _side,
-            keepOut: _dial,
+            key: _controls.side,
+            keepOut: _controls.dial,
             side: wide ? null : _about(room, model, now),
             child: Scaffold(
               backgroundColor: Colors.transparent,
@@ -191,13 +255,15 @@ class _RoomPageState extends ConsumerState<RoomPage> {
                     children: [
                       RoomHeader(
                         room: room,
-                        dial: _dial,
-                        to: _to,
+                        model: model,
+                        dial: _controls.dial,
+                        to: _draft.to,
                         onTo: _sayTo,
-                        onMembers: () => unawaited(_members(model, room)),
-                        onSide: wide ? null : () => _side.currentState?.open(),
-                        onManage: wide ? () => unawaited(_members(model, room)) : null,
+                        onMembers: () => unawaited(_members(room)),
+                        onSide: wide ? null : () => _controls.side.currentState?.open(),
+                        onManage: wide ? () => unawaited(_members(room)) : null,
                       ),
+                      if (!wide && tabs != null) tabs,
                       Expanded(
                         child: !wide
                             ? talk
@@ -205,6 +271,7 @@ class _RoomPageState extends ConsumerState<RoomPage> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 spacing: 20,
                                 children: [
+                                  ?tabs,
                                   Expanded(
                                     child: Align(
                                       alignment: Alignment.topCenter,
@@ -241,16 +308,17 @@ class _RoomPageState extends ConsumerState<RoomPage> {
     model: model,
     now: now,
     onEnter: (cell) {
-      _side.currentState?.close();
+      _controls.side.currentState?.close();
       _enter(model, room, cell);
     },
     onSayTo: (seat) {
-      _side.currentState?.close();
+      _controls.side.currentState?.close();
       _sayTo(seat);
     },
     onSeatRemoved: _left,
     onDeleted: () {
-      _side.currentState?.close();
+      if (_selected != room.id) return;
+      _controls.side.currentState?.close();
       if (mounted) unawaited(Navigator.of(context).maybePop());
     },
   );
@@ -263,6 +331,73 @@ class _RoomPageState extends ConsumerState<RoomPage> {
     if (room.question case final task? when room.source.watch != null)
       (id: 'question ${task.rev}', child: HiveQuestionCard(room: room, task: task, where: task.title)),
   ];
+}
+
+/// Only group conversations appear here. A switch reuses the route, so Back
+/// returns to the hive and each room keeps its own unsent text and files.
+class _RoomTabs extends StatefulWidget {
+  const _RoomTabs({super.key, required this.rooms, required this.selected, required this.wide, required this.onPick});
+
+  final List<HiveRoom> rooms;
+  final HiveRoom selected;
+  final bool wide;
+  final ValueChanged<String> onPick;
+
+  @override
+  State<_RoomTabs> createState() => _RoomTabsState();
+}
+
+class _RoomTabsState extends State<_RoomTabs> {
+  double get _extent => widget.wide ? 48 : 156;
+  late final _scroll = ScrollController(
+    initialScrollOffset: (widget.rooms.indexOf(widget.selected) - 1).clamp(0, widget.rooms.length) * _extent,
+    keepScrollOffset: false,
+  );
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: widget.wide ? 168 : null,
+      height: widget.wide ? null : 46,
+      child: ListView.builder(
+        controller: _scroll,
+        scrollDirection: widget.wide ? Axis.vertical : Axis.horizontal,
+        itemExtent: _extent,
+        itemCount: widget.rooms.length,
+        itemBuilder: (context, index) {
+          final room = widget.rooms[index];
+          final selected = room.id == widget.selected.id;
+          return Padding(
+            padding: const EdgeInsets.all(2),
+            child: Semantics(
+              selected: selected,
+              child: Tooltip(
+                message: '${room.view.title} · ${room.source.name}',
+                child: TextButton(
+                  key: ValueKey('room-tab-${room.id}'),
+                  onPressed: () => widget.onPick(room.id),
+                  style: TextButton.styleFrom(
+                    alignment: widget.wide ? AlignmentDirectional.centerStart : Alignment.center,
+                    backgroundColor: selected ? colors.secondaryContainer : null,
+                    foregroundColor: selected ? colors.onSecondaryContainer : colors.onSurfaceVariant,
+                    shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusSm),
+                  ),
+                  child: Text(room.view.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _HeldUp extends StatelessWidget {

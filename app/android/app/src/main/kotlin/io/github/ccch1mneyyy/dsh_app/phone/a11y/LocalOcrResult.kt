@@ -60,6 +60,10 @@ internal object LocalOcrBoundary {
             // l10n:keep agent local OCR status
             LocalOcrResult.Reason.PRIVACY_UNVERIFIED -> "无法确认本屏的本机识别隐私边界，未识别文字；请 handoff。"
             // l10n:keep agent local OCR status
+            LocalOcrResult.Reason.NO_FRAME -> "本机文字识别无可用画面，未提供视觉元素。请 handoff。"
+            // l10n:keep agent local OCR status
+            LocalOcrResult.Reason.DEADLINE -> "本机文字识别超时，未提供视觉元素。无法核对目标请 handoff。"
+            // l10n:keep agent local OCR status
             else -> "本次本机文字识别不可用，未提供视觉元素；请 handoff。"
         }
     }

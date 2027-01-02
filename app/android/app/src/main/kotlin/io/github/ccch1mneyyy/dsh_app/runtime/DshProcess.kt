@@ -28,10 +28,14 @@ class DshProcess(
     private val manifest: RuntimeManifest,
     private val rootfs: File,
     private val listener: Listener,
+    private val startupTimeoutMinutes: Int = DEFAULT_STARTUP_TIMEOUT_MINUTES,
+    private val knownProotTraceFailure: Boolean = false,
 ) {
     interface Listener {
         /** Raw display line and a separate copy with streamed private-key bodies removed. */
         fun onLog(line: String, stream: String, storageLine: String = line)
+        /** The selected launcher actually started. No output can have reported readiness yet. */
+        fun onSpawned(source: DshProcess) {}
         fun onReady(source: DshProcess, baseUrl: String, token: String)
         fun onExit(source: DshProcess, code: Int, expected: Boolean)
         /** Called under the process monitor: enqueue owner updates without waiting for its lock. */
@@ -59,7 +63,7 @@ class DshProcess(
     @Volatile var startupError: String? = null
         private set
 
-    @Volatile var startupTokenTimedOut: Boolean = false
+    @Volatile var startupTimedOut: Boolean = false
         private set
 
     /** The launch command got the phone-control overlay (see [PhoneGuest.launchArg]). */
@@ -94,11 +98,18 @@ class DshProcess(
         val tawcWanted = tawcEngine && !safe
         val tawcMissing = if (tawcWanted) TawcrootLaunch.unavailable(context.applicationInfo.nativeLibraryDir, android.os.Build.VERSION.SDK_INT) else null
         val tawcReady = tawcWanted && !tawcFailed && tawcMissing == null
+        val cleanup = reapStrays(allowObservationGap = true)
+        if (cleanup.complete && manifest.launchEnv["PROOT_L2S_DIR"] == "{ROOTFS}/root/.l2s") {
+            try {
+                L2sMigration.recoverStore(rootfs)?.let { listener.onLog("[dsh-app] $it", "system") }
+            } catch (e: IOException) {
+                listener.onLog("[dsh-app] check /root/.l2s in the terminal: ${e.javaClass.simpleName}", "system")
+            }
+        }
         var selection = if (tawcReady) DirectLaunch.select(rootfs, requested = true, safe = false)
             else DirectLaunch.select(rootfs, directEngine, safe, directFailed)
         // Only PRoot's fake hard links stand in the way: tidy them once no runtime process is left.
         val tidy = selection.fallbackReason == DirectLaunch.INCOMPATIBLE
-        val cleanup = reapStrays(allowObservationGap = true)
         if (tidy && cleanup.complete) selection = tidyLinks(binds)
         tawc = tawcReady && selection.direct
         direct = selection.direct && !tawcReady
@@ -117,7 +128,7 @@ class DshProcess(
         port = pickPort()
         val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
         if (cleanup.canPruneTemp) {
-            val reclaimed = ProotTempFiles.prune(tmp) { pid -> processReader.uid(pid) == null }
+            val reclaimed = ProotTempFiles.prune(tmp) { pid -> ProcessReader.uid(pid) == null }
             if (reclaimed.removed > 0) listener.onLog("[dsh-app] reclaimed ${reclaimed.removed} stale proot temporary directories", "system")
             if (reclaimed.incomplete) listener.onLog("[dsh-app] proot temporary cleanup incomplete; retained entries for a later start", "system")
         }
@@ -197,6 +208,18 @@ class DshProcess(
             check(cleanup.complete) { "runtime cleanup incomplete; stop the engine and retry" }
             untangleTawcroot()
         }
+        if (!direct && cleanup.complete) {
+            try {
+                if (restoreEngineShimMode(rootfs, manifest.shimSha256)) {
+                    listener.onLog("[dsh-app] restored owner execute permission on the bundled DSH launcher", "system")
+                }
+                if (restoreMissingGuestShell(rootfs)) {
+                    listener.onLog("[dsh-app] restored missing /bin/sh link to dash", "system")
+                }
+            } catch (e: IOException) {
+                listener.onLog("[dsh-app] checking guest launch files: ${e.javaClass.simpleName}", "system")
+            }
+        }
         if (direct) {
             val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap())
             builder.command(plan.argv).directory(plan.cwd)
@@ -205,6 +228,9 @@ class DshProcess(
         }
         if (tawcPlan != null) {
             tawcLaunchAttempted = true
+            if (sameBind in launchArgv && !TawcrootLaunch.prepareAliasParents(rootfs)) {
+                listener.onLog("[dsh-app] tawcroot: could not prepare parent directories for legacy Direct paths", "system")
+            }
             TawcrootLaunch.writeDevView(tawcPlan.devView)
             tawcLaunchAttempted = false
             builder.command(tawcPlan.argv).directory(File(tawcPlan.cwd))
@@ -212,12 +238,20 @@ class DshProcess(
             env.putAll(tawcPlan.environment)
         }
 
+        if (!direct && !tawc) {
+            val kernel = Os.uname().release
+            DirectLaunch.prepareProotHost(builder.command(), env, kernel, File("/apex").isDirectory, knownProotTraceFailure)
+            if (env["PROOT_NO_SECCOMP"] == "1") {
+                listener.onLog("[dsh-app] PRoot: standard syscall tracing (kernel $kernel, runtime ${manifest.abi})", "system")
+            }
+        }
+
         readyReported = false
         if (directFallbackReason == DirectLaunch.INCOMPATIBLE) listener.onLog("[dsh-app] direct fallback: proot hard-link backing files need compatible launch; user preference and data retained", "system")
         if (directFallbackReason == DirectLaunch.FAILED) listener.onLog("[dsh-app] direct fallback: direct launch failed before with this runtime; turn Direct on again to retry", "system")
         if (directFallbackReason == TawcrootLaunch.FAILED) listener.onLog("[dsh-app] tawcroot fallback: tawcroot failed to start before with this runtime; turn tawcroot on again to retry", "system")
         listener.onLog("[dsh-app] launch method: ${if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
-        listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
+        listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redactLaunchArgument(it) }}", "system")
         // stop() came in while this was being prepared: don't launch at all.
         if (stopping) {
             listener.onExit(this, 0, true)
@@ -228,6 +262,7 @@ class DshProcess(
         val p = builder.start()
         process = p
         launchDiagnostics.spawned()
+        listener.onSpawned(this)
         val out = pump(p.inputStream.bufferedReader(), "stdout")
         val err = pump(p.errorStream.bufferedReader(), "stderr")
         waiter = thread(name = "dsh-wait", isDaemon = true) {
@@ -252,12 +287,11 @@ class DshProcess(
         }
         // The port deadline starts only after a token. A stuck loader/Node can emit nothing.
         thread(name = "dsh-start-deadline", isDaemon = true) {
-            if (startupSignal.await(TOKEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return@thread
+            val failure = awaitStartupToken(startupSignal, startupTimeoutMinutes) ?: return@thread
             synchronized(this) {
                 // Token detection and stop share this lock; a late deadline cannot retire either.
                 if (process === p && p.isAlive && !readyReported && !stopping) {
-                    startupTokenTimedOut = true
-                    failStart("no startup token received within ${TOKEN_TIMEOUT_MS / 1000}s")
+                    failStart(failure, timedOut = true)
                 }
             }
         }
@@ -329,13 +363,14 @@ class DshProcess(
     }
 
     /** Preserve a startup failure through cleanup and the service's later STOP. */
-    @Synchronized fun failStart(message: String) {
+    @Synchronized fun failStart(message: String, timedOut: Boolean = false) {
         if (stopping) {
             // STOP may have preceded spawn, then setup failed before start's final stop().
             // Preserve its expected-exit/error facts while cleaning any process now present.
             stop(expected = false)
             return
         }
+        startupTimedOut = timedOut
         startupError = message
         listener.onLog("[dsh-app] start failed: $message", "system")
         listener.onStartupFailure(this)
@@ -385,9 +420,22 @@ class DshProcess(
         captureGuestRecord()
     }
 
+    private fun guestPid(): Int? =
+        File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull()
+
+    /** Diagnostics must not change the set of processes retained for cleanup. */
+    internal fun memoryKb(): Map<String, Long> = runCatching {
+        if (process?.isAlive != true) return emptyMap()
+        val pid = guestPid() ?: return emptyMap()
+        RuntimeProcessOwnership.memoryKb(
+            processSnapshot().records, setOf(rootfs.absolutePath, rootfs.canonicalPath),
+            AndroidProcess.myPid(), pid, Os.sysconf(OsConstants._SC_PAGESIZE),
+        )
+    }.getOrDefault(emptyMap())
+
     private fun captureGuestRecord(): RuntimeProcessRecord? {
         return try {
-            val pid = File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull() ?: return null
+            val pid = guestPid() ?: return null
             val records = processSnapshot().records
             val owned = RuntimeProcessOwnership.owned(records, setOf(rootfs.absolutePath, rootfs.canonicalPath), AndroidProcess.myPid())
             owned.forEach { cleanupKnown[it.pid] = it.started }
@@ -442,19 +490,23 @@ class DshProcess(
                 }
             }
             if (!stopping && process?.isAlive == true) {
-                failStart("token seen but port $port never accepted connections")
+                failStart("token seen but port $port never accepted connections", timedOut = true)
             }
         }
     }
 
     /** Reads only this app's uid. Environment values are used for ownership, never logged. */
-    private val processReader = object : RuntimeProcessReader {
+    internal object ProcessReader : RuntimeProcessReader {
         override fun pids(): List<Int> = (File("/proc").listFiles() ?: throw IOException("cannot enumerate /proc"))
             .mapNotNull { it.name.toIntOrNull() }
         override fun uid(pid: Int): Int? = try {
             Os.stat("/proc/$pid").st_uid
         } catch (error: ErrnoException) {
-            if (error.errno == OsConstants.ENOENT || error.errno == OsConstants.ESRCH) null else throw error
+            when (error.errno) {
+                OsConstants.ENOENT, OsConstants.ESRCH -> null
+                OsConstants.EACCES, OsConstants.EPERM -> RuntimeProcessOwnership.statusUid(text(pid, "status")) ?: throw error
+                else -> throw error
+            }
         } catch (_: NoSuchFileException) { null }
         private fun text(pid: Int, name: String): String = Files.readAllBytes(File("/proc/$pid/$name").toPath()).toString(Charsets.UTF_8)
         override fun stat(pid: Int): String = text(pid, "stat")
@@ -464,7 +516,7 @@ class DshProcess(
     }
 
     private fun processSnapshot(known: Set<Int> = emptySet()): RuntimeProcessSnapshot =
-        RuntimeProcessOwnership.scan(processReader, AndroidProcess.myUid(), AndroidProcess.myPid(), known)
+        RuntimeProcessOwnership.scan(ProcessReader, AndroidProcess.myUid(), AndroidProcess.myPid(), known)
 
     private fun remember(snapshot: RuntimeProcessSnapshot) {
         snapshot.retired.forEach { cleanupKnown.remove(it) }
@@ -476,7 +528,17 @@ class DshProcess(
     /** Reap a captured process tree before releasing #17 ownership to another launch. */
     @Synchronized fun killStrays(): Boolean = reapStrays().complete
 
-    internal data class CleanupResult(val complete: Boolean, val ownedRemaining: Boolean, val canPruneTemp: Boolean = false)
+    internal data class CleanupResult(
+        val complete: Boolean,
+        val ownedRemaining: Boolean,
+        val canPruneTemp: Boolean = false,
+        // A retained identity still blocks startup, but only a live match proves it is running.
+        private val observedOwned: Boolean = ownedRemaining,
+    ) {
+        fun requireStoppedForUpgrade() {
+            if (!complete) throw RuntimeUpgradeBlocked(if (observedOwned) "running" else "observation_failed")
+        }
+    }
 
     /** Unknown ambient processes are not proof of ownership. Startup may
      * continue after reaping every captured identity, while
@@ -510,28 +572,37 @@ class DshProcess(
             if ((!ownedRemaining && allowObservationGap) || System.nanoTime() >= deadline) {
                 listener.onLog("[dsh-app] cleanup incomplete: ${owned.size} owned process(es) remain; " +
                     "${snapshot.uncertain.size} process observation(s) unavailable" +
+                    (if (snapshot.uncertain.isNotEmpty()) "; first missing: ${snapshot.missingSummary}" else "") +
                     if (snapshot.enumerationFailed) "; /proc enumeration unavailable" else "", "system")
-                return CleanupResult(false, ownedRemaining)
+                return CleanupResult(false, ownedRemaining, observedOwned = owned.isNotEmpty())
             }
             Thread.sleep(25)
         }
-    }
-
-    private fun redact(arg: String): String {
-        val eq = arg.indexOf('=')
-        if (eq <= 0) return arg
-        val key = arg.substring(0, eq)
-        return if (SECRET_KEY.containsMatchIn(key)) "$key=***" else arg
     }
 
     companion object {
         const val DEFAULT_PORT = 3080
         const val GUEST_ENV = "{GUEST_ENV}"
         // Bootstrap budget (not a device measurement); token-to-port retains its own 90 seconds.
-        private const val TOKEN_TIMEOUT_MS = 180_000L
+        const val DEFAULT_STARTUP_TIMEOUT_MINUTES = 3
+
+        internal fun awaitStartupToken(signal: CountDownLatch, minutes: Int): String? {
+            val seconds = TimeUnit.MINUTES.toSeconds(minutes.toLong())
+            if (signal.await(seconds, TimeUnit.SECONDS)) return null
+            return "no startup token received within ${seconds}s"
+        }
+
         private val TOKEN_URL = Regex("""https?://[^\s'"]*[?&#]token=[A-Za-z0-9._~%-]+""")
         private val TOKEN_PARAM = Regex("""[?&#]token=([A-Za-z0-9._~%-]+)""")
-        private val SECRET_KEY = Regex("(?i)(key|token|secret|password)")
+        private val SECRET_KEY = Regex("(?i)(key|token|secret|password|_proxy$)")
+
+        // PRoot puts guest environment variables on argv, including the local proxy address.
+        internal fun redactLaunchArgument(arg: String): String {
+            val eq = arg.indexOf('=')
+            if (eq <= 0) return arg
+            val key = arg.substring(0, eq)
+            return if (SECRET_KEY.containsMatchIn(key)) "$key=***" else arg
+        }
 
         fun canConnect(port: Int): Boolean = try {
             Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500); true }

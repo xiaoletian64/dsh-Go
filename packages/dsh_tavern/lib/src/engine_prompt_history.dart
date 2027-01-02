@@ -226,7 +226,13 @@ Future<List<StoredNode>> _completePromptHistory(TavernEngine engine, _Turn turn,
   final seen = <String>{};
   var cursor = leaf;
   while (cursor != null) {
-    final page = engine._store.promptHistoryTo(turn.chat.id, cursor, limit: 32, includeRuntime: true);
+    final page = engine._store.promptHistoryTo(
+      turn.chat.id,
+      cursor,
+      limit: 32,
+      includeRuntime: true,
+      includeGroup: turn.groupView != null,
+    );
     for (final node in page.reversed) {
       if (!seen.add(node.message.nodeId)) throw StateError('Cycle in the ancestor path: ${node.message.nodeId}');
       reversed.add(node);

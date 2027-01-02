@@ -375,11 +375,37 @@ void main() {
       expect(found, ['127.0.0.1:47116']);
     });
 
+    test('a host that drops the handshake reports one connection failure', () async {
+      final server = await RawServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) {
+        socket.writeEventsEnabled = false;
+        socket.listen((event) {
+          if (event == RawSocketEvent.read) unawaited(socket.close());
+        });
+      });
+
+      final channel = await SocketGatewayChannel.connect('127.0.0.1', server.port, timeout: const Duration(seconds: 5));
+      await expectLater(
+        GatewaySession.connect(
+          channel,
+          identity: GatewayIdentity.generate(),
+          hostKey: GatewayPeer().keys.publicKeyBase64Url,
+          name: 'Phone',
+          platform: 'android',
+        ),
+        throwsA(isA<GatewayException>().having((e) => e.code, 'code', 'closed')),
+      );
+    });
+
     test('over a real socket on this machine', () async {
       final host = GatewayPeer(pairSecret: 's');
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
-      server.listen((socket) => host.attach(SocketGatewayChannel(socket)));
+      server.listen((socket) {
+        addTearDown(socket.destroy);
+        host.attach(SocketGatewayChannel(socket));
+      });
       final session = await GatewayDialer(identity: GatewayIdentity.generate(), name: 'Phone', platform: 'android')
           .dial(
             GatewayTarget(key: host.keys.publicKeyBase64Url, addresses: ['127.0.0.1:${server.port}']),
@@ -388,7 +414,14 @@ void main() {
       final stream = session.open('agents');
       await stream.write(utf8.encode('ping'));
       expect(utf8.decode((await host.next(1, stream: 1)).content), 'ping');
+      stream.end();
+      await host.next(2, stream: stream.id);
+      host.send(1, stream.id, utf8.encode('pong'));
+      host.send(2, stream.id);
+      expect(utf8.decode(await stream.data.single), 'pong');
+      await stream.done;
       await session.close();
+      await host.frames.drain<void>();
     });
   });
 }

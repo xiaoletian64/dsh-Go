@@ -98,6 +98,39 @@ enum PhoneRunnerOutputBudget {
   }
 }
 
+/// Only the model-facing JPEG is resized. The observation still checks the
+/// original screen, and taps map from the actual, rounded JPEG dimensions.
+struct PhoneRunnerPreview {
+  let pixels: CGSize
+  let points: CGSize
+
+  static func encode(_ screenshot: UIImage) throws -> (data: Data, metrics: Self) {
+    let points = screenshot.size
+    let scale = min(screenshot.scale, 1280 / max(points.width, points.height))
+    let preview: UIImage
+    if scale == screenshot.scale && screenshot.imageOrientation == .up {
+      preview = screenshot
+    } else {
+      let size = CGSize(width: max(1, (points.width * scale).rounded()),
+                        height: max(1, (points.height * scale).rounded()))
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1; format.opaque = true; format.preferredRange = .standard
+      preview = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        screenshot.draw(in: CGRect(origin: .zero, size: size))
+      }
+    }
+    guard let image = preview.cgImage, let data = preview.jpegData(compressionQuality: 0.5),
+      data.count <= PhoneRunnerOutputBudget.jpegBytes else { throw PhoneRunnerObservationError.output }
+    return (data, Self(pixels: CGSize(width: image.width, height: image.height), points: points))
+  }
+
+  func point(x: Double, y: Double) -> CGPoint? {
+    guard x.isFinite, y.isFinite, x >= 0, y >= 0,
+      x < Double(pixels.width), y < Double(pixels.height) else { return nil }
+    return CGPoint(x: CGFloat(x) / pixels.width * points.width, y: CGFloat(y) / pixels.height * points.height)
+  }
+}
+
 /// Network callbacks and the main-thread tool runner share only this flag.
 /// It can stop subsequent primitives, not revoke an already-entered XCTest call.
 final class PhoneRunnerCallCancellation: @unchecked Sendable {
@@ -203,6 +236,7 @@ final class PhoneRunnerObservation {
     let imageOrientation: Int
     let scale: Double
     let pointSize: CGSize
+    var bounds: CGRect { CGRect(origin: .zero, size: pointSize) }
     let digest: Data
     /// Per-pixel luminance, kept to tell a real change from a fading scroll indicator (see [matches]).
     let luma: [UInt8]

@@ -25,6 +25,7 @@ export async function createPhoneBridge({ token, runId, timeoutMs = 120000, brow
   const secret = Buffer.from(`Bearer ${token}`);
   const pending = new Map();
   let closed = false;
+  let idleClaim;
   const reply = (res, status, value) => {
     const bytes = Buffer.from(JSON.stringify(value));
     res.writeHead(status, { 'content-type': 'application/json', 'content-length': bytes.length, 'cache-control': 'no-store' });
@@ -56,6 +57,19 @@ export async function createPhoneBridge({ token, runId, timeoutMs = 120000, brow
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (body?.runId !== runId || closed) { reply(res, 410, { error: 'retired' }); return; }
       if (req.url === '/claim') {
+        // Wake Swift without reserving an action under a stale foreground state.
+        if (body.wait === true && !pending.size && !idleClaim) {
+          const wake = status => {
+            clearTimeout(timer);
+            res.off('close', wake);
+            idleClaim = undefined;
+            if (status) reply(res, status, { request: null });
+          };
+          const timer = setTimeout(wake, 2000, 200);
+          idleClaim = wake;
+          res.once('close', wake);
+          return;
+        }
         const occupied = [...pending.values()].some(row => row.state !== 'pending');
         // With the app away, only what can run with nobody on screen.
         const row = occupied ? undefined : [...pending.values()].find(row =>
@@ -121,10 +135,12 @@ export async function createPhoneBridge({ token, runId, timeoutMs = 120000, brow
         pending.set(id, { request, resolve, signal, abort, timer, state: 'pending' });
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
+        else idleClaim?.(202);
       });
     },
     async close() {
       closed = true;
+      idleClaim?.(410);
       for (const id of pending.keys()) finish(id, failure('ERR_IOS_PHONE_RETIRED', '本轮引擎已结束；不得重放旧动作。'));
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

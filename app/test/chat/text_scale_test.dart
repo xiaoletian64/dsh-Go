@@ -5,10 +5,13 @@ import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
+import 'package:dsh_app/ui/chat/widgets/approval_card.dart';
+import 'package:dsh_app/ui/chat/widgets/tool_row.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
+import 'support/sample_chat.dart';
 
 Future<void> pumpScreen(WidgetTester tester, ChatHarness harness) async {
   usePhoneView(tester);
@@ -58,6 +61,83 @@ void main() {
       expect(MediaQuery.textScalerOf(tester.element(find.byType(Composer))), isA<_NonlinearScaler>());
     });
   }
+
+  for (final (fold, expand) in [(false, false), (true, true)]) {
+    testWidgets('native chat keeps detail defaults with fold=$fold expand=$expand', (tester) async {
+      await pumpScreen(
+        tester,
+        ChatHarness(
+          session: 's1',
+          states: {
+            's1': ChatState(
+              loading: false,
+              items: [
+                tool('tool', 'bash', {'command': 'echo example'}, result: 'detail'),
+                assistant(2, 'response', reasoning: 'reasoning one\nreasoning two'),
+              ],
+            ),
+          },
+          settings: AppSettings(loaded: true, apiKey: testKey, foldCompletedTurns: fold, expandProcessDetails: expand),
+        ),
+      );
+      expect(find.text('reasoning one'), findsOneWidget);
+      expect(find.text('reasoning one\nreasoning two'), findsNothing);
+      expect(find.byType(ToolDetail), findsNothing);
+    });
+  }
+
+  testWidgets('native chat expands text tools and reasoning only when explicitly selected', (tester) async {
+    final state = ChatState(
+      loading: false,
+      items: [
+        tool('tool', 'bash', {'command': 'echo example'}, result: 'detail'),
+        assistant(2, 'response', reasoning: 'reasoning one\nreasoning two'),
+      ],
+    );
+    final harness = ChatHarness(
+      session: 's1',
+      states: {'s1': state},
+      settings: const AppSettings(loaded: true, apiKey: testKey, foldCompletedTurns: false, expandProcessDetails: true),
+    );
+    await pumpScreen(tester, harness);
+    expect(find.text('reasoning one\nreasoning two'), findsOneWidget);
+    expect(find.byType(ToolDetail), findsOneWidget);
+    await tester.tap(find.text('echo example').first);
+    await pumpFrames(tester, 10);
+    expect(find.byType(ToolDetail), findsNothing);
+    expect(find.text('reasoning one\nreasoning two'), findsOneWidget);
+  });
+
+  testWidgets('auto-expanded tools only build nearby rows and leave pending approvals alone', (tester) async {
+    final state = ChatState(
+      loading: false,
+      running: true,
+      approvals: [approval],
+      items: [
+        for (var i = 0; i < 100; i++) tool('tool$i', 'bash', {'command': 'echo $i'}, result: 'detail $i'),
+        conversationState().items.last,
+      ],
+    );
+    await pumpScreen(
+      tester,
+      ChatHarness(
+        session: 's1',
+        states: {'s1': state},
+        settings: const AppSettings(
+          loaded: true,
+          apiKey: testKey,
+          foldCompletedTurns: false,
+          expandProcessDetails: true,
+        ),
+      ),
+    );
+    final mounted = find.byType(ToolDetail, skipOffstage: false).evaluate().length;
+    expect(mounted, inInclusiveRange(1, 20));
+    final pending = find.byWidgetPredicate((widget) => widget is ToolRow && widget.item.pendingApproval != null);
+    expect(pending, findsOneWidget);
+    expect(find.descendant(of: pending, matching: find.byType(ApprovalCard)), findsOneWidget);
+    expect(find.descendant(of: pending, matching: find.byType(ToolDetail)), findsNothing);
+  });
 
   test('copyWith keeps the size (changing it, or anything else)', () {
     const base = AppSettings();

@@ -63,7 +63,7 @@ class _RuntimeChoiceViewState extends ConsumerState<RuntimeChoiceView> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final footprint = ref.watch(localFootprintProvider).value;
+    final footprint = ref.watch(installFootprintProvider);
     final light = ref.watch(performanceDefaultsProvider).recommendRemote;
     final available = ref.watch(localRuntimeProvider.select((s) => s.available));
     final suggested = !available || light || footprint?.suggestRemote == true

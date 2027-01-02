@@ -19,11 +19,11 @@ Export a diagnostics bundle when reporting bugs (version, device, bounded engine
 
 - Local records: keeps bounded error categories and voice stages, and reads up to the latest 8 system-recorded crash/freeze events on next launch, never exception bodies, recordings, chat text or full crash stacks.
 - **Automatic failure analysis** (off by default): when enabled, and only while foregrounded and connected to the local engine, sends redacted version, device/OS, error category, voice stage and exit events to your local model provider (model charges may apply; chat bodies, recordings, credentials and raw logs are excluded).
-- Boundaries: crash analysis waits until the app reopens and connects; it runs in a separate chat without switching your current chat or applying fixes (tap **View latest analysis conversation** to read). Disabling it, switching hosts or backgrounding stops new requests (sent data cannot be retracted).
+- Boundaries: crash analysis waits until the app reopens and connects; it runs in a separate chat without switching your current chat or applying fixes (tap **View latest report** to read). Disabling it, switching hosts or backgrounding stops new requests (sent data cannot be retracted).
 
 ### The keyboard covers the input
 
-After reproducing the issue, tap **Export recent keyboard geometry** under **This app's keyboard geometry**. It captures only the last 120 seconds of keyboard show/hide, height and avoid-area records for this app's main window (up to 64 entries), with no typed text and no system input-method logs. Share it with the AI or attach it alongside a diagnostics bundle.
+After reproducing the issue, tap **Read keyboard records** under **Keyboard diagnostics**. It captures only the last 120 seconds of keyboard show/hide, height and avoid-area records for this app's main window (up to 64 entries), with no typed text and no system input-method logs. Share it with the AI or attach it alongside a diagnostics bundle.
 
 ## The engine stops in the background, or notifications don't arrive
 
@@ -72,7 +72,9 @@ If the AI reports unsupported: screen reading, tapping inside other apps, readin
 On HarmonyOS's local engine, these commands rely on the Linux environment (see [Engine and remote hosts](03-engine-hosts.md#linux-environment)). Check the page status:
 
 - **Off**: turn on **Turn on Linux** and wait until first-time setup finishes before retrying (commands fail immediately rather than queuing during setup).
+- If you see `ERR_OHOS_LINUX_ASSETS_UNAVAILABLE`, the app package lacks usable Linux components. Use a build that includes them and keep your existing Linux data.
 - Engine not running: start the local engine first; if asked to reopen the app, tap **Reopen app** or restart manually, then turn Linux on.
+- If a clean shutdown could not be confirmed, turn off Linux to stop automatic recovery attempts. The disk is still there. Avoid reinstalling if you need the files inside Linux.
 - Existing Linux data incompatible (often after an app update): tap **Reinstall Linux** (clears packages inside Linux, keeps workspace files), then turn on **Turn on Linux**.
 - **Failed** or an error code: include the code and a diagnostics bundle when reporting.
 - Linux busy: only one command runs at a time; a plugin's persistent Python service occupies it, so disable that plugin or try later.

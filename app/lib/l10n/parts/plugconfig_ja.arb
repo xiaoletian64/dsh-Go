@@ -45,5 +45,7 @@
   "pluginConfigNameWorktree": "Worktree 管理",
   "pluginConfigNameWorktreeTools": "Worktree ツール",
   "pluginConfigNameRalphWorkflow": "ワークフローエンジン",
-  "pluginConfigNameRalphTools": "Ralph ツール"
+  "pluginConfigNameRalphTools": "Ralph ツール",
+  "pluginConfigShortcut": "プラグインの設定",
+  "pluginConfigRelayHint": "ウェブ版のプラグイン一覧で選んでください"
 }

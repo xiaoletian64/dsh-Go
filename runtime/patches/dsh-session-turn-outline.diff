@@ -1,4 +1,4 @@
-# Keep Unicode preview boundaries intact and retire old outline checkpoints; upstream can reuse split-surrogate previews (turn-outline-unicode.test.mjs).
+# Keep Unicode previews intact and prefer explicit final text in mixed Responses messages (turn-outline-unicode.test.mjs).
 --- a/node_modules/@deepseek-ai/dsh-session-turn-outline/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-session-turn-outline/lib/index.js
 @@ -25,6 +25,13 @@
@@ -24,21 +24,50 @@
  		text += text === "" ? chunk : ` ${chunk}`;
  		if (clipped) {
  			unread = true;
-@@ -44,7 +51,7 @@
+@@ -44,7 +51,33 @@
  		}
  	}
  	const normalized = text.replace(/\s+/g, " ").trim();
 -	if (normalized.length > limit - 1) return `${normalized.slice(0, limit - 1).trimEnd()}…`;
 +	if (normalized.length > limit - 1) return `${previewPrefix(normalized, limit - 1).trimEnd()}…`;
  	return unread ? `${normalized}…` : normalized;
++}
++/** A Responses reply may put progress and final text in the same message.
++ * Prefer final parts only for an unambiguous pi-ai v2 replay. The complete
++ * message and stream stay in the log; unknown formats keep the old preview.
++ */
++function responseContent({ content, source }) {
++	const replay = source?.replayState;
++	if (content.length < 2 || source?.kind !== "model" || replay?.response?.kind !== "pi-ai" || replay.response.version !== 2) return content;
++	const blocks = replay.blocks;
++	if (!Array.isArray(blocks) || blocks.length !== content.length) return content;
++	const answers = [];
++	let commentary = false;
++	for (let i = 0; i < content.length; i++) {
++		const part = content[i];
++		if (blocks[i]?.type !== part.type) return content;
++		if (part.type !== "text" || !part.text.trim()) continue;
++		const signature = blocks[i].textSignature;
++		if (typeof signature !== "string") return content;
++		let tag;
++		try { tag = JSON.parse(signature); } catch { return content; }
++		if (tag?.v !== 1 || typeof tag.id !== "string" || !tag.id.trim()) return content;
++		if (tag.phase === "final_answer") answers.push(part);
++		else if (tag.phase === "commentary") commentary = true;
++		else return content;
++	}
++	return commentary && answers.length ? answers : content;
  }
  const turnOutlineEntriesSchema = z.array(z.object({
-@@ -76,7 +83,7 @@
+@@ -76,7 +109,7 @@
  /** The `turnOutline` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
  const turnOutlineProjectionDefinition = {
  	key: "turnOutline",
 -	stateVersion: 2,
-+	stateVersion: 3,
++	stateVersion: 4,
  	stateSchema: turnOutlineStateSchema,
  	init: () => EMPTY_OUTLINE,
  	apply: (state, event) => {
+@@ -112 +145 @@
+-				const draft = preview(event.data.message.content, RESPONSE_PREVIEW_LIMIT);
++				const draft = preview(responseContent(event.data.message), RESPONSE_PREVIEW_LIMIT);

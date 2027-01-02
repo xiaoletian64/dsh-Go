@@ -37,10 +37,13 @@ class ShizukuCapabilityRefreshTest : AndroidTestCase() {
         }
     }
 
-    fun testMissingCapabilityDowngradesAndLaterRecoveryIsNotPermanentlyZero() {
+    fun testOptionalFieldsPreserveSlotsButFailedProbeClearsThemUntilRecovery() {
         val remote = Remote(completeProbe(), null)
         val channel = ShizukuChannel(remote, null, 1)
         remote.reply.remove(Proto.RELEASE_RECEIPT)
+        probe(channel)
+        assertEquals(1, channel.backgroundLimit)
+        remote.reply.putBoolean(Proto.OK, false)
         probe(channel)
         assertEquals(0, channel.backgroundLimit)
         remote.reply = completeProbe()

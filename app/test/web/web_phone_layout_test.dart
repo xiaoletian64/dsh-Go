@@ -49,6 +49,32 @@ void main() {
     expect(steps[1]['attrs'], contains('data-sidebar-collapsed'));
   }, skip: skip);
 
+  test('the area above a wallpaper follows theme transitions and releases its stale colour', () async {
+    const day = 'rgb(255, 255, 255)';
+    const night = 'rgb(20, 22, 24)';
+    const clear = 'rgba(0, 0, 0, 0)';
+    final out = await run({
+      'bodyColor': day,
+      'backgrounds': [
+        {'transition': true, 'color': night},
+        {'attribute': 'style', 'color': clear},
+        {'attribute': 'style', 'color': day},
+        {'attribute': 'class', 'color': clear, 'root': night},
+      ],
+    });
+    expect(out['colors'], [day, night, '', day, night]);
+  }, skip: skip);
+
+  test('older media query listeners still let the phone bridge initialize once', () async {
+    final out = await run({
+      'officialDrawer': true,
+      'legacyMedia': true,
+      'steps': ['toggle', 'close'],
+    });
+    expect(out['sheets'], hasLength(1));
+    expect((out['steps']! as List).map((step) => step['open']), [true, false]);
+  }, skip: skip);
+
   test('without one the sidebar stays expanded under the app\'s own drawer', () async {
     final out = await run({
       'officialDrawer': false,
@@ -63,6 +89,12 @@ void main() {
     expect(steps[1]['open'], false);
     expect(steps[1]['attrs'], isNot(contains('data-dsh-app-drawer')));
   }, skip: skip);
+
+  test('both drawers give the conversation the first two tracks and leave the right panel alone', () {
+    final css = File('assets/web/dsh_web_phone.css').readAsStringSync();
+    const center = ':root[data-dsh-app-layout="drawer"] [data-slot="root"] > [class*="_frame"] > [class*="_centerCol"]';
+    expect(css, contains('$center {\n  grid-column: 1 / 3 !important;'));
+  });
 
   test('the app\'s drawer and settings rules stand down for the official drawer', () {
     final css = File('assets/web/dsh_web_phone.css').readAsStringSync();

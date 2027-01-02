@@ -67,6 +67,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('saving without edits preserves the exact subscription context and output', (tester) async {
+    final backend = await pumpPage(
+      tester,
+      overrides: const {'gpt-6.1-sol': ModelOverride(contextWindow: 131072, maxTokens: 65536)},
+    );
+    await tester.tap(find.text('GPT-6.1 Sol'));
+    await settle(tester);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, '131072');
+    await tester.tap(find.text(appL10n.commonSave));
+    await settle(tester);
+    final call = backend.calls.lastWhere((c) => c.$1 == 'setModelOverride');
+    expect(call.$2['override'], {'contextWindow': 131072, 'maxTokens': 65536});
+  });
+
+  testWidgets('saving context does not undo a new output limit from another editor', (tester) async {
+    final backend = await pumpPage(
+      tester,
+      overrides: const {'gpt-6.1-sol': ModelOverride(contextWindow: 131072, maxTokens: 8192)},
+    );
+    await tester.tap(find.text('GPT-6.1 Sol'));
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), '256K');
+    await backend.setModelOverride(
+      'openai-codex',
+      'gpt-6.1-sol',
+      const ModelOverride(contextWindow: 131072, maxTokens: 16384),
+    );
+    await settle(tester);
+    await tester.tap(find.text(appL10n.commonSave));
+    await settle(tester);
+    final writes = backend.calls.where((call) => call.$1 == 'setModelOverride');
+    expect(writes, hasLength(2));
+    expect(writes.last.$2['override'], {'contextWindow': 256000, 'maxTokens': 16384});
+  });
+
   testWidgets('picking a size writes modelOverrides for that model', (tester) async {
     final backend = await pumpPage(tester);
     await tester.tap(find.text('GPT-5.6 Sol'));

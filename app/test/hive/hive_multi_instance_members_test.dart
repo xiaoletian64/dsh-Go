@@ -16,12 +16,15 @@ import 'package:dsh_app/state/risk_notice_store.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/hive/hive_page.dart' show HivePage, hiveClockProvider;
+import 'package:dsh_app/ui/hive/hive_member_config_sheet.dart';
 import 'package:dsh_app/ui/hive/hive_menu.dart';
 import 'package:dsh_app/ui/hive/hive_recipient.dart' show HiveDial;
 import 'package:dsh_app/ui/hive/room_page.dart';
 import 'package:dsh_app/ui/hive/room_side.dart';
+import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show AsyncData, ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,6 +50,31 @@ class _FixedHost extends ActiveHostController {
   final HostRef _host;
   @override
   HostRef build() => _host;
+
+  void switchTo(HostRef next) => state = next;
+}
+
+class _History extends SessionsController {
+  @override
+  Future<List<SessionSummary>> build() async => [
+    for (final id in ['a', 'b', 'busy'])
+      SessionSummary(
+        sessionId: 'old-$id',
+        updatedAt: DateTime(2026, 5, 3),
+        running: id == 'b',
+        blank: false,
+        agentAvailable: id != 'a',
+        cwd: '/work/$id',
+        projections: SessionProjections(1, {
+          'title': '计划 $id',
+          'modelSelection': {
+            'next': {'provider': 'test', 'model': 'model-$id'},
+          },
+        }),
+      ),
+  ];
+
+  void archiveAll() => state = const AsyncData([]);
 }
 
 class _CurrentDsh extends CurrentSessionController {
@@ -57,6 +85,41 @@ class _CurrentDsh extends CurrentSessionController {
 class _RecordingMultiWatch extends HiveWatch {
   _RecordingMultiWatch(HiveHostView initial) : super(AgentChannel(() => throw const DshClosedException('test'))) {
     view = initial;
+  }
+
+  @override
+  Object? roomOwner;
+
+  final inspected = <String>[];
+  final refreshed = <String>[];
+
+  @override
+  Future<AgentSessionCapabilities> refreshSessionModels(String session) async {
+    refreshed.add(session);
+    if (refreshed.length == 2) return const AgentSessionCapabilities();
+    if (refreshed.length == 3) throw const DshClosedException('disconnected');
+    return const AgentSessionCapabilities(
+      models: [
+        AgentOption(id: 'remote-new', label: 'Remote New'),
+        AgentOption(id: 'remote-large', label: 'Remote Large'),
+      ],
+      efforts: [AgentOption(id: 'deep', label: 'Deep')],
+    );
+  }
+
+  @override
+  Future<AgentSessionCapabilities> sessionCapabilities(String session) async {
+    inspected.add(session);
+    return const AgentSessionCapabilities(
+      models: [
+        AgentOption(id: 'remote-fast', label: 'Remote Fast'),
+        AgentOption(id: 'remote-large', label: 'Remote Large'),
+      ],
+      efforts: [
+        AgentOption(id: 'lite', label: 'Lite'),
+        AgentOption(id: 'deep', label: 'Deep'),
+      ],
+    );
   }
 
   final opened = <({String text, List<RoomMemberSpec>? members, String? cwd, bool each})>[];
@@ -404,6 +467,209 @@ void main() {
   });
 
   group('NewRoomSheet multi-instance creation & config', () {
+    Future<void> tapVisible(WidgetTester tester, Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await pumpFrames(tester);
+    }
+
+    Future<({_RecordingMultiWatch watch, _History history, _FixedHost host})> pickHistory(
+      WidgetTester tester, {
+      HiveSource? Function()? replacement,
+    }) async {
+      usePhoneView(tester);
+      final s = _buildMultiRoom(
+        web: true,
+        sessions: [hiveSession('dsh/old-busy', room: 'r1', seat: 'member')],
+      );
+      final history = _History();
+      final host = _FixedHost(const HostRef.ssh('pc'));
+      await tester.pumpWidget(
+        testApp(
+          overrides: [
+            activeHostProvider.overrideWith(() => host),
+            activeAgentBackendProvider.overrideWithValue(null),
+            currentSessionProvider.overrideWith(_CurrentDsh.new),
+            sessionsProvider.overrideWith(() => history),
+            hiveSourcesProvider.overrideWith((ref) => [replacement?.call() ?? s.source]),
+            settingsProvider.overrideWith(_FixedSettings.new),
+            hiveClockProvider.overrideWithValue(() => hiveNow),
+            agentNewChatCwdProvider.overrideWithValue('/work/app'),
+          ],
+          const HivePage(),
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byTooltip('拉一个群'));
+      await pumpFrames(tester);
+      await tester.enterText(find.byType(TextField).first, '沿用上下文');
+      await pumpFrames(tester);
+      await tapVisible(tester, find.byKey(const ValueKey('new-room-existing-dsh')));
+      return (watch: s.watch, host: host, history: history);
+    }
+
+    for (final change in ['unchanged', 'host', 'account', 'reconnect']) {
+      testWidgets('#4592 invite DSH history to a running room, change=$change', (tester) async {
+        usePhoneView(tester);
+        final s = _buildMultiRoom(
+          web: true,
+          sessions: [hiveSession('dsh/old-busy', room: 'r1', seat: 'member')],
+        );
+        s.watch.roomOwner = 'first';
+        var current = s;
+        final host = _FixedHost(const HostRef.ssh('pc'));
+        await tester.pumpWidget(
+          testApp(
+            overrides: [
+              activeHostProvider.overrideWith(() => host),
+              sessionsProvider.overrideWith(_History.new),
+              hiveSourcesProvider.overrideWith((ref) => [current.source]),
+              settingsProvider.overrideWith(_FixedSettings.new),
+              hiveClockProvider.overrideWithValue(() => hiveNow),
+            ],
+            const RoomPage(room: 'r1'),
+          ),
+        );
+        await pumpFrames(tester);
+        final container = ProviderScope.containerOf(tester.element(find.byType(RoomPage)));
+        await tapVisible(tester, find.byType(HiveDial));
+        await tapVisible(tester, find.byKey(const ValueKey('room-invite-existing')));
+        expect(tester.widget<SettingsTile>(find.byKey(const ValueKey('hive-existing-old-busy'))).onTap, isNull);
+        await tapVisible(tester, find.text('计划 b'));
+        await tapVisible(tester, find.text('计划 a'));
+        expect(find.text('添加到群 (2)'), findsOneWidget);
+        final submit = find.byKey(const ValueKey('hive-existing-submit'));
+        if (change == 'host') host.switchTo(const HostRef.ssh('another'));
+        if (change == 'account' || change == 'reconnect') {
+          current = _buildMultiRoom(web: true);
+          current.watch.roomOwner = change == 'account' ? 'second' : 'first';
+          container.invalidate(hiveSourcesProvider);
+        }
+        await pumpFrames(tester);
+        if (change == 'host' || change == 'account') {
+          expect(submit, findsNothing);
+          expect(s.watch.added, isEmpty);
+          expect(current.watch.added, isEmpty);
+        } else {
+          await tapVisible(tester, submit);
+          final add = current.watch.added.single;
+          expect(add.room, 'r1');
+          expect(add.members.map((m) => m.session), ['dsh/old-b', 'dsh/old-a']);
+          for (final m in add.members) {
+            expect(m.agent, 'dsh');
+            expect([m.cwd, m.model, m.mode, m.effort], everyElement(isNull));
+          }
+        }
+        expect(s.watch.opened, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('#3858 preserves order and settings when picking several DSH chats across searches', (tester) async {
+      final s = await pickHistory(tester);
+      expect(find.textContaining('已在群里'), findsOneWidget);
+      expect(tester.widget<SettingsTile>(find.byKey(const ValueKey('hive-existing-old-busy'))).onTap, isNull);
+      final search = find.descendant(
+        of: find.byKey(const ValueKey('hive-existing-search')),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(search, '/work/b');
+      await pumpFrames(tester);
+      expect(find.text('计划 a'), findsNothing);
+      await tapVisible(tester, find.text('计划 b'));
+      await tester.enterText(search, 'model-a');
+      await pumpFrames(tester);
+      expect(find.text('计划 b'), findsNothing);
+      await tapVisible(tester, find.text('计划 a'));
+      await tapVisible(tester, find.byKey(const ValueKey('hive-existing-submit')));
+      await _fromMenu(tester, 'DSH #2', '配置成员');
+      final toggle = find.byKey(const ValueKey('hive-use-current-dsh'));
+      expect(find.text('沿用已有 DSH 对话'), findsOneWidget);
+      await tapVisible(tester, toggle);
+      await tapVisible(tester, toggle);
+      expect(find.byKey(const ValueKey('member-config-cwd-input')), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('member-config-name')), '审查员');
+      await tapVisible(tester, find.byKey(const ValueKey('member-config-submit')));
+      await tapVisible(tester, find.text('开始'));
+      final members = s.watch.opened.single.members!;
+      expect(members.map((m) => m.session), ['dsh/old-b', 'dsh/old-a']);
+      expect(members.last.name, '审查员');
+      for (final member in members) {
+        expect([member.cwd, member.mode, member.model, member.effort], everyElement(isNull));
+      }
+    });
+
+    testWidgets('#3858 cancel preserves defaults and later choices append to manually configured members', (
+      tester,
+    ) async {
+      final s = await pickHistory(tester);
+      await tapVisible(tester, find.text('计划 a'));
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester);
+      await _fromMenu(tester, 'DSH', '配置成员');
+      await tester.enterText(find.byKey(const ValueKey('member-config-name')), '负责人');
+      await tapVisible(tester, find.byKey(const ValueKey('member-config-submit')));
+      final add = find.byKey(const ValueKey('new-room-existing-dsh'));
+      final done = find.byKey(const ValueKey('hive-existing-submit'));
+      await tapVisible(tester, add);
+      expect(find.textContaining('替换自动选'), findsNothing);
+      await tapVisible(tester, find.text('计划 b'));
+      await tapVisible(tester, done);
+      await tapVisible(tester, add);
+      expect(find.byKey(const ValueKey('hive-existing-old-b')), findsNothing);
+      await tapVisible(tester, find.text('计划 a'));
+      await tapVisible(tester, done);
+      await tapVisible(tester, find.text('开始'));
+      final members = s.watch.opened.single.members!;
+      expect(members.first.name, '负责人');
+      expect(members.map((member) => member.session), [null, null, null, 'dsh/old-b', 'dsh/old-a']);
+    });
+
+    testWidgets('#3858 does not launch a new conversation after a selected chat disappears', (tester) async {
+      final s = await pickHistory(tester);
+      await tapVisible(tester, find.text('计划 a'));
+      await tapVisible(tester, find.byKey(const ValueKey('hive-existing-submit')));
+      s.history.archiveAll();
+      await pumpFrames(tester);
+      await tapVisible(tester, find.text('开始'));
+      expect(s.watch.opened, isEmpty);
+      expect(find.textContaining('所选对话已不可用'), findsOneWidget);
+    });
+
+    for (final owner in ['first', 'second']) {
+      testWidgets('#3858 keeps submitted history on its owner after reconnect as $owner', (tester) async {
+        HiveSource? replacement;
+        final s = await pickHistory(tester, replacement: () => replacement);
+        s.watch.roomOwner = 'first';
+        await tapVisible(tester, find.text('计划 a'));
+        await tapVisible(tester, find.byKey(const ValueKey('hive-existing-submit')));
+        final other = _buildMultiRoom(web: true);
+        other.watch.roomOwner = owner;
+        replacement = other.source;
+        ProviderScope.containerOf(tester.element(find.text('开始'))).invalidate(hiveSourcesProvider);
+        await pumpFrames(tester);
+        await tapVisible(tester, find.text('开始'));
+        expect(s.watch.opened, isEmpty);
+        if (owner == 'second') {
+          expect(other.watch.opened, isEmpty);
+          await tapVisible(tester, find.byKey(const ValueKey('new-room-existing-dsh')));
+          await tapVisible(tester, find.text('计划 b'));
+          await tapVisible(tester, find.byKey(const ValueKey('hive-existing-submit')));
+          await tapVisible(tester, find.text('开始'));
+        }
+        expect(other.watch.opened.single.members!.single.session, owner == 'first' ? 'dsh/old-a' : 'dsh/old-b');
+      });
+    }
+
+    testWidgets('#3858 stops offering old host history when the active host changes', (tester) async {
+      final s = await pickHistory(tester);
+      await tapVisible(tester, find.text('计划 a'));
+      s.host.switchTo(const HostRef.ssh('another'));
+      await pumpFrames(tester);
+      expect(find.text('计划 a'), findsNothing);
+      expect(s.watch.opened, isEmpty);
+    });
+
     testWidgets('explicitly invites the current DSH conversation without member overrides', (tester) async {
       usePhoneView(tester);
       SharedPreferences.setMockInitialValues({});
@@ -591,6 +857,101 @@ void main() {
   });
 
   group('In-room Human UI parity (RoomSide, RoomPage._members, HiveMemberConfigSheet)', () {
+    testWidgets('a long model is ellipsized separately from the seat name and activity', (tester) async {
+      final s = _buildMultiRoom();
+      final cell = s.model.who(s.room.cells['codex'])!;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: SizedBox(
+              width: 240,
+              child: RoomMemberRow(
+                cell: cell,
+                now: hiveNow,
+                place: '书房电脑',
+                spread: true,
+                model: 'very-long-third-party-model-name-for-a-small-sidebar',
+                onSayTo: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester);
+      expect(seatText('雪松'), findsOneWidget);
+      expect(seatText('书房电脑'), findsOneWidget);
+      final caption = tester.widget<Text>(find.textContaining(' · 高'));
+      expect(caption.maxLines, 1);
+      expect(caption.overflow, TextOverflow.ellipsis);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('#4237 refreshes late ACP options from the owning seat and keeps them on failure', (tester) async {
+      usePhoneView(tester);
+      final s = _buildMultiRoom(
+        emptySeats: true,
+        sessions: [hiveSession('acp:agy/session-2', room: 'r1', seat: 'agy')],
+      );
+      s.room.log.know(
+        RoomRecord.fromJson({
+          'id': '2.pc.2',
+          'at': [2, 'pc'],
+          'time': hiveNow,
+          'by': 'you',
+          'seat': {'id': 'agy', 'agent': 'acp:agy', 'node': 'pc', 'label': 'Antigravity', 'name': 'Remote'},
+        }, host: () => 'pc')!,
+      );
+      final model = HiveModel.of([s.source]);
+      final room = model.room('r1')!;
+      await tester.pumpWidget(
+        testApp(
+          overrides: [
+            activeHostProvider.overrideWith(() => _FixedHost(HostRef.local)),
+            settingsProvider.overrideWith(_FixedSettings.new),
+          ],
+          const Scaffold(),
+        ),
+      );
+      final result = showConfigureHiveMemberSheet(
+        tester.element(find.byType(Scaffold)),
+        room: room,
+        model: model,
+        seat: room.view.seats['agy']!,
+        cell: model.who(room.cells['agy'])!,
+      );
+      await pumpFrames(tester);
+      expect(s.watch.inspected, ['acp:agy/session-2']);
+      expect(find.byKey(const ValueKey('member-config-model-remote-fast')), findsOneWidget);
+      final refresh = find.byTooltip('刷新可用模型');
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await pumpFrames(tester);
+      expect(find.byKey(const ValueKey('member-config-model-remote-fast')), findsNothing);
+      final added = find.byKey(const ValueKey('member-config-model-remote-new'));
+      expect(added, findsOneWidget);
+      for (final note in ['当前对话没有返回可选模型', '未能刷新模型，已保留原列表']) {
+        await tester.ensureVisible(refresh);
+        await tester.tap(refresh);
+        await pumpFrames(tester);
+        expect(find.text(note), findsOneWidget);
+        expect(added, findsOneWidget);
+      }
+      expect(s.watch.refreshed, List.filled(3, 'acp:agy/session-2'));
+      final large = find.byKey(const ValueKey('member-config-model-remote-large'));
+      await tester.ensureVisible(large);
+      await tester.tap(large);
+      await pumpFrames(tester);
+      final pill = find.byKey(const ValueKey('member-config-effort-pill'));
+      await tester.ensureVisible(pill);
+      await tester.tap(find.descendant(of: pill, matching: find.text('Deep')));
+      await tester.tap(find.byKey(const ValueKey('member-config-submit')));
+      await pumpFrames(tester);
+      expect(await result, HiveMemberEditOutcome.updated);
+      expect(s.watch.inspected, hasLength(1));
+      final saved = s.watch.configured.single;
+      expect((saved.seat, saved.model, saved.effort), ('agy', 'remote-large', 'deep'));
+    });
+
     testWidgets('RoomSide renders multi-instance config badges, adds duplicate backend, configures active seat, resets, and kicks', (
       tester,
     ) async {
@@ -629,7 +990,8 @@ void main() {
       // Both Codex instances are visually distinct with their names & config badges.
       expect(seatText('雪松'), findsOneWidget);
       expect(seatText('云杉'), findsOneWidget);
-      expect(find.text('gpt-5.4 · 高'), findsNothing, reason: 'said when asked');
+      expect(seatText('gpt-5.4 · 高'), findsOneWidget);
+      expect(seatText('gpt-5.4-mini · 低'), findsOneWidget);
       await unfoldSeats(tester);
       expect(find.text('gpt-5.4 · 高'), findsOneWidget);
       expect(find.text('gpt-5.4-mini · 低'), findsOneWidget);
@@ -712,7 +1074,7 @@ void main() {
       await tester.ensureVisible(removeBtn);
       await tester.tap(removeBtn);
       await pumpFrames(tester);
-      await tester.tap(find.byKey(const ValueKey('room-seat-remove-confirm')));
+      await tester.tap(find.widgetWithText(FilledButton, '移出'));
       await pumpFrames(tester);
       expect(s.watch.removed, [('r1', 'codex')]);
       expect(removedSeats, ['codex']);
@@ -720,7 +1082,9 @@ void main() {
 
     testWidgets('RoomPage mobile members sheet exposes + 添加成员 and adds a member', (tester) async {
       usePhoneView(tester);
-      final s = _buildMultiRoom();
+      final s = _buildMultiRoom(
+        sessions: [hiveSession('codex/s1', room: 'r1', seat: 'codex', model: 'gpt-5.4-pro', effort: 'medium')],
+      );
 
       await tester.pumpWidget(
         testApp(
@@ -736,12 +1100,18 @@ void main() {
       );
       await pumpFrames(tester);
 
+      final options = tester.widget<HiveDial>(find.byType(HiveDial)).options;
+      expect(options.singleWhere((o) => o.id == 'codex').name, '雪松 · gpt-5.4-pro · 中');
+      expect(options.singleWhere((o) => o.id == 'codex-2').name, '云杉 · gpt-5.4-mini · 低');
+      expect(find.textContaining('gpt-5.4-pro'), findsNothing, reason: 'not attributed to historical messages');
       await tester.tap(find.byType(HiveDial));
       await pumpFrames(tester);
       expect(seatText('雪松'), findsOneWidget);
       expect(seatText('云杉'), findsOneWidget);
+      expect(seatText('gpt-5.4-pro · 中'), findsOneWidget);
+      expect(seatText('gpt-5.4-mini · 低'), findsOneWidget);
       await unfoldSeats(tester);
-      expect(find.text('gpt-5.4 · 高'), findsOneWidget);
+      expect(find.text('gpt-5.4-pro · 中'), findsOneWidget);
 
       final addBtn = find.byKey(const ValueKey('room-members-add-member'));
       expect(addBtn, findsOneWidget);

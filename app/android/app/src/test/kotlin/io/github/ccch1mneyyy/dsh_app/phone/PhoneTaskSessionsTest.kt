@@ -116,11 +116,116 @@ class PhoneTaskSessionsTest {
         sessions.run(admit(session, run), tool, emptyMap())
     private fun task(session: String, run: String = "1") = sessions.all().single { it.sessionId == session && it.runId == run }
     private fun end(session: String, run: String = "1") { sessions.admitEnd(session, run)?.let(sessions::settleEnd) }
+    private fun relayCall(relay: Any, caller: PhoneCaller? = null, tool: String = PhoneToolCatalog.APPS): PhoneCallWork {
+        val server = McpServer(emptyList(), { _, _, _ -> error("native tool work owns dispatch") })
+        val call = McpServer.Dispatch.Call(1L, tool, emptyMap(), caller, server)
+        return sessions.nativeToolWork(call, relay = relay)
+    }
+
+    @Test fun lastRelayDisconnectEndsOnlyItsLegacyScope() {
+        val first = Any()
+        val second = Any()
+        relayCall(first).run()
+        relayCall(second).run()
+        val current = checkNotNull(legacy.activeOwner())
+        relayCall(second, PhoneCaller("modern", "run", "call", 1)).run()
+        sessions.relayClosed(Any()) // A connection that only listed tools.
+        sessions.relayClosed(second)
+        assertTrue(legacy.isCurrent(current))
+        sessions.relayClosed(first)
+        assertFalse(legacy.isActive)
+        assertFalse(legacy.isStopped())
+        assertTrue(task("modern", "run").tasks.isActive)
+        relayCall(second).run()
+        sessions.relayClosed(first)
+        assertTrue(legacy.isActive)
+        assertNotEquals(current.taskId, legacy.snapshot().id)
+    }
+
+    @Test(timeout = 5_000) fun closingTheLastPausedRelayReleasesMainForTheNextHostRun() {
+        val relay = Any()
+        relayCall(relay, tool = PhoneToolCatalog.SCREEN).run()
+        assertEquals(1L, reads.get())
+        legacy.setPaused(true)
+        assertTrue(legacy.isPaused)
+        sessions.relayClosed(relay)
+        assertFalse(legacy.isActive)
+        assertFalse(invoke("modern", tool = PhoneToolCatalog.SCREEN).isError)
+        assertEquals(2L, reads.get())
+    }
+
+    @Test fun relayDisconnectWaitsForAdmittedWorkAndRespectsTheNextClient() {
+        val first = Any()
+        val queued = relayCall(first)
+        sessions.relayClosed(first)
+        queued.run()
+        assertFalse(legacy.isActive)
+        val second = Any()
+        val next = relayCall(first)
+        sessions.relayClosed(first)
+        relayCall(second).run()
+        next.run()
+        assertTrue(legacy.isActive)
+        legacy.stop("user stopped")
+        sessions.relayClosed(second)
+        assertTrue(legacy.isStopped())
+    }
+
+    @Test fun disconnectDuringARelayCallPublishesTheEndOnlyAfterTheWorkerDrains() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        legacy.addListener { if (it.id != 0L && !it.active) ended.countDown() }
+        lookup = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
+        val relay = Any()
+        val work = relayCall(relay)
+        val result = pool.submit<String?> { work.run() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            sessions.relayClosed(relay)
+            assertTrue(legacy.isActive)
+            assertEquals(1L, ended.count)
+        } finally {
+            release.countDown()
+        }
+        assertNotNull(result.get(5, TimeUnit.SECONDS))
+        assertTrue(ended.await(5, TimeUnit.SECONDS))
+        assertFalse(legacy.isStopped())
+    }
     @After fun close() { pool.shutdownNow(); worker.shutdown(); backgroundWorkers.toList().forEach { it.shutdown() } }
 
     private fun journalCount(): Int = journalBytes?.let { ((Json.parse(it) as Map<*, *>)["records"] as List<*>).size } ?: 0
     private fun journalTokens(): List<Any?> = journalBytes?.let { bytes ->
         ((Json.parse(bytes) as Map<*, *>)["records"] as List<*>).map { (it as Map<*, *>)["token"] } } ?: emptyList()
+
+    @Test fun interruptedSecondCallDoesNotClaimThePersonStoppedTheWholeTurn() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicLong()
+        lookup = {
+            calls.incrementAndGet()
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val first = pool.submit<ToolOutput> { invoke("A") }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val queued = admit("A")
+            val second = pool.submit<ToolOutput> {
+                Thread.currentThread().interrupt()
+                try { sessions.run(queued, PhoneToolCatalog.APPS, emptyMap()) }
+                finally { Thread.interrupted() }
+            }.get(5, TimeUnit.SECONDS)
+            assertTrue(second.isError)
+            assertFalse(second.text, second.text.contains(PhoneTasks.STOPPED_MESSAGE))
+            assertTrue(second.text, second.text.contains("中断"))
+            assertEquals(1L, calls.get())
+            assertFalse(task("A").tasks.isStopped())
+        } finally { release.countDown() }
+        assertFalse(first.get(5, TimeUnit.SECONDS).isError)
+        assertFalse(invoke("A").isError)
+        assertEquals(2L, calls.get())
+    }
 
     @Test fun interruptingTheCallerDuringAnAppQueryDoesNotReportAUserStopOrRetryTheQuery() {
         val entered = CountDownLatch(1)
@@ -183,7 +288,9 @@ class PhoneTaskSessionsTest {
         assertTrue(notices.isNotEmpty())
         assertTrue(notices.none { it.stopped })
         assertTrue(sessions.snapshot().none { it["stopped"] == true })
-        assertTrue(sessions.run(queued, PhoneToolCatalog.APPS, emptyMap()).isError)
+        val refused = sessions.run(queued, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(refused.isError)
+        assertFalse(refused.text, refused.text.contains(PhoneTasks.STOPPED_MESSAGE))
         assertEquals(0L, legacy.snapshot().id)
         assertFalse(invoke(null).isError) // No 30-second delay for a genuinely new admission.
     }
@@ -196,7 +303,9 @@ class PhoneTaskSessionsTest {
         assertTrue(record.tasks.snapshot().lifecycle > before.lifecycle)
         assertFalse(record.tasks.isStopped())
         assertFalse(record.stopped)
-        assertTrue(sessions.run(queued, PhoneToolCatalog.APPS, emptyMap()).isError)
+        val refused = sessions.run(queued, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(refused.isError)
+        assertFalse(refused.text, refused.text.contains(PhoneTasks.STOPPED_MESSAGE))
         assertEquals(0L, record.tasks.snapshot().id)
         assertFalse(invoke("A").isError)
         assertFalse(invoke("A", "2").isError)
@@ -327,6 +436,26 @@ class PhoneTaskSessionsTest {
         assertFalse(legacy.isCurrent(owner))
     }
 
+    @Test fun stopDiagnosticsFollowTheRunEvenAfterTheEnvironmentRecovers() {
+        assertFalse(invoke("A").isError)
+        val queued = admit("A")
+        sessions.stopAll("service disconnected")
+        assertEquals(PhoneTasks.ENV_STOPPED_MESSAGE, admit("A").refusal)
+        val blocked = sessions.run(queued, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(blocked.isError)
+        assertTrue(blocked.text.startsWith(PhoneTasks.ENV_STOPPED_MESSAGE))
+
+        time.addAndGet(task("A").tasks.stopHoldMs + 1)
+        assertFalse(invoke("A", "2").isError)
+        assertEquals(PhoneTasks.ENV_STOPPED_MESSAGE, admit("A").refusal)
+        val old = sessions.snapshot().single { it["sessionId"] == "A" && it["runId"] == "1" }
+        assertEquals("ENVIRONMENT", old["stopSource"])
+        assertTrue(sessions.stop(task("A", "2"), "manual"))
+        assertEquals(PhoneTasks.STOPPED_MESSAGE, admit("A", "2").refusal)
+        assertEquals(PhoneTasks.STOPPED_MESSAGE, admit("A", "3").refusal)
+        assertEquals(PhoneTasks.ENV_STOPPED_MESSAGE, admit("A").refusal)
+    }
+
     @Test fun environmentStopAllowsOnlyANewRunAfterReadinessReturnsEvenWithoutHostEnd() {
         assertFalse(invoke("A", tool = PhoneToolCatalog.SCREEN).isError)
         val owner = checkNotNull(task("A").tasks.activeOwner())
@@ -450,11 +579,28 @@ class PhoneTaskSessionsTest {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             assertNull(task("A").activeWorker) // OPEN resolves its app before selecting a worker.
             sessions.stopAll("screen off", PhoneTasks.StopSource.SCREEN_OFF)
-            assertEquals(PhoneTasks.STOPPED_MESSAGE, admit("A", "2").refusal)
+            assertEquals(PhoneTasks.SCREEN_OFF_MESSAGE, admit("A", "2").refusal)
         } finally { release.countDown() }
         assertTrue(running.get(5, TimeUnit.SECONDS).isError)
         lookup = {}
         assertFalse(invoke("A", "2").isError)
+    }
+
+    @Test fun serviceLossDuringAPhoneCallNeverBlamesTheUser() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        lookup = { entered.countDown(); release.await() }
+        val running = pool.submit<ToolOutput> { invoke("A") }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            sessions.stopAll("service disconnected", PhoneTasks.StopSource.ACCESSIBILITY)
+            val reply = running.get(5, TimeUnit.SECONDS)
+            assertTrue(reply.text, reply.isError)
+            assertTrue(reply.text, reply.text.startsWith(PhoneTasks.ACCESSIBILITY_STOPPED_MESSAGE))
+            assertFalse(reply.text, reply.text.contains(PhoneTasks.STOPPED_MESSAGE))
+            assertEquals(PhoneTasks.ACCESSIBILITY_STOPPED_MESSAGE, admit("A").refusal)
+            assertEquals("ACCESSIBILITY", sessions.snapshot().single { it["sessionId"] == "A" }["stopSource"])
+        } finally { release.countDown() }
     }
 
     @Test fun screenRecoveryWaitsForAnInterruptedWorkerBodyToExit() {
@@ -477,7 +623,7 @@ class PhoneTaskSessionsTest {
             assertSame(worker, task("A").activeWorker)
             sessions.stopAll("screen off", PhoneTasks.StopSource.SCREEN_OFF)
             assertTrue(interrupted.await(5, TimeUnit.SECONDS))
-            assertEquals(PhoneTasks.STOPPED_MESSAGE, admit("A", "2").refusal)
+            assertEquals(PhoneTasks.SCREEN_OFF_MESSAGE, admit("A", "2").refusal)
         } finally { release.countDown() }
         assertTrue(running.get(5, TimeUnit.SECONDS).isError)
         lookup = {}
@@ -1144,10 +1290,14 @@ class PhoneTaskSessionsTest {
     @Test fun endBeforeQueuedCallCannotStartItAndLaunchRetirementRejectsOldAdmissions() {
         val old = admit("A")
         end("A")
-        assertTrue(sessions.run(old, PhoneToolCatalog.APPS, emptyMap()).isError)
+        val completed = sessions.run(old, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(completed.isError)
+        assertTrue(completed.text, completed.text.startsWith(PhoneTasks.RUN_ENDED_MESSAGE))
         val beforeRetire = admit("B")
         sessions.retire()
-        assertTrue(sessions.run(beforeRetire, PhoneToolCatalog.APPS, emptyMap()).isError)
+        val retired = sessions.run(beforeRetire, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(retired.isError)
+        assertTrue(retired.text, retired.text.startsWith(PhoneTasks.ENV_STOPPED_MESSAGE))
         assertFalse(invoke("A").isError) // ended fences belong to the retired launch only
     }
 
@@ -1476,20 +1626,27 @@ class PhoneTaskSessionsTest {
         observe = {
             if (original.compareAndSet(true, false)) {
                 reading.countDown()
-                try { release.await(5, TimeUnit.SECONDS) }
-                catch (_: InterruptedException) { interrupted.countDown(); release.await(5, TimeUnit.SECONDS) }
+                // Cancelling the caller and interrupting its worker can both reach this body.
+                // Model a device operation that cannot return before the test releases it.
+                while (true) {
+                    try { assertTrue(release.await(5, TimeUnit.SECONDS)); break }
+                    catch (_: InterruptedException) { interrupted.countDown() }
+                }
             }
         }
         val old = pool.submit<ToolOutput> { screen("A", background = true) }
         assertTrue(reading.await(5, TimeUnit.SECONDS))
+        val slot = checkNotNull(record.runningAdmission)
         val admission = checkNotNull(sessions.admitTakeover(record, owner) { moved.incrementAndGet(); "Example moved" })
         handoff = { HandoffResult.CONTINUE }
         val fresh = pool.submit<ToolOutput> { sessions.run(admission, PhoneToolCatalog.HANDOFF, mapOf("reason" to "Edit")) }
         try {
             assertTrue(interrupted.await(5, TimeUnit.SECONDS))
+            // The original caller has already returned, but the device body still owns the slot.
+            assertTrue(old.get(5, TimeUnit.SECONDS).isError)
+            assertSame(slot, record.runningAdmission)
             assertEquals(0L, moved.get())
         } finally { release.countDown() }
-        old.get(5, TimeUnit.SECONDS)
         val result = fresh.get(5, TimeUnit.SECONDS)
         assertFalse(result.text, result.isError)
         assertEquals(1L, moved.get())
@@ -1614,6 +1771,47 @@ class PhoneTaskSessionsTest {
         } finally { releaseA.countDown(); end("A"); end("B") }
     }
 
+    @Test fun anEnvironmentStopDuringBackgroundPreparationKeepsItsSourceAtResourceAdmission() {
+        backgroundPreparation = {
+            sessions.stopAll("service disconnected")
+            null
+        }
+        val result = screen("active", background = true)
+        assertTrue(result.isError)
+        assertEquals(PhoneTasks.ENV_STOPPED_MESSAGE, result.text)
+        assertEquals(PhoneTasks.StopSource.ENVIRONMENT, task("active").stopSource)
+    }
+
+    @Test fun aLegacyQueuedCallReportsTheActiveSystemInterruptionWithoutAddingASessionFence() {
+        assertFalse(invoke(null).isError)
+        val queued = admit(null)
+        sessions.stopAll("screen off", PhoneTasks.StopSource.SCREEN_OFF)
+        val output = sessions.run(queued, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(output.text, output.text.startsWith(PhoneTasks.SCREEN_OFF_MESSAGE))
+        time.addAndGet(legacy.stopHoldMs + 1)
+        assertFalse(invoke(null).isError)
+        val next = admit(null)
+        legacy.stop("manual")
+        val stopped = sessions.run(next, PhoneToolCatalog.APPS, emptyMap())
+        assertTrue(stopped.text, stopped.text.startsWith(PhoneTasks.STOPPED_MESSAGE))
+    }
+
+    @Test fun screenOffWhileWaitingForABackgroundSlotNeverClaimsTheUserStopped() {
+        assertFalse(screen("holder", background = true).isError)
+        val waiting = CountDownLatch(1)
+        changed = { if (sessions.all().any { it.sessionId == "blocked" && it.waitingScreens.isNotEmpty() }) waiting.countDown() }
+        val pending = pool.submit<ToolOutput> { screen("blocked", background = true) }
+        try {
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            sessions.stopAll("screen off", PhoneTasks.StopSource.SCREEN_OFF)
+            val result = pending.get(5, TimeUnit.SECONDS)
+            assertTrue(result.isError)
+            assertEquals(PhoneTasks.SCREEN_OFF_MESSAGE, result.text)
+            assertEquals(PhoneTasks.StopSource.SCREEN_OFF, task("blocked").stopSource)
+            assertTrue(task("blocked").waitingScreens.isEmpty())
+        } finally { end("holder"); end("blocked") }
+    }
+
     @Test fun stopRemovesCompoundWaitWithoutReleasingAnotherTasksScreen() {
         assertFalse(screen("holder", background = true).isError)
         val waiting = CountDownLatch(1)
@@ -1622,7 +1820,9 @@ class PhoneTaskSessionsTest {
         try {
             assertTrue(waiting.await(5, TimeUnit.SECONDS))
             assertTrue(sessions.stop(task("waiter"), "test stop"))
-            assertTrue(pending.get(5, TimeUnit.SECONDS).isError)
+            val result = pending.get(5, TimeUnit.SECONDS)
+            assertTrue(result.isError)
+            assertEquals(PhoneTasks.STOPPED_MESSAGE, result.text)
             assertTrue(task("waiter").waitingScreens.isEmpty())
             assertTrue(task("waiter").resourcesReleased)
             assertFalse(task("holder").resourcesReleased)
@@ -1800,6 +2000,32 @@ class PhoneTaskSessionsTest {
         } finally { release.countDown() }
     }
 
+    @Test fun waitingForAnEarlierRunsFailedCleanupDoesNotBlameAnotherConversation() {
+        assertFalse(screen("A").isError)
+        val id = task("A").tasks.snapshot().id
+        cleanup = { error("unconfirmed") }
+        end("A")
+        assertTrue(task("A").cleanupFailed)
+        val waiting = CountDownLatch(1)
+        changed = { if (task("A", "2").waitingScreens.isNotEmpty()) waiting.countDown() }
+        val next = pool.submit<ToolOutput> { invoke("A", "2", PhoneToolCatalog.SCREEN) }
+        try {
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            time.addAndGet(30_001)
+            val refused = next.get(5, TimeUnit.SECONDS)
+            assertTrue(refused.isError)
+            assertTrue(refused.text, refused.text.contains("重试清理"))
+            assertFalse(refused.text.contains("另一个对话"))
+            assertTrue(task("A").cleanupFailed)
+            assertTrue(task("A", "2").resourcesReleased)
+        } finally {
+            changed = {}
+            cleanup = {}
+            assertTrue(sessions.retryCleanup(id))
+        }
+        assertFalse(invoke("A", "2", PhoneToolCatalog.SCREEN).isError)
+    }
+
     @Test fun cleanupFailureKeepsPhysicalFenceUntilExplicitRetryAndPreservesTheOriginalReceipt() {
         invoke("A", tool = PhoneToolCatalog.SCREEN)
         cleanup = { throw IllegalStateException("device release not confirmed") }
@@ -1807,6 +2033,7 @@ class PhoneTaskSessionsTest {
         val a = task("A")
         assertNull(a.finished); assertTrue(a.cleanupFailed); assertTrue(sessions.isBusy(a))
         assertFalse(sessions.resume(a))
+        assertFalse(invoke("independent", tool = PhoneToolCatalog.APPS).isError)
         val waiting = CountDownLatch(1)
         changed = { if (sessions.snapshot().any { it["sessionId"] == "B" && it["waitingForScreen"] == "main" }) waiting.countDown() }
         val b = pool.submit<ToolOutput> { invoke("B", tool = PhoneToolCatalog.SCREEN) }

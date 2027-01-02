@@ -138,6 +138,18 @@ static int png_depth(unsigned type, unsigned depth) {
     if (type == 3) return depth == 1 || depth == 2 || depth == 4 || depth == 8;
     return (type == 2 || type == 4 || type == 6) && (depth == 8 || depth == 16);
 }
+/* ImageMagick's plain tEXt dates carry metadata but cannot express an
+ * orientation. Check the value as well as the key before ruling out XMP. */
+static int png_date_text(const uint8_t *p, size_t n) {
+    static const char stamp[] = "0123456789T:.+-Z";
+    const char *key = (const char *)p;
+    const uint8_t *sep = memchr(p, 0, n);
+    if (!sep || sep + 1 == p + n) return 0;
+    if (strcmp(key, "date:create") && strcmp(key, "date:modify") && strcmp(key, "date:timestamp")) return 0;
+    for (const uint8_t *it = sep + 1; it < p + n; ++it)
+        if (!memchr(stamp, *it, sizeof(stamp) - 1)) return 0;
+    return 1;
+}
 static DshImageScanStatus png(Scan *s, const uint8_t *p, size_t n) {
     size_t at = 8;
     unsigned type = 0, depth = 0, palette = 0;
@@ -202,7 +214,8 @@ static DshImageScanStatus png(Scan *s, const uint8_t *p, size_t n) {
             s->meta = 1; /* Do not derive color or defaults from uninterpreted fields. */
             if (tag(t, "cICP")) color_override = 1;
         } else if (tag(t, "tEXt") || tag(t, "zTXt") || tag(t, "iTXt")) {
-            s->meta = 1; s->orientation_unknown = 1; /* May carry an unparsed XMP profile. */
+            s->meta = 1;
+            if (!tag(t, "tEXt") || !png_date_text(v, len)) s->orientation_unknown = 1;
         } else {
             if ((t[0] & 32) == 0) return UNSUP;
             extension(s);

@@ -5,6 +5,7 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/session_deletion_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/shell/drawer/drawer_filter_bar.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/session_search_page.dart';
@@ -88,6 +89,7 @@ Future<(DrawerHost, ProviderContainer)> _openArchive(
 }
 
 Finder get _deleteAction => find.byKey(const ValueKey('session-delete-action'));
+SettingsTile _deleteTile(WidgetTester tester) => tester.widget(_deleteAction);
 Finder get _confirmation => find.byKey(const ValueKey('session-delete-confirmation'));
 Finder get _confirm => find.byKey(const ValueKey('session-delete-confirm'));
 
@@ -100,7 +102,7 @@ Future<void> _openActions(WidgetTester tester) async {
 
 Future<void> _askDelete(WidgetTester tester) async {
   await _openActions(tester);
-  expect(tester.widget<ListTile>(_deleteAction).enabled, isTrue);
+  expect(_deleteTile(tester).onTap, isNotNull);
   await tester.tap(_deleteAction);
   await settle(tester);
   expect(_confirmation, findsOneWidget);
@@ -185,9 +187,8 @@ void main() {
     final backend = _DeletionBackend()..available = false;
     final (host, _) = await _openArchive(tester, backend: backend);
     await _openActions(tester);
-    expect(tester.widget<ListTile>(_deleteAction).enabled, isFalse);
-    expect(tester.widget<ListTile>(_deleteAction).onTap, isNull);
-    expect(find.text('这台主机不支持永久删除，可以先用归档。'), findsOneWidget);
+    expect(_deleteTile(tester).onTap, isNull);
+    expect(find.text('这台主机不支持永久删除，可以归档'), findsOneWidget);
     await tester.tap(find.text('恢复并打开'));
     await settle(tester);
     expect(host.argsOf('workspace/unarchiveSession'), hasLength(1));
@@ -226,7 +227,7 @@ void main() {
       if (confirmed) {
         expect(tester.widget<FilledButton>(_confirm).onPressed, isNull);
       } else {
-        expect(tester.widget<ListTile>(_deleteAction).onTap, isNull);
+        expect(_deleteTile(tester).onTap, isNull);
       }
       expect(backend.calls, isEmpty);
       expect(host.archived, ['a1']);
@@ -245,5 +246,21 @@ void main() {
     expect(tester.widget<FilledButton>(_confirm).onPressed, isNull);
     expect(backend.calls, isEmpty);
     expect(host.argsOf('workspace/unarchiveSession'), isEmpty);
+  });
+
+  testWidgets('a restore received before the confirmation repaints prevents deletion', (tester) async {
+    final backend = _DeletionBackend();
+    final (host, container) = await _openArchive(tester, backend: backend);
+    await _askDelete(tester);
+    host.archived = [];
+    host.push({'type': 'archived', 'archivedSessionIds': host.archived});
+    await tester.idle();
+    expect(container.read(sessionsProvider.notifier).archivedSessions, isEmpty);
+    expect(tester.widget<FilledButton>(_confirm).onPressed, isNotNull);
+    await tester.tap(_confirm);
+    await settle(tester);
+    expect(backend.calls, isEmpty);
+    expect(container.read(sessionsProvider).requireValue.single.sessionId, 'a1');
+    expect(find.textContaining('(inventory-changed)'), findsOneWidget);
   });
 }

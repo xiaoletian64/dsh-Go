@@ -1,7 +1,5 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -16,15 +14,20 @@ class CompanionMemoryModelDownload {
   final Directory directory;
   final MethodChannel channel;
   final void Function(double progress) onProgress;
-  VoiceDownloadTask? _weights;
-  HttpClient? _metadataClient;
+  VoiceDownloadTask? _download;
   bool _cancelled = false;
   bool _committing = false;
 
   bool get canCancel => !_cancelled && !_committing;
 
   static const revision = '18e2da99700c49ed48c0a0e3683da39348fbbb36';
-  static const _base = 'https://huggingface.co/onnx-community/bge-small-zh-v1.5-ONNX/resolve/$revision';
+  static const _path = '/onnx-community/bge-small-zh-v1.5-ONNX/resolve/$revision';
+  // SHA-256 of Git blob b8f4b05ae1e11a204d57040fc05fdde5c8c3b235 at this revision.
+  static const _tokenizer = (
+    name: 'tokenizer.json',
+    bytes: 362603,
+    sha: '3d09c84ebd10306706a79a8276b3ab736a40d8ec03251c7639f4e52c3a1a4f8e',
+  );
   static const _assets = [
     (
       name: 'model_quantized.onnx',
@@ -38,13 +41,26 @@ class CompanionMemoryModelDownload {
     ),
   ];
 
+  /// Both sources must serve the same pinned revision and file digests.
+  static List<VoiceDownloadJob> jobs(Directory staging) => [
+    for (final asset in [..._assets, _tokenizer])
+      VoiceDownloadJob(
+        urls: [
+          for (final host in ['huggingface.co', 'hf-mirror.com'])
+            Uri.https(host, '$_path/${asset == _tokenizer ? '' : 'onnx/'}${asset.name}'),
+        ],
+        path: '${staging.path}/${asset.name}',
+        bytes: asset.bytes,
+        sha256: asset.sha,
+      ),
+  ];
+
   bool cancel() {
     // Once promotion begins, complete or roll back the directory transaction.
     // A late Cancel must not report that an installed model was cancelled.
     if (_committing) return false;
     _cancelled = true;
-    _weights?.cancel();
-    _metadataClient?.close(force: true);
+    _download?.cancel();
     return true;
   }
 
@@ -56,39 +72,33 @@ class CompanionMemoryModelDownload {
     _current();
     final staging = Directory('${directory.path}.download');
     await staging.create(recursive: true);
+    // The downloader skips files of the expected length. An older attempt
+    // may have staged tokenizer metadata without a pinned digest.
+    final existing = File('${staging.path}/${_tokenizer.name}');
+    if (await existing.exists() &&
+        await existing.length() == _tokenizer.bytes &&
+        (await sha256.bind(existing.openRead()).first).toString() != _tokenizer.sha) {
+      await existing.delete();
+    }
     _current();
-    final task = await VoiceDownloadTask.start([
-      for (final asset in _assets)
-        VoiceDownloadJob(
-          urls: [Uri.parse('$_base/onnx/${asset.name}')],
-          path: '${staging.path}/${asset.name}',
-          bytes: asset.bytes,
-          sha256: asset.sha,
-        ),
-    ]);
-    _weights = task;
+    final files = jobs(staging);
+    final total = files.fold<int>(0, (sum, file) => sum + file.bytes);
+    final task = await VoiceDownloadTask.start(files);
+    _download = task;
     if (_cancelled) task.cancel();
-    // Weight files account for almost all bytes; reserve the final portion for
-    // bounded tokenizer metadata, validation, and atomic promotion.
-    final progress = task.progress.listen((bytes) => onProgress((bytes / 23942210 * 0.95).clamp(0.0, 0.95).toDouble()));
+    final progress = task.progress.listen((bytes) => onProgress((bytes / total * 0.95).clamp(0.0, 0.95).toDouble()));
     try {
       await task.done;
     } finally {
       await progress.cancel();
-      _weights = null;
+      _download = null;
     }
     _current();
-    final tokenizer = await _tokenizer();
-    _current();
-    await File('${staging.path}/tokenizer.json').writeAsBytes(tokenizer, flush: true);
-    // The publisher exposes LFS hashes for weights; tokenizer.json is normal
-    // Git metadata at the fixed revision. Record its first downloaded digest
-    // for local corruption checks; do not call it a published checksum.
     await File('${staging.path}/SOURCE.json').writeAsString(
       jsonEncode({
         'revision': revision,
-        'tokenizer_url': '$_base/tokenizer.json',
-        'tokenizer_sha256': sha256.convert(tokenizer).toString(),
+        'tokenizer_url': 'https://huggingface.co$_path/tokenizer.json',
+        'tokenizer_sha256': _tokenizer.sha,
         'weights': [
           for (final asset in _assets) {'name': asset.name, 'bytes': asset.bytes, 'sha256': asset.sha},
         ],
@@ -142,35 +152,5 @@ class CompanionMemoryModelDownload {
     }
     if (await previous.exists()) await previous.delete(recursive: true);
     onProgress(1);
-  }
-
-  Future<Uint8List> _tokenizer() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
-    _metadataClient = client;
-    try {
-      _current();
-      final request = await client.getUrl(Uri.parse('$_base/tokenizer.json')).timeout(const Duration(seconds: 30));
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      final response = await request.close().timeout(const Duration(seconds: 30));
-      if (response.statusCode != HttpStatus.ok || response.contentLength > 524288) {
-        await response.listen(null).cancel();
-        throw const FormatException('Invalid tokenizer metadata response');
-      }
-      final data = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
-        _current();
-        if (data.length + chunk.length > 524288) throw const FormatException('Tokenizer metadata too large');
-        data.add(chunk);
-      }
-      _current();
-      final bytes = data.takeBytes();
-      if (bytes.isEmpty || jsonDecode(utf8.decode(bytes)) is! Map) {
-        throw const FormatException('Invalid tokenizer metadata');
-      }
-      return bytes;
-    } finally {
-      _metadataClient = null;
-      client.close(force: true);
-    }
   }
 }

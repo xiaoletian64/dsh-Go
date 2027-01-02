@@ -20,10 +20,10 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # dsh-go: only the version name is kept here. `+1` is a placeholder: the
 # versionCode is the build minute, stamped by tooling/build-apk.sh (see
 # docs/release.md「构建号」). Don't bump it by hand.
-version: 2.3.6+1
+version: 2.4.0+1
 
 environment:
-  sdk: ^3.13.4
+  sdk: ^3.13.3
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -69,7 +69,10 @@ dependencies:
     path: ../packages/dartssh2
   connectivity_plus: ^7.3.2
   image_picker: ^1.2.4
+  image_picker_android: ^0.8.13
+  image_picker_platform_interface: ^2.11.0
   file_picker: ^13.1.0
+  file_selector_platform_interface: ^2.7.0
   crypto: ^3.0.7
   # Bundles ORT 1.27.0, the version of the Android ORT dependency (one
   # libonnxruntime.so serves both). Keep every piece exact: a newer one brings

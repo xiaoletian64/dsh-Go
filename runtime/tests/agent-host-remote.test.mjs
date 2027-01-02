@@ -1458,6 +1458,33 @@ test('multi-host concurrent Hive across Remote tunnels (A -> B & C simultaneousl
   assert.deepEqual(privateBEntries, []);
   assert.deepEqual(privateAEntries, []);
 
+  // Only the sibling that owns the selected node gets one text write. The
+  // tunnel, membership checks, authenticated route and RPC are real.
+  const writer = connC.body.hosts.find(h => h.id === b.hostDeviceId);
+  assert.equal(writer.roomTextNode, b.host.hub.node.id);
+  assert.ok(writer.roomTextLink);
+  const writes = [];
+  b.host.hub.rooms.say = async message => writes.push(message);
+  const send = overrides => apiPost(a.url, a.token, '/dsh-go/v1/remote-account', {
+    action: 'room-text', hostId: writer.id, node: writer.roomTextNode, link: writer.roomTextLink,
+    room: 'room-b', text: 'hello B', to: 'seat-b', ...overrides,
+  });
+  assert.equal((await send({})).status, 200);
+  assert.deepEqual(writes, [{ room: 'room-b', text: 'hello B', to: 'seat-b' }]);
+  assert.equal((await send({ node: c.host.hub.node.id })).status, 403);
+  assert.equal((await send({ link: 'retired' })).status, 403);
+  assert.equal((await send({ files: [] })).status, 400);
+  assert.notEqual((await send({ to: [] })).status, 200);
+  const device = mock.state.devices.get(writer.id), identity = device.descriptor.identityKey;
+  device.descriptor.identityKey = hostC.identityKey;
+  assert.equal((await send({})).status, 403);
+  device.descriptor.identityKey = identity;
+  const peer = [...mock.state.links.values()].find(l => l.host === writer.id);
+  mock.state.revokedMemberships = new Set([`${peer.client}:${writer.id}`]);
+  assert.equal((await send({})).status, 403);
+  mock.state.revokedMemberships.clear();
+  assert.equal(writes.length, 1);
+
   // CLI remote subcommands against live A!
   const cliJson = async (...args) => {
     const { stdout } = await execFileAsync(process.execPath, [CLI, 'remote', ...args, '--data', a.dataRoot, '--json'], { timeout: 10_000 });
@@ -1474,6 +1501,8 @@ test('multi-host concurrent Hive across Remote tunnels (A -> B & C simultaneousl
   const afterDiscB = await cliJson('disconnect', b.hostDeviceId);
   assert.deepEqual(afterDiscB.connectedHostIds, [c.hostDeviceId]);
   assert.equal(afterDiscB.connectedHostId, c.hostDeviceId);
+  assert.equal((await send({})).status, 403);
+  assert.equal(writes.length, 1);
 
   // Disconnect all via CLI
   const afterDiscAll = await cliJson('disconnect');
@@ -1664,6 +1693,7 @@ test('ClientHivePool falls back from { node, hiveOnly: true } to { node } on str
   assert.equal(watchRequests.length, 2, 'must try hiveOnly:true first, then fall back to { node }');
   assert.equal(watchRequests[0].hiveOnly, true);
   assert.equal('hiveOnly' in watchRequests[1], false);
+  assert.equal(connected.body.hosts.some(h => h.roomTextLink), false);
 
   // Even without server-side hiveOnly, local allowedFeed fence must reject private s/* opens!
   await until(() => receivedFrames.some(f => Array.isArray(f) && f[0] === 'data' && f[1] === 7 && f[2] === null));
@@ -2038,20 +2068,31 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
 
   const seenPaths = [];
   let loginCount = 0;
-  let activeCookie = 'dsh-auth-local=cookie-1';
   let requireCookie = 'dsh-auth-local=cookie-1';
   const dshWsSockets = new Set();
 
-  const fakeDshServer = http.createServer((req, res) => {
+  let holdLogin, holdCheck, dropRequest = false, dropUpgrade = false;
+  let checks = 0;
+  const fakeDshServer = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET' && u.pathname === '/') {
       loginCount++;
-      activeCookie = `dsh-auth-local=cookie-${loginCount}`;
-      res.writeHead(303, { location: '/', 'set-cookie': `${activeCookie}; Path=/; HttpOnly` });
+      if (holdLogin) await holdLogin.promise;
+      requireCookie = `dsh-auth-local=cookie-${loginCount}`;
+      res.writeHead(303, { location: '/', 'set-cookie': `${requireCookie}; Path=/; HttpOnly` });
       res.end();
       return;
     }
+    if (req.method === 'HEAD' && u.pathname === '/') {
+      checks++;
+      if (holdCheck) await holdCheck.promise;
+    }
     seenPaths.push(u.pathname + u.search);
+    if (dropRequest) {
+      dropRequest = false;
+      req.socket.destroy();
+      return;
+    }
     if (req.headers.cookie !== requireCookie) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'unauthorized' }));
@@ -2063,6 +2104,11 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
   fakeDshServer.on('upgrade', (req, socket, head) => {
     if (req.headers.cookie !== requireCookie) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (dropUpgrade) {
+      dropUpgrade = false;
+      socket.destroy();
       return;
     }
     const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
@@ -2086,6 +2132,7 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
   const dshPort = fakeDshServer.address().port;
   const closedPort = await unusedLoopbackPort();
   let currentDshEndpoint = { port: dshPort, token: 'dsh-tok' };
+  let probe;
 
   const dataRoot = mkdtempSync(join(tmpdir(), 'agent-remote-dsh-proxy-'));
   undo(() => rmSync(dataRoot, { recursive: true, force: true }));
@@ -2094,7 +2141,7 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
     gateway: { listen: { host: '127.0.0.1', discoveryPort: null } },
     remote: {
       dsh: {
-        endpoint: async () => currentDshEndpoint,
+        endpoint: async () => probe ? probe() : currentDshEndpoint,
         status: async () => ({ running: true, version: '0.2.1' }),
       },
     },
@@ -2142,7 +2189,7 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
   assert.equal(okCall.value.path, '/api/session/list');
   assert.equal(loginCount, 1);
 
-  // 3. Stale stream cookie fails WS upgrade before open -> clears cached cookie -> next stream re-authenticates with cookie-2!
+  // 3. A failed upgrade followed by a confirmed 401 refreshes the cookie once.
   requireCookie = 'dsh-auth-local=cookie-2';
   const staleStreamId = uuidV7();
   await client.rpc('harness.remote.stream.open', { streamId: staleStreamId, endpoint: 'session/watch', payload: { args: {} } });
@@ -2156,7 +2203,148 @@ test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR
   const freshFrame = client.events.find(e => e.event === 'harness.remote.frame' && e.data.streamId === freshStreamId);
   assert.equal(freshFrame.data.value.refreshed, true);
   assert.equal(freshFrame.data.value.cookie, 'dsh-auth-local=cookie-2');
+  assert.equal(checks, 1);
   assert.equal(loginCount, 2);
+
+  await t.test('close while awaiting the local endpoint retires the pending stream', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    probe = () => { entered.resolve(); return release.promise; };
+    const streamId = uuidV7();
+    const opening = client.rpc('harness.remote.stream.open', { streamId, endpoint: 'workspace/follow' });
+    await entered.promise;
+    try {
+      await client.rpc('harness.remote.stream.close', { streamId });
+    } finally {
+      probe = null;
+      release.resolve(currentDshEndpoint);
+    }
+    await opening;
+    await until(() => client.events.some(e => e.event === 'harness.remote.stream.closed' && e.data.streamId === streamId));
+    const events = client.events.filter(e => e.data.streamId === streamId);
+    assert.deepEqual(events.map(e => e.data.reason), ['cancelled'], 'no late frame or reopened stream');
+  });
+
+  await t.test('parallel readers after a launch change share one new login', async () => {
+    currentDshEndpoint = { port: dshPort, token: 'rotated' };
+    requireCookie = 'dsh-auth-local=cookie-3';
+    const release = Promise.withResolvers();
+    let waiting = 0;
+    probe = () => {
+      if (++waiting === 4) release.resolve(currentDshEndpoint);
+      return release.promise;
+    };
+    const reads = await Promise.all(Array.from({ length: 4 }, () =>
+      client.rpc('harness.remote.call', { endpoint: 'session/list', payload: { args: {} } })));
+    probe = null;
+    assert.equal(loginCount, 3);
+    assert.ok(reads.every(result => result.ok));
+  });
+
+  await t.test('cancelling during login cannot reopen a stream or discard the shared cookie', async () => {
+    const streamId = uuidV7();
+    currentDshEndpoint = { port: dshPort, token: 'rotated-again' };
+    requireCookie = 'dsh-auth-local=cookie-4';
+    holdLogin = Promise.withResolvers();
+    const opening = client.rpc('harness.remote.stream.open', { streamId, endpoint: 'workspace/follow' });
+    try {
+      await until(() => loginCount === 4);
+      await client.rpc('harness.remote.stream.close', { streamId });
+    } finally {
+      holdLogin.resolve();
+      holdLogin = null;
+    }
+    assert.deepEqual(await opening, { opened: false, streamId });
+    const read = await client.rpc('harness.remote.call', { endpoint: 'session/list' });
+    assert.equal(read.ok, true);
+    assert.equal(loginCount, 4);
+    assert.deepEqual(client.events.filter(e => e.data.streamId === streamId).map(e => e.data.reason), ['cancelled']);
+  });
+
+  await t.test('parallel 401s share a refresh, a broken request needs no fresh login or replay', async () => {
+    requireCookie = 'dsh-auth-local=cookie-5';
+    const read = () => client.rpc('harness.remote.call', { endpoint: 'session/list' });
+    assert.ok((await Promise.all([read(), read(), read(), read()])).every(result => result.ok));
+    assert.equal(loginCount, 5);
+    const before = seenPaths.length;
+    dropRequest = true;
+    const failed = await client.rpc('harness.remote.call', { endpoint: 'session/prompt' });
+    assert.equal(failed.error.code, 'DSH_PROXY_ERROR');
+    assert.equal(seenPaths.length, before + 1);
+    assert.equal((await read()).ok, true);
+    assert.equal(loginCount, 5);
+  });
+
+  async function resetUpgrade() {
+    dropUpgrade = true;
+    const streamId = uuidV7();
+    await client.rpc('harness.remote.stream.open', { streamId, endpoint: 'session/watch' });
+    await until(() => client.events.some(e => e.event === 'harness.remote.stream.closed' && e.data.streamId === streamId));
+    assert.equal(dropUpgrade, false);
+  }
+
+  async function openWatch() {
+    const streamId = uuidV7();
+    await client.rpc('harness.remote.stream.open', { streamId, endpoint: 'session/watch' });
+    await until(() => client.events.some(e => e.event === 'harness.remote.frame' && e.data.streamId === streamId));
+  }
+
+  await t.test('a reset before WebSocket open keeps the login for calls and later streams', async () => {
+    const before = loginCount;
+    await resetUpgrade();
+    const read = await client.rpc('harness.remote.call', { endpoint: 'session/list' });
+    assert.equal(loginCount, before);
+    assert.equal(read.ok, true);
+    await openWatch();
+    assert.equal(loginCount, before);
+  });
+
+  await t.test('parallel streams share one cookie check and a dropped check cannot force login', async () => {
+    const before = loginCount, previousChecks = checks;
+    await resetUpgrade();
+    dropRequest = true;
+    await Promise.all([openWatch(), openWatch()]);
+    assert.equal(checks, previousChecks + 1);
+    assert.equal(loginCount, before);
+  });
+
+  await t.test('a parallel RPC 401 refreshes once while a stream checks the previous cookie', async () => {
+    const before = loginCount, previousChecks = checks;
+    await resetUpgrade();
+    holdCheck = Promise.withResolvers();
+    const opening = openWatch();
+    try {
+      await until(() => checks > previousChecks);
+      requireCookie = 'expired';
+      const read = await client.rpc('harness.remote.call', { endpoint: 'session/list' });
+      assert.equal(read.ok, true);
+    } finally {
+      holdCheck.resolve();
+      holdCheck = null;
+    }
+    await opening;
+    assert.equal(loginCount, before + 1);
+  });
+
+  await t.test('a late 401 from a previous launch cannot refresh the old login', async () => {
+    const before = loginCount, previousChecks = checks;
+    await resetUpgrade();
+    holdCheck = Promise.withResolvers();
+    const opening = assert.rejects(client.rpc('harness.remote.stream.open', {
+      streamId: uuidV7(), endpoint: 'session/watch',
+    }), { code: 'DSH_PROXY_ERROR' });
+    try {
+      await until(() => checks > previousChecks);
+      currentDshEndpoint = { port: dshPort, token: 'next-process' };
+      const read = await client.rpc('harness.remote.call', { endpoint: 'session/list' });
+      assert.equal(read.ok, true);
+    } finally {
+      holdCheck.resolve();
+      holdCheck = null;
+    }
+    await opening;
+    await openWatch();
+    assert.equal(loginCount, before + 1);
+  });
 
   // 4. Unreachable local DSH returns DSH_PROXY_ERROR immediately (never hangs 65s)
   currentDshEndpoint = { port: closedPort, token: 'dsh-tok' };

@@ -5,12 +5,14 @@ import 'package:clock/clock.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/remote/secret_store.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/commands_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/features_state.dart' show skillsProvider;
 import 'package:dsh_app/state/header_schedule_state.dart' show sessionSchedulesProvider;
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/notify_state.dart' show appForegroundProvider;
 import 'package:dsh_app/state/session_detail_state.dart';
+import 'package:dsh_app/state/usage_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/slash_palette.dart';
 import 'package:dsh_app/ui/chat/widgets/command_row.dart';
@@ -66,8 +68,7 @@ Map<String, Object?> _result(String state, [String? text]) => {
 };
 
 class _Tunnel extends RemoteTunnelCarrier {
-  _Tunnel(_Rpc rpc)
-    : super(hostId: rpc.channel.info.remoteDeviceId, open: (_) => throw StateError('unexpected open')) {
+  _Tunnel(_Rpc rpc) : super(hostId: rpc.channel.info.remoteDeviceId, open: (_) => throw StateError('unexpected open')) {
     replace(rpc);
   }
 
@@ -85,10 +86,7 @@ class _Tunnel extends RemoteTunnelCarrier {
   Stream<RemoteHostSession> get sessions => _sessions.stream;
 
   void replace(_Rpc rpc, {bool enabled = true}) {
-    session = RemoteHostSession(
-      rpc: rpc,
-      capabilities: enabled ? const ['remote.compaction.async.v1'] : const [],
-    );
+    session = RemoteHostSession(rpc: rpc, capabilities: enabled ? const ['remote.compaction.async.v1'] : const []);
     _sessions.add(session);
   }
 
@@ -106,9 +104,15 @@ class _Tunnel extends RemoteTunnelCarrier {
 class _Client extends DshClient {
   _Client(_Tunnel super.carrier) : super.withCarrier();
 
+  String? commandId;
+
   @override
   Stream<DshEvent> watch(String sessionId, {WatchOptions options = const WatchOptions()}) => Stream.multi((out) {
     out.add(SessionSnapshotEvent.fromJson(sessionId, {'cursor': 0, 'records': []}));
+    if (commandId case final id?) {
+      out.add(UnknownEvent(1, DateTime.utc(2026), 'command/run', {'commandId': id, 'name': 'compact'}));
+      out.add(UnknownEvent(2, DateTime.utc(2026), 'command/done', {'commandId': id, 'kind': 'success', 'text': 'Finished'}));
+    }
   });
 }
 
@@ -119,11 +123,12 @@ class _NoPanels extends SessionPanelsController {
 }
 
 class _Chat {
-  _Chat(_Rpc rpc, MemorySecretStore store, {this.id = 'S'}) : wire = _Tunnel(rpc) {
+  _Chat(_Rpc rpc, MemorySecretStore store, {this.id = 'S', ChatHarness? harness, String? commandId}) : wire = _Tunnel(rpc) {
+    client.commandId = commandId;
     final connection = HostConnection(client: client, isLocal: false, kind: HostKind.relay, hostId: wire.hostId);
     scope = ProviderContainer(
       overrides: [
-        for (final o in ChatHarness(session: id).overrides)
+        for (final o in (harness ?? ChatHarness(session: id)).overrides)
           if (o.origin != activeConnectionProvider && o.origin != chatProvider) o,
         activeConnectionProvider.overrideWithValue(AsyncData(connection)),
         secretStoreProvider.overrideWithValue(store),
@@ -149,6 +154,34 @@ class _Chat {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final enabled in [false, true]) {
+    test('a remote host without /compact only gets the async fallback when advertised: $enabled', () async {
+      final rpc = _Rpc();
+      final harness = ChatHarness(
+        session: 'S',
+        hostCommands: const [],
+        usage: const {
+          'S': SessionUsage(
+            uncachedInput: 800,
+            cacheRead: 0,
+            cacheWrite: 0,
+            output: 90,
+            pressureTokens: 800,
+            projectedTokens: 890,
+            contextWindow: 1000,
+          ),
+        },
+      );
+      final run = _Chat(rpc, MemorySecretStore(), harness: harness);
+      addTearDown(run.close);
+      run.wire.replace(rpc, enabled: enabled);
+      await run.scope.read(hostCommandsProvider('S').future);
+      final commands = run.scope.read(slashCommandsProvider('S'));
+      expect(compactCommandName(commands), enabled ? 'compact' : null);
+      expect(rpc.methods, isEmpty);
+    });
+  }
 
   testWidgets('palette → tracked /compact → cancel, then wait for Host confirmation', (tester) async {
     usePhoneView(tester);
@@ -197,6 +230,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     run.close();
   });
+
+  for (final resultId in ['same', 'other', null]) {
+    testWidgets('compact status coalesces only an explicitly identified durable command ($resultId)', (tester) async {
+      final rpc = _Rpc();
+      rpc.reply = (method) => method == _submit
+          ? _accepted
+          : {..._result('succeeded', 'Finished'), 'commandId': ?resultId};
+      final run = _Chat(rpc, MemorySecretStore(), commandId: 'same');
+      addTearDown(run.close);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(await run.chat.runCommand('/compact'), isTrue);
+      final rows = run.scope.read(chatProvider('S')).commands;
+      expect(rows.first.id, 'same');
+      expect(rows, hasLength(resultId == 'same' ? 1 : 2));
+    });
+  }
 
   testWidgets('retryable submission loss retries the original id, not a new command', (tester) async {
     final store = MemorySecretStore();
@@ -324,6 +373,26 @@ void main() {
     expect(next.calls.single.$2, {'sessionId': 'S', 'operationId': 'op'});
     expect(run.notice.text, appL10n.chatCommandCompactionPrevious);
     expect((run.notice as CompactNotice).neutral, isTrue);
+    expect(store.values, isEmpty);
+    run.close();
+  });
+
+  testWidgets('a long remote compaction resumes the same operation after minutes in the background', (tester) async {
+    final rpc = _Rpc()..reply = (method) => method == _submit ? _accepted : _result('running');
+    final store = MemorySecretStore();
+    final run = _Chat(rpc, store);
+    await run.chat.runCommand('/compact');
+    expect(run.notice.done, isFalse);
+    final foreground = run.scope.read(appForegroundProvider.notifier);
+    foreground.set(false);
+    await tester.pump(const Duration(minutes: 3));
+    expect(rpc.methods, [_submit, _status]);
+    rpc.reply = (_) => _result('succeeded');
+    foreground.set(true);
+    await tester.pump();
+    expect(rpc.methods, [_submit, _status, _status]);
+    expect(rpc.calls.last.$2['operationId'], 'op');
+    expect(run.notice.success, isTrue);
     expect(store.values, isEmpty);
     run.close();
   });

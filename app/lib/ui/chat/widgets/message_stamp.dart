@@ -2,15 +2,17 @@
 // soft light behind a prompt the chat just jumped to.
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../state/settings_state.dart';
 import '../../common/expand_reveal.dart';
 import '../../theme/theme.dart';
 
 /// One quiet line under a message, for when it was sent (or answered, and by
-/// which model). Hidden while reading; the message's tap opens it, the next
+/// which model). By default it stays hidden while reading, the message's tap opens it, the next
 /// tap or a tap on another message folds it. [open] holds the one message
 /// whose line shows.
-class MessageStampLine extends StatelessWidget {
+class MessageStampLine extends ConsumerWidget {
   const MessageStampLine({super.key, required this.id, required this.open, required this.label, this.end = false});
 
   final String id;
@@ -25,20 +27,23 @@ class MessageStampLine extends StatelessWidget {
   final bool end;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final style = AppType.tabular(
       Theme.of(context).textTheme.labelSmall!.copyWith(color: DshColors.of(context).textTertiary),
     );
+    Widget line() => Padding(
+      padding: EdgeInsetsDirectional.only(top: 4, end: end ? 8 : 0),
+      child: Text(label(), style: style, textAlign: end ? TextAlign.end : TextAlign.start),
+    );
+
+    if (ref.watch(settingsProvider.select((s) => s.showMessageTimes))) return line();
     return ValueListenableBuilder<String?>(
       valueListenable: open,
       builder: (context, shown, _) => ExpandReveal(
         open: shown == id,
         duration: AppMotion.standard,
         curve: AppMotion.std,
-        child: Padding(
-          padding: EdgeInsetsDirectional.only(top: 4, end: end ? 8 : 0),
-          child: Text(label(), style: style, textAlign: end ? TextAlign.end : TextAlign.start),
-        ),
+        child: line(),
       ),
     );
   }
@@ -116,8 +121,9 @@ class _GlowPainter extends CustomPainter {
   /// Up fast, held while the eye arrives, then a long ease away.
   static double _envelope(double t) {
     if (t < 0.12) return Curves.easeOut.transform(t / 0.12);
-    if (t < 0.42) return 1;
-    return 1 - Curves.easeInOutCubic.transform((t - 0.42) / 0.58);
+    const fadeStart = 0.42;
+    if (t < fadeStart) return 1;
+    return 1 - Curves.easeInOutCubic.transform((t - fadeStart) / (1 - fadeStart));
   }
 
   @override

@@ -844,6 +844,14 @@ test('930 unknown Linux retirement prevents Node stop and durable reset intent',
   c.controller.linux = {async shutdown() { throw new core.RuntimeChannelError('ohos_linux_shutdown_unconfirmed', 'fixture unknown'); }};
   await assert.rejects(c.controller.reset([], false), {code: 'ohos_linux_shutdown_unconfirmed'});
   assert.equal(native.stops, 0); assert.equal(native.state.phase, 'running');
+  assert.equal(c.controller.resetRequested, false, 'a failed stop has not reached the reset journal');
+  assert.match(c.controller.snapshot().get('error'), /停止操作未完成/);
+  await assert.rejects(fs.access(c.dir + '/dsh-recovery/reset.json'), {code: 'ENOENT'});
+  assert.equal(await fs.readFile(sentinel, 'utf8'), 'must remain');
+  c.controller.linux = {async shutdown() {}};
+  await c.controller.stop();
+  assert.equal(native.stops, 1, 'an explicit retry can now stop the engine');
+  assert.doesNotMatch(c.controller.snapshot().get('error') ?? '', /停止操作未完成/);
   await assert.rejects(fs.access(c.dir + '/dsh-recovery/reset.json'), {code: 'ENOENT'});
   assert.equal(await fs.readFile(sentinel, 'utf8'), 'must remain');
 });

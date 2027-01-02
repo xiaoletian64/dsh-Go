@@ -9,11 +9,14 @@ import 'dart:io';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
 import 'package:dsh_app/ui/chat/run_info.dart';
+import 'package:dsh_app/ui/chat/trajectory_sheet.dart';
 import 'package:dsh_app/ui/chat/turn_summary.dart';
 import 'package:dsh_app/ui/chat/widgets/turn_footnote.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/harness.dart';
 import 'support/run_info_fixture.dart';
 import 'support/sample_chat.dart';
 
@@ -62,6 +65,28 @@ void main() {
       expect(tracesTokensPerSecond([_modelTrace(output: null)]), isNull);
       expect(tracesTokensPerSecond([_modelTrace(decoding: const Duration(milliseconds: 150))]), isNull);
       expect(tracesTokensPerSecond([_modelTrace(firstToken: false)]), isNull);
+    });
+
+    testWidgets('per-step speed fits narrow trajectories and is absent without a first token', (tester) async {
+      for (final timed in [true, false]) {
+        final trace = _modelTrace(output: 156, decoding: const Duration(seconds: 3), firstToken: timed);
+        await tester.pumpWidget(
+          testApp(
+            Scaffold(
+              body: SizedBox(
+                width: 280,
+                child: MediaQuery.withClampedTextScaling(
+                  minScaleFactor: 1.5,
+                  child: SpanTile(span: trace.spans.single, trace: trace, total: trace.duration!, now: trace.end!),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text(timed ? '3 秒 · 52 tokens/秒' : '3 秒'), findsOneWidget);
+        expect(find.textContaining('tokens/秒'), timed ? findsOneWidget : findsNothing);
+        expect(tester.takeException(), isNull);
+      }
     });
 
     test('output tokens over decoding time, aggregated across turns', () {

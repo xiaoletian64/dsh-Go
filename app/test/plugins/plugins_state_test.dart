@@ -65,6 +65,8 @@ void main() {
         PluginFailureKind.alreadyInstalled,
       );
       expect(of(installResult(application: 'failed', error: {'code': 'not-bundle'})).title, '这不是 DSH 插件');
+      expect(of(installResult(application: 'failed', error: {'code': 'stop-profile'})).kind, PluginFailureKind.inUse);
+      expect(of(installResult(application: 'failed', error: {'code': 'not-removable'})).kind, PluginFailureKind.readOnly);
 
       final now = DateTime.utc(2026, 10, 23, 12);
       final fresh = of(
@@ -114,6 +116,36 @@ void main() {
       expect(unknown.kind, PluginFailureKind.unknown);
       expect(unknown.message, '没能完成，再试一次');
       expect(unknown.detail, contains('more'));
+    });
+
+    for (final (code, hint) in [
+      ('ERR_PNPM_UNSUPPORTED_ENGINE', 'Node.js'),
+      ('ERR_PNPM_UNSUPPORTED_PLATFORM', '系统或处理器'),
+      ('ERR_PNPM_PEER_DEP_ISSUES', '配套依赖'),
+    ]) {
+      test('unclassified pnpm output explains $code without promoting arbitrary log text', () {
+        final result = _result({
+          ...installResult(application: 'failed', error: {'code': 'operation-error'}),
+          'packageResult': {
+            'kind': 'unknown',
+            'exitCode': 1,
+            'output': 'Progress: resolved 1\n[$code] /home/local/profile',
+          },
+        });
+        final failure = describeOperationFailure(result, isLocal: true);
+        expect(failure.kind, PluginFailureKind.incompatible);
+        expect(failure.message, contains(hint));
+        expect(failure.message, isNot(contains('/home/local')));
+        expect(failure.detail, contains(code));
+      });
+    }
+
+    test('a recognized host failure takes precedence over package output', () {
+      final result = _result({
+        ...installResult(application: 'failed'),
+        'packageResult': {'kind': 'network', 'exitCode': 1, 'output': 'ERR_PNPM_UNSUPPORTED_ENGINE'},
+      });
+      expect(describeOperationFailure(result, isLocal: true).kind, PluginFailureKind.network);
     });
 
     test('exceptions', () {
@@ -258,6 +290,23 @@ void main() {
     });
 
     const request = PluginInstallRequest(name: 'novel-writer', spec: 'novel-writer@1.0.2', title: 'novel-writer');
+
+    test('#1663 an inventory read started before installation cannot leave the market on Install', () async {
+      final before = Completer<Object?>();
+      carrier.handlers['pluginManager/listBundles'] = (_) => before.future;
+      container.invalidate(installedPluginsProvider);
+      final firstRead = container.read(installedPluginsProvider.future);
+      await pumpEventQueue();
+      carrier.handlers['pluginManager/installBundle'] = (_) => installResult();
+      final job = await container.read(pluginInstallsProvider.notifier).install(request);
+      expect(job.phase, PluginInstallPhase.succeeded);
+      carrier.handlers['pluginManager/listBundles'] = (_) => [bundleJson(request.name, version: '1.0.2')];
+      before.complete(<Object?>[]);
+      await firstRead;
+      await pumpEventQueue();
+      final bundles = container.read(installedPluginsProvider).requireValue!;
+      expect(bundles.map((b) => b.name), [request.name]);
+    });
 
     test('progress events drive the phase; the list is re-read afterwards', () async {
       final finish = Completer<Object?>();

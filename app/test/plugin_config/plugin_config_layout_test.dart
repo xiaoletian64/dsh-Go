@@ -23,6 +23,61 @@ PluginConfigForm _form(Map<String, Object?> schema, {Map<String, Object?> base =
 );
 
 void main() {
+  test('visibleWhen filters branches before labels and search, unknown conditions stay visible', () {
+    final gate = {
+      'path': 'embedding.provider',
+      'in': ['compatible', 'hosted'],
+    };
+    final form = _form(
+      fields({
+        'embedding': fields({
+          'provider': choice(['local', 'compatible', 'hosted']),
+          'remote': {
+            ...fields({'url': str()}),
+            'meta': {'visibleWhen': gate},
+          },
+          'extra': fields({
+            'keyName': {
+              ...str(),
+              'meta': {'visibleWhen': gate},
+            },
+          }),
+          'invalid': {
+            ...str(),
+            'meta': {
+              'visibleWhen': {
+                'path': 'other',
+                'in': ['yes'],
+              },
+            },
+          },
+          'older': {
+            ...str(),
+            'meta': {
+              'visibleWhen': {'path': 'embedding.provider', 'in': 'local'},
+            },
+          },
+        }),
+      }),
+      base: {
+        'embedding': {'provider': 'local'},
+      },
+    );
+    final layout = cachedPluginConfigLayout(form);
+    expect(_keys(layout.sections), ['embedding.provider', 'embedding.invalid', 'embedding.older']);
+    expect(layout.sections, hasLength(1));
+    expect(pluginConfigLayout(form, query: 'keyname').isEmpty, isTrue);
+    final hosted = PluginConfigForm(
+      form.view.copyWith(
+        value: {
+          'embedding': {'provider': 'hosted'},
+        },
+      ),
+    );
+    expect(cachedPluginConfigLayout(hosted).fieldCount, 5);
+    expect(cachedPluginConfigLayout(form).fieldCount, 3);
+  });
+
   test('tiers', () {
     SchemaNode node(Map<String, Object?> json) => SchemaNode.fromJson(json);
     expect(configTierOf('apiKey', node(str(role: 'secret'))), ConfigTier.primary);
@@ -72,7 +127,14 @@ void main() {
     final form = PluginConfigForm(translatorEntry().view());
     final layout = pluginConfigLayout(form);
     expect(layout.advanced, isEmpty);
-    expect(_keys(layout.sections), ['provider', 'apiKey', 'targetLanguage', 'timeoutMs', 'bingEndpoint', 'maxTextChars']);
+    expect(_keys(layout.sections), [
+      'provider',
+      'apiKey',
+      'targetLanguage',
+      'timeoutMs',
+      'bingEndpoint',
+      'maxTextChars',
+    ]);
   });
 
   test('everything plumbing: nothing to fold it away from', () {
@@ -101,10 +163,7 @@ void main() {
 
   test('search: titles in both languages, keys, choices; folded fields too', () {
     final form = PluginConfigForm(voiceEntry().view());
-    expect(_keys(pluginConfigLayout(form, query: '超时').sections), [
-      'prepareTimeoutMs',
-      'inferenceTimeoutMs',
-    ]);
+    expect(_keys(pluginConfigLayout(form, query: '超时').sections), ['prepareTimeoutMs', 'inferenceTimeoutMs']);
     expect(_keys(pluginConfigLayout(form, query: 'timeout').sections), [
       'prepareTimeoutMs',
       'inferenceTimeoutMs',

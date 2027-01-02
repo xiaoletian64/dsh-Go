@@ -8,7 +8,9 @@ class RuntimeManifest(
     val abi: String = "x86_64",
     val launchArgv: List<String> = emptyList(),
     val launchEnv: Map<String, String> = emptyMap(),
+    val shimSha256: String? = null,
 )
+internal class RuntimeUpgradeBlocked(reason: String) : IllegalStateException("runtime_upgrade_blocked:$reason")
 object SafeMode { fun profileArg(arg: String, safe: Boolean): String? = null }
 object SessionSearchGuest {
     fun file(root: File): File = File(root, "missing-search-overlay")

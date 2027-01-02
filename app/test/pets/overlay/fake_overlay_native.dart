@@ -14,6 +14,7 @@ class FakeOverlayNative {
     this.manufacturer = 'vivo',
     this.opens = true,
     this.companionFallback = false,
+    this.companionProblem,
   });
 
   static const channel = MethodChannel('dsh/pet_overlay');
@@ -22,6 +23,8 @@ class FakeOverlayNative {
   String permission;
   bool enabled;
   bool alwaysShow;
+  bool tapAsk = false;
+  List<String> appShortcuts = [];
   bool snoozed;
   int sdk;
   String manufacturer;
@@ -31,6 +34,7 @@ class FakeOverlayNative {
 
   /// The companion gave up and the pixel pet is filling in.
   bool companionFallback;
+  String? companionProblem;
 
   final calls = <MethodCall>[];
 
@@ -40,6 +44,8 @@ class FakeOverlayNative {
     'platform': platform,
     'enabled': enabled,
     'alwaysShow': alwaysShow,
+    'tapAsk': tapAsk,
+    'appShortcuts': appShortcuts,
     'permission': permission,
     'canDraw': permission == 'granted' || permission == 'blocked',
     'accessibility': permission == 'accessibility',
@@ -48,6 +54,7 @@ class FakeOverlayNative {
     'sdk': sdk,
     'manufacturer': manufacturer,
     if (companionFallback) 'companionFallback': true,
+    'companionProblem': ?companionProblem,
   };
 
   TestDefaultBinaryMessenger get _messenger => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -65,6 +72,12 @@ class FakeOverlayNative {
         return null;
       case 'setEnabled':
         enabled = args['enabled'] == true;
+        return status;
+      case 'setTapAsk':
+        tapAsk = args['on'] == true;
+        return status;
+      case 'setAppShortcuts':
+        appShortcuts = (args['packages'] as List).cast<String>();
         return status;
       case 'setAlwaysShow':
         alwaysShow = args['on'] == true;

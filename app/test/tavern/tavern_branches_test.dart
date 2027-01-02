@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/tavern/tavern_branches_page.dart';
@@ -30,10 +32,28 @@ List<String> _rows(List<TavernTreeNode> tree) => [
   for (final b in tavernBranches(tree)) '${b.first.nodeId}..${b.last.nodeId}@${b.level}',
 ];
 
+class _BranchTavern extends PreviewTavern {
+  _BranchTavern() : super(tick: Duration.zero);
+
+  bool failRead = false;
+  Completer<List<TavernTreeNode>>? pending;
+  bool refuseUndo = false;
+
+  @override
+  Future<List<TavernTreeNode>> tree(String chatId) {
+    if (failRead) throw const TavernModelException(TavernFailure.busy, 'fixture');
+    return pending?.future ?? super.tree(chatId);
+  }
+
+  @override
+  Future<bool> undoDeleteFrom(String chatId, String deletionId) =>
+      refuseUndo ? Future.value(false) : super.undoDeleteFrom(chatId, deletionId);
+}
+
 /// A chat with a reply regenerated once: two openings, your line, two
 /// replies (the new one current).
-Future<(PreviewTavern, String, List<TavernTreeNode>)> _forked(WidgetTester tester) async {
-  final tavern = PreviewTavern(tick: Duration.zero);
+Future<(_BranchTavern, String, List<TavernTreeNode>)> _forked(WidgetTester tester) async {
+  final tavern = _BranchTavern();
   final (chat, tree) = (await tester.runAsync(() async {
     final chat = await tavern.createChat('sample-innkeeper');
     await tavern.send(chat, '外面怎么了？').drain<void>();
@@ -61,7 +81,11 @@ Future<void> _pump(WidgetTester tester, PreviewTavern tavern, Widget home) async
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 4),
+  );
 }
 
 /// 舞台 › 本局 › 分支, from the story.
@@ -93,6 +117,11 @@ void main() {
       _node('i', 'g', index: 1),
     ];
     expect(_rows(tree), ['a..c@0', 'e..g@1', 'i..i@2', 'h..h@1', 'd..f@0']);
+    final rows = tavernBranches(tree.reversed.toList());
+    expect(tavernBranchSize(rows, 'a'), 9);
+    expect(tavernBranchSize(rows, 'e'), 4);
+    expect(tavernBranchSize(rows, 'd'), 2);
+    expect(tavernBranchSize(rows, 'gone'), 0);
   });
 
   test('other openings come after the story; a missing parent makes a root', () {
@@ -115,6 +144,8 @@ void main() {
     }
     final rows = tavernBranches(tree);
     expect(rows, hasLength(6001));
+    expect(tavernBranchSize(rows, 'alt3000'), 1);
+    expect(tavernBranchSize(rows, '1'), 5999);
     expect(rows.first.nodes.single.nodeId, '0');
     expect(rows.map((r) => r.level).toSet(), {0, 1});
   });
@@ -160,6 +191,52 @@ void main() {
     expect(now.last.nodeId, old.nodeId);
   });
 
+  testWidgets('a busy first tree read offers manual retry', (tester) async {
+    final (tavern, chat, tree) = await _forked(tester);
+    tavern.failRead = true;
+    await _pump(tester, tavern, TavernBranchesPage(chatId: chat));
+    expect(find.text('重试'), findsOneWidget);
+    tavern.failRead = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(_row(tree.first.nodeId), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  for (final mode in ['failed read', 'late read', 'refused undo']) {
+    testWidgets('undo does not depend on the post-delete tree read: $mode', (tester) async {
+      final (tavern, chat, tree) = await _forked(tester);
+      final old = tree.firstWhere((n) => n.parentId != null && !n.isCurrentPath);
+      await _pump(tester, tavern, TavernBranchesPage(chatId: chat));
+      await tester.tap(_row(old.nodeId));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tavern-branch-delete')));
+      await tester.pumpAndSettle();
+      final pending = mode == 'late read' ? Completer<List<TavernTreeNode>>() : null;
+      tavern.pending = pending;
+      tavern.failRead = pending == null;
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await tester.pumpAndSettle();
+      if (pending == null) expect(find.text('重试'), findsOneWidget);
+      expect(find.text('撤销'), findsOneWidget);
+      tavern.failRead = false;
+      tavern.pending = null;
+      expect((await tavern.tree(chat)).any((node) => node.nodeId == old.nodeId), isFalse);
+      tavern.refuseUndo = mode == 'refused undo';
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle();
+      if (tavern.refuseUndo) {
+        expect(find.text('没能撤销'), findsOneWidget);
+      } else {
+        pending?.completeError(const TavernModelException(TavernFailure.busy, 'stale'));
+        await tester.pumpAndSettle();
+        expect((await tavern.tree(chat)).any((node) => node.nodeId == old.nodeId), isTrue);
+        expect(_row(old.nodeId), findsOneWidget);
+        expect(find.text('重试'), findsNothing);
+      }
+    });
+  }
+
   testWidgets('a branch the story is not on can go, asked first, and come back with 撤销', (tester) async {
     final (tavern, chat, tree) = await _forked(tester);
     final yours = tree.firstWhere((n) => n.role == TavernRole.user);
@@ -179,8 +256,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-branch-delete')));
     await tester.pumpAndSettle();
     expect(find.text('删掉这条分支？'), findsOneWidget);
-    expect(find.textContaining('此分支及子分支共 1 条消息'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    expect(find.textContaining('这个分支和子分支共 1 条消息'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(_row(old.nodeId), findsNothing);
     expect((await tester.runAsync(() => tavern.tree(chat)))!.any((n) => n.nodeId == old.nodeId), isFalse);

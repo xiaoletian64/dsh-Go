@@ -25,6 +25,19 @@ class BackgroundGateConnectionStateTest {
         assertNull(state.snapshot.connectionError)
     }
 
+    @Test fun explicitRecheckFailureRemainsVisibleWhileKeepIsAlsoDown() {
+        val state = BackgroundGateState()
+        val keep = PrivilegedKeepState("shizuku", phoneEnabled = true, supported = true)
+        keep.complete(keep.begin(0)!!, false, "connectFailed", false, 1)
+        assertEquals(notReady, state.failureResource(false, keep, notReady))
+
+        state.connectionFailed(noResponse) { true }
+        assertEquals(noResponse, state.failureResource(false, keep, notReady))
+        assertNull(state.failureResource(true, keep, notReady))
+        state.connected(state.snapshot)
+        assertEquals(notReady, state.failureResource(false, keep, notReady))
+    }
+
     @Test fun aCancelledAttemptCannotRecordAFailure() {
         val state = BackgroundGateState()
         val before = state.snapshot

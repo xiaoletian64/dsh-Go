@@ -230,6 +230,27 @@ async function fileFixture(t, options = {}) {
   };
 }
 
+test('a picker may omit the action only for files; the file still needs its read grant', async t => {
+  const f = await fileFixture(t);
+  const { uri } = await f.source('微信 分享.pdf', 'PDF');
+  f.plugin.onDetachedFromAbility();
+  f.ability.launchWant = { uri, flags: 1 };
+  f.plugin.onAttachedToAbility(f.binding);
+  assert.equal(f.opens.length, 1);
+  await f.call('dsh/links', 'ready');
+  await f.waitSent(1);
+  assert.equal(await fsp.readFile(fileURLToPath(f.sent[0].args.uri), 'utf8'), 'PDF');
+  f.plugin.onNewWant({ action: 'other', uri, flags: 1 }, {});
+  f.plugin.onNewWant({ action: '', uri: 'dshgo://open/new' }, {});
+  f.plugin.onNewWant({ uri: 'https://go.dshtui.com/c/123' }, {});
+  f.plugin.onNewWant({ action: '', uri }, {});
+  f.plugin.onNewWant({ action: '', uri, flags: 1 }, {});
+  await f.waitSent(3);
+  assert.deepEqual(f.sent[1].args, { error: 'unreadable', name: null });
+  assert.equal(await fsp.readFile(fileURLToPath(f.sent[2].args.uri), 'utf8'), 'PDF');
+  assert.equal(f.opens.filter(o => o.path === uri).length, 2);
+});
+
 test('incoming copied file is a real stable local file URI with original Chinese extension and bounded short IO', async t => {
   const f = await fileFixture(t, { maxRead: 14003, maxWrite: 7001 });
   const bytes = Buffer.alloc(700003, 42); const source = await f.source('中文 空格.dshgo', bytes);

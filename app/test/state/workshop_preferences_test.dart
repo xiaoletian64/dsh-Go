@@ -118,6 +118,18 @@ void main() {
     expect(await PrefsWorkshopPreferences().pendingSubmission(_scope), isNull);
   });
 
+  test('pending journal time survives reload without making it mandatory for old records', () async {
+    final legacy = _pending().toJson();
+    expect(WorkshopPendingSubmission.fromJson(legacy).startedAt, isNull);
+    final startedAt = DateTime.utc(2026, 12, 15, 8, 30);
+    final pending = WorkshopPendingSubmission.fromJson({...legacy, 'startedAt': startedAt.toIso8601String()});
+    await PrefsWorkshopPreferences().savePendingSubmission(_scope, pending);
+    final restored = (await PrefsWorkshopPreferences().pendingSubmission(_scope))!;
+    expect(restored.startedAt, startedAt);
+    expect(restored.requestId, _firstId);
+    expect(restored.metadata.toJson(), legacy['metadata']);
+  });
+
   test('a pending request cannot be replaced by another request or changed metadata', () async {
     final preferences = PrefsWorkshopPreferences(), pending = _pending();
     await preferences.savePendingSubmission(_scope, pending);

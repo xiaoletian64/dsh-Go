@@ -2,7 +2,7 @@
 // side panel a left swipe pulls in, the page behind the title, the column beside the
 // chat on a wide window) picks from these instead of keeping a list of its own.
 
-import 'package:dsh_client/dsh_client.dart' show DshGoPanel;
+import 'package:dsh_client/dsh_client.dart' show DshGoPanel, SubagentMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,7 +11,10 @@ import '../../plugins/native/native_icons.dart';
 import '../../plugins/native/native_model.dart';
 import '../../plugins/native/native_state.dart';
 import '../../plugins/seams/seat_planner.dart';
+import '../../state/agents_state.dart' show subagentParentProvider;
+import '../../state/chat_state.dart';
 import '../plugins/native/chat_plugins_sheet.dart';
+import '../plugins/native/composer_strip.dart';
 import '../plugins/native/native_panel.dart';
 import '../plugins/seats/session_plugins_tab.dart';
 import '../theme/app_icons.dart';
@@ -88,6 +91,13 @@ class ConversationPane {
     ),
   );
 
+  static final statusLines = ConversationPane(
+    id: 'composer.strip',
+    icon: AppIcons.plugin,
+    label: () => appL10n.plugslotsSurfaceComposerStrip,
+    build: (id) => ComposerStripPane(sessionId: id),
+  );
+
   /// The side panel's 插件, for [sessionId]: every plugin panel, wherever it asked to be,
   /// each its own; then the web plugins.
   static List<ConversationPane> pluginsFor(WidgetRef ref, String sessionId) {
@@ -99,6 +109,11 @@ class ConversationPane {
       for (final panel in ref.watch(nativePanelsProvider))
         if (panel.placement.any((p) => p != DshGoPanel.pluginPage)) ofNative(panel),
       if (webParts) webPlugins else if (pages) ofTab(SessionTab.plugins),
+      if (ref.watch(nativeStripsProvider).isNotEmpty &&
+          ref.watch(chatProvider(sessionId).select((s) => s.running)) &&
+          !ref.watch(subagentParentProvider(sessionId).select((p) => p?.address.mode == SubagentMode.oneShot)) &&
+          ComposerStripPane.hasLines(ref, sessionId))
+        statusLines,
     ];
   }
 }

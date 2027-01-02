@@ -163,7 +163,8 @@ def failed(report):
     suites, tests, again, finished = {}, {}, set(), False
     owed = {}  # (bundle, member) -> tests of the member that have not ended; set when its first test starts
     broken = set()  # bundles with a failure in them
-    for line in Path(report).read_text(encoding='utf-8').splitlines():
+    for raw_line in Path(report).read_text(encoding='utf-8').split('\n'):
+        line = raw_line.rstrip('\r')
         if not line.startswith('{'):
             continue
         event = json.loads(line)
@@ -206,15 +207,33 @@ def failed(report):
     print('\n'.join(sorted(again)))
 
 
+def solo_shard(index, total, without=()):
+    """Spread individual test files across shards by estimated work without bundling."""
+    files = sorted(p for p in TEST.rglob('*_test.dart') if OUT not in p.parents and p.as_posix() not in without)
+    units = [(8 + work(path), path) for path in files]
+    units.sort(key=lambda unit: (-unit[0], unit[1].as_posix()))
+    loads, mine = [0] * total, []
+    for unit in units:
+        target = loads.index(min(loads))
+        loads[target] += unit[0]
+        if target == index:
+            mine.append(unit[1])
+    print('\n'.join(path.as_posix() for path in mine))
+    print(f'solo shard {index}/{total}: {len(mine)} of {len(files)} files', file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--shard', default='0/1', metavar='INDEX/TOTAL')
+    parser.add_argument('--solo-shard', metavar='INDEX/TOTAL', help='Balance individual files without bundling')
     parser.add_argument('--failed', metavar='REPORT')
     # CI runs these in parts of their own (flutter test --total-shards), not in a shard.
     parser.add_argument('--without', action='append', default=[], metavar='TEST_FILE')
     args = parser.parse_args()
     if args.failed:
         failed(args.failed)
+    elif args.solo_shard:
+        solo_shard(*(int(part) for part in args.solo_shard.split('/')), without=args.without)
     else:
         shard(*(int(part) for part in args.shard.split('/')), without=args.without)
 

@@ -10,6 +10,7 @@ import 'package:dsh_app/state/workshop_catalog_state.dart';
 import 'package:dsh_app/state/workshop_dependencies.dart';
 import 'package:dsh_app/state/workshop_install_state.dart';
 import 'package:dsh_app/state/workshop_installed_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/common/empty_view.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/workshop/workshop_installed.dart';
@@ -337,7 +338,7 @@ void main() {
 
       await tester.tap(_sheetUninstall);
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(ConfirmDialog), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -398,7 +399,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(_inSheet('这个包损坏了，可能用不了。'), findsOneWidget);
-      expect(_inSheet('你装的这个版本已经被撤回。它还能用；有新版本就更新，没有的话建议卸载。'), findsOneWidget);
+      expect(_inSheet('这个版本已撤回，还能用。有新版就更新，没有就建议卸载。'), findsOneWidget);
       expect(_sheetUninstall, findsOneWidget);
       _expectNoRawText();
     });
@@ -475,12 +476,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('卸载「cat」？'), findsOneWidget);
-      expect(find.text('会删掉这台手机上的这一份。想再用，要回工坊重新获取。'), findsOneWidget);
+      expect(find.text('会从这台手机删除，再用要去工坊重新获取。'), findsOneWidget);
       expect(bench.installed.uninstalled, isEmpty);
 
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(_sheet, findsOneWidget);
       expect(bench.installed.uninstalled, isEmpty);
     });
@@ -594,7 +595,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(find.text('已卸载，但有些地方没能跟着更新，重新打开 App 就好。'), findsOneWidget);
+      expect(find.text('已卸载，重新打开 App 后完全生效'), findsOneWidget);
       expect(find.textContaining('没能卸载'), findsNothing);
       // The stale row says it is gone and offers nothing more.
       expect(find.text('已卸载'), findsOneWidget);
@@ -652,7 +653,7 @@ void main() {
 
       await tester.tap(find.text('she'));
       await tester.pumpAndSettle();
-      expect(_inSheet('没能卸载。她正在使用中，先退出「伙伴小屋」或关闭悬浮窗再试。'), findsOneWidget);
+      expect(_inSheet('没能卸载。她正在使用中。退出「伙伴小屋」或关闭悬浮窗后再试。'), findsOneWidget);
       // Trying again is the person's call, and goes through the question again.
       expect(_sheetUninstall, findsOneWidget);
       expect(bench.installed.uninstalled, isEmpty);

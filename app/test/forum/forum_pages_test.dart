@@ -230,6 +230,71 @@ void main() {
       expect(find.text('先在分享里复制分享码'), findsOneWidget);
     });
 
+    testWidgets('#1437 an unreadable gallery URI can be cancelled without losing the forum draft', (tester) async {
+      final api = FakeForumApi(signedIn: true);
+      await openReply(
+        tester,
+        api,
+        extra: [
+          forumImagePickerProvider.overrideWithValue(() async => throw PlatformException(code: 'no_valid_image_uri')),
+        ],
+      );
+      await tester.enterText(find.byType(TextField), '尚未发送');
+      await tester.tap(find.byTooltip('图片'));
+      await tester.pumpAndSettle();
+      expect(find.text('没能读取图片'), findsOneWidget);
+      expect(find.text('文件'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.calls.where((call) => call.startsWith('upload:')), isEmpty);
+      expect(body(tester), '尚未发送');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('#1437 a denied image picker reports a local error without opening another picker', (tester) async {
+      final api = FakeForumApi(signedIn: true);
+      await openReply(
+        tester,
+        api,
+        extra: [
+          forumImagePickerProvider.overrideWithValue(() async => throw PlatformException(code: 'photo_access_denied')),
+        ],
+      );
+      await tester.tap(find.byTooltip('图片'));
+      await settle(tester);
+      expect(find.text('没能读取图片'), findsOneWidget);
+      expect(find.text('文件'), findsNothing);
+      expect(api.calls.where((call) => call.startsWith('upload:')), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('#1437 the forum uploads only the explicitly selected replacement', (tester) async {
+      final api = FakeForumApi(signedIn: true);
+      var filePicks = 0;
+      await openReply(
+        tester,
+        api,
+        extra: [
+          forumImagePickerProvider.overrideWithValue(
+            () async => throw PlatformException(code: 'missing_valid_image_uri'),
+          ),
+          forumImageDocumentProvider.overrideWithValue(() async {
+            filePicks++;
+            return (bytes: [4, 8], name: 'image.png');
+          }),
+        ],
+      );
+      await tester.tap(find.byTooltip('图片'));
+      await tester.pumpAndSettle();
+      expect(filePicks, 0);
+      expect(api.calls.where((call) => call.startsWith('upload:')), isEmpty);
+      await tester.tap(find.text('文件'));
+      await tester.pumpAndSettle();
+      expect(filePicks, 1);
+      expect(api.calls.where((call) => call.startsWith('upload:')), ['upload:image.png:2']);
+      expect(body(tester), '![shot|640x480](upload://abc123.png)\n');
+    });
+
     testWidgets('a picked image uploads and goes in as upload://', (tester) async {
       final api = FakeForumApi(signedIn: true);
       await openReply(

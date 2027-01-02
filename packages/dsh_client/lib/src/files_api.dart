@@ -23,6 +23,7 @@ import 'endpoint_compat.dart';
 import 'errors.dart';
 import 'json.dart';
 import 'session_api.dart';
+import 'workspace_location.dart';
 
 /// One regular file as the Host sees it (`workspaceFiles/stat`).
 class DshFileStat {
@@ -67,7 +68,7 @@ extension DshFilesApi on DshClient {
   /// `workspaceFiles/stat`: [path] absolute or relative to the Session's
   /// working directory; files outside the workspace are allowed.
   Future<DshFileStat> statFile(String sessionId, String path) async {
-    final value = await rpc.call('workspaceFiles/stat', {'workspaceFileScopeId': sessionId, 'path': path});
+    final (:value, target: _) = await workspaceRead('workspaceFiles/stat', sessionId, path);
     return DshFileStat.fromJson(value);
   }
 
@@ -107,8 +108,20 @@ extension DshFilesApi on DshClient {
     required FutureOr<void> Function(Uint8List chunk) onChunk,
     void Function(int received, int? total)? onProgress,
     int? maxBytes,
-  }) async {
-    final stat = await statFile(sessionId, path);
+  }) => trackFileTransfer(_readFile(sessionId, path, onChunk, onProgress, maxBytes));
+
+  Future<int> _readFile(
+    String sessionId,
+    String path,
+    FutureOr<void> Function(Uint8List chunk) onChunk,
+    void Function(int received, int? total)? onProgress,
+    int? maxBytes,
+  ) async {
+    // Keep all windows pinned to the same execution host. The legacy
+    // download and HTTP file routes have no way to transmit a host id.
+    final (:target, :value) = await workspaceRead('workspaceFiles/stat', sessionId, path);
+    final stat = DshFileStat.fromJson(value);
+    final legacy = target.containsKey('path');
     final total = stat.bytes;
     if (maxBytes != null && total != null && total > maxBytes) {
       throw DshRemoteException('workspace-file/too-large', '"$path" is $total bytes (limit $maxBytes)', {
@@ -121,7 +134,7 @@ extension DshFilesApi on DshClient {
       throw DshRemoteException('workspace-file/unsupported', 'this connection cannot read file bytes', {'path': path});
     }
     final source = carrier;
-    if (source is WorkspaceDownloadCarrier) {
+    if (legacy && source is WorkspaceDownloadCarrier) {
       final count = await source.downloadWorkspaceFile(
         sessionId,
         path,
@@ -149,7 +162,7 @@ extension DshFilesApi on DshClient {
 
     try {
       return await _readWindows(
-        sessionId,
+        target,
         path,
         sink,
         onProgress,
@@ -161,7 +174,7 @@ extension DshFilesApi on DshClient {
       // An HTTP answer this client cannot decode: the plain file route, if
       // nothing has been handed out yet.
       final carrier = this.carrier;
-      if (carrier is! DshHttpCarrier || delivered > 0) rethrow;
+      if (!legacy || carrier is! DshHttpCarrier || delivered > 0) rethrow;
       final bytes = await _readWhole(carrier, stat.absolutePath.isEmpty ? path : stat.absolutePath, path, maxBytes);
       await onChunk(bytes);
       onProgress?.call(bytes.length, total ?? bytes.length);
@@ -193,7 +206,7 @@ extension DshFilesApi on DshClient {
   }
 
   Future<int> _readWindows(
-    String sessionId,
+    JsonMap target,
     String path,
     FutureOr<void> Function(Uint8List chunk) onChunk,
     void Function(int received, int? total)? onProgress,
@@ -205,8 +218,7 @@ extension DshFilesApi on DshClient {
     while (true) {
       final value = asMapOrEmpty(
         await rpc.call('workspaceFiles/readBytes', {
-          'workspaceFileScopeId': sessionId,
-          'path': path,
+          ...target,
           'options': {
             'range': {'offset': offset, 'length': fileWindowBytes},
           },
@@ -234,12 +246,16 @@ extension DshFilesApi on DshClient {
     }
   }
 
+  static const _officeRender = 'officeKit/render';
+  static const _legacyOfficeRender = 'officeToPdf/render';
+
+  /// Whether this connection offers a current or legacy Office renderer.
+  bool get canRenderOfficePdf => supportsEndpoint(_officeRender) || supportsEndpoint(_legacyOfficeRender);
+
   /// `officeKit/render` (older Hosts: `officeToPdf/render`): Office to PDF
   /// for a foreground preview, including unavailable font names.
   Future<({Uint8List pdf, List<String> missingFonts})> renderOfficePdf(String sessionId, String path) async {
-    const current = 'officeKit/render';
-    const legacy = 'officeToPdf/render';
-    if (!supportsEndpoint(current) && !supportsEndpoint(legacy)) {
+    if (!canRenderOfficePdf) {
       throw DshRemoteException('workspace-file/unsupported', 'this connection cannot convert Office files', {
         'path': path,
       });
@@ -251,14 +267,14 @@ extension DshFilesApi on DshClient {
     }, const Duration(minutes: 3));
 
     Object? result;
-    if (!supportsEndpoint(current)) {
-      result = await render(legacy);
+    if (!supportsEndpoint(_officeRender)) {
+      result = await render(_legacyOfficeRender);
     } else {
       try {
-        result = await render(current);
+        result = await render(_officeRender);
       } catch (error) {
-        if (!isRemoteEndpointAbsent(error, current) || !supportsEndpoint(legacy)) rethrow;
-        result = await render(legacy);
+        if (!isRemoteEndpointAbsent(error, _officeRender) || !supportsEndpoint(_legacyOfficeRender)) rethrow;
+        result = await render(_legacyOfficeRender);
       }
     }
     final value = asMapOrEmpty(result);

@@ -28,8 +28,17 @@ if (args[0] === 'config') {
   console.log(args.at(-1) === 'registry' ? 'https://registry.npmjs.org/' : 'undefined');
   return;
 }
-if (args[0] === 'root') { console.log(path.join(root, 'global', 'node_modules')); return; }
-const packages = args.filter(arg => ['@openai/codex@', '@earendil-works/pi-coding-agent@', 'pi-acp@'].some(prefix => arg.startsWith(prefix)));
+if (args[0] === 'root') { console.log(path.join(root, fs.existsSync(path.join(root, 'moved')) ? 'other' : 'global', 'node_modules')); return; }
+if (args[0] === 'uninstall') {
+  if (fs.existsSync(path.join(root, 'ignore-remove'))) return;
+  for (const pkg of args.slice(1).filter(arg => !arg.startsWith('-'))) {
+    const command = ({'@openai/codex': 'codex', '@minimax-ai/code': 'mcode', 'pi-acp': 'pi-acp'})[pkg] ?? 'pi';
+    fs.rmSync(path.join(root, 'global', 'node_modules', pkg), { recursive: true, force: true });
+    fs.rmSync(path.join(root, 'bin', command + (process.platform === 'win32' ? '.cmd' : '')), { force: true });
+  }
+  return;
+}
+const packages = args.filter(arg => ['@openai/codex@', '@earendil-works/pi-coding-agent@', 'pi-acp@', '@minimax-ai/code@'].some(prefix => arg.startsWith(prefix)));
 const id = packages.some(p => p.startsWith('@openai/')) ? 'codex' : 'pi';
 if (process.env.STUBBORN) {
   process.on('SIGTERM', () => {});
@@ -47,7 +56,7 @@ for (const spec of packages) {
   const dir = path.join(root, 'global', 'node_modules', pkg);
   fs.mkdirSync(dir, {recursive:true});
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name:pkg,version}));
-  const command = pkg === '@openai/codex' ? 'codex' : pkg === 'pi-acp' ? 'pi-acp' : 'pi';
+  const command = ({'@openai/codex': 'codex', '@minimax-ai/code': 'mcode', 'pi-acp': 'pi-acp'})[pkg] ?? 'pi';
   if (process.env.SKIP_COMMAND === command) continue;
   fs.writeFileSync(path.join(root, 'bin', command + (process.platform === 'win32' ? '.cmd' : '')), '', {mode:0o755});
 }
@@ -74,7 +83,7 @@ async function fixture(body, options = {}) {
       process.execPath = ${JSON.stringify(node)};
       const fs = await import('node:fs');
       const {join} = await import('node:path');
-      const {AgentHub} = await import(${JSON.stringify(options.bridge ? bridgeHubUrl : hubUrl)});
+      const {AgentHub,MINIMAX_AGENT} = await import(${JSON.stringify(options.bridge ? bridgeHubUrl : hubUrl)});
       const {createDiagnosticLog} = await import(${JSON.stringify(diagnosticLogUrl)});
       const root = ${JSON.stringify(root)}, bin = ${JSON.stringify(bin)}, agyDir = join(root,'install');
       ${options.agy ? `const {agyRelease} = await import(${JSON.stringify(new URL('agent-install.js', options.bridge ? bridgeHubUrl : hubUrl).href)});
@@ -90,7 +99,7 @@ async function fixture(body, options = {}) {
             firstCodex = false;
             return new Promise(resolve => { releaseOld = resolve; enteredOld(); });
           }
-          const name = id.startsWith('acp:') ? id === 'acp:pi' ? 'pi-acp' : 'agy' : id;
+          const name = ({'acp:pi': 'pi-acp', 'acp:agy': 'agy', 'acp:minimax': 'mcode'})[id] ?? id;
           return {installed:fs.existsSync(name === 'agy' ? join(agyDir,'agy') : command(name)), ...(id === 'codex' ? {version:'0.177.4'} : {})};
         },
         async open() {throw new Error('installation must not open a session');},
@@ -98,9 +107,9 @@ async function fixture(body, options = {}) {
       const diagnostics = [];
       const dataRoot = join(root,'data');
       const diagnosticLog = createDiagnosticLog(dataRoot,{debug:line=>diagnostics.push(line),warn:line=>diagnostics.push(line)});
-      const hub = new AgentHub({dataRoot,logger:diagnosticLog,load:async()=>({
+      const hub = new AgentHub({dataRoot,logger:diagnosticLog,peers:${options.hive ? '[]' : 'undefined'},load:async()=>({
         CLAUDE_SDK_VERSION:'0.3.346',claudeBackend:backend('claude'),codexBackend:backend('codex'),
-        ACP_PRESETS:[{key:'pi',label:'Pi'},{key:'agy',label:'Antigravity'}],createAcpBackend:spec=>backend('acp:'+spec.key),
+        ACP_PRESETS:[{key:'pi',label:'Pi'},{key:'agy',label:'Antigravity'},MINIMAX_AGENT],createAcpBackend:spec=>backend('acp:'+spec.key),
         useClaudeSdkModule(){},
       })});
       try {${body}} finally {await hub.dispose();await diagnosticLog.close();}
@@ -109,7 +118,7 @@ async function fixture(body, options = {}) {
       timeout: 20_000,
       env: {
         ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH')),
-        PATH: bin, FIXTURE_ROOT: root,
+        PATH: bin, FIXTURE_ROOT: root, DSH_GO_NO_HOST_ENV_PROBE: '1',
         SKIP_PACKAGE: options.skipPackage ?? '', SKIP_COMMAND: options.skipCommand ?? '',
         STUBBORN: options.stubborn ? '1' : '', OLD_DETECT: options.oldDetect ? '1' : '',
         EXTRA_OUTPUT: options.output ?? '',
@@ -125,6 +134,142 @@ test('missing Codex and Pi advertise their fixed installation versions', async (
   const { rows } = await fixture('console.log(JSON.stringify({rows:await hub.list()}));');
   assert.equal(rows.find(row => row.id === 'codex').install.version, '0.177.4');
   assert.equal(rows.find(row => row.id === 'acp:pi').install.version, '1.10.0');
+});
+
+for (const bridge of [false, true]) test(`${bridge ? 'bridge' : 'host'}: an existing Pi CLI only needs the ACP adapter`, async () => {
+  const result = await fixture(`
+    fs.writeFileSync(command('pi'), 'existing', {mode:0o755});
+    if (process.platform === 'win32') {
+      const dir = join(bin, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(join(dir, 'cli.js'), '');
+    }
+    const pi = async mode => (await hub.list({mode})).find(row => row.id === 'acp:pi');
+    const before = [await pi('fast'), await pi('full')];
+    const install = await hub.install('acp:pi');
+    console.log(JSON.stringify({before,install,after:await pi('full'),cli:fs.readFileSync(command('pi'),'utf8')}));
+  `, { bridge });
+  for (const row of result.before) {
+    assert.equal(row.status, 'needs-component');
+    assert.equal(row.cliFound, true);
+    assert.equal(row.installed, false);
+    assert.equal(row.install.version, '0.0.36');
+  }
+  assert.equal(result.install.ok, true);
+  assert.equal(result.after.installed, true);
+  assert.equal(result.cli, 'existing');
+  const args = result.calls.find(call => call.args[0] === 'install').args;
+  assert.ok(args.includes('pi-acp@0.0.36'));
+  assert.ok(!args.some(arg => arg.startsWith('@earendil-works/pi-coding-agent@')));
+});
+
+for (const bridge of [false, true]) test(`${bridge ? 'bridge' : 'host'}: installing MiniMax Code rechecks mcode`, async () => {
+  const result = await fixture(`
+    const entry = async mode => (await hub.list({mode})).find(row => row.id === 'acp:minimax');
+    const before = [await entry('fast'), await entry('full')];
+    const install = await hub.install('acp:minimax');
+    console.log(JSON.stringify({before,install,after:await entry('full')}));
+  `, { bridge });
+  for (const row of result.before) {
+    assert.equal(row.installed, false);
+    assert.equal(row.install.version, '0.9.4');
+  }
+  assert.equal(result.install.ok, true);
+  assert.equal(result.after.installed, true);
+  assert.equal(result.after.install, undefined);
+  assert.ok(result.calls.find(call => call.args[0] === 'install').args.includes('@minimax-ai/code@0.9.4'));
+});
+
+for (const bridge of [false, true]) {
+  const label = bridge ? 'bridge' : 'host';
+  test(`#4421 ${label} updates an idle Hive after install and removal without a settings rescan`, async () => {
+    const { afterInstall, afterRemoval } = await fixture(`
+      await hub.rooms.ready;
+      const advertised = () => [...hub.node.feed('hive').entries.values()]
+        .map(([, body]) => body.here).findLast(Boolean)?.agents.some(agent => agent.id === 'codex');
+      const published = async expected => {
+        for (let i = 0; i < 200 && advertised() !== expected; i++) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return advertised();
+      };
+      await hub.install('codex');
+      const afterInstall = await published(true);
+      await hub.removeComponent('codex');
+      console.log(JSON.stringify({ afterInstall, afterRemoval: await published(false) }));
+    `, { bridge, hive: true });
+    assert.equal(afterInstall, true);
+    assert.equal(afterRemoval, false);
+  });
+
+  test(`#4421 ${label} removes only npm packages installed here, including undetectable CLIs`, async () => {
+    const result = await fixture(`
+      const rows = async () => (await hub.list()).filter(row => row.canRemoveComponent).map(row => row.id).sort();
+      const marker = join(dataRoot, 'preferences');
+      fs.mkdirSync(dataRoot, { recursive: true });
+      fs.writeFileSync(marker, 'keep');
+      const ids = ['acp:minimax', 'acp:pi', 'codex'];
+      for (const id of ids) await hub.install(id);
+      const before = await rows();
+      for (const id of ids) await hub.removeComponent(id);
+      console.log(JSON.stringify({ before, after: await rows(), kept: fs.readFileSync(marker, 'utf8') }));
+    `, { bridge, skipCommand: 'codex' });
+    assert.deepEqual(result.before, ['acp:minimax', 'acp:pi', 'codex']);
+    assert.deepEqual(result.after, []);
+    assert.equal(result.kept, 'keep');
+    const removes = result.calls.filter(({ args }) => args[0] === 'uninstall');
+    assert.deepEqual(removes.map(({ args }) => args.slice(1).filter(a => !a.startsWith('-'))), [
+      ['@minimax-ai/code'], ['@earendil-works/pi-coding-agent', 'pi-acp'], ['@openai/codex'],
+    ]);
+    assert.ok(removes.every(({ args }) => args.includes('--global') && args.includes('--ignore-scripts')));
+  });
+
+  test(`#4421 ${label} respects existing packages, replacements and a changed npm root`, async () => {
+    const result = await fixture(`
+      const pkg = name => join(root, 'global', 'node_modules', name);
+      const external = pkg('@earendil-works/pi-coding-agent');
+      fs.mkdirSync(external, { recursive: true });
+      fs.writeFileSync(join(external, 'package.json'), '{}');
+      await hub.install('acp:pi');
+      await hub.removeComponent('acp:pi');
+      const id = 'codex';
+      await hub.install(id);
+      await hub.install(id);
+      const managed = async () => !!(await hub.list()).find(row => row.id === id).canRemoveComponent;
+      const shown = await managed();
+      const refuse = () => hub.removeComponent(id).then(() => false, error => error.code === 'unsupported');
+      fs.writeFileSync(join(root, 'moved'), '');
+      const moved = await refuse();
+      fs.rmSync(join(root, 'moved'));
+      const file = join(pkg('@openai/codex'), 'package.json');
+      fs.renameSync(file, file + '.old');
+      fs.copyFileSync(file + '.old', file);
+      const replaced = await refuse();
+      const hidden = !await managed();
+      await hub.install(id);
+      const independent = !await managed();
+      console.log(JSON.stringify({ shown, moved, replaced, hidden, independent, kept: fs.existsSync(external) }));
+    `, { bridge });
+    const { calls, ...flags } = result;
+    assert.deepEqual(flags, { shown: true, moved: true, replaced: true, hidden: true, independent: true, kept: true });
+    const removes = calls.filter(({ args }) => args[0] === 'uninstall');
+    assert.equal(removes.length, 1);
+    assert.deepEqual(removes[0].args.slice(1).filter(a => !a.startsWith('-')), ['pi-acp']);
+  });
+}
+
+test('#4421 a successful npm exit with an unchanged package leaves removal available for retry', async () => {
+  const result = await fixture(`
+    await hub.install('codex');
+    const ignore = join(root, 'ignore-remove');
+    fs.writeFileSync(ignore, '');
+    const failed = await hub.removeComponent('codex').then(() => false, error => error.code === 'remove-failed');
+    fs.rmSync(ignore);
+    const retry = (await hub.list()).some(row => row.id === 'codex' && row.canRemoveComponent);
+    if (retry) await hub.removeComponent('codex');
+    console.log(JSON.stringify({ failed, retry, removed: !fs.existsSync(command('codex')) }));
+  `);
+  assert.ok(result.failed && result.retry && result.removed);
 });
 
 test('per-backend installs coalesce requests and isolate progress while refreshing detection', async () => {
@@ -274,6 +419,37 @@ for (const bridge of [false, true]) {
     if (!WINDOWS) assert.equal(r.file.mode, 0o755);
     assert.deepEqual(r.temp, []);
     assert.equal(r.row.installed, true);
+    assert.equal(r.row.canRemoveComponent, true);
+  });
+
+  test(`#4421 ${name} does not uninstall an agent when shutdown overtakes its queued removal`, async t => {
+    const r = await fixture(`
+      await hub.install('acp:agy');
+      const removal = hub.removeComponent('acp:agy').then(() => null, error => error.code);
+      await hub.dispose();
+      console.log(JSON.stringify({ result: await removal, installed: fs.existsSync(join(agyDir, 'agy')) }));
+    `, { bridge, agy: await agyServer(t) });
+    assert.equal(r.result, 'disposed');
+    assert.equal(r.installed, true);
+  });
+
+  test(`${name} removes only the downloaded agy and rechecks ownership after detection`, async t => {
+    const r = await fixture(`
+      const id = 'acp:agy', path = join(agyDir, 'agy');
+      await hub.install(id);
+      await hub.removeComponent(id);
+      const absent = !fs.existsSync(path);
+      await hub.install(id);
+      const shown = (await hub.list()).find(row => row.id === id).canRemoveComponent;
+      fs.writeFileSync(path, 'external replacement');
+      let refused;
+      try { await hub.removeComponent(id); } catch (error) { refused = error.message; }
+      const hidden = !(await hub.list()).find(row => row.id === id).canRemoveComponent;
+      console.log(JSON.stringify({ absent, shown, refused, hidden, body: fs.readFileSync(path, 'utf8') }));
+    `, { bridge, agy: await agyServer(t) });
+    assert.ok(r.absent && r.shown && r.hidden);
+    assert.match(r.refused, /no managed component/);
+    assert.equal(r.body, 'external replacement');
   });
 
   test(`${name} agy installs nothing when the download does not match the manifest checksum`, async t => {
@@ -297,17 +473,30 @@ for (const bridge of [false, true]) {
       response.writeHead(200, { 'content-length': bytes.length }).write(bytes.subarray(0, 16));
     } });
     const r = await fixture(`
+      // Delay opening this one file until cancellation. A pipeline can reject
+      // on abort while the destination still has an outstanding open(2).
+      const writeStream = fs.default.createWriteStream;
+      let payloadClosed = false;
+      fs.default.createWriteStream = (path, options) => {
+        if (!path.endsWith('payload')) return writeStream(path, options);
+        return writeStream(path, {
+          ...options,
+          fs: { ...fs.default, open: (...args) => setImmediate(() => fs.open(...args)) },
+        }).once('close', () => { payloadClosed = true; });
+      };
+      (await import('node:module')).syncBuiltinESMExports();
       let downloading; const started=new Promise(resolve=>{downloading=resolve;});
       const stages=[];
       const installing=hub.install('acp:agy',event=>{stages.push(event.stage);if(event.text?.startsWith('Downloading'))downloading();});
       await started;
       await hub.dispose();
       const result=await installing;
-      console.log(JSON.stringify({result,stages,installed:fs.existsSync(agyDir),temp:fs.readdirSync(join(root,'tmp'))}));
+      console.log(JSON.stringify({result,stages,installed:fs.existsSync(agyDir),payloadClosed,temp:fs.readdirSync(join(root,'tmp'))}));
     `, { bridge, agy });
     assert.equal(r.result.ok, false);
     assert.equal(r.stages.at(-1), 'failed');
     assert.match(r.result.tail.join('\n'), /cancelled/);
+    assert.equal(r.payloadClosed, true, 'the temporary file must be closed before reporting cancellation');
     assert.deepEqual([r.installed, r.temp], [false, []]);
   });
 }

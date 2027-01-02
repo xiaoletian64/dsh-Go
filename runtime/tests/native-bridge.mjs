@@ -295,7 +295,7 @@ await get(`/native-fixture/refresh?scope=${encodeURIComponent('{"sessionId":"oth
 check(await ws.next((m) => m.sub === "s1", 300) === undefined, "refresh for another scope does not reach s1");
 ws.send({ t: "sub", sub: "st", pkg: USAGE, id: "cost", scope: { sessionId: "s1" } });
 const strip = await ws.next((m) => m.sub === "st");
-check(strip?.t === "data" && [...(strip.data?.text ?? "")].length === 24 && strip.data.tone === "warn" && strip.data.extra === undefined, `strip data ${JSON.stringify(strip?.data)}`);
+check(strip?.t === "data" && [...(strip.data?.text ?? "")].length === 60 && strip.data.tone === "warn" && strip.data.extra === undefined, `strip data ${JSON.stringify(strip?.data)}`);
 ws.send({ t: "sub", sub: "x1", pkg: USAGE, id: "nope" });
 check((await ws.next((m) => m.sub === "x1"))?.reason === "not-found", "sub unknown id -> end not-found");
 ws.send({ t: "sub", sub: "x2", pkg: QUICK, id: "translate" });

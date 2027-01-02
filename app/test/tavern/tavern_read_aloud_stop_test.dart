@@ -19,7 +19,15 @@ class _Speech extends ReadAloudController {
   final toggled = <String>[];
 
   @override
-  Future<void> toggle(String messageId, String markdown, {void Function(Object error)? onError}) async {
+  Future<void> toggle(
+    String messageId,
+    String markdown, {
+    bool pausable = false,
+    Object? automaticOwner,
+    void Function(Object error)? onError,
+  }) async {
+    expect(automaticOwner, isNull);
+    expect(pausable, isTrue);
     toggled.add(messageId);
     playing(state.id == messageId ? null : messageId);
   }
@@ -27,10 +35,21 @@ class _Speech extends ReadAloudController {
   @override
   ReadAloudState build() => const ReadAloudState();
 
-  void playing(String? id) {
+  void playing(String? id, {bool canPause = false}) {
     state = id == null
         ? const ReadAloudState()
-        : ReadAloudState(id: id, phase: ReadAloudPhase.playing);
+        : ReadAloudState(id: id, phase: ReadAloudPhase.playing, canPause: canPause);
+  }
+
+  @override
+  void togglePause(String messageId) {
+    expect(messageId, state.id);
+    expect(state.canPause, isTrue);
+    state = ReadAloudState(
+      id: messageId,
+      phase: state.phase == ReadAloudPhase.paused ? ReadAloudPhase.playing : ReadAloudPhase.paused,
+      canPause: true,
+    );
   }
 
   @override
@@ -76,6 +95,8 @@ class _Display extends PreviewTavern {
 }
 
 enum _Choice {
+  pause('pause and resume the selected line without another display pass or synthesis'),
+  restarted('an open pause menu cannot affect a restart of the same line'),
   stop('stopping the current tavern line skips its display pass'),
   finishBeforeTap('a displayed stop action does not restart a line that finished'),
   changeBeforeTap('a displayed stop action leaves a different playing line alone'),
@@ -127,7 +148,8 @@ void main() {
         readAloudProvider.overrideWith(_Speech.new),
       ]);
       final speech = container.read(readAloudProvider.notifier) as _Speech;
-      if (!twoStarts && choice != _Choice.begin) speech.playing(readId);
+      final supportsPause = choice == _Choice.pause || choice == _Choice.restarted;
+      if (!twoStarts && choice != _Choice.begin) speech.playing(readId, canPause: supportsPause);
       tester.view.physicalSize = const Size(390, 844) * 2;
       tester.view.devicePixelRatio = 2;
       addTearDown(tester.view.reset);
@@ -175,6 +197,25 @@ void main() {
         }
 
         await _openMenu(tester, '冷雨', stop: choice != _Choice.begin);
+        final pause = find.byKey(const ValueKey('tavern-menu-pauseReading'));
+        if (supportsPause) {
+          expect(find.descendant(of: pause, matching: find.byIcon(AppIcons.pause)), findsOneWidget);
+          if (choice == _Choice.restarted) speech.playing(readId, canPause: true);
+          await tester.tap(pause);
+          await tester.pumpAndSettle();
+          if (choice == _Choice.pause) {
+            expect(container.read(readAloudProvider).phase, ReadAloudPhase.paused);
+            await _openMenu(tester, '冷雨', stop: true);
+            expect(find.descendant(of: pause, matching: find.byIcon(AppIcons.play)), findsOneWidget);
+            await tester.tap(pause);
+            await tester.pumpAndSettle();
+          }
+          expect(container.read(readAloudProvider).phase, ReadAloudPhase.playing);
+          expect(speech.toggled, isEmpty);
+          expect(tavern.called, isEmpty);
+          return;
+        }
+        expect(pause, findsNothing);
         if (choice == _Choice.finishBeforeTap) speech.playing(null);
         if (choice == _Choice.changeBeforeTap) speech.playing(otherId);
         await tester.pump();

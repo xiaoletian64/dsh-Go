@@ -53,7 +53,6 @@
   "accessRestrictedTitle": "먼저 제한된 설정을 허용해 주세요",
   "accessRestrictedTap": "접근성에서 'DSH 휴대폰 제어'를 누르고 '제한된 설정' 팝업이 뜨면 확인을 누르세요",
   "accessRestrictedMenu": "앱 정보 오른쪽 위 메뉴(⋮)를 눌러 '제한된 설정 허용'을 선택하세요",
-  "accessRestrictedAdvanced": "앱 정보의 '고급 설정'에서 '제한된 설정 허용'을 켜세요",
   "accessRestrictedBack": "접근성으로 돌아가 'DSH 휴대폰 제어'를 켜세요",
   "accessRestrictedHelp": "안내 보기",
   "accessOpenA11y": "접근성 열기",
@@ -66,7 +65,8 @@
   "accessSummaryLeft": "{count}개 항목이 아직 꺼져 있어요",
   "accessSummaryMessage": "언제든 '설정 › 일반 › 시스템 권한'에서 추가로 켤 수 있어요",
   "accessFinishFailed": "설정을 완료하지 못했어요",
-  "accessVoiceDownload": "음성 모델(약 {size} MB)은 엔진이 준비되면 자동으로 다운로드돼요. 진행 상황은 '설정 › 일반 › 음성 입력'에서 볼 수 있어요",
+  "accessVoiceDownload": "엔진이 준비되면 음성 모델(약 {size} MB)을 받아요. '설정 › 일반 › 음성 입력'에서 확인하세요",
   "accessPageTitle": "시스템 권한",
-  "accessPageSubtitle": "각 기능에 필요한 시스템 권한"
+  "accessPageSubtitle": "각 기능에 필요한 시스템 권한",
+  "accessRestrictedXiaomi": "HyperOS 4: 앱 정보의 ⋮. HyperOS 3: '권한'의 ⋮. 이전 MIUI는 그림을 보세요."
 }

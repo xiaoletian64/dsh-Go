@@ -39,6 +39,27 @@ class _Socket extends StreamView<dynamic> implements WebSocket {
 }
 
 void main() {
+  test('Claude model keeps the exact channel id and accepts optional inline effort controls', () async {
+    final (socket, channel) = fixture();
+    const key = 'claude/s1';
+    const model = 'ccs-claude-demo--flash[1m]';
+    socket.result = {
+      'kind': 'switched',
+      'effort': {
+        'current': 'max',
+        'levels': [{'id': 'max', 'label': 'Max'}],
+      },
+    };
+    final reply = await channel.switchModel(key, model);
+    expect(socket.sent.single..remove('id'), {'op': 'model', 'key': key, 'model': model});
+    expect((reply.switched, reply.controls?.effort, reply.controls?.efforts.single.id), (true, 'max', 'max'));
+    socket.result = {'kind': 'switched'};
+    expect((await channel.switchModel(key, model)).controls, isNull);
+    expect(await channel.setModel(key, model), isTrue);
+    socket.result = {'kind': 'refused'};
+    expect(await channel.setModel(key, model), isFalse);
+  });
+
   test('backend auth preserves the host view and names one explicit action per request', () async {
     final (socket, channel) = fixture();
     const base = {'backend': 'codex', 'method': 'device-code', 'command': 'codex login --device-auth', 'login': true};
@@ -126,6 +147,48 @@ void main() {
     expect(read(AgentSessionCapabilities.fromJson({})), List.filled(flags.length, false));
   });
 
+  test('only the host sessionFork flag enables copying, without opening the new session', () async {
+    expect(AgentSessionCapabilities.fromJson({'fork': true}).sessionFork, isFalse);
+    final caps = AgentSessionCapabilities.fromJson({'sessionFork': true});
+    expect(caps.copyWith(mode: 'plan').sessionFork, isTrue);
+    final (socket, channel) = fixture();
+    socket.result = {'backendId': 'claude', 'sessionId': 'copy'};
+    expect(await channel.forkSession('claude/s1'), 'copy');
+    expect(socket.sent.single, {'id': 1, 'op': 'session-fork', 'key': 'claude/s1'});
+  });
+
+  test('the same channel shares a pending fork, but a later request creates a new copy', () async {
+    final (socket, channel) = fixture();
+    const key = 'codex/s1';
+    socket.handle = (_) {};
+    final first = channel.forkSession(key);
+    final second = channel.forkSession(key);
+    await pumpEventQueue();
+    for (final request in socket.sent) {
+      socket.reply(request, {'backendId': 'codex', 'sessionId': 'copy'});
+    }
+    expect(await Future.wait([first, second]), ['copy', 'copy']);
+    expect(socket.sent, hasLength(1));
+    socket.handle = null;
+    socket.result = {'backendId': 'codex', 'sessionId': 'another'};
+    expect(await channel.forkSession(key), 'another');
+    expect(socket.sent, hasLength(2));
+  });
+
+  test('a rejected host fork is sent once over the remote carrier and never opens a copy', () async {
+    final calls = <Object?>[];
+    final client = DshClient.withCarrier(_RemoteCarrier((endpoint, args) {
+      expect(endpoint, agentBackendsCallEndpoint);
+      calls.add(args['request']);
+      return {'ok': false, 'error': {'code': 'busy', 'message': 'wait'}};
+    }));
+    addTearDown(client.close);
+    final channel = client.openAgentChannel();
+    addTearDown(channel.dispose);
+    await expectLater(channel.forkSession('codex/s1'), throwsA(isA<DshRemoteException>()));
+    expect(calls, [{'op': 'session-fork', 'key': 'codex/s1'}]);
+  });
+
   test('goals, subagents, MCP servers and the title go up as one op each', () async {
     final (socket, channel) = fixture();
     socket.result = {};
@@ -167,6 +230,16 @@ void main() {
     expect(socket.sent.map((r) => r['window']), [
       null, {'count': 20, 'skipFromStart': 40, 'sourceCursor': 'next'},
     ]);
+  });
+
+  test('#4623 a rate-limits refresh is independent of context usage', () async {
+    final (socket, channel) = fixture();
+    final caps = AgentSessionCapabilities.fromJson({'rateLimits': true});
+    expect(caps.rateLimits, isTrue);
+    expect(caps.context, isFalse);
+    socket.result = {};
+    await channel.refreshRateLimits('k1');
+    expect((socket.sent.single['op'], socket.sent.single['key']), ('refresh-limits', 'k1'));
   });
 
   test('context usage asks for the full detail only when told, and keeps the summary shape either way', () async {
@@ -265,11 +338,27 @@ void main() {
     expect(handoff.checks.single, (title: 'npm test', exitCode: 1, failed: true));
   });
 
+  test('#3945 host MCP defaults on, with opt-out advertised by new hosts', () async {
+    final (socket, channel) = fixture();
+    socket.result = {'agents': []};
+    expect((await channel.customAgentSettings()).canDisableHostMcp, isFalse);
+    const row = {'label': 'ACP', 'command': 'doubao', 'args': ['acp', 'serve'], 'hostMcp': false};
+    socket.result = {'agents': [row], 'canDisableHostMcp': true};
+    final options = await channel.customAgentSettings();
+    expect(options.canDisableHostMcp, isTrue);
+    expect(options.agents.single.hostMcp, isFalse);
+    socket.result = {'id': 'acp:custom-only', ...row};
+    final added = await channel.addCustomAgent(label: 'ACP', command: 'doubao', args: ['acp', 'serve'], hostMcp: false);
+    expect(added.hostMcp, isFalse);
+    expect(socket.sent.last['agent'], row);
+  });
+
   test('custom agents retain their host ids and literal argument arrays', () async {
     final (socket, channel) = fixture();
     const row = {'id': 'acp:custom-one', 'label': 'Local', 'command': '/a path/agent', 'args': ['--name', 'two words']};
     socket.result = {'agents': [row]};
     final listed = (await channel.customAgents()).single;
+    expect(listed.hostMcp, isTrue);
     expect((listed.id, listed.label, listed.command), ('acp:custom-one', 'Local', '/a path/agent'));
     socket.result = row;
     final added = await channel.addCustomAgent(label: listed.label, command: listed.command, args: listed.args);
@@ -392,6 +481,37 @@ void main() {
       ('put-file', 'a.bin', 2 * 1024 * 1024, 'u1', true),
       ('put-file', 'a.bin', 1024 * 1024, 'u1', null),
     ]);
+  });
+
+  test('only an advertised archive capability survives the backend summary and uses a stored session id', () async {
+    final info = AgentBackendInfo.fromJson({'id': 'codex', 'canArchiveSessions': true});
+    expect(AgentBackendInfo.fromJson(info.toSummaryJson()).canArchiveSessions, isTrue);
+    expect(AgentBackendInfo.fromJson({'id': 'codex'}).canArchiveSessions, isFalse);
+    final (socket, channel) = fixture();
+    socket.result = {};
+    await channel.archiveSession('codex', 's1', cwd: '/work');
+    expect(socket.sent.single, {'id': 1, 'op': 'session-archive', 'backend': 'codex', 'sessionId': 's1', 'cwd': '/work'});
+  });
+
+  test('only a host advertising a private component can offer its removal', () async {
+    final info = AgentBackendInfo.fromJson({'id': 'claude', 'canRemoveComponent': true});
+    expect(AgentBackendInfo.fromJson(info.toSummaryJson()).canRemoveComponent, isTrue);
+    expect(AgentBackendInfo.fromJson({'id': 'claude', 'installed': true}).canRemoveComponent, isFalse);
+    final (socket, channel) = fixture();
+    socket.result = {};
+    await channel.removeComponent('claude');
+    expect(socket.sent.single, {'id': 1, 'op': 'remove-component', 'backend': 'claude'});
+  });
+
+  test('deletion is independent from archiving and preserves the selected project', () async {
+    final info = AgentBackendInfo.fromJson({'id': 'claude', 'canDeleteSessions': true});
+    expect(AgentBackendInfo.fromJson(info.toSummaryJson()).canDeleteSessions, isTrue);
+    expect(info.canArchiveSessions, isFalse);
+    expect(AgentBackendInfo.fromJson({'id': 'codex', 'canArchiveSessions': true}).canDeleteSessions, isFalse);
+    final (socket, channel) = fixture();
+    socket.result = {};
+    await channel.deleteSession('claude', 's1', cwd: '/work');
+    expect(socket.sent.single, {'id': 1, 'op': 'session-delete', 'backend': 'claude', 'sessionId': 's1', 'cwd': '/work'});
   });
 
   test('a preview is the saved history; null says the Host could not read it, not that it is empty', () async {
@@ -767,6 +887,8 @@ void main() {
     };
     final switched = await channel.switchModelChannel(channelId: 'relay', backend: 'codex');
     expect((switched.hotSwitched, switched.restartRequired, switched.closedLive), (true, false, 0));
+    expect(switched.catalogRestartRequired, isFalse);
+    expect(switched.restartInstances, isNull);
     expect(switched.state.usedBy('codex')?.id, 'relay');
     expect(switched.state.targets.single.active, 'relay');
 
@@ -915,6 +1037,16 @@ void main() {
     );
   });
 
+  test('the optional gateway fallback survives caching without changing older channel summaries', () {
+    const route = {'id': 'one', 'name': 'One', 'transport': 'gateway'};
+    expect(AgentActiveChannelSummary.fromJson(route).fallbackModel, isNull);
+    final backend = AgentBackendInfo.fromJson({
+      'id': 'acp:agy',
+      'activeChannel': {...route, 'fallbackModel': 'relay/standard'},
+    });
+    expect(AgentBackendInfo.fromJson(backend.toSummaryJson()).activeChannel?.fallbackModel, 'relay/standard');
+  });
+
   test('new model-channel and gateway ops forward cleanly over remote carrier', () async {
     final calls = <Map<String, Object?>>[];
     Object? nextResult = <String, Object?>{};
@@ -937,12 +1069,65 @@ void main() {
 
     nextResult = {'channels': <Object?>[], 'targets': <Object?>[], 'hotSwitched': true, 'closedLive': 0};
     expect((await channel.switchModelChannel(channelId: null, backend: 'claude')).hotSwitched, isTrue);
+    nextResult = {
+      'restartRequired': true,
+      'catalogRestartRequired': true,
+      'restartInstances': {'codex/a': 'old'},
+    };
+    final reload = await channel.switchModelChannel(channelId: 'other', backend: 'codex');
+    expect((reload.hotSwitched, reload.restartRequired, reload.catalogRestartRequired), (false, true, true));
+    expect(reload.restartInstances, {'codex/a': 'old'});
+    await channel.close('codex/a', instanceId: reload.restartInstances!['codex/a']);
+    await channel.close('codex/legacy');
 
     expect(calls, [
       {'op': 'channel-test', 'channelId': 'relay', 'probe': 'auto'},
       {'op': 'gateway-status'},
       {'op': 'channel-use', 'channelId': null, 'backend': 'claude', 'on': false, 'restartLive': false},
+      {'op': 'channel-use', 'channelId': 'other', 'backend': 'codex', 'on': true, 'restartLive': false},
+      {'op': 'close', 'key': 'codex/a', 'instanceId': 'old'},
+      {'op': 'close', 'key': 'codex/legacy'},
     ]);
+  });
+
+  test('#4547 a model catalog round-trip preserves false and sends only selected details', () async {
+    final (socket, channel) = fixture();
+    const source = {
+      'example': {
+        'name': 'Example',
+        'tools': false,
+        'contextWindow': 65536,
+        'maxTokens': 32768,
+        'inputModalities': ['text'],
+        'outputModalities': ['text'],
+        'efforts': ['high'],
+        'defaultEffort': 'high',
+      },
+      'other': {'tools': true},
+    };
+    socket.result = {
+      'models': ['example', 'other'],
+      'modelDetails': source,
+    };
+    final catalog = await channel.channelModelCatalog({}, channelId: 'relay');
+    final selected = {'example': source['example']};
+    expect(catalog.modelDetails['example']!.tools, isFalse);
+    socket.result = {
+      'channel': {
+        'id': 'relay',
+        'name': 'Relay',
+        'models': ['example'],
+        'modelDetails': selected,
+      },
+    };
+    final saved = await channel.saveModelChannel(
+      name: 'Relay',
+      endpoints: {},
+      models: ['example'],
+      modelDetails: catalog.modelDetails,
+    );
+    expect(socket.sent.last['modelDetails'], selected);
+    expect(saved.modelDetails['example']!.channelDetails, selected['example']);
   });
 
   test('listChannelModels omits empty endpoints for a saved channel so the Host uses stored endpoints', () async {
@@ -979,6 +1164,7 @@ void main() {
 
     final live = AgentLiveSession.fromJson({
       'key': 'acp:dsh/s1',
+      'instanceId': 'idle-instance',
       'backendId': 'acp:dsh',
       'sessionId': 's1',
       'cwd': '/w',
@@ -987,6 +1173,7 @@ void main() {
       'lastActive': validMs,
     });
     expect(live.startedAt, isNull);
+    expect(live.instanceId, 'idle-instance');
     expect(live.lastActive, DateTime.fromMillisecondsSinceEpoch(validMs));
 
     final carrier = _RemoteCarrier((endpoint, args) {

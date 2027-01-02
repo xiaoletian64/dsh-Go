@@ -6,9 +6,9 @@
 //   - appAuth/list on a fresh home (nothing signed in, no route);
 //   - begin → poll reaches `open` with the real authorize URL and pi-ai's
 //     callback server listening (ChatGPT 1455, Claude 53692), then cancel;
-//   - a seeded fake grant (no real account) → list repairs the route and the
-//     provider's models appear → signOut removes route and grant.
-// No login is completed and nothing is sent to OpenAI or Anthropic.
+//   - seeded Codex and Grok grants (no real accounts) → list repairs their
+//     routes and models appear → signOut removes routes and grants.
+// No login is completed and nothing is sent to OpenAI, Anthropic or xAI.
 //
 //   node app/tool/engine_auth/smoke-real-dsh.mjs [--dsh <install dir>] [--work <empty dir>] [--port <n>]
 
@@ -79,7 +79,7 @@ try {
     line = log.join('').split('\n').find((l) => l.startsWith('dsh web: http'))
     if (line === undefined) await sleep(500)
   }
-  if (line === undefined) throw new Error(`dsh web did not start:\n${log.join('').slice(-3000)}`)
+  if (line === undefined) throw new Error('dsh web did not start')
   console.log(`== dsh web up (${DSH})`)
   check(!/did not activate/.test(log.join('')), 'every entry activated (the bridge loaded)')
 
@@ -97,7 +97,7 @@ try {
   }
   const value = async (endpoint, callArgs) => {
     const result = await call(endpoint, callArgs)
-    if (!result?.ok) throw new Error(`${endpoint}: ${JSON.stringify(result?.error)}`)
+    if (!result?.ok) throw new Error(`${endpoint} failed (${result?.error?.code ?? 'unknown'})`)
     return result.value
   }
   const piAi = async () => (await value('settings/describe')).namespaces.find((n) => n.ns === 'llm-pi-ai')
@@ -112,7 +112,7 @@ try {
 
   console.log('== appAuth/list on a fresh home')
   const fresh = await value('appAuth/list')
-  check(JSON.stringify(fresh) === JSON.stringify({ providers: [{ id: 'openai-codex', signedIn: false }, { id: 'anthropic', signedIn: false }] }), `list: ${JSON.stringify(fresh)}`)
+  check(JSON.stringify(fresh) === JSON.stringify({ providers: [{ id: 'openai-codex', signedIn: false }, { id: 'anthropic', signedIn: false }, { id: 'xai', signedIn: false, displayName: 'Grok' }] }), 'the locked host exposes Codex, Claude and Grok')
   check(Object.keys((await piAi()).value.providers ?? {}).length === 0, 'no llm-pi-ai route before sign-in')
 
   for (const [provider, authorize, port] of [
@@ -124,12 +124,12 @@ try {
     const step = await pollUntil(attemptId, ['open', 'prompt', 'failed', 'cancelled'])
     const redirect = step.url ? new URL(step.url).searchParams.get('redirect_uri') : undefined
     check(step.phase === 'open' && step.url?.startsWith(authorize), `phase ${step.phase}, authorize page ${step.url ? new URL(step.url).origin + new URL(step.url).pathname : '-'}`)
-    check(redirect === `http://localhost:${port}${provider === 'anthropic' ? '/callback' : '/auth/callback'}`, `redirect_uri ${redirect}`)
+    check(redirect === `http://localhost:${port}${provider === 'anthropic' ? '/callback' : '/auth/callback'}`, 'loopback redirect matches the provider')
     check(await listening(port), `pi-ai's callback server listens on 127.0.0.1:${port}`)
-    check(typeof step.message === 'string' && typeof step.placeholder === 'string', `message "${step.message}", placeholder ${step.placeholder}`)
+    check(typeof step.message === 'string' && typeof step.placeholder === 'string', 'message and placeholder are present')
     await value('appAuth/cancel', { attemptId })
     const end = await pollUntil(attemptId, ['cancelled', 'failed', 'done'])
-    check(end.phase === 'cancelled' && end.error === '登录已取消', `after cancel: ${JSON.stringify(end)}`)
+    check(end.phase === 'cancelled' && end.error === '登录已取消', `after cancel: ${end.phase}`)
     await sleep(200)
     check(!(await listening(port)), `port ${port} released`)
   }
@@ -142,16 +142,23 @@ try {
   const records = existing.includes('\nrecords:') ? '' : 'records:\n'
   writeFileSync(
     credentialsFile,
-    `${existing.trimEnd()}\n${records}  llm-pi-ai/openai-codex:\n    kind: grant\n    payload:\n      type: oauth\n      access: ${fakeAccess}\n      refresh: fake\n      expires: ${Date.now() + 86400e3}\n      accountId: fake\n`,
+    `${existing.trimEnd()}\n${records}  llm-pi-ai/openai-codex:\n    kind: grant\n    payload:\n      type: oauth\n      access: ${fakeAccess}\n      refresh: fake\n      expires: ${Date.now() + 86400e3}\n      accountId: fake\n  llm-pi-ai/xai:\n    kind: grant\n    payload:\n      type: oauth\n      access: fixture\n      refresh: fixture\n      expires: ${Date.now() + 86400e3}\n`,
   )
   chmodSync(credentialsFile, 0o600)
   await sleep(800) // credentials-local reloads on change
   const signedIn = await value('appAuth/list')
-  check(signedIn.providers[0].signedIn === true && signedIn.providers[0].account === 'smoke@example.invalid', `list: ${JSON.stringify(signedIn.providers[0])}`)
+  check(signedIn.providers[0].signedIn === true && signedIn.providers[0].account === 'smoke@example.invalid', 'list reads the seeded grant')
   check(JSON.stringify((await piAi()).user?.providers?.['openai-codex']) === '{"displayName":"ChatGPT"}', 'route llm-pi-ai.providers.openai-codex = {displayName: ChatGPT}')
-  const catalog = await value('session/modelCatalog')
+  check(signedIn.providers.find(p => p.id === 'xai')?.signedIn, 'list recognizes the seeded xAI grant')
+  check((await piAi()).user?.providers?.xai?.displayName === 'Grok', 'xAI route registered')
+  const catalog = await value('models/catalog')
   const group = catalog.groups.find((g) => (g.provider ?? g.id) === 'openai-codex')
   check((group?.models?.length ?? 0) > 0, `ChatGPT models in the catalog: ${(group?.models ?? []).map((m) => m.model ?? m.id).join(', ')}`)
+  const grok = catalog.groups.find((g) => (g.provider ?? g.id) === 'xai')
+  check(grok?.models?.length > 0, 'Grok models available from the pinned catalog')
+  await value('appAuth/signOut', { provider: 'xai' })
+  check(!(await piAi()).value.providers?.xai, 'xAI route removed')
+  check(!readFileSync(credentialsFile, 'utf8').includes('llm-pi-ai/xai'), 'xAI grant removed')
   await value('appAuth/signOut', { provider: 'openai-codex' })
   check((await piAi()).value.providers?.['openai-codex'] === undefined, 'signOut removed the route')
   check(!readFileSync(credentialsFile, 'utf8').includes('llm-pi-ai/openai-codex'), 'signOut deleted the grant')

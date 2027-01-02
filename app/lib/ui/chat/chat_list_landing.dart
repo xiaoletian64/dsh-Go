@@ -1,5 +1,90 @@
 part of 'chat_list.dart';
 
+/// A result can point into the middle of a folded turn. Resolve its key
+/// before grouping the rows so the exact message can stay in the list.
+String? _messageRowKey(List<ChatItem> items, String id) {
+  for (final item in items) {
+    switch (item) {
+      case AssistantChatItem() when item.id == id || item.rowKey == id || '${item.seq}' == id:
+        return item.key;
+      case UserChatItem() when item.requestId == id || item.key == id || '${item.seq}' == id:
+        return UserRow(item).key;
+      case ToolChatItem() when item.callId == id || '${item.seq}' == id:
+        return item.key;
+      default:
+        break;
+    }
+  }
+  return null;
+}
+
+/// Host content hits carry the displayed excerpt, not a message id. Match
+/// complete excerpts exactly so "Prompt 3" cannot land on "Prompt 30".
+String? _searchRowKey(List<ChatItem> items, Iterable<SessionLogEvent> events, String snippet, int? before) {
+  final whitespace = RegExp(r'\s+');
+  final clippedStart = snippet.startsWith('…');
+  final clippedEnd = snippet.endsWith('…');
+  final needle = snippet.replaceAll(RegExp(r'^…|…$'), '').replaceAll(whitespace, ' ').trim();
+  if (needle.isEmpty) return null;
+  bool matches(String text) {
+    final candidate = text.replaceAll(whitespace, ' ').trim();
+    return switch ((clippedStart, clippedEnd)) {
+      (true, true) => candidate.contains(needle),
+      (true, false) => candidate.endsWith(needle),
+      (false, true) => candidate.startsWith(needle),
+      (false, false) => candidate == needle,
+    };
+  }
+
+  // session/search separates blocks with whitespace and indexes inline tool
+  // calls. Keep each step's parts together even when several say the same thing.
+  final multipart = <int, List<Part>>{};
+  for (final event in events) {
+    if (before != null && event.seq >= before) break;
+    if (event case UserMessageEvent(:final message) || AssistantMessageEvent(:final message)) {
+      if (message.parts.length > 1 || message.parts.firstOrNull is ToolCallPart) {
+        multipart[event.seq] = message.parts;
+      }
+    }
+  }
+  String? preview;
+  for (final item in items.reversed) {
+    final (seq, raw) = switch (item) {
+      UserChatItem() => (item.seq, item.text),
+      AssistantChatItem(streaming: false) => (item.seq, item.text),
+      ToolChatItem() => (item.seq, ''),
+      _ => (null, ''),
+    };
+    if (seq == null || (before != null && seq >= before)) continue;
+    final parts = multipart[seq];
+    if (item is ToolChatItem) {
+      // A step with calls but no visible text has no message bubble. Its
+      // first call anchors the indexed message, including a reasoning-only intro.
+      if (parts == null ||
+          parts.whereType<ToolCallPart>().firstOrNull?.id != item.callId ||
+          parts.whereType<TextPart>().any((p) => p.text.trim().isNotEmpty)) {
+        continue;
+      }
+    } else if (raw.isEmpty) {
+      continue;
+    }
+    final key = item is UserChatItem ? UserRow(item).key : item.key;
+    if (parts == null) {
+      if (matches(raw)) return key;
+    } else {
+      final indexed = [
+        for (final part in parts)
+          if (part is TextPart) part.text else if (part is ToolCallPart) ...[part.name, part.arguments],
+      ];
+      if (matches(indexed.join(' '))) return key;
+    }
+    // The outline fallback can omit tool calls and app-only notes.
+    final visible = item is UserChatItem ? withoutAppNotes(raw) : raw;
+    if (preview == null && (parts != null || visible != raw) && matches(visible)) preview = key;
+  }
+  return preview;
+}
+
 /// 「跳到这一轮」 (a turn picked in 对话详情's trajectory) and the times a tap on
 /// a message shows.
 ///
@@ -11,9 +96,12 @@ part of 'chat_list.dart';
 ///   offset to them is exact. The list fades a little toward where it is going,
 ///   makes the prompt the first row after the center (where offsets are exact),
 ///   and fades back in, arriving from that side.
-mixin _Landing on ConsumerState<ChatList>, TickerProvider {
+mixin _Landing on ConsumerState<ChatList>, TickerProvider, _Following<ChatList> {
   /// The message whose time line is open; one at a time.
   final _stamp = ValueNotifier<String?>(null);
+
+  final _showPrevious = ValueNotifier<bool>(false);
+  String? _promptInFlight;
 
   /// The prompt just landed on.
   final _glow = ValueNotifier<String?>(null);
@@ -27,13 +115,10 @@ mixin _Landing on ConsumerState<ChatList>, TickerProvider {
   int _landings = 0;
 
   // The list's own.
-  _TopBoundedScrollController get _scroll;
   List<ChatRow> get _rows;
   Map<String, int> get _index;
   int get _split;
-  double get _anchorPixels;
   GlobalKey get _beforeKey;
-  GlobalKey get _centerKey;
 
   /// Stops following the bottom: the landing moves the list.
   void _leaveBottom();
@@ -42,6 +127,7 @@ mixin _Landing on ConsumerState<ChatList>, TickerProvider {
   void _startAt(int index);
 
   void _disposeLanding() {
+    _showPrevious.dispose();
     _stamp.dispose();
     _glow.dispose();
     _veil.dispose();
@@ -75,6 +161,86 @@ mixin _Landing on ConsumerState<ChatList>, TickerProvider {
         yield (index: index, top: child.localToGlobal(Offset.zero, ancestor: viewport).dy);
       }
     }
+  }
+
+  @override
+  void _applyMetrics(ScrollMetrics metrics) {
+    super._applyMetrics(metrics);
+    _updatePrevious();
+  }
+
+  @override
+  void _applyScroll(ScrollNotification n, ScrollMetrics metrics) {
+    super._applyScroll(n, metrics);
+    if (n is ScrollEndNotification) _updatePrevious();
+  }
+
+  Future<void> _jumpToPrevious() async {
+    final key = _previousPrompt();
+    if (key != null) await _jumpToRow(key);
+  }
+
+  Future<void> _jumpToRow(String key) async {
+    _userTookOver();
+    _promptInFlight = key;
+    await _landOn(key);
+    if (!mounted || _promptInFlight != key) return;
+    _promptInFlight = null;
+    _showJump.value = !_atBottom();
+    _updatePrevious();
+  }
+
+  late final _previousButton = ValueListenableBuilder<bool>(
+    valueListenable: _showPrevious,
+    builder: (context, visible, _) {
+      if (!visible) return const SizedBox.shrink();
+      return PetAvoid(
+        active: true,
+        child: Semantics(
+          label: context.l10n.chatPreviousPrompt,
+          button: true,
+          excludeSemantics: true,
+          onTap: _jumpToPrevious,
+          child: GlassSurface(
+            tier: GlassTier.chrome,
+            circle: true,
+            blur: false,
+            onTap: _jumpToPrevious,
+            child: const SizedBox.square(dimension: _JumpToBottom._size, child: Icon(AppIcons.keyUp, size: 22)),
+          ),
+        ),
+      );
+    },
+  );
+
+  // A prompt already fully on screen would not scroll up. Start just
+  // above the header instead, or at the last target on rapid repeated taps.
+  String? _previousPrompt() {
+    final pending = _index[_promptInFlight];
+    var index = (pending ?? 0) - 1;
+    if (pending == null) {
+      for (final row in _laidOutRows()) {
+        if (row.top < widget.topInset - 1) {
+          index = math.max(index, row.index);
+        } else if (_rows[row.index] is UserRow && _atBottom()) {
+          // No shortcut over a short reply whose prompt is already visible.
+          return null;
+        }
+      }
+    }
+    for (; index >= 0; index--) {
+      if (_rows[index] case UserRow(:final key)) return key;
+    }
+    return null;
+  }
+
+  void _updatePrevious() => _showPrevious.value = _previousPrompt() != null;
+
+  void _cancelPromptJump() {
+    if (_promptInFlight == null) return;
+    _promptInFlight = null;
+    _landings++;
+    _veil.value = 1;
   }
 
   Future<void> _frame() {

@@ -114,8 +114,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'permissions':
-            result = permissions(json.loads(args.input.read_text()), args.distribution)
-            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+            result = permissions(json.loads(args.input.read_text(encoding='utf-8')), args.distribution)
+            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         elif args.command == 'check-signing':
             material()
         else:

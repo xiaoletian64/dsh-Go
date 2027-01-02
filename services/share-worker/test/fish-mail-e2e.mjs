@@ -12,11 +12,33 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import test, { after, before, describe } from 'node:test';
 
 const script = fileURLToPath(new URL('../scripts/fish-mail-e2e.dart', import.meta.url));
 const packages = process.env.TEST_DART_PACKAGE_CONFIG
   ?? fileURLToPath(new URL('../../../packages/dsh_remote/.dart_tool/package_config.json', import.meta.url));
+
+let compiledDir;
+let compiledKernel;
+before(async () => {
+  // Compile the Dart harness once to a kernel snapshot instead of JIT-compiling
+  // from source on every child spawn across all test cases.
+  const dart = process.env.TEST_DART ?? 'dart';
+  compiledDir = await mkdtemp(join(tmpdir(), 'dsh-fish-kernel-'));
+  const output = join(compiledDir, 'fish-mail-e2e.dill');
+  const code = await new Promise((resolve, reject) => {
+    const child = spawn(dart, ['compile', 'kernel', '--packages=' + packages, '-o', output, script], {
+      stdio: 'ignore',
+      signal: AbortSignal.timeout(60000),
+    });
+    child.once('error', reject);
+    child.once('close', resolve);
+  }).catch(() => -1);
+  if (code === 0) compiledKernel = output;
+});
+after(async () => {
+  if (compiledDir) await rm(compiledDir, { recursive: true, force: true });
+});
 
 async function fixture(t, failure) {
   const cards = new Map(), mail = new Map(), requests = [];
@@ -180,7 +202,8 @@ async function fixture(t, failure) {
   });
   async function run(args = [origin]) {
     let stdout = '', stderr = '';
-    const child = spawn(process.env.TEST_DART ?? 'dart', ['--packages=' + packages, script, ...args], {
+    const dartArgs = compiledKernel ? [compiledKernel, ...args] : ['--packages=' + packages, script, ...args];
+    const child = spawn(process.env.TEST_DART ?? 'dart', dartArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       // These two cases exercise the real production 20-second timeout, plus
       // Dart startup and the cleanup observation window. Other cases keep 30s.
@@ -221,6 +244,7 @@ async function exercise(t, failure) {
   return result;
 }
 
+describe('mailbox cleanup and recovery', { concurrency: true }, () => {
 test('cleans an accepted PUT whose response was lost', async t => {
   await exercise(t, 'lost-put-response');
 });
@@ -345,4 +369,5 @@ test('rejects damaged recovery data without logging private contents', async t =
     assert((await readFile(file, 'utf8')) === contents, 'invalid input must not be deleted');
   }
   assert.equal(state.requests.length, 0, 'validate all credentials before contacting the service');
+});
 });

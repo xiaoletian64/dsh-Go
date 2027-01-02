@@ -24,12 +24,14 @@ from release_assets import (
     BADGING_RE,
     PACKAGE_RE,
     ReleaseError,
+    apk_runtime,
     cached_run_apks,
     check_abis,
     check_package,
     desktop_entry,
     find_aapt2,
     macos_images,
+    main as release_main,
     patch_from,
     previous_releases,
     published_apk,
@@ -78,6 +80,46 @@ def sha(path):
 
 
 class ReleaseBuildTest(unittest.TestCase):
+    def test_release_manifest_uses_the_runtime_of_each_packaged_abi(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            sources = []
+            for flavor, abi in (("arm64", "arm64-v8a"), ("x64", "x86_64")):
+                apk_path = root / f"{flavor}.apk"
+                with zipfile.ZipFile(apk_path, "w") as archive:
+                    archive.writestr(f"lib/{abi}/libapp.so", b"app")
+                    archive.writestr("assets/runtime/manifest.json", json.dumps({"runtimeVersion": f"r15-{abi}"}))
+                sources.append(f"{flavor}={apk_path}")
+                out = root / "dist"
+                argv = ["release_assets.py", "--version", "1.2.3", "--delta-from", "0", "--out", str(out), *sources]
+                badging = ("io.github.ccch1mneyyy.dsh_app", "1.2.3", 10251234)
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch("release_assets.find_aapt2", return_value="aapt2"),
+                    mock.patch("release_assets.apk_badging", return_value=badging),
+                    mock.patch("release_assets.check_apk_jni"),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    release_main()
+                manifest = json.loads((out / "update.json").read_bytes())
+                if len(sources) == 1:
+                    self.assertEqual(manifest["runtime"], "r15-arm64-v8a")
+                else:
+                    self.assertNotIn("runtime", manifest)
+                    self.assertEqual(manifest["assets"]["arm64"]["runtime"], "r15-arm64-v8a")
+                    self.assertEqual(manifest["assets"]["x64"]["runtime"], "r15-x86_64")
+
+    def test_runtime_comes_from_the_packaged_manifest_and_is_optional(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = apk(pathlib.Path(d) / "release.apk", 1)
+            with zipfile.ZipFile(path) as archive:
+                self.assertIsNone(apk_runtime(archive))
+            version = "r15-dsh0.2.1-rc.4-node24.22.1-abc123"
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr("assets/runtime/manifest.json", json.dumps({"runtimeVersion": version}))
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(apk_runtime(archive), version)
+
     def test_sdk_tool_lookup_uses_platform_filename_newest_version_and_path_first(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

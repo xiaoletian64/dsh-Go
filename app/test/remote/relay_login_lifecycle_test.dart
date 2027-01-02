@@ -251,6 +251,41 @@ void main() {
     expect(account(c).error, isNull);
   });
 
+  test('reopening reuses the login URL and an older browser launch cannot block authorization', () async {
+    final relay = _ControlledRelay();
+    final opened = <Uri>[];
+    final first = _Gate<bool>();
+    final c = container(
+      relay,
+      opener: (url) async {
+        opened.add(url);
+        if (opened.length == 1) return first.call();
+        if (opened.length == 2) throw StateError('browser unavailable');
+        return true;
+      },
+    );
+    await c.read(relayAccountProvider.future);
+    final controller = c.read(relayAccountProvider.notifier);
+    final pending = controller.login();
+    final request = relay.requests.single;
+    request.release();
+    await first.entered.future;
+    await controller.openLoginBrowser();
+    expect(account(c).error, isNotNull);
+    expect(account(c).loginUrl, request.url);
+    await controller.openLoginBrowser();
+    expect(account(c).error, isNull);
+    expect(opened, List.filled(3, request.url));
+    expect(relay.requests, hasLength(1));
+    request.result.complete(sampleRelayUser);
+    await pending;
+    first.result.complete(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(account(c).user, sampleRelayUser);
+    expect(account(c).error, isNull);
+    expect(account(c).loginUrl, isNull);
+  });
+
   test('cancellation while opener is pending consumes its error before opener returns', () async {
     final relay = _ControlledRelay();
     final opener = _Gate<bool>();

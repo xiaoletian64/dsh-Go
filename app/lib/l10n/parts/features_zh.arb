@@ -631,7 +631,7 @@
   "featuresView": "查看",
   "featuresSendFailed": "没能发送",
   "featuresScheduleDeleteTitle": "删除这个任务？",
-  "featuresScheduleDeleteHint": "会停止之后的运行，并删掉它的运行记录。原来的对话不受影响。",
+  "featuresScheduleDeleteHint": "之后不再运行，运行记录一并删除。原来的对话保留。",
   "featuresScheduleDeleted": "任务已删除",
   "featuresScheduleActive": "已开启",
   "featuresScheduleRun": "运行",
@@ -640,6 +640,9 @@
   "featuresScheduleRule": "规则",
   "featuresScheduleLinkedChat": "关联对话",
   "featuresScheduleChatDeleted": "对话已删除",
+  "featuresScheduleChatFirstRun": "首次运行时创建对话",
+  "featuresScheduleChatEachRun": "每次运行都新建对话",
+  "featuresScheduleMuteChatHint": "这个对话的所有任务都静音，确认和提问照常提醒",
   "featuresScheduleEdit": "编辑任务",
   "featuresScheduleRunNow": "立即运行",
   "featuresScheduleHistory": "运行记录",
@@ -658,7 +661,7 @@
   "featuresExportTitle": "导出对话日志",
   "featuresExportSubtitle": "打包成一个 ZIP，用于反馈或备份",
   "featuresExportUnavailable": "这个连接导不了",
-  "featuresExportRemoteHint": "经 DSH Remote 中转时拿不到日志，可以在电脑上的网页版导出",
+  "featuresExportRemoteHint": "远程连接拿不到日志，请在电脑的网页版导出",
   "featuresExportShareHint": "附在问题反馈里，或发给自己",
   "featuresExportSaveDownloads": "存到「下载」",
   "featuresExportDownloadsHint": "存进 下载/DSH-Go",
@@ -900,5 +903,14 @@
     }
   },
   "featuresPermissionResetHint": "新对话的默认权限已失效",
-  "featuresPermissionResetDefault": "恢复默认"
+  "featuresPermissionResetDefault": "恢复默认",
+  "featuresSkillImport": "导入技能",
+  "featuresSkillImportHint": "选择 SKILL.md（要有 name 字段）或含技能的 .dshgo 文件",
+  "featuresSkillRead": "查看 SKILL.md",
+  "featuresSkillsRefresh": "刷新技能列表",
+  "featuresHostDefault": "主机默认",
+  "featuresPresetSetHostDefault": "设为主机默认",
+  "featuresPresetHostOnlyHint": "专用入口的预设。普通新对话仍用列表里的第一个。",
+  "featuresPresetHostDefaultSet": "已更新主机默认预设",
+  "featuresSchedulesRefresh": "刷新自动化任务"
 }

@@ -2,10 +2,39 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/attachment_files_ohos.dart';
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/tavern/tavern_archive.dart';
+import 'package:dsh_app/ui/tavern/tavern_chat_files.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as image;
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
+
+class _PickedPhotos extends ImagePickerPlatform {
+  _PickedPhotos(this.photo);
+  final XFile photo;
+
+  @override
+  Future<List<XFile>> getMultiImageWithOptions({
+    MultiImagePickerOptions options = const MultiImagePickerOptions(),
+  }) async => [photo];
+
+  @override
+  Future<XFile?> getImageFromSource({
+    required ImageSource source,
+    ImagePickerOptions options = const ImagePickerOptions(),
+  }) async => photo;
+}
+
+Uint8List _jpeg(int orientation, {bool model = true}) {
+  final exif = image.ExifData();
+  exif.imageIfd.orientation = orientation;
+  if (model) exif.imageIfd.model = 'sample model';
+  return image.injectJpgExif(image.encodeJpg(image.Image(width: 2, height: 3)), exif)!;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +69,7 @@ void main() {
     rawReply = null;
     messenger.setMockMethodCallHandler(OhosAttachmentFiles.channel, (call) async {
       calls.add(call);
-      if (call.method == 'pick') {
+      if (call.method == 'pick' || call.method == 'pickArchive') {
         if (pickError != null) throw pickError!;
         return rawReply ?? selected;
       }
@@ -70,6 +99,123 @@ void main() {
     expect(await root.list().toList(), isEmpty);
   }
 
+  ProviderContainer tavernOnOhos() =>
+      ProviderContainer.test(overrides: [operatingSystemProvider.overrideWithValue('ohos')]);
+
+  test('a resized HarmonyOS picker JPEG loses only the invalid zero orientation', () async {
+    final original = ImagePickerPlatform.instance;
+    addTearDown(() => ImagePickerPlatform.instance = original);
+    final bytes = _jpeg(0);
+    expect(image.decodeJpgExif(bytes)!.imageIfd.orientation, 0);
+    ImagePickerPlatform.instance = _PickedPhotos(XFile.fromData(bytes, path: 'cachescaled_photo.png'));
+    final photo = (await picker.pickImages(limit: 2)).single;
+    expect(photo.mediaType, 'image/jpeg');
+    expect(photo.name, 'cachescaled_photo.jpg');
+    final fields = image.decodeJpgExif(photo.bytes)!.imageIfd;
+    expect(fields.orientation, isNull);
+    expect(fields.model, 'sample model');
+    expect(image.decodeJpg(photo.bytes)!.height, 3);
+  });
+
+  test('zero as the only EXIF field does not leave an unreadable APP1', () async {
+    final original = ImagePickerPlatform.instance;
+    addTearDown(() => ImagePickerPlatform.instance = original);
+    final bytes = _jpeg(0, model: false);
+    ImagePickerPlatform.instance = _PickedPhotos(XFile.fromData(bytes, path: '/cache/scaled_photo.heic'));
+    final photo = (await picker.takePhoto())!;
+    expect(photo.name, 'scaled_photo.jpg');
+    expect(image.decodeJpgExif(photo.bytes)?.imageIfd.orientation, isNull);
+    expect(image.decodeJpg(photo.bytes)!.width, 2);
+  });
+
+  test('a valid camera rotation and a gallery original keep their metadata and names', () async {
+    final original = ImagePickerPlatform.instance;
+    addTearDown(() => ImagePickerPlatform.instance = original);
+    for (final (angle, name) in [(6, 'cachescaled_camera.jpeg'), (0, 'original.jpg'), (0, 'scaled_user.png')]) {
+      final bytes = _jpeg(angle);
+      ImagePickerPlatform.instance = _PickedPhotos(XFile.fromData(Uint8List.fromList(bytes), path: name));
+      final photo = (await picker.takePhoto())!;
+      expect(photo.bytes, bytes);
+      expect(photo.name, name);
+      expect(image.decodeJpgExif(photo.bytes)!.imageIfd.orientation, angle);
+    }
+  });
+
+  test('a document named like a resized photo stays an ordinary file', () async {
+    final bytes = utf8.encode('document');
+    final original = _jpeg(0);
+    await file('scaled_document.txt', bytes);
+    await file('cachescaled_original.png', original);
+    final files = (await picker.pickFiles()).attachments;
+    expect(files.first.name, 'scaled_document.txt');
+    expect(files.first.isImage, isFalse);
+    expect(files.first.bytes, bytes);
+    expect(files.last.name, 'cachescaled_original.png');
+    expect(files.last.mediaType, 'image/jpeg');
+    expect(files.last.bytes, original);
+  });
+
+  test('Tavern loads original PNG and JSON bytes as documents before releasing the OH batch', () async {
+    final png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3];
+    final json = utf8.encode('{"first_mes":"你好"}');
+    await file('角色.png', png);
+    await file('不同角色.json', json);
+    final picked = await tavernOnOhos().read(tavernChatPickerProvider)();
+    expect(picked.map((file) => file.fileName), ['角色.png', '不同角色.json']);
+    expect(picked.first.bytes, png);
+    expect(picked.last.bytes, json);
+    // Card PNG payloads include metadata. Never transcode them as inline images.
+    expect((calls.first.arguments as Map)['maxImageBytes'], 0);
+    await released();
+  });
+
+  test('Tavern reports a rejected native file and releases sibling copies', () async {
+    await file('ok.json', [32]);
+    selected.add({'name': 'failed', 'size': 0, 'problem': 'unreadable'});
+    await expectLater(tavernOnOhos().read(tavernChatPickerProvider)(), throwsFormatException);
+    await released();
+  });
+
+  test('Tavern archive stays readable through an async import and is released even on error', () async {
+    await file('备份.zip', [80, 75]);
+    final pick = tavernOnOhos().read(tavernArchivePickerProvider);
+    await expectLater(
+      pick((path) async {
+        await Future<void>.delayed(Duration.zero);
+        expect(await File(path).readAsBytes(), [80, 75]);
+        throw const FormatException('bad zip');
+      }),
+      throwsFormatException,
+    );
+    expect(calls.first.method, 'pick');
+    expect((calls.first.arguments as Map)['limit'], 1);
+    expect((calls.first.arguments as Map)['maxFileBytes'], maxFileBytes);
+    await released();
+  });
+
+  test('Tavern hands a large backup to the importer by path and releases it on failure', () async {
+    final entry = await file('备份.zip', [80, 75], reportedSize: maxMessageBytes + 1);
+    final pick = tavernOnOhos().read(tavernBackupPickerProvider);
+    await expectLater(
+      pick((path) async {
+        expect(path, entry['path']);
+        expect(await File(path).readAsBytes(), [80, 75]);
+        expect(calls.single.method, 'pickArchive');
+        throw const FormatException('bad zip');
+      }),
+      throwsFormatException,
+    );
+    expect(calls.first.method, 'pickArchive');
+    await released();
+  });
+
+  test('cancelled archive picker closes the batch without beginning a restore', () async {
+    final pick = tavernOnOhos().read(tavernBackupPickerProvider);
+    await pick((path) async => fail('No archive was selected'));
+    expect(calls.first.method, 'pickArchive');
+    await released();
+  });
+
   test('default factory selects only OH; Android and ordinary platform retain Device picker', () {
     expect(createAttachmentPicker(operatingSystem: 'ohos'), isA<OhosAttachmentPicker>());
     for (final platform in ['android', 'ios', 'linux', 'web']) {
@@ -89,7 +235,7 @@ void main() {
     expect(args['maxFileBytes'], 200 * 1024 * 1024);
     expect(args['maxTotalBytes'], 400 * 1024 * 1024);
     expect(args['maxImageBytes'], 20 * 1024 * 1024);
-    expect(args['limit'], 9);
+    expect(args['limit'], maxAttachments);
     await released();
   });
 
@@ -213,9 +359,10 @@ void main() {
     await expectLater(picker.pickFiles(), throwsFormatException);
     rawReply = null;
     pickError = PlatformException(code: 'ohos_attachment_io');
-    await expectLater(picker.pickFiles(), throwsA(isA<PlatformException>()
-        .having((error) => error.code, 'code', 'ohos_attachment_io')));
+    await expectLater(
+      picker.pickFiles(),
+      throwsA(isA<PlatformException>().having((error) => error.code, 'code', 'ohos_attachment_io')),
+    );
     expect(calls.where((call) => call.method == 'release').length, 3);
   });
-
 }

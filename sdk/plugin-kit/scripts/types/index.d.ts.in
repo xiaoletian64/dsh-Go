@@ -10,7 +10,7 @@ import type {
   ViewListComponent, ViewKeyValueComponent, ViewProgressComponent, ViewTableComponent, ViewActionsComponent,
   ViewImageComponent, ViewNodeBase,
   Manifest, ManifestAction, ManifestFeature, ManifestStrip, ManifestPanel, ManifestText,
-  InvokeEffect, InvokeStaticEffect, InvokeScope, InvokeRequest, InvokeInsert, InvokeCommand, InvokeOpen, InvokeLink,
+  InvokeEffect, InvokeStaticEffect, InvokeScope, InvokeRequest, InvokeInsert, InvokeReplace, InvokeCommand, InvokeOpen, InvokeLink,
   InvokeToast, InvokeCopy, InvokeRefresh, InvokePatch, InvokePickFile, InvokePickImage, InvokeHostRoot, InvokeFileSelection,
   InvokeAttach, InvokePrompt, InvokePromptField, InvokeMentionItem, InvokeAttachmentDescriptor, InvokeBeforeSendResponse,
   ContributionsIssue, ContributionsPlugin, StreamStripData,
@@ -53,7 +53,7 @@ export interface InvokeScopeWithContext extends Scope {
 
 /** Capabilities a plugin may declare in `dshGo.capabilities`. */
 export type Capability = NonNullable<Manifest['capabilities']>[number]
-/** Negotiated app features usable in `requires` and `Caps.features` (includes `prompt` and `open-params`). */
+/** Negotiated app features usable in `requires` and `Caps.features` (includes `prompt`, `open-params` and `draft.replace`). */
 export type Feature = ManifestFeature
 export interface MicroData { text?: string; progress?: number | null }
 /** signal follows the lease. After final terminal dispatch it is aborted, including in async continuations; record the event before awaiting and do not use it to extend ownership. */
@@ -112,6 +112,7 @@ export interface InvokeEvent {
 /** Shorthand results (protocol §2.2); several keys expand in key order. */
 export interface EffectShorthand {
   insert?: string
+  replace?: string
   toast?: string
   copy?: string
   link?: string
@@ -123,11 +124,11 @@ export interface EffectShorthand {
 
 export type ImmediateResult = void | undefined | null | Effect | EffectShorthand | Array<Effect | EffectShorthand>
 
-/** What a deferred result may finally carry: insert, copy, toast, patch, attach. */
-export type DeferredEffect = InvokeInsert | InvokeCopy | InvokeToast | InvokePatch | InvokeAttach
+/** What a deferred result may finally carry: insert, replace, copy, toast, patch, attach. */
+export type DeferredEffect = InvokeInsert | InvokeReplace | InvokeCopy | InvokeToast | InvokePatch | InvokeAttach
 export type DeferredValue =
-  | void | undefined | null | DeferredEffect | Pick<EffectShorthand, 'insert' | 'copy' | 'toast' | 'patch'>
-  | Array<DeferredEffect | Pick<EffectShorthand, 'insert' | 'copy' | 'toast' | 'patch'>>
+  | void | undefined | null | DeferredEffect | Pick<EffectShorthand, 'insert' | 'replace' | 'copy' | 'toast' | 'patch'>
+  | Array<DeferredEffect | Pick<EffectShorthand, 'insert' | 'replace' | 'copy' | 'toast' | 'patch'>>
 
 /**
  * A deferred result (protocol §4.7): the tap answers at once with a pending state, the
@@ -345,6 +346,8 @@ export function adaptView<T extends ViewNode>(view: T, caps: Partial<Caps> | und
 
 export namespace effects {
   function insert(text: string): InvokeInsert
+  /** Replace the unedited draft supplied by a composer gesture. Requires draft.replace. */
+  function replace(text: string): InvokeReplace
   function command(name: string, args?: string): InvokeCommand
   function open(page: string, params?: InvokeOpen['params']): InvokeOpen
   function openPanel(id: string, params?: InvokeOpen['params']): InvokeOpen
@@ -366,7 +369,7 @@ export namespace effects {
 // ── checking handler results (lib/effect-check.js, the bridge's own code) ──
 
 /** The shorthand expanded and every effect checked, as the bridge does before answering the app. */
-export function checkEffects(result: unknown, options?: { panels?: Iterable<string>; canvases?: Iterable<string>; canvasFallbacks?: Map<string, string>; source?: string; deferred?: boolean; userGesture?: boolean; fileResult?: boolean; promptResult?: boolean; capabilities?: { declared: Capability[]; features: Feature[]; media?: string[]; overlays?: string[] } }): {
+export function checkEffects(result: unknown, options?: { panels?: Iterable<string>; canvases?: Iterable<string>; canvasFallbacks?: Map<string, string>; source?: string; deferred?: boolean; userGesture?: boolean; draftGesture?: boolean; fileResult?: boolean; promptResult?: boolean; capabilities?: { declared: Capability[]; features: Feature[]; media?: string[]; overlays?: string[] } }): {
   effects: Effect[]
   issues: ContributionsIssue[]
   /** Counts toward the 5-in-a-row that degrades the plugin. */

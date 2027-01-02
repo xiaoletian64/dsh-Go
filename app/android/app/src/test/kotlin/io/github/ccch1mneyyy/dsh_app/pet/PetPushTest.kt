@@ -9,6 +9,26 @@ import org.junit.Test
 class PetPushTest {
     private val now = 1_729_850_000_000L
 
+    @Test fun aQuickAskKeepsTheWholeMaskedPreviewFromDart() {
+        val reply = "段".repeat(200)
+        val bubble = mapOf("text" to "Done", "host" to "local", "sessionId" to "s", "detail" to reply)
+        assertEquals(reply, PetPush.fromMap(mapOf("bubble" to bubble), now).bubble?.detail)
+    }
+
+    @Test fun onlyASingleResultCanBeFollowedUpInPlace() {
+        val result = mapOf("text" to "done", "host" to "local", "sessionId" to "finished", "count" to 1)
+        fun bubble(kind: String, count: Int) = PetPush.fromMap(
+            mapOf("bubble" to result + mapOf("kind" to kind, "count" to count)), now,
+        ).bubble!!
+        assertTrue(bubble("done", 1).canReply)
+        assertTrue(bubble("failed", 1).canReply)
+        assertFalse(bubble("failed", 2).canReply)
+        assertFalse(bubble("question", 1).canReply)
+        assertFalse(bubble("approval", 1).canReply)
+        assertFalse(bubble("done", 1).copy(host = null).canReply)
+        assertFalse(bubble("done", 1).copy(sessionId = null).canReply)
+    }
+
     @Test fun readsInterfaceMdPayload() {
         val p = PetPush.fromMap(
             mapOf(
@@ -53,6 +73,14 @@ class PetPushTest {
         assertFalse(off.fade || off.alertSound || off.alertHaptics)
         assertFalse(PetPush.fromMap(mapOf("reduceMotion" to "true"), now).reduceMotion)
         assertFalse(PetPush.fromMap(mapOf("reduceMotion" to false), now).reduceMotion)
+    }
+
+    @Test fun overlayOpacityDefaultsToOpaqueAndKeepsIdleFadeIndependent() {
+        assertEquals(1f, PetPush.fromMap(emptyMap<String, Any>(), now).overlayAlpha)
+        val dim = PetPush.fromMap(mapOf("overlayOpacity" to 35, "fade" to false), now)
+        assertEquals(0.35f, dim.overlayAlpha)
+        assertFalse(dim.fade)
+        assertEquals(0.05f, PetPush.fromMap(mapOf("overlayOpacity" to 0), now).overlayAlpha)
     }
 
     @Test fun noneMeansNoPet() {

@@ -5,13 +5,14 @@
 // - Real Node 22 WebRTC DataChannel (`dsh-gw`) loopback via vendored `werift-dc.mjs` with relay shut down
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { relayShutdown } from './fixtures/relay-server.mjs';
 import { dialGateway, fingerprint, parseLink } from '../agent-host/lib/gateway/gateway.js';
 import { dh, generateKey } from '../agent-host/lib/gateway/noise.js';
 import {
@@ -213,6 +214,7 @@ async function startTestRelay(undo, { iceServers = null } = {}) {
   const stats = { dials: 0, streams: 0, binaryFrames: 0 };
 
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+  const stop = relayShutdown(server);
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const ws = acceptWs(req, socket, head);
@@ -296,15 +298,6 @@ async function startTestRelay(undo, { iceServers = null } = {}) {
 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    for (const hostWs of [...hosts.values()]) hostWs.destroy();
-    for (const pair of [...activePairs]) { pair.a.destroy(); pair.b.destroy(); }
-    for (const entry of [...pending.values()]) entry.dialerWs.destroy();
-    await new Promise(resolve => server.close(resolve));
-  };
   undo(stop);
   return { url: `http://127.0.0.1:${port}`, activePairs, stats, stop };
 }
@@ -613,6 +606,17 @@ test('p2p rtc.js: env flags, STUN defaults, ICE server normalization & deduplica
   assert.equal(await resolveRtcFactory({ rtcFactory: fn, env: {} }), fn);
   assert.equal(hasRtcFactory({ rtcFactory: null, env: {} }), false);
   assert.equal(await resolveRtcFactory({ rtcFactory: null, env: {} }), null);
+});
+
+test('relay shutdown releases an upgraded socket before it registers a route', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const relay = await startTestRelay(undo);
+  const client = new WebSocket(relay.url.replace('http:', 'ws:') + '/v1/host');
+  undo(() => client.close());
+  await once(client, 'open');
+  const closed = once(client, 'close');
+  await relay.stop();
+  await closed;
 });
 
 // ── 3. Deterministic mock-RTC tests ──────────────────────────────────────────

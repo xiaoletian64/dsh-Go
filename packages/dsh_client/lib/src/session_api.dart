@@ -18,6 +18,7 @@ import 'errors.dart';
 import 'json.dart';
 import 'models.dart';
 import 'mux.dart';
+import 'plugins_api.dart' show compareSemver;
 import 'rpc.dart';
 import 'rpc_envelope.dart';
 import 'workspace_upload.dart';
@@ -65,13 +66,59 @@ class PromptImage {
   };
 }
 
-/// History window minima used by `session/follow` and `session/page`.
+/// History window minima used by `session/follow` and history.
 class TurnWindow {
   const TurnWindow(this.minMessages, this.minTurns);
   final int minMessages;
   final int minTurns;
 
   Map<String, Object?> toJson() => {'minMessages': minMessages, 'minTurns': minTurns};
+}
+
+/// One history traversal. Keep the turn boundaries and normal page size
+/// unless the carrier has explicitly refused a response as too large.
+class HistoryWindow {
+  HistoryWindow({int? maxMessages = 500, TurnWindow? turnWindow}) : _max = maxMessages, _turns = turnWindow;
+
+  int? _max;
+  TurnWindow? _turns;
+
+  bool _shrink(Object error) {
+    final max = _max;
+    if (error is! DshRemoteException || error.code != 'RESPONSE_TOO_LARGE' || max == null || max <= 1) {
+      return false;
+    }
+    final next = max ~/ 2;
+    _max = next;
+    // The Host rejects a minimum above the hard cap. Keep minTurns so
+    // small enough turns still start at their actual turn/start record.
+    final turns = _turns;
+    if (turns != null && turns.minMessages > next) _turns = TurnWindow(next, turns.minTurns);
+    return true;
+  }
+
+  /// Retry only while this page belongs to the same active reader.
+  Future<HistoryPage> read(
+    DshClient client,
+    String sessionId, {
+    required int throughSeq,
+    int? beforeSeq,
+    required bool Function() current,
+  }) async {
+    while (true) {
+      try {
+        return await client.history(
+          sessionId,
+          throughSeq: throughSeq,
+          beforeSeq: beforeSeq,
+          maxMessages: _max,
+          turnWindow: _turns,
+        );
+      } on DshRemoteException catch (error) {
+        if (!current() || !_shrink(error)) rethrow;
+      }
+    }
+  }
 }
 
 class WatchOptions {
@@ -126,6 +173,18 @@ class WatchOptions {
 
   /// Reconcile requests not redelivered after a new Host ready generation.
   final Duration hostRequestGrace;
+
+  /// Failures a follow backs off and retries. A reader can use the same
+  /// policy when resuming after the watch has exhausted its retries.
+  static bool isTransientError(Object error) =>
+      error is DshTransportException ||
+      error is DshProtocolException ||
+      error is DshHttpException && (error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429) ||
+      error is DshRemoteException &&
+          (error.code == 'gateway/internal' ||
+              error.details['retryable'] == true ||
+              // The gateway can outlive the service that implements session/follow.
+              error.code == 'gateway/service-unavailable' && error.details['retryable'] != false);
 }
 
 class FileReceipt {
@@ -167,6 +226,31 @@ final class SessionControlProjection extends SessionControlUpdate {
   final String key;
   final Object? value;
   final int seq;
+}
+
+class _FileTransfers {
+  int active = 0;
+  final done = Completer<void>();
+}
+
+/// Groups concurrent file operations by client, including time spent waiting
+/// for a chunk consumer. A host can defer idle shutdown until the group drains.
+extension FileTransferActivity on DshClient {
+  static final _transfers = Expando<_FileTransfers>();
+
+  /// Null when idle. Errors are delivered by each operation's own future.
+  Future<void>? get pendingFileTransfers => _transfers[this]?.done.future;
+
+  Future<T> trackFileTransfer<T>(Future<T> operation) {
+    final group = _transfers[this] ??= _FileTransfers();
+    group.active++;
+    return operation.whenComplete(() {
+      if (--group.active == 0) {
+        _transfers[this] = null;
+        group.done.complete();
+      }
+    });
+  }
 }
 
 /// Entry point for the app.
@@ -277,7 +361,7 @@ class DshClient {
   /// Offload stock HTTP session/list IO, gzip, JSON and DTO work. Default is
   /// false for SDK compatibility. Custom carriers/connections and record mode
   /// keep their original path; changing tracer retires pending worker reads.
-  /// Opt-in reads enforce 8 MiB/100k rows and bounded queues; they fail rather
+  /// Opt-in reads enforce 64 MiB/100k rows and bounded queues; they fail rather
   /// than truncate. This does not offload remote/mux or App filtering/sorting.
   final bool backgroundSessionLists;
 
@@ -325,12 +409,22 @@ class DshClient {
 
   /// Publishes a file into this session's workspace, without a receipt.
   /// The returned relative path must be included in the prompt instead.
-  Future<WorkspaceUploadedFile> uploadWorkspaceFile(String sessionId, List<int> bytes, {required String name}) {
+  /// Where supported, [onProgress] receives the cumulative bytes acknowledged
+  /// by this Host. Only a successful return confirms publication.
+  Future<WorkspaceUploadedFile> uploadWorkspaceFile(
+    String sessionId,
+    List<int> bytes, {
+    required String name,
+    void Function(int receivedBytes)? onProgress,
+  }) {
     final transport = carrier is WorkspaceUploadCarrier ? carrier as WorkspaceUploadCarrier : null;
     if (transport == null || !transport.supportsWorkspaceUpload) {
       throw const DshRemoteException('WORKSPACE_UPLOAD_UNSUPPORTED', 'This Host does not support workspace uploads.');
     }
-    return transport.uploadWorkspaceFile(sessionId, bytes, name: name);
+    final upload = transport is WorkspaceUploadProgressCarrier
+        ? transport.uploadWorkspaceFile(sessionId, bytes, name: name, onProgress: onProgress)
+        : transport.uploadWorkspaceFile(sessionId, bytes, name: name);
+    return trackFileTransfer(upload);
   }
 
   /// All `$events` items (session added/status/error, approvals, ...).
@@ -339,23 +433,45 @@ class DshClient {
   // ---------------------------------------------------------------------------
   // Sessions
 
+  var _pendingLists = <(Object, SessionArchiveFilter?), Future<List<SessionSummary>>>{};
+
+  /// A read started before a change must not answer a later refresh. Existing
+  /// callers keep their futures; completion cleans only the original map.
+  void invalidateSessionList() {
+    if (_pendingLists.isNotEmpty) _pendingLists = {};
+  }
+
   /// `session/list`: every stored session, newest first, *including archived
   /// and subagent sessions*. Filter archived ones with [watchWorkspaces].
-  Future<List<SessionSummary>> listSessions() async {
-    final read = tryBackgroundListRead(BackgroundListKind.sessions);
-    if (read != null) return (await read) as List<SessionSummary>;
-    return _sessionRows(await rpc.call('session/list', {'_request': <String, Object?>{}}));
-  }
+  Future<List<SessionSummary>> listSessions() => _listSessions(null);
 
   /// Prefer one side of the archive registry. Older Hosts and HTTP carriers
   /// still return the full list; callers keep filtering with [watchWorkspaces].
-  Future<List<SessionSummary>> listSessionsFor(SessionArchiveFilter archivedFilter) async {
-    final transport = carrier;
-    if (transport is! SessionListCarrier) return listSessions();
-    return switch (await transport.callSessionList(archivedFilter)) {
-      RpcOk(:final value) => _sessionRows(value),
-      RpcError(:final error) => throw error,
-    };
+  Future<List<SessionSummary>> listSessionsFor(SessionArchiveFilter archivedFilter) =>
+      carrier is SessionListCarrier ? _listSessions(archivedFilter) : listSessions();
+
+  Future<List<SessionSummary>> _listSessions(SessionArchiveFilter? filter) {
+    // Reconnect wakes several readers together. Share only the in-flight
+    // request on this connection; never retain a settled result.
+    final scope = mux.readScope;
+    if (scope == null) return _readSessions(filter);
+    final pending = _pendingLists;
+    final key = (scope, filter);
+    return pending[key] ??= _readSessions(filter).whenComplete(() {
+      pending.remove(key);
+    });
+  }
+
+  Future<List<SessionSummary>> _readSessions(SessionArchiveFilter? filter) async {
+    if (filter != null) {
+      return switch (await (carrier as SessionListCarrier).callSessionList(filter)) {
+        RpcOk(:final value) => _sessionRows(value),
+        RpcError(:final error) => throw error,
+      };
+    }
+    final read = tryBackgroundListRead(BackgroundListKind.sessions);
+    if (read != null) return (await read) as List<SessionSummary>;
+    return _sessionRows(await rpc.call('session/list', {'_request': <String, Object?>{}}));
   }
 
   static List<SessionSummary> _sessionRows(Object? result) {
@@ -379,6 +495,7 @@ class DshClient {
         'request': {'workspaceId': ?workspaceId, 'cwd': ?cwd, 'sessionId': ?sessionId, 'agentPreset': ?agentPreset},
       }),
     );
+    invalidateSessionList();
     return SessionCreated(asString(value['sessionId']) ?? '', asString(value['agentPreset']));
   }
 
@@ -390,6 +507,7 @@ class DshClient {
         'request': {'sessionId': sessionId, 'stopActivity': ?stopActivity},
       }),
     );
+    invalidateSessionList();
     return asStringList(value['archivedSessionIds']);
   }
 
@@ -399,6 +517,7 @@ class DshClient {
         'request': {'sessionId': sessionId},
       }),
     );
+    invalidateSessionList();
     return asStringList(value['archivedSessionIds']);
   }
 
@@ -409,6 +528,7 @@ class DshClient {
         'request': {'sessionId': sessionId, 'title': title},
       }),
     );
+    invalidateSessionList();
     return asString(value['title']) ?? title;
   }
 
@@ -419,6 +539,7 @@ class DshClient {
         'request': {'sessionId': sessionId, 'atSeq': ?atSeq},
       }),
     );
+    invalidateSessionList();
     return asString(value['sessionId']) ?? '';
   }
 
@@ -546,7 +667,10 @@ class DshClient {
   /// which streams the body to disk without a base64 copy. Hosts older than
   /// the route and carriers without HTTP fall back to `fileUploads/upload`,
   /// whose single base64 frame is bounded by [_maxInlineUploadBytes].
-  Future<FileReceipt> uploadFile(String sessionId, List<int> bytes, {String? name}) async {
+  Future<FileReceipt> uploadFile(String sessionId, List<int> bytes, {String? name}) =>
+      trackFileTransfer(_uploadFile(sessionId, bytes, name: name));
+
+  Future<FileReceipt> _uploadFile(String sessionId, List<int> bytes, {String? name}) async {
     final streamed = await _uploadFileBinary(sessionId, bytes, name: name);
     if (streamed != null) return streamed;
     if (bytes.length > _maxInlineUploadBytes) {
@@ -554,7 +678,14 @@ class DshClient {
         'Host has no streaming file upload route; a file this large cannot be staged inline',
       );
     }
-    final result = await rpc.call('fileUploads/upload', _uploadArgs(sessionId, name, base64Encode(bytes)));
+    // Only legacy/inline uploads need this copy. Keep large attachments off
+    // the UI isolate, just as we do when decoding a downloaded file.
+    final generation = mux.generation;
+    final data = bytes.length > 256 * 1024 ? await _encodeLargeAttachment(bytes) : base64Encode(bytes);
+    if (generation != null && !identical(generation, mux.generation)) {
+      throw const DshCarrierLostException('file upload belongs to a retired generation');
+    }
+    final result = await rpc.call('fileUploads/upload', _uploadArgs(sessionId, name, data));
     return _fileReceipt(result, 'fileUploads/upload');
   }
 
@@ -692,7 +823,8 @@ class DshClient {
   // ---------------------------------------------------------------------------
   // History and live events
 
-  /// `session/page`: events strictly before [beforeSeq] (when given), or the
+  /// `session/events` (formerly `session/page`): events strictly before
+  /// [beforeSeq] (when given), or the
   /// tail page ending exactly at [throughSeq]. [throughSeq] is the newest seq
   /// you hold (the follow cursor); pass the oldest seq you hold as
   /// [beforeSeq] to load older history.
@@ -703,17 +835,31 @@ class DshClient {
     int? maxMessages,
     TurnWindow? turnWindow,
   }) async {
-    final value = asMapOrEmpty(
-      await rpc.call('session/page', {
-        'request': {
-          'address': sessionAddressOf(sessionId),
-          'throughSeq': throughSeq,
-          'beforeSeq': ?beforeSeq,
-          'maxMessages': ?maxMessages,
-          if (turnWindow != null) 'turnWindow': turnWindow.toJson(),
-        },
-      }),
-    );
+    const current = 'session/events';
+    const legacy = 'session/page';
+    final args = {
+      'request': {
+        'address': sessionAddressOf(sessionId),
+        'throughSeq': throughSeq,
+        'beforeSeq': ?beforeSeq,
+        'maxMessages': ?maxMessages,
+        if (turnWindow != null) 'turnWindow': turnWindow.toJson(),
+      },
+    };
+    // Older tunnels reject unknown names before the Gateway can report a
+    // missing export. Keep their route unless the Host removed session/page.
+    final version = carrier.hostVersion;
+    final useCurrent =
+        !supportsEndpoint(legacy) ||
+        (version != null && compareSemver(version, '0.3.0-rc.3') >= 0 && supportsEndpoint(current));
+    final (first, fallback) = useCurrent ? (current, legacy) : (legacy, current);
+    JsonMap value;
+    try {
+      value = asMapOrEmpty(await rpc.call(first, args));
+    } catch (error) {
+      if (!isRemoteEndpointAbsent(error, first) || !supportsEndpoint(fallback)) rethrow;
+      value = asMapOrEmpty(await rpc.call(fallback, args));
+    }
     return HistoryPage(
       asListOrEmpty(
         value['records'],
@@ -740,17 +886,18 @@ class DshClient {
   // Approvals and questions
 
   /// Answers an `approval/request` (via `$events/result`).
-  Future<void> respondApproval(ApprovalRequest request, ApprovalDecision decision) => respondHostEvent(
+  Future<void> respondApproval(ApprovalRequest request, ApprovalDecision decision) => _respondHostEvent(
     request.eventId,
     decision == ApprovalDecision.pass ? {'kind': 'next'} : {'kind': 'result', 'value': decision.wire},
+    approval: request,
   );
 
   /// Answers a `user-questions/request` while its tool call is still open.
   Future<void> answerQuestion(UserQuestionRequest request, List<QuestionAnswer> answers) =>
-      respondHostEvent(request.eventId, {
+      _respondHostEvent(request.eventId, {
         'kind': 'result',
         'value': {'answers': answers.map((a) => a.toJson()).toList()},
-      });
+      }, question: request);
 
   /// Rejects a question request; use code `ASK_TIMED_OUT` with name
   /// `UserQuestionError` when a claimed timed wait expires locally.
@@ -759,10 +906,10 @@ class DshClient {
     String name = 'UserQuestionError',
     String message = 'declined',
     String? code,
-  }) => respondHostEvent(request.eventId, {
+  }) => _respondHostEvent(request.eventId, {
     'kind': 'rejected',
     'error': {'name': name, 'message': message, 'code': ?code},
-  });
+  }, question: request);
 
   /// Claims a timed question wait (`userQuestions/attachWait`); items are
   /// `{remainingMs: n}`. Cancel the stream to release the claim.
@@ -786,12 +933,36 @@ class DshClient {
   /// Uses the *current* generation's `clientId` (pending requests are
   /// redelivered to new generations with the same `eventId`). The Host
   /// answers ok even when the request was already settled.
-  Future<void> respondHostEvent(String eventId, Map<String, Object?> outcome) async {
+  Future<void> respondHostEvent(String eventId, Map<String, Object?> outcome) => _respondHostEvent(eventId, outcome);
+
+  Future<void> _respondHostEvent(
+    String eventId,
+    Map<String, Object?> outcome, {
+    UserQuestionRequest? question,
+    ApprovalRequest? approval,
+  }) async {
+    final trackedApproval = approval != null && mux.pendingRequest(eventId) != null;
     for (var attempt = 0; ; attempt++) {
       final generation = await mux.ready();
+      final delivery = mux.pendingRequest(eventId);
+      // The gateway acknowledges stale results too. The mux preserves the
+      // request object only for a live question replayed across a disconnect.
+      if (question != null && (delivery is! UserQuestionRequestedEvent || !identical(delivery.request, question))) {
+        throw StateError('Question is no longer pending on this connection');
+      }
+      // A caller can supply an approval outside watch(). A tracked request
+      // must still be present after ready(), including on a retry.
+      if (approval != null &&
+          (trackedApproval || delivery != null) &&
+          (delivery is! ApprovalRequestedEvent || !identical(delivery.request, approval))) {
+        throw StateError('Approval is no longer pending on this connection');
+      }
       try {
         await rpc.call(r'$events/result', {'clientId': generation.clientId, 'eventId': eventId, 'outcome': outcome});
-        mux.resolvePendingRequest(eventId);
+        // A cancelled event may have been replaced while the reply was in flight.
+        if (identical(mux.generation, generation) && identical(mux.pendingRequest(eventId), delivery)) {
+          mux.resolvePendingRequest(eventId);
+        }
         return;
       } on DshRemoteException catch (error) {
         final stale = error.message.contains('identifies no active event stream');
@@ -804,8 +975,24 @@ class DshClient {
   // ---------------------------------------------------------------------------
   // Models, permissions and provider keys
 
+  ({Object scope, Future<ModelCatalog> result})? _catalogRead;
+
+  /// Share concurrent reads on one link, without caching a settled catalog.
+  Future<ModelCatalog> listModels() {
+    final scope = mux.catalogReadScope;
+    if (scope == null) return _readModels();
+    final pending = _catalogRead;
+    if (pending != null && identical(pending.scope, scope)) return pending.result;
+    late final Future<ModelCatalog> result;
+    result = _readModels().whenComplete(() {
+      if (identical(_catalogRead?.result, result)) _catalogRead = null;
+    });
+    _catalogRead = (scope: scope, result: result);
+    return result;
+  }
+
   /// `models/catalog`, with `session/modelCatalog` on older Hosts.
-  Future<ModelCatalog> listModels() async {
+  Future<ModelCatalog> _readModels() async {
     Future<ModelCatalog> read(BackgroundListKind kind) async {
       final background = tryBackgroundListRead(kind);
       if (background != null) return (await background) as ModelCatalog;
@@ -830,14 +1017,15 @@ class DshClient {
     const legacy = 'session/initializeDefaultModel';
     if (!supportsEndpoint(current)) {
       await rpc.call(legacy);
-      return;
+    } else {
+      try {
+        await rpc.call(current);
+      } catch (error) {
+        if (!isRemoteEndpointAbsent(error, current) || !supportsEndpoint(legacy)) rethrow;
+        await rpc.call(legacy);
+      }
     }
-    try {
-      await rpc.call(current);
-    } catch (error) {
-      if (!isRemoteEndpointAbsent(error, current) || !supportsEndpoint(legacy)) rethrow;
-      await rpc.call(legacy);
-    }
+    _catalogRead = null;
   }
 
   /// Switch this session's model, retaining the selection-only API.
@@ -849,7 +1037,8 @@ class DshClient {
   }) async =>
       (await setModelResult(sessionId, provider: provider, model: model, reasoningEffort: reasoningEffort)).selected;
 
-  /// `session/selectModel`; unavailable routes fail the request. A failure to
+  /// `session/selectModel` for ordinary chats. A child uses the user-directed
+  /// subagent endpoint and never writes the next-session default. A failure to
   /// save the next-session default does not undo an accepted session selection.
   /// Older hosts omit [ModelSelectionResult.defaultSave]. An accepted selection
   /// drops the session's cached auxiliary capability, which names the old model.
@@ -859,17 +1048,36 @@ class DshClient {
     required String model,
     String? reasoningEffort,
   }) async {
-    final value = asMapOrEmpty(
-      await rpc.call('session/selectModel', {
-        'request': {'sessionId': sessionId, 'provider': provider, 'model': model, 'reasoningEffort': ?reasoningEffort},
-      }),
-    );
+    final child = subagentRoute(sessionId);
+    if (child?.mode == SubagentMode.oneShot) {
+      throw const SubagentReadOnlyException('一次性子代理只能查看记录');
+    }
+    final endpoint = child == null ? 'session/selectModel' : 'subagents/selectModelByUser';
+    final Map<String, Object?> value;
+    try {
+      value = asMapOrEmpty(
+        await rpc.call(endpoint, {
+          'request': {
+            if (child == null) 'sessionId': sessionId else 'childSessionId': sessionId,
+            'provider': provider,
+            'model': model,
+            'reasoningEffort': ?reasoningEffort,
+          },
+        }),
+      );
+    } on DshException catch (error) {
+      if (child != null && isOptionalEndpointAbsent(error, endpoint)) {
+        throw const SubagentReadOnlyException('此主机不支持直接切换子代理模型');
+      }
+      rethrow;
+    }
+    _catalogRead = null;
     invalidateCompanionAuxiliaryCapability(sessionId);
     return ModelSelectionResult(
       selected:
           ModelSelection.fromJson(value['selected']) ??
           ModelSelection(provider: provider, model: model, reasoningEffort: reasoningEffort),
-      defaultSave: ModelDefaultSave.fromJson(value['defaultSave']),
+      defaultSave: child == null ? ModelDefaultSave.fromJson(value['defaultSave']) : null,
     );
   }
 
@@ -902,11 +1110,13 @@ class DshClient {
     _checkRef(ref);
     if (apiKey.trim().isEmpty) throw ArgumentError.value('<empty>', 'apiKey', 'must not be empty');
     await rpc.call('credentials/set', {'ref': ref, 'value': apiKey});
+    _catalogRead = null;
   }
 
   Future<void> clearProviderKey({String ref = 'DEEPSEEK_API_KEY'}) async {
     _checkRef(ref);
     await rpc.call('credentials/unset', {'ref': ref});
+    _catalogRead = null;
   }
 
   /// `permissionPresets/catalog`: selectable presets and the default.
@@ -944,11 +1154,34 @@ class DshClient {
   Future<CommandResult> setPermissionPreset(String sessionId, String preset) =>
       executeCommand(sessionId, '/permission $preset');
 
+  /// Apply setup without recording a slash command the user never typed.
+  /// Only an absent endpoint is safe to retry via the old command path.
+  Future<void> applyInitialPermissionPreset(String sessionId, String preset) async {
+    const endpoint = 'permissionPresets/set';
+    if (supportsEndpoint(endpoint)) {
+      try {
+        final value = asMapOrEmpty(
+          await rpc.call(endpoint, {
+            'request': {'sessionId': sessionId, 'preset': preset},
+          }),
+        );
+        if (value['currentValue'] != preset) {
+          throw const DshProtocolException('Host did not confirm the requested permission preset');
+        }
+        return;
+      } on Object catch (error) {
+        if (!isRemoteEndpointAbsent(error, endpoint)) rethrow;
+      }
+    }
+    final result = await setPermissionPreset(sessionId, preset);
+    if (!result.success) throw DshRemoteException('permission', result.text ?? preset);
+  }
+
   /// `commands/execute` (slash commands as typed in the composer).
   /// Compaction waits for model generation; its request owns the cancellation
   /// signal, so the ordinary HTTP deadline would cancel a healthy compaction.
   Future<CommandResult> executeCommand(String sessionId, String line) async {
-    final compact = RegExp(r'^/compact(?:\s|$)').hasMatch(line.trim());
+    final compact = RegExp(r'^/a?compact(?:\s|$)').hasMatch(line.trim());
     final value = asMap(
       await rpc.call('commands/execute', {
         'agentId': sessionId,
@@ -990,6 +1223,39 @@ class DshClient {
           .toList(growable: false),
       value['truncated'] == true,
     );
+  }
+
+  /// A reconnect starts with a replacement baseline. A change contains
+  /// the complete record for one conversation, including manual reminders.
+  Stream<Map<String, SessionReadState>> watchSessionReading() {
+    const endpoint = 'sessionStatus/follow';
+    if (!supportsEndpoint(endpoint)) return const Stream.empty();
+    var records = const <String, SessionReadState>{};
+    return _resilient(endpoint, const {}, (raw) {
+      final frame = asMapOrEmpty(raw);
+      switch (frame['type']) {
+        case 'baseline':
+          records = {
+            for (final item in asListOrEmpty(frame['items']).map(asMapOrEmpty))
+              ?asString(item['sessionId']): SessionReadState.fromJson(item),
+          };
+        case 'changed':
+          final item = asMapOrEmpty(frame['state']);
+          if (asString(item['sessionId']) case final id?) {
+            records = {...records, id: SessionReadState.fromJson(item)};
+          }
+      }
+      return records;
+    });
+  }
+
+  /// The position is the completion actually displayed. Never clear a
+  /// manual reminder another device set while this conversation was open.
+  Future<void> acknowledgeSession(String sessionId, int throughTurn, {bool clearManual = false}) async {
+    await rpc.call('sessionStatus/mark', {
+      'sessionId': sessionId,
+      'action': {'type': clearManual ? 'read' : 'acknowledge', 'throughTurn': throughTurn},
+    });
   }
 
   /// `workspace/follow`, reopened after reconnects (each generation starts
@@ -1094,7 +1360,7 @@ class _Resync implements Exception {
 /// Guarantees:
 /// 1. Every follow generation starts with a [SessionSnapshotEvent]. On a
 ///    resync its `events` cover everything after the last durable event this
-///    stream delivered (gaps are filled from `session/page`), so merging by
+///    stream delivered (gaps are filled from history), so merging by
 ///    `seq` never leaves holes.
 /// 2. Durable [SessionLogEvent]s after a snapshot are strictly contiguous
 ///    (`seq == previous + 1`); duplicates are dropped, holes are repaired
@@ -1159,9 +1425,10 @@ class _SessionWatch {
     _epoch?.retire();
     if (_wake case final wake? when !wake.isCompleted) wake.complete(false);
     _reconcileTimer?.cancel();
+    // Release Host backpressure before waiting on local event listeners.
+    await _current?.cancel();
     await _hostSub?.cancel();
     await _stateSub?.cancel();
-    await _current?.cancel();
   }
 
   void _forwardHost(HostEvent event) {
@@ -1179,18 +1446,21 @@ class _SessionWatch {
           final pending = <String>{};
           for (final request in client.mux.pendingRequests) {
             switch (request) {
-              case ApprovalRequestedEvent(:final request):
+              case ApprovalRequestedEvent(:final request) when request.sessionId == sessionId:
                 pending.add(request.eventId);
-              case UserQuestionRequestedEvent(:final request):
+              case UserQuestionRequestedEvent(:final request) when request.sessionId == sessionId:
                 pending.add(request.eventId);
-              case UnknownHostEvent(:final eventId?):
+              case UnknownHostEvent(:final eventId?, :final agentId) when agentId == sessionId:
                 pending.add(eventId);
               default:
                 break;
             }
           }
           for (final id in stale) {
-            if (!pending.contains(id) && _forwarded.remove(id)) _emit(HostRequestCancelledEvent(id));
+            if (!pending.contains(id) && _forwarded.remove(id)) {
+              client.mux.forgetInterruptedQuestion(id);
+              _emit(HostRequestCancelledEvent(id));
+            }
           }
         });
       case ApprovalRequestedEvent(:final request) when request.sessionId == sessionId:
@@ -1215,11 +1485,13 @@ class _SessionWatch {
     }
   }
 
+  late final _followWindow = HistoryWindow(maxMessages: options.maxMessages, turnWindow: options.turnWindow);
+
   Map<String, Object?> _followRequest() => {
     'address': client.sessionAddressOf(sessionId),
     if (options.assistantStream) 'assistantStream': true,
-    if (options.maxMessages != null) 'maxMessages': options.maxMessages,
-    if (options.turnWindow != null) 'turnWindow': options.turnWindow!.toJson(),
+    'maxMessages': ?_followWindow._max,
+    'turnWindow': ?_followWindow._turns?.toJson(),
   };
 
   /// Sleeps [delay]; false when the watch stopped meanwhile.
@@ -1264,12 +1536,7 @@ class _SessionWatch {
         error is DshHttpException && (error.statusCode == 401 || error.statusCode == 403)) {
       return _nextGeneration();
     }
-    final transient =
-        error is DshTransportException ||
-        error is DshProtocolException ||
-        error is DshHttpException && (error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429) ||
-        error is DshRemoteException && (error.code == 'gateway/internal' || error.details['retryable'] == true);
-    if (!transient || ++_failures >= 6) return false;
+    if (!WatchOptions.isTransientError(error) || ++_failures >= 6) return false;
     return _backoff(_failures - 1);
   }
 
@@ -1277,7 +1544,8 @@ class _SessionWatch {
     while (!_stopped) {
       _epoch?.retire();
       var epoch = _epoch = SessionFollowEpoch();
-      _emit(SessionSyncEvent(epoch));
+      final retry = _failures + _resyncs;
+      _emit(SessionSyncEvent(epoch, retry: retry));
       try {
         final wait = _readyWait = client.mux.waitReady();
         // Starting a carrier may synchronously cancel this owner.
@@ -1292,7 +1560,7 @@ class _SessionWatch {
         // The actual follow attempt gets ownership only after that wait.
         epoch.retire();
         epoch = _epoch = SessionFollowEpoch(generation: _epochGeneration);
-        _emit(SessionSyncEvent(epoch));
+        _emit(SessionSyncEvent(epoch, retry: retry));
       } on Object catch (error) {
         epoch.retire();
         if (await _recover(error)) continue;
@@ -1301,17 +1569,39 @@ class _SessionWatch {
       }
       if (_stopped) break;
       MuxStream? stream;
+      Timer? snapshotWait;
+      var receivedFrame = false;
       try {
-        stream = client.mux.open('session/follow', {'request': _followRequest()});
+        // A healthy mux can still have a silent follow. Only time the initial
+        // snapshot for interactive readers. Progress buys another full interval,
+        // and a quiet chat after its snapshot can stay open indefinitely.
+        void waitForSnapshot() {
+          if (!options.includeSyncEvents) return;
+          snapshotWait?.cancel();
+          snapshotWait = Timer(const Duration(minutes: 2), () {
+            if (epoch.isCurrent) unawaited(stream?.cancel());
+          });
+        }
+
+        stream = client.mux.open(
+          'session/follow',
+          {'request': _followRequest()},
+          onTransfer: (progress) {
+            if (receivedFrame || !epoch.isCurrent) return;
+            waitForSnapshot();
+            _emit(SessionSyncEvent(epoch, transfer: progress, retry: retry));
+          },
+        );
         _current = stream;
-        var opened = false;
+        waitForSnapshot();
         await for (final item in stream.items) {
           if (_stopped) break;
-          if (!opened) {
+          if (!receivedFrame) {
+            receivedFrame = true;
+            snapshotWait?.cancel();
             final first = parseFollowFrame(sessionId, item, isResync: _lastSeq >= 0);
             if (first is! SessionSnapshotEvent) throw const _Resync('follow opened without snapshot');
             await _onSnapshot(first);
-            opened = true;
             if (options.activate) {
               unawaited(
                 client.activateSessionForInteraction(
@@ -1328,6 +1618,9 @@ class _SessionWatch {
           }
         }
         if (_stopped) break;
+        if (!receivedFrame && options.includeSyncEvents) {
+          throw const DshTransportException('session/follow ended before the first snapshot');
+        }
         // The Host ended the follow without an error: reopen shortly.
         epoch.retire();
         _emit(SessionSyncEvent(epoch));
@@ -1364,6 +1657,9 @@ class _SessionWatch {
         await stream?.cancel();
         if (_stopped) break;
         if (!identical(epoch.generation, client.mux.generation)) continue;
+        // An oversized later event or history repair is not an oversized
+        // initial snapshot. Reopening that stream cannot make it smaller.
+        if (!receivedFrame && _followWindow._shrink(error)) continue;
         // A subagent child opened without its parent route: route it, retry.
         if (await client.adoptSubagentRoute(sessionId, error)) continue;
         if (!identical(epoch.generation, client.mux.generation)) continue;
@@ -1371,6 +1667,8 @@ class _SessionWatch {
         if (!identical(epoch.generation, client.mux.generation)) continue;
         if (!_stopped) _controller.addError(error);
         break;
+      } finally {
+        snapshotWait?.cancel();
       }
     }
     _epoch?.retire();
@@ -1389,12 +1687,8 @@ class _SessionWatch {
       if (firstSeq > _lastSeq + 1) {
         final filled = await _fill(from: _lastSeq + 1, before: firstSeq, through: snapshot.cursor);
         _checkHistoryOwner(epoch);
-        if (options.includeSyncEvents) {
-          var expected = _lastSeq + 1;
-          for (final event in filled) {
-            if (event.seq != expected++) throw const _Resync('incomplete snapshot history repair');
-          }
-          if (expected != firstSeq) throw const _Resync('incomplete snapshot history repair');
+        if (options.includeSyncEvents && !_completeRepair(filled, before: firstSeq)) {
+          throw const _Resync('incomplete snapshot history repair');
         }
         events = [...filled, ...events];
       }
@@ -1404,6 +1698,18 @@ class _SessionWatch {
     }
     _lastSeq = snapshot.cursor;
     _failures = 0;
+    // Some Hosts accept an initial plain follow but require child-specific
+    // operations after it. The verified snapshot supplies the durable address.
+    final parent = snapshot.header.parentSession;
+    if (snapshot.header.origin == 'subagent' && parent != null && parent.isNotEmpty) {
+      client.routeSubagent(
+        SubagentAddress(
+          parentSessionId: parent,
+          childSessionId: sessionId,
+          mode: snapshot.projections.subagentIdentity?.mode ?? SubagentMode.unknown,
+        ),
+      );
+    }
     _emit(snapshot.withEvents(events, followEpoch: epoch));
   }
 
@@ -1419,7 +1725,7 @@ class _SessionWatch {
           final epoch = _epoch!;
           final filled = await _fill(from: _lastSeq + 1, before: event.seq, through: event.seq - 1);
           _checkHistoryOwner(epoch);
-          if (filled.isEmpty || filled.first.seq != _lastSeq + 1 || filled.last.seq != event.seq - 1) {
+          if (!_completeRepair(filled, before: event.seq)) {
             throw _Resync('unrepairable gap before seq ${event.seq}');
           }
           filled.forEach(_emit);
@@ -1440,6 +1746,14 @@ class _SessionWatch {
     }
   }
 
+  bool _completeRepair(List<SessionLogEvent> filled, {required int before}) {
+    var expected = _lastSeq + 1;
+    for (final event in filled) {
+      if (event.seq != expected++) return false;
+    }
+    return expected == before;
+  }
+
   void _checkHistoryOwner(SessionFollowEpoch epoch) {
     if (_stopped || client.mux.state == DshConnectionState.closed) throw const DshClosedException();
     if (!epoch.isCurrent || !identical(epoch.generation, client.mux.generation)) {
@@ -1449,13 +1763,46 @@ class _SessionWatch {
 
   Future<List<SessionLogEvent>> _fill({required int from, required int before, required int through}) async {
     final epoch = _epoch!;
+    // HTTP can outlive its mux. Let a replacement follow start immediately,
+    // including for readers that opt out of connection events. A late page
+    // still checks its owner below before scanning or requesting another.
+    final retired = _wake = Completer<bool>();
+    final sub = client.mux.states.listen((_) {
+      if (!retired.isCompleted && !identical(epoch.generation, client.mux.generation)) retired.complete(false);
+    });
+    try {
+      return await Future.any([
+        _historyPages(epoch, from: from, before: before, through: through),
+        // Both callers recheck ownership immediately after the await,
+        // distinguishing a stopped/closed reader from a lost connection.
+        retired.future.then((_) => const <SessionLogEvent>[]),
+      ]);
+    } finally {
+      _wake = null;
+      await sub.cancel();
+    }
+  }
+
+  Future<List<SessionLogEvent>> _historyPages(
+    SessionFollowEpoch epoch, {
+    required int from,
+    required int before,
+    required int through,
+  }) async {
     final out = <SessionLogEvent>[];
+    final window = HistoryWindow();
     var beforeSeq = before;
     while (beforeSeq > from) {
       _checkHistoryOwner(epoch);
       final HistoryPage page;
       try {
-        page = await client.history(sessionId, throughSeq: through, beforeSeq: beforeSeq, maxMessages: 500);
+        page = await window.read(
+          client,
+          sessionId,
+          throughSeq: through,
+          beforeSeq: beforeSeq,
+          current: () => !_stopped && epoch.isCurrent && identical(epoch.generation, client.mux.generation),
+        );
       } catch (_) {
         // Closing the client keeps the original terminal error contract;
         // only a live successor must be protected from stale recovery.
@@ -1474,5 +1821,7 @@ class _SessionWatch {
     return out.reversed.toList();
   }
 }
+
+Future<String> _encodeLargeAttachment(List<int> bytes) => Isolate.run(() => base64Encode(bytes));
 
 Future<Uint8List> _decodeLargeAttachment(String data) => Isolate.run(() => base64Decode(data));

@@ -27,6 +27,16 @@ internal data class StatusLine(
     val acting: Boolean,
 )
 
+internal enum class LineChange { KEEP, SET, ROLL }
+
+/** Before the fade-out ends, [visible] still holds the old words. Cancel that
+ * pending swap even if the latest status returns to those same words. */
+internal fun lineChange(previous: String?, visible: CharSequence, next: String, animated: Boolean): LineChange = when {
+    !animated || previous == null || !previous.contentEquals(visible) -> LineChange.SET
+    previous == next -> LineChange.KEEP
+    else -> LineChange.ROLL
+}
+
 /**
  * Takes the prefixes off the core's lines. [waivedFormat] and [actingFormat] are the core's own
  * formats in the app language (`phone_waived_status`, `phone_acting`), so the prefixes match
@@ -577,10 +587,32 @@ internal object ScreenWindow {
     /** Height ÷ width of a background screen whose shape isn't known yet (a 9 : 20 phone). */
     const val DEFAULT_ASPECT = 20f / 9f
 
+    /** Two 40dp controls and the footer insets remain available at the smallest size. */
+    const val MIN_DP = 96
+
+    class Pinch(val startWidth: Int, private val startSpan: Float) {
+        var width = startWidth
+            private set
+
+        fun move(span: Float) {
+            width = (startWidth * (span / startSpan)).roundToInt().coerceAtLeast(1)
+        }
+    }
+
+    // A 20:9 phone in landscape is shorter than half its width. Both
+    // orientations of the same display must pass the same shape check.
+    private fun ratio(aspect: Float): Float =
+        if (aspect > 1f / 4f && aspect < 4f) aspect else DEFAULT_ASPECT
+
+    /** Fit a user-selected picture in the safe rectangle left after the frame and controls. */
+    fun fitWidth(width: Int, minWidth: Int, roomW: Int, roomH: Int, aspect: Float): Int {
+        val limit = minOf(roomW, (roomH / ratio(aspect)).roundToInt())
+        return width.coerceIn(minWidth, maxOf(minWidth, limit))
+    }
+
     /** The view's height for [widthPx] at the frame's [aspect] (height ÷ width), within [maxPx]. */
     fun viewHeight(widthPx: Int, aspect: Float, maxPx: Int): Int {
-        val a = if (aspect.isFinite() && aspect > 0.5f && aspect < 4f) aspect else DEFAULT_ASPECT
-        return (widthPx * a).roundToInt().coerceAtMost(maxPx).coerceAtLeast(widthPx / 2)
+        return (widthPx * ratio(aspect)).roundToInt().coerceAtMost(maxOf(maxPx, widthPx / 2))
     }
 
     /** The window's left: against [side] of the safe area, [edge] px in. */

@@ -8,6 +8,7 @@ data class RuntimeProcessRecord(
     val argv: List<String>,
     val marker: String?,
     val cwd: String?,
+    val residentPages: Long? = null,
 ) {
     val proot: Boolean get() = argv.firstOrNull()?.substringAfterLast('/') in setOf("libproot.so", "proot")
 }
@@ -25,10 +26,14 @@ interface RuntimeProcessReader {
 
 data class RuntimeProcessSnapshot(
     val records: List<RuntimeProcessRecord>,
-    val uncertain: Set<Int>,
+    private val firstMissing: Map<Int, String>,
     val retired: Set<Int>,
     val enumerationFailed: Boolean,
 ) {
+    val uncertain: Set<Int> get() = firstMissing.keys
+    // Keep PID, argv, paths and environment values out of exported diagnostics.
+    val missingSummary: String get() = firstMissing.values.groupingBy { it }.eachCount()
+        .entries.joinToString { (field, count) -> "$field=$count" }
     val observed: Boolean get() = !enumerationFailed && uncertain.isEmpty()
 }
 
@@ -51,6 +56,15 @@ object RuntimeProcessOwnership {
     @Synchronized internal fun cleanupState(canonicalRoot: String, uid: Int): RuntimeCleanupState =
         cleanupStates.getOrPut(CleanupScope(canonicalRoot, uid)) { RuntimeCleanupState() }
 
+    /** If getattr is denied, /proc/PID/status may still report the owner.
+     * Only use an unambiguous real, effective, saved and filesystem uid. */
+    fun statusUid(status: String): Int? {
+        val line = status.lineSequence().firstOrNull { it.startsWith("Uid:") } ?: return null
+        val ids = line.substringAfter(':').trim().split(Regex("\\s+"))
+        if (ids.size != 4 || ids.any { it != ids.first() }) return null
+        return ids.first().toIntOrNull()?.takeIf { it >= 0 }
+    }
+
     fun within(path: String?, root: String): Boolean = path == root || path?.startsWith("$root/") == true
 
     /**
@@ -62,33 +76,43 @@ object RuntimeProcessOwnership {
     fun scan(reader: RuntimeProcessReader, uid: Int, appPid: Int, known: Set<Int> = emptySet()): RuntimeProcessSnapshot {
         val enumeration = runCatching { reader.pids() }
         val records = mutableListOf<RuntimeProcessRecord>()
-        val uncertain = mutableSetOf<Int>()
+        val missing = mutableMapOf<Int, String>()
         val retired = mutableSetOf<Int>()
+        // A failed proc read can race process exit. Only retire the captured PID
+        // when its directory is gone or now belongs to another uid.
+        fun retiredAfterReadFailure(pid: Int, field: String): Boolean {
+            val gone = runCatching { reader.uid(pid) != uid }.getOrDefault(false)
+            if (gone) retired += pid else missing[pid] = field
+            return gone
+        }
         for (pid in (enumeration.getOrDefault(emptyList()) + known).toSet()) {
             if (pid == appPid) continue
             val owner = runCatching { reader.uid(pid) }
-            if (owner.isFailure) { uncertain += pid; continue }
+            if (owner.isFailure) { missing[pid] = "uid"; continue }
             if (owner.getOrNull() != uid) { retired += pid; continue }
             val text = runCatching { reader.stat(pid) }
-            if (text.isFailure) {
-                // A missing stat file alone is not proof of process exit: its
-                // directory must also be absent (or now belong to another uid).
-                val after = runCatching { reader.uid(pid) }
-                if (after.isSuccess && after.getOrNull() != uid) retired += pid else uncertain += pid
-                continue
-            }
+            if (text.isFailure) { retiredAfterReadFailure(pid, "stat"); continue }
             val value = text.getOrThrow()
             if (value.substringAfterLast(") ", "").firstOrNull() in setOf('Z', 'X')) { retired += pid; continue }
-            val identity = stat(value)
-            if (identity == null) { uncertain += pid; continue }
-            fun field(read: () -> String): String? = try { read() } catch (_: Exception) { uncertain += pid; null }
-            val command = field { reader.command(pid) }?.split('\u0000')?.filter { it.isNotEmpty() }.orEmpty()
-            val marker = field { reader.environment(pid) }?.split('\u0000')
+            val fields = statFields(value)
+            val identity = identity(fields)
+            if (identity == null) { retiredAfterReadFailure(pid, "stat"); continue }
+            var partial: String? = null
+            fun field(name: String, read: () -> String): String? = try { read() } catch (_: Exception) {
+                if (partial == null) partial = name
+                null
+            }
+            val command = field("cmdline") { reader.command(pid) }?.split('\u0000')?.filter { it.isNotEmpty() }.orEmpty()
+            val marker = field("environ") { reader.environment(pid) }?.split('\u0000')
                 ?.firstOrNull { it.startsWith("DSH_GO_RUNTIME_ROOT=") }?.substringAfter('=')
-            val cwd = field { reader.cwd(pid) }
-            records += RuntimeProcessRecord(pid, identity.first, identity.second, command, marker, cwd)
+            val cwd = field("cwd") { reader.cwd(pid) }
+            if (partial?.let { retiredAfterReadFailure(pid, it) } == true) continue
+            // RSS (field 24) and start time come from the same stat read. A
+            // missing memory field must never impact process ownership.
+            val rss = fields.getOrNull(21)?.toLongOrNull()?.takeIf { it > 0 }
+            records += RuntimeProcessRecord(pid, identity.first, identity.second, command, marker, cwd, rss)
         }
-        return RuntimeProcessSnapshot(records, uncertain, retired, enumeration.isFailure)
+        return RuntimeProcessSnapshot(records, missing, retired, enumeration.isFailure)
     }
 
     fun owned(records: List<RuntimeProcessRecord>, roots: Set<String>, appPid: Int, known: Map<Int, String> = emptyMap()): List<RuntimeProcessRecord> {
@@ -108,9 +132,25 @@ object RuntimeProcessOwnership {
         return records.filter { it.pid in owned }
     }
 
+    /** Only the visible, owned guest and its runtime peers. Never return PIDs or command lines. */
+    internal fun memoryKb(records: List<RuntimeProcessRecord>, roots: Set<String>, appPid: Int, guestPid: Int, pageBytes: Long): Map<String, Long> {
+        val processes = owned(records, roots, appPid)
+        val engine = processes.firstOrNull { it.pid == guestPid } ?: return emptyMap()
+        val pageKb = pageBytes / 1024
+        if (pageKb <= 0) return emptyMap()
+        return buildMap {
+            engine.residentPages?.let { put("engineRssKb", it * pageKb) }
+            val helpers = processes.sumOf { if (it.pid == guestPid) 0L else it.residentPages ?: 0L }
+            if (helpers > 0) put("helpersRssKb", helpers * pageKb)
+        }
+    }
+
     /** /proc/PID/stat: comm can contain spaces and parentheses. */
-    fun stat(text: String): Pair<Int, String>? {
-        val tail = text.substringAfterLast(") ", "").trim().split(Regex(" +"))
+    private fun statFields(text: String) = text.substringAfterLast(") ", "").trim().split(Regex(" +"))
+
+    fun stat(text: String): Pair<Int, String>? = identity(statFields(text))
+
+    private fun identity(tail: List<String>): Pair<Int, String>? {
         if (tail.size < 20) return null
         val parent = tail[1].toIntOrNull() ?: return null
         return parent to tail[19]

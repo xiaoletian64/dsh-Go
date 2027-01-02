@@ -12,7 +12,10 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/runtime.yml']
+    paths:
+      - '.github/workflows/runtime.yml'
+      - 'runtime/build-runtime.sh'
+      - 'runtime/locks/ubuntu-noble-arm64.json'
 
 permissions:
   contents: read
@@ -22,9 +25,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  box:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/linux-box.yml
+    with:
+      kind: box
+    secrets: inherit
+
+  build:
+    needs: box
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ needs.box.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

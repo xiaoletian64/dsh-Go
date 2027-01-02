@@ -10,7 +10,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 /// Window size classes (Material 3 breakpoints), with one rule on top: a
-/// window under [compactHeight] tall is [compact] whatever its width.
+/// by default a window under [compactHeight] tall is [compact] whatever its width.
+/// Dedicated landscape displays can opt into the regular width breakpoints.
 ///
 /// That is a phone on its side (915 × 412): wide, but with the status bar,
 /// the header and the composer there is room for a few lines of chat, and
@@ -36,7 +37,9 @@ enum WindowClass {
   /// Material 3's compact height: below it, a window is a phone on its side.
   static const compactHeight = 480.0;
 
-  static WindowClass of(double width, [double height = double.infinity]) => height < compactHeight
+  static const _wideLandscape = bool.fromEnvironment('DSH_WIDE_LANDSCAPE');
+
+  static WindowClass of(double width, [double height = double.infinity]) => height < compactHeight && !_wideLandscape
       ? compact
       : width >= expandedMin
       ? expanded
@@ -146,18 +149,27 @@ class AdaptiveLayout {
     required bool hasSession,
     bool sidebarOpen = true,
     bool panelOpen = true,
+    bool compactColumns = false,
   }) {
-    final windowClass = WindowClass.ofSize(window);
-    if (windowClass != WindowClass.expanded) {
-      return AdaptiveLayout.compact(window: window, padding: padding, windowClass: windowClass);
-    }
     final inner = window.width - padding.left - padding.right;
+    final sizeClass = WindowClass.ofSize(window);
+    // A foldable can fit the list alongside a phone-width chat before
+    // reaching the usual tablet breakpoint. Short phone windows stay compact.
+    final fitsPair = inner >= AdaptiveMetrics.sidebarWidth + AdaptiveMetrics.chatMin;
+    final sideBySide =
+        sizeClass == WindowClass.expanded || (compactColumns && sizeClass == WindowClass.medium && fitsPair);
+    if (!sideBySide) {
+      return AdaptiveLayout.compact(window: window, padding: padding, windowClass: sizeClass);
+    }
     // The panel gives way first: down to its minimum, then it doesn't show.
     final room = inner - AdaptiveMetrics.railWidth - AdaptiveMetrics.chatMin;
     final width = math.min(AdaptiveMetrics.panelIdeal(window.width), room);
     final available = hasSession && width >= AdaptiveMetrics.panelMin;
     final shown = available && panelOpen;
-    final sidebarRoom = inner - AdaptiveMetrics.sidebarWidth - AdaptiveMetrics.chatComfort;
+    // Narrow columns let the list and details take turns beside the chat.
+    // Three columns still need the usual comfortable reading width.
+    final chatBudget = compactColumns && !shown ? AdaptiveMetrics.chatMin : AdaptiveMetrics.chatComfort;
+    final sidebarRoom = inner - AdaptiveMetrics.sidebarWidth - chatBudget;
     // A 4dp rounding step must not fold the sidebar as the window grows.
     // Decide from the continuous lower bound, then keep the drawn panel on
     // its grid within the chat's 600dp budget.
@@ -170,7 +182,7 @@ class AdaptiveLayout {
         ? math.min(width, (sidebarRoom / AdaptiveMetrics.panelStep).floorToDouble() * AdaptiveMetrics.panelStep)
         : width;
     return AdaptiveLayout(
-      windowClass: windowClass,
+      windowClass: WindowClass.expanded,
       window: window,
       padding: padding,
       left: sidebarOpen && fits ? LeftPane.sidebar : LeftPane.rail,

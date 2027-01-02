@@ -5,13 +5,19 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
 import 'package:dsh_app/plugins/seams/seat_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/commands_state.dart';
+import 'package:dsh_app/state/draft_store.dart';
+import 'package:dsh_app/state/exec_host_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/engine_settings_state.dart';
 import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/header_schedule_state.dart';
 import 'package:dsh_app/state/plugins_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/widgets/notice_row.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -99,6 +105,84 @@ Future<void> _close(WidgetTester tester, SyncHarness h) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('#2538 the user can request a smaller opening without interrupting the Host turn', (tester) async {
+    final runtime = _RuntimeSpy();
+    final h = await _start(tester, runtime: runtime, initialSnapshot: false);
+    try {
+      final recent = find.text(appL10n.stateChatSyncRecent);
+      expect(recent, findsNothing);
+      await tester.pump(const Duration(seconds: 11));
+      await pumpFrames(tester);
+      expect(recent, findsOneWidget);
+      await tester.tap(recent);
+      await _pumpUntil(tester, () => h.follows.length == 2);
+      expect(tester.widget<Composer>(find.byType(Composer)).sessionReady, isFalse);
+      expect(_writes(h), isEmpty);
+      final follow = h.follows.last;
+      await tester.runAsync(() async => follow.socket.item(follow.id, syncSnapshot(1)));
+      await _pumpUntil(tester, () => h.state.controlReady);
+      await pumpFrames(tester);
+      expect(recent, findsNothing);
+      expect(tester.widget<Composer>(find.byType(Composer)).sessionReady, isTrue);
+      expect(runtime.stops, 0);
+      expect(_writes(h), isEmpty);
+    } finally {
+      await _close(tester, h);
+    }
+  });
+
+  testWidgets('opening unassigned history defers agent lookups until an explicit slash', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      DraftStore.preferenceKey: '{"S":{"t":"/saved","at":1}}',
+      HostsController.prefsKey: '[{"id":"ssh-test","name":"fixture","host":"example.invalid","user":"fixture"}]',
+    });
+    final h = await _start(tester, runtime: _RuntimeSpy(), initialSnapshot: false);
+    try {
+      void expectPassive() {
+        expect(h.container.exists(hostCommandsProvider('S')), isFalse);
+        expect(h.container.exists(execHostStateProvider('S')), isFalse);
+        expect(_writes(h), isEmpty);
+      }
+
+      expect(h.container.read(hostsProvider).ssh, hasLength(1));
+      expectPassive();
+      final main = h.follows.single;
+      await tester.runAsync(() async => main.socket.item(main.id, idleSnapshot()));
+      await _pumpUntil(tester, () => h.state.controlReady);
+      await pumpFrames(tester);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '/saved');
+      expectPassive();
+      await tester.enterText(find.byType(TextField), 'ordinary draft');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await pumpFrames(tester);
+      expectPassive();
+      await tester.enterText(find.byType(TextField), '/comp');
+      await pumpFrames(tester);
+      expect(h.container.exists(hostCommandsProvider('S')), isTrue);
+      expect(find.textContaining('/compact'), findsWidgets);
+      expect(h.container.exists(execHostStateProvider('S')), isFalse);
+      expect(_writes(h), isEmpty);
+
+      // A real turn has taken over. Its header and command palette work as usual.
+      h.host.handlers['execHostOption/state'] = (_) => {
+        'ok': true,
+        'value': {'hosts': [], 'selection': null},
+      };
+      await tester.enterText(find.byType(TextField), '');
+      await tester.runAsync(() async => main.socket.item(main.id, syncEvent('turn/start', 2, 2)));
+      await _pumpUntil(tester, () => h.state.running);
+      await pumpFrames(tester);
+      expect(h.container.exists(hostCommandsProvider('S')), isTrue);
+      final execHost = execHostStateProvider('S');
+      expect(h.container.exists(execHost), isTrue);
+      await _pumpUntil(tester, () => !h.container.read(execHost).isLoading);
+      expect(h.container.read(execHost).requireValue?.hosts, isEmpty);
+      expect(h.methods.where((m) => m == 'execHostOption/state'), hasLength(1));
+    } finally {
+      await _close(tester, h);
+    }
+  });
+
   for (final scenario in [
     (phase: 'terminal-follow-error', input: 'button'),
     (phase: 'new-mux-ready-snapshot-held', input: 'button'),
@@ -112,7 +196,13 @@ void main() {
         expect(composer.connected, isTrue);
         expect(composer.running, isTrue);
         expect(composer.sessionReady, isFalse);
+        if (scenario.phase == 'new-mux-ready-snapshot-held') {
+          expect(find.text('重新同步'), findsNothing);
+          await tester.pump(const Duration(seconds: 11));
+          await pumpFrames(tester);
+        }
         expect(find.text('重新同步'), findsOneWidget);
+        expect(find.text(appL10n.stateChatSyncRecent), findsNothing);
         final size = tester.getSize(find.widgetWithText(TextButton, '重新同步'));
         expect(size.width, greaterThanOrEqualTo(48));
         expect(size.height, greaterThanOrEqualTo(48));
@@ -182,7 +272,9 @@ void main() {
         await tester.tap(retryButton);
         await _pumpUntil(tester, () => h.follows.length == 2);
         await pumpFrames(tester);
-        expect(find.text(appL10n.stateChatSyncInterrupted), findsOneWidget);
+        expect(find.widgetWithText(ErrorBanner, appL10n.stateChatSynchronizing), findsNothing);
+        expect(find.textContaining(appL10n.stateChatSynchronizing), findsOneWidget);
+        expect(find.text(appL10n.stateChatSyncInterrupted), findsNothing);
         expect(find.text(reason), findsNothing, reason: 'a new follow no longer claims the old failure');
         expect(tester.takeException(), isNull, reason: 'waiting for the replacement snapshot remains laid out');
         await tester.runAsync(() async {
@@ -289,11 +381,44 @@ void main() {
       expect(tester.widget<Composer>(find.byType(Composer)).sessionReady, isTrue);
       expect(h.state.pending.single.inboxId, 'queue-run-2');
       await tester.tap(find.byIcon(AppIcons.stopGenerating));
+      await _pumpUntil(tester, () => _writes(h).isNotEmpty);
+      expect(_writes(h), ['session/cancel']);
+      await tester.runAsync(() async {
+        final follow = h.follows.last;
+        follow.socket.item(follow.id, syncEvent('turn/end', 3, 2));
+      });
       await _pumpUntil(tester, () => _writes(h).length == 3);
       expect(_writes(h), ['session/cancel', 'session/updateQueue', 'session/prompt']);
       expect((h.boundary[1]['request'] as Map)['itemId'], 'queue-run-2');
       expect(runtime.stops, 0);
       expect(tester.takeException(), isNull);
+    } finally {
+      await _close(tester, h);
+    }
+  });
+
+  testWidgets('sending after a socket reconnect resumes the selected conversation exactly once', (tester) async {
+    final h = await _start(tester, runtime: _RuntimeSpy());
+    try {
+      await tester.runAsync(() => h.enter('new-mux-ready-snapshot-held'));
+      await tester.pump();
+      expect(h.container.read(currentSessionProvider), 'S');
+      expect(_writes(h), isEmpty);
+      await tester.runAsync(() async {
+        final follow = h.follows.last;
+        follow.socket.item(follow.id, idleSnapshot(preset: 'standard'));
+      });
+      await _pumpUntil(tester, () => h.state.controlReady && !h.state.running);
+      await tester.enterText(find.byType(TextField), 'after reconnect');
+      await tester.pump();
+      await tester.tap(find.byIcon(AppIcons.send));
+      await _pumpUntil(tester, () => _writes(h).isNotEmpty);
+      await _pumpUntil(tester, () => tester.widget<TextField>(find.byType(TextField)).controller!.text.isEmpty);
+      expect(_writes(h), ['session/prompt']);
+      expect((h.boundary.single['request'] as Map)['sessionId'], 'S');
+      expect(h.methods, isNot(contains('session/fork')));
+      expect((h.container.read(sessionsProvider.notifier) as FakeSessions).creates, 0);
+      expect(h.container.read(currentSessionProvider), 'S');
     } finally {
       await _close(tester, h);
     }

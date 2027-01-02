@@ -20,6 +20,7 @@ import '../theme/shapes.dart';
 import '../theme/sheet_recede.dart';
 import '../theme/surfaces.dart';
 import '../theme/theme_style.dart';
+import 'liquid_pop.dart';
 import 'sheet_title_bar.dart';
 import 'sheet_dismissal.dart';
 
@@ -53,7 +54,7 @@ class _InAppSheet extends InheritedWidget {
 ///
 /// [dismissal] selects one affordance: drag handle, or an explicit title key.
 /// Fixed-height sheets default to button; content-sized sheets default to drag.
-/// Button-only sheets cannot be dismissed by a drag or barrier tap.
+/// A tap beside either closes it; a button-only sheet can't be dragged away.
 /// A draggable sheet holding unsaved input ([SheetDragHolds], e.g. a dirty
 /// `DiscardGuard`) asks before a drag closes it, like the handle and back do.
 ///
@@ -101,7 +102,7 @@ Future<T?> showAppSheet<T>(
       capturedThemes: InheritedTheme.capture(from: context, to: navigator.context),
       barrierLabel: localizations.scrimLabel,
       barrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor ?? Colors.black38,
-      dismissible: draggable,
+      handle: draggable,
       tall: heightFactor,
       glass: glass,
       builder: (context) => scoped(Builder(builder: builder)),
@@ -122,7 +123,7 @@ Future<T?> showAppSheet<T>(
     // One shared handle supplies the same dismiss action on both surfaces.
     showDragHandle: false,
     enableDrag: draggable,
-    isDismissible: draggable,
+    isDismissible: true,
     backgroundColor: glass ? Colors.transparent : null,
     elevation: 0,
     // 曲线也会被采纳(包括下拉松手后的剩余行程)。
@@ -191,14 +192,14 @@ class _AppSheetRoute<T> extends ModalBottomSheetRoute<T> {
 }
 
 /// [showAppSheet] on a computer: the same content as a dialog in the middle of the window,
-/// as wide as a sheet's content was drawn for. It fades in rising a few pixels; Esc and a
+/// as wide as a sheet's content was drawn for. It comes and goes as a dialog does; Esc and a
 /// click beside it close it (asking first where the content holds unsaved input). The
 /// window's title bar stays free, so the window can be moved and closed meanwhile.
 class _DeskSheetRoute<T> extends PopupRoute<T> {
   _DeskSheetRoute({
     required this.builder,
     required this.capturedThemes,
-    required this.dismissible,
+    required this.handle,
     required this.glass,
     required this.barrierColor,
     this.tall,
@@ -208,7 +209,9 @@ class _DeskSheetRoute<T> extends PopupRoute<T> {
 
   final WidgetBuilder builder;
   final CapturedThemes capturedThemes;
-  final bool dismissible;
+
+  /// The phone's sheet has a drag handle here: its height is kept as air above the title.
+  final bool handle;
   final bool glass;
 
   /// The fraction of the window a sheet of a fixed height asked for; null sizes to the content.
@@ -226,13 +229,13 @@ class _DeskSheetRoute<T> extends PopupRoute<T> {
   final Color barrierColor;
 
   @override
-  bool get barrierDismissible => dismissible;
+  bool get barrierDismissible => true;
 
   @override
-  Duration get transitionDuration => AppMotion.standard;
+  Duration get transitionDuration => LiquidPop.duration;
 
   @override
-  Duration get reverseTransitionDuration => AppMotion.quick;
+  Duration get reverseTransitionDuration => LiquidPop.exit;
 
   @override
   void didChangeNext(Route<dynamic>? nextRoute) {
@@ -270,7 +273,7 @@ class _DeskSheetRoute<T> extends PopupRoute<T> {
     final radius = BorderRadius.circular(AppShape.xl);
     final content = Padding(
       // Where the drag handle stood: the same air above the title.
-      padding: EdgeInsets.only(top: dismissible ? 10 : 0),
+      padding: EdgeInsets.only(top: handle ? 10 : 0),
       child: Builder(builder: builder),
     );
     final surface = glass
@@ -321,21 +324,7 @@ class _DeskSheetRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) {
-    if (AppMotion.reduced(context)) return FadeTransition(opacity: animation, child: child);
-    final eased = CurvedAnimation(parent: animation, curve: AppMotion.enter, reverseCurve: AppMotion.exit);
-    return FadeTransition(
-      opacity: CurvedAnimation(parent: animation, curve: const Interval(0, 0.6), reverseCurve: Curves.easeIn),
-      child: AnimatedBuilder(
-        animation: eased,
-        builder: (context, child) => Transform.translate(
-          offset: Offset(0, 12 * (1 - eased.value)),
-          child: Transform.scale(scale: 0.98 + 0.02 * eased.value, child: child),
-        ),
-        child: child,
-      ),
-    );
-  }
+  ) => LiquidPop(animation: animation, from: 0.92, child: child);
 }
 
 /// A draggable sheet's drag while one of its [SheetDragHolds] is on.

@@ -8,7 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../state/account_state.dart';
 import '../../state/settings_state.dart';
 import '../chat/balance_widgets.dart' show BalanceSettingsLine;
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/overview_card.dart';
 import '../onboarding/api_key_page.dart';
@@ -17,6 +17,7 @@ import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'account_appearance_sheet.dart';
 import 'account_widgets.dart';
 import '../common/brief_notice.dart';
 
@@ -34,11 +35,12 @@ class _AccountPageState extends ConsumerState<AccountPage> {
 
   /// A Platform page (top-up, usage) was opened: re-read wallets on return.
   bool _awaitingReturn = false;
+  bool _wasHidden = false;
 
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onResume: _onResume);
+    _lifecycle = AppLifecycleListener(onHide: () => _wasHidden = true, onResume: _onResume);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final account = ref.read(accountProvider);
@@ -59,7 +61,11 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     if (_awaitingReturn) {
       _awaitingReturn = false;
       _refresh();
+    } else if (_wasHidden && ModalRoute.isCurrentOf(context) == true) {
+      // A top-up can also happen outside the app without following our link.
+      ref.invalidate(accountBalanceProvider);
     }
+    _wasHidden = false;
   }
 
   void _refresh() {
@@ -83,27 +89,19 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     final account = ref.read(accountProvider.notifier);
     final running = await account.hasRunningAccountTasks();
     if (!mounted) return;
-    final colors = DshColors.of(context);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.engineAccountSignOutTitle),
-        content: Text(switch (running) {
-          true => context.l10n.engineAccountSignOutBusy,
-          false => context.l10n.engineAccountSignOutBody,
-          null => context.l10n.engineAccountSignOutUnknown,
-        }),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.commonSignOut),
-          ),
-        ],
-      ),
+    final l10n = context.l10n;
+    final ok = await showConfirm(
+      context,
+      title: l10n.engineAccountSignOutTitle,
+      body: switch (running) {
+        true => l10n.engineAccountSignOutBusy,
+        false => l10n.engineAccountSignOutBody,
+        null => l10n.engineAccountSignOutUnknown,
+      },
+      action: l10n.commonSignOut,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     try {
       await account.signOut();
     } catch (_) {
@@ -164,13 +162,22 @@ class _SignedInView extends ConsumerWidget {
     final profile = state.profile;
     final balance = ref.watch(accountBalanceProvider);
 
-    final name = profile?.displayName ?? (state.profileFailed ? l10n.engineAccountDeepSeek : ' ');
+    final appearance = watchAccountAppearance(ref, profile);
+    final name =
+        appearance?.nickname ?? profile?.displayName ?? (state.profileFailed ? l10n.engineAccountDeepSeek : ' ');
     final contact = profile?.contact;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         OverviewCard(
-          leading: AccountAvatar(profile: profile, size: OverviewCard.avatarSize),
+          leading: AccountAvatar(profile: profile, appearance: appearance, size: OverviewCard.avatarSize),
+          trailing: profile?.id == null
+              ? null
+              : IconButton(
+                  tooltip: l10n.engineAccountAppearance,
+                  icon: const Icon(AppIcons.edit),
+                  onPressed: appearance == null ? null : () => editAccountAppearance(context, profile!, appearance),
+                ),
           title: Text(name),
           subtitle: Text(
             state.profileFailed && profile == null
@@ -496,25 +503,14 @@ Future<void> manageApiKey(BuildContext context, WidgetRef ref) async {
     case 'replace':
       push(const ApiKeyPage(onboarding: false));
     case 'clear':
-      final ok = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.engineAccountClearKeyTitle),
-          content: Text(l10n.engineAccountClearKeyBody),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: DshColors.of(dialog).danger,
-                foregroundColor: DshColors.of(dialog).onDanger,
-              ),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l10n.commonClear),
-            ),
-          ],
-        ),
+      final ok = await showConfirm(
+        context,
+        title: l10n.engineAccountClearKeyTitle,
+        body: l10n.engineAccountClearKeyBody,
+        action: l10n.commonClear,
+        danger: true,
       );
-      if (ok != true) return;
+      if (!ok) return;
       Feel.thud();
       try {
         await ref.read(settingsProvider.notifier).setApiKey('');

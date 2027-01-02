@@ -6,7 +6,7 @@
 //   against the whitelist and runs only within 3 s of the tap — except data
 //   updates. While the call is out, the control shows it is working.
 // - `insert` fills the composer and never sends. `link` asks every time,
-//   naming the host. `command` needs an open conversation.
+//   naming the host. An unscoped DSH command offers a fresh chat.
 // - A plugin that reads the draft, the clipboard or the message asks once.
 
 import 'dart:async';
@@ -27,6 +27,7 @@ import '../../../plugins/native/native_model.dart';
 import '../../../plugins/native/native_state.dart';
 import '../../../plugins/native/native_surface.dart';
 import '../../../state/android_features.dart';
+import '../../../state/artifact_files.dart' show artifactErrorText;
 import '../../../state/attachments.dart' show DraftAttachment;
 import '../../../state/chat_reveal.dart';
 import '../../../state/chat_state.dart';
@@ -34,19 +35,22 @@ import '../../../state/composer_insert.dart';
 import '../../../state/hosts_state.dart';
 import '../../../state/root_state.dart';
 import '../../../state/sessions_state.dart';
+import '../../../state/workspace_state.dart' show workspaceSourceProvider;
 import '../../../ui_config/ui_config_model.dart';
 import '../../features/all_features_page.dart' show dshWebOpenerProvider;
-import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
 import '../../features/feature_catalog.dart';
 import '../../files/files_page.dart' show WorkspaceFilesPage;
 import '../../root/root_settings_sheet.dart';
 import '../../session/agent_conversation_panel.dart' show AgentConversationPanel, openAgentDetail;
 import '../../session/session_artifacts.dart' show SessionArtifactsPage;
 import '../../session/session_detail_page.dart' show SessionDetailPage, SessionTab;
+import '../../session/workspace_files.dart' show FilePreviewPage;
 import '../../settings/index/settings_pages.dart' show SettingsIndex, settingsPageForLink;
 import '../../settings/settings_screen.dart';
 import '../../terminal/terminal_open.dart' show openRootTerminal, openTerminal;
 import '../canvas/canvas_view.dart' show openNativeCanvasScreen;
+import 'native_command.dart';
 import 'native_panel.dart';
 import 'native_prompt_sheet.dart';
 import 'native_voice_consent.dart';
@@ -83,9 +87,20 @@ abstract interface class NativeAttachmentComposerHost implements NativeComposerH
 /// an external agent id) and message-id resolution for message menus.
 abstract interface class NativeBackendComposerHost implements NativeComposerHost {
   String get backend;
+  bool get draftIsCurrent;
+  void replaceDraft(String text);
   String? replyMessageId(Object item);
   String? userMessageId(Object item);
 }
+
+// A menu can still carry the previous session before the next frame. Bind
+// direct taps (including slash commands) before consent and stream setup.
+// A covered editor can also fall behind another page on the *same* draft.
+bool _ownsComposer(NativeComposerHost? composer, Object? owner, DshGoScope scope) =>
+    composer == null ||
+    (identical(composer.draftOwner, owner) &&
+        (scope.sessionId == null || composer.sessionId == scope.sessionId) &&
+        (composer is! NativeBackendComposerHost || composer.draftIsCurrent));
 
 /// Callback registered by the offline canvas runtime to open a plugin canvas.
 /// Kept as a provider hook so core taps stay decoupled from WebView UI.
@@ -243,18 +258,15 @@ Future<void> runNativeAction(
 }) async {
   if (!context.mounted || !ref.context.mounted) return;
   composer ??= NativeComposerScope.maybeOf(context);
-  final targetComposer = composer;
-  // A capsule/menu closure can still carry the previous session before the
-  // next frame. Do not send that scope with the new composer's contents.
-  if (targetComposer != null && scope.sessionId != null && targetComposer.sessionId != scope.sessionId) return;
-  final owner = targetComposer?.draftOwner;
+  final owner = composer?.draftOwner;
+  if (!_ownsComposer(composer, owner, scope)) return;
   final host = ref.read(activeHostProvider);
   final bridge = ref.read(nativeBridgeProvider);
   bool current() =>
       ref.context.mounted &&
       ref.read(activeHostProvider) == host &&
       identical(ref.read(nativeBridgeProvider), bridge) &&
-      (targetComposer == null || identical(targetComposer.draftOwner, owner));
+      _ownsComposer(composer, owner, scope);
   if (action.panel case final panelId?) {
     Feel.tick();
     final plugin = ref.read(nativeContributionsProvider).plugin(action.package);
@@ -324,7 +336,6 @@ Future<void> runNativeAction(
     message: message,
     diff: diff,
     composer: composer,
-    stillCurrent: current,
     onReveal: onReveal,
   );
 }
@@ -380,7 +391,9 @@ Future<bool> runNativeTap(
     return false;
   }
 
-  final guard = _NativeInvokeGuard(ref, package, client, target, stillCurrent);
+  final draftOwner = composer?.draftOwner;
+  bool current() => stillCurrent?.call() != false && _ownsComposer(composer, draftOwner, scope);
+  final guard = _NativeInvokeGuard(ref, package, client, target, current);
   if (!guard.current) return false;
   final owner = Object();
 
@@ -561,6 +574,23 @@ Future<bool> _invoke(
     guard.acceptRefresh(_dataEffect(ref, plugin, target, effect));
   }
 
+  void replaceDraft(BuildContext host, String text, List<NativeIssue> issues) {
+    final original = invocation.draft;
+    if (composer is! NativeBackendComposerHost ||
+        original == null ||
+        stream?.negotiatedFeatures.contains('draft.replace') != true) {
+      issues.add(NativeIssue('/effects', nativeIssueText('bad-effect'), code: 'bad-effect'));
+      return;
+    }
+    // A deferred answer must not overwrite newer typing, or replace a long
+    // draft when the handler received only its capped prefix.
+    if (composer.draft != original) {
+      _toast(host, l10n.plugslotsDraftPreserved);
+      return;
+    }
+    composer.replaceDraft(text);
+  }
+
   final issues = [for (final i in result.issues) NativeIssue.fromBridge(i)];
   final arrived = clock();
   // v1.2 capability effects go their own way (below); the rest as in v1.1.
@@ -593,6 +623,10 @@ Future<bool> _invoke(
       continue;
     }
     if (!context.mounted) break;
+    if (effect is ReplaceEffect) {
+      replaceDraft(context, effect.text, issues);
+      continue;
+    }
     if (effect is HostRootEffect) {
       await _hostRoot(
         context,
@@ -865,6 +899,8 @@ Future<bool> _invoke(
             } else {
               later.add(NativeIssue('/effects', nativeIssueText('bad-effect'), code: 'bad-effect'));
             }
+          case ReplaceEffect(:final text):
+            if (host != null && host.mounted) replaceDraft(host, text, later);
           case InsertEffect() || CopyEffect() || ToastEffect():
             if (host != null && host.mounted) {
               await _runEffect(
@@ -969,7 +1005,11 @@ Future<void> _runEffect(
     case InsertEffect(:final text):
       insertIntoComposer(context, ref, text, sessionId: sessionId, composer: composer, onReveal: onReveal);
     case CommandEffect(:final line):
-      await runComposerCommand(context, ref, line, sessionId: sessionId, backend: backend);
+      if (sessionId == null && backend == 'dsh') {
+        await runNewChatCommand(context, ref, plugin, line, stillCurrent, onReveal);
+      } else {
+        await runComposerCommand(context, ref, line, sessionId: sessionId, backend: backend);
+      }
     case OpenEffect(:final page?, :final params):
       await openNativePage(
         context,
@@ -979,6 +1019,8 @@ Future<void> _runEffect(
         backend: backend,
         params: params,
         onReveal: onReveal,
+        stillCurrent: stillCurrent,
+        issues: issues,
       );
     case OpenEffect(:final panel?):
       final target = plugin.panels.where((p) => p.id == panel).firstOrNull;
@@ -1005,7 +1047,7 @@ Future<void> _runEffect(
     case CopyEffect(:final text):
       await Clipboard.setData(ClipboardData(text: text));
       if (context.mounted && stillCurrent?.call() != false) _toast(context, l10n.commonCopied);
-    case PickFileEffect() || HostRootEffect() || AttachEffect() || PromptEffect():
+    case PickFileEffect() || HostRootEffect() || AttachEffect() || PromptEffect() || ReplaceEffect():
       issues.add(NativeIssue('/effects', nativeIssueText('bad-effect'), code: 'bad-effect'));
     case OpenEffect() || RefreshEffect() || PatchEffect():
       break;
@@ -1213,6 +1255,8 @@ Future<void> openNativePage(
   String backend = 'dsh',
   Map<String, Object?> params = const {},
   VoidCallback? onReveal,
+  bool Function()? stillCurrent,
+  List<NativeIssue>? issues,
 }) async {
   final os = ref.read(operatingSystemProvider);
   // On HarmonyOS, Android's own pages lead to its form of them; with none, say so.
@@ -1242,8 +1286,11 @@ Future<void> openNativePage(
       navigator.popUntil((route) => route.isFirst);
       onReveal?.call();
       sessions.select(effectiveSession);
+      final turn = params['turn'];
       if (messageId != null) {
         ref.read(chatRevealProvider.notifier).reveal(effectiveSession, messageId: messageId, toTurn: true);
+      } else if (turn is int && turn > 0) {
+        ref.read(chatRevealProvider.notifier).reveal(effectiveSession, turnNumber: turn, toTurn: true);
       }
       return;
     case 'session-detail':
@@ -1263,6 +1310,31 @@ Future<void> openNativePage(
         return;
       }
       final relPath = params['path'] is String ? params['path'] as String : '';
+      final source = relPath.isEmpty ? null : ref.read(workspaceSourceProvider(effectiveSession));
+      if (source != null) {
+        // stat identifies a regular file without guessing from the extension
+        // or depending on its parent folder's (possibly truncated) listing.
+        DshFileStat? file;
+        try {
+          file = await source.stat(relPath);
+        } on DshException catch (error) {
+          // A directory isn't a regular file. Keep the folder browser and its
+          // retry UI for directories and Hosts without a working stat endpoint.
+          if (error is DshRemoteException && error.code == 'workspace-file/not-found') {
+            if (!context.mounted || stillCurrent?.call() == false) return;
+            final message = artifactErrorText(error);
+            issues?.add(NativeIssue('/effects/params/path', message, code: error.code));
+            _toast(context, message);
+            return;
+          }
+        }
+        if (!context.mounted || stillCurrent?.call() == false) return;
+        if (file != null) {
+          final path = file.absolutePath.isEmpty ? relPath : file.absolutePath;
+          await navigator.push(FilePreviewPage.route(sessionId: effectiveSession, path: path, bytes: file.bytes));
+          return;
+        }
+      }
       await navigator.push(WorkspaceFilesPage.route(effectiveSession, initialPath: relPath));
       return;
     case 'artifacts':
@@ -1309,26 +1381,23 @@ Future<void> openNativePage(
   }
 }
 
+Future<bool> confirmBrowserLink(BuildContext context, Uri url) async {
+  if (url.scheme != 'https') return false;
+  return showConfirm(
+    context,
+    title: context.l10n.pluginsOpenBrowserHost(url.host),
+    action: context.l10n.commonOpen,
+  );
+}
+
 /// An https page in the browser, after a confirmation that names its host.
 Future<void> openConfirmedLink(BuildContext context, Uri url, {bool Function()? stillCurrent}) async {
-  if (url.scheme != 'https') return;
-  final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.pluginsOpenBrowserHost(url.host)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.commonOpen)),
-      ],
-    ),
-  );
-  if (ok == true && stillCurrent?.call() != false) {
+  if (await confirmBrowserLink(context, url) && stillCurrent?.call() != false) {
     await launchUrl(url, mode: LaunchMode.externalApplication).catchError((_) => false);
   }
 }
 
-Future<bool> _askWants(BuildContext context, String title, Set<String> wants) async {
+Future<bool> _askWants(BuildContext context, String title, Set<String> wants) {
   final l10n = context.l10n;
   final heading = wants.contains('diff')
       ? l10n.plugslotsWantsDiff(title)
@@ -1339,18 +1408,7 @@ Future<bool> _askWants(BuildContext context, String title, Set<String> wants) as
       : wants.contains('draft')
       ? l10n.plugslotsWantsDraft(title)
       : l10n.plugslotsWantsClipboard(title);
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(heading),
-      content: Text(l10n.plugslotsWantsWhen),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.plugslotsAllow)),
-      ],
-    ),
-  );
-  return ok == true;
+  return showConfirm(context, title: heading, body: l10n.plugslotsWantsWhen, action: l10n.plugslotsAllow);
 }
 
 void _toast(BuildContext context, String text) {

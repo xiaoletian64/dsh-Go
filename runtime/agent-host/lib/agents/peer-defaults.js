@@ -27,7 +27,17 @@ export class PeerDefaults {
   /** Agents not named keep what they have. */
   keep(defaults) {
     const op = this.#writing.then(async () => {
-      const before = await this.#read(), all = { ...before, ...clean(defaults) };
+      const before = await this.#read(), changes = clean(defaults);
+      // null means unconfigured. Older clients send {} for each such row
+      // in a batch, while a standalone {} is a legacy explicit reset.
+      const batch = Object.keys(changes).length > 1;
+      for (const [id, row] of Object.entries(defaults ?? {})) {
+        if (row !== null && !(batch && Object.hasOwn(changes, id) && !Object.keys(row).length)) continue;
+        if (!Object.hasOwn(before, id)) continue;
+        changes[id] = { ...before[id] };
+        delete changes[id].mode;
+      }
+      const all = { ...before, ...changes };
       const snapshot = JSON.stringify(all);
       if (snapshot === JSON.stringify(before)) return;
       await mkdir(dirname(this.#file), { recursive: true, mode: 0o700 });

@@ -88,7 +88,7 @@ class RoomSideSheetState extends State<RoomSideSheet> with SingleTickerProviderS
         },
         child: Stack(
           children: [
-            widget.child,
+            SidewaysFirst(child: widget.child),
             if (_shown) ...[
               // The page steps back; a tap on it puts the side away.
               Positioned.fill(

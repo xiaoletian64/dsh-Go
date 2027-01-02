@@ -1,5 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,6 +27,24 @@ class ProbeActivitySessionTest {
         var finishes = 0
         assertTrue(session.connected { finishes++; session.detached() })
         repeat(2) { session.close(0) }
+        assertEquals(1, finishes)
+    }
+
+    @Test fun createdWhileCleanupIsTakingTheEndpointSendsFinishOnlyOnce() {
+        val session = ProbeActivitySession()
+        session.starting()
+        var finishes = 0
+        val closing = FutureTask<Unit> { session.close() }
+        // Keep cleanup between sealing the probe and taking the finish endpoint.
+        synchronized(session) {
+            Thread(closing).start()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!session.isSealed && System.nanoTime() < deadline) Thread.yield()
+            assertTrue(session.isSealed)
+            assertTrue(session.connected { finishes++; session.detached() })
+        }
+        closing.get(5, TimeUnit.SECONDS)
+        session.close(0)
         assertEquals(1, finishes)
     }
 

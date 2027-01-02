@@ -2,12 +2,30 @@
 // newest version being the current one (历史版本 restores against it), and
 // 按现在的版本继续 carrying the changes not applied yet.
 
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/tavern/tavern_file_kind.dart';
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('one Markdown sheet seeds a draft or imports a character without losing the original text', () async {
+    final dir = await Directory.systemTemp.createTemp('tavern-markdown');
+    addTearDown(() => dir.delete(recursive: true));
+    final tavern = await openTavern(dir.path);
+    addTearDown(tavern.close);
+    const text = '# 店主\r\n\r\n在海边开小店。\r\n';
+    final file = await prepareTavernImport('innkeeper.md', utf8.encode(text));
+    final draft = await tavern.createAuthoringSeed(
+      TavernAuthoringSeedInput(kind: TavernAuthoringTargetKind.character, bytes: file.bytes, fileName: 'innkeeper.md'),
+    );
+    expect((draft.sources.single.base['data'] as Map)['description'], text);
+    final card = await tavern.importCard(file.bytes, fileName: 'innkeeper.md');
+    expect(card.name, '店主');
+    expect((await tavern.characterFields(card.id))!['description'], text);
+  });
+
   test('apply, the newest version is the current one, then continue from it with the rest', () async {
     final dir = await Directory.systemTemp.createTemp('drafts-engine');
     addTearDown(() => dir.delete(recursive: true));

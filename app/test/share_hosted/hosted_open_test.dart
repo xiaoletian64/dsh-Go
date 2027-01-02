@@ -75,6 +75,7 @@ void main() {
 
     test('a shared text with one goes to its replay, not the composer', () {
       final url = 'https://go.dshtui.com/c/Ab3dE5gH9k#k=$key';
+      expect(IncomingShare(text: url, selection: true).hostedLink, isNull);
       expect(IncomingShare(text: '「修复登录」· dsh-go 对话\n$url').hostedLink, Uri.parse(url));
       expect(
         IncomingShare(
@@ -138,9 +139,9 @@ void main() {
       await pumpFrames(tester, 4);
       expect(find.text('链接已过期或被删除'), findsOneWidget);
       expect(find.byType(ReplayPage), findsNothing);
-      await tester.pump(const Duration(seconds: 5));
+      await pumpFrames(tester, 50);
       links.add(Uri.parse('https://go.dshtui.com/c/M000000001#k=${encodeHostedKey(newHostedKey())}'));
-      await pumpFrames(tester, 4);
+      await pumpFrames(tester, 6);
       expect(find.text('链接不完整或已损坏'), findsOneWidget);
       expect(find.byType(ReplayPage), findsNothing);
       await tester.pump(const Duration(seconds: 5));

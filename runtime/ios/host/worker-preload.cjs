@@ -4,6 +4,12 @@
 // Keep the user's entry source untouched, including its directive prologue.
 const workers = require('node:worker_threads');
 const { syncBuiltinESMExports } = require('node:module');
+// A new Node Environment can reuse the App's PID only after the previous
+// engine and its Workers joined. Inherit one writer identity across Workers,
+// even those launched with a private process.env or an empty execArgv.
+const runKey = 'dsh.go.ios.engine-run';
+if (workers.isMainThread) workers.setEnvironmentData(runKey, 'ios:' + require('node:crypto').randomUUID());
+
 const NativeWorker = workers.Worker;
 workers.Worker = class Worker extends NativeWorker {
   constructor(filename, options) {

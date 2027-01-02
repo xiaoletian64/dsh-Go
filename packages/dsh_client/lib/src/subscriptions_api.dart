@@ -23,23 +23,39 @@ library;
 import 'json.dart';
 import 'session_api.dart';
 
-/// A subscription the bridge can sign in to.
-enum Subscription {
-  chatgpt('openai-codex'),
-  claude('anthropic'),
-  chatgptOfficial('openai-siwc');
+/// A login channel advertised by this host's appAuth/list.
+final class Subscription {
+  const Subscription._(this.wire, this.displayName);
 
-  const Subscription(this.wire);
+  static const chatgpt = Subscription._('openai-codex', 'ChatGPT');
+  static const claude = Subscription._('anthropic', 'Claude');
+  static const chatgptOfficial = Subscription._('openai-siwc', 'ChatGPT');
+  static const values = [chatgpt, claude, chatgptOfficial];
 
-  /// The provider id used by both appAuth and the model catalog.
   final String wire;
+  final String displayName;
 
+  /// Only the original reserved routes can be recognized without consulting
+  /// the host. Other ids may also name ordinary, user-created API profiles.
   static Subscription? fromWire(String? wire) {
     for (final s in values) {
       if (s.wire == wire) return s;
     }
     return null;
   }
+
+  static Subscription? fromListing(Map<String, Object?> entry) {
+    final id = asString(entry['id'])?.trim();
+    if (id == null || id.isEmpty) return null;
+    final label = asString(entry['displayName'])?.trim();
+    return fromWire(id) ?? Subscription._(id, label == null || label.isEmpty ? id : label);
+  }
+
+  @override
+  bool operator ==(Object other) => other is Subscription && wire == other.wire;
+
+  @override
+  int get hashCode => wire.hashCode;
 }
 
 /// Sign-in state of one subscription.
@@ -196,8 +212,12 @@ class LoginStep {
 
 extension DshSubscriptions on DshClient {
   /// Read the current host's subscription quota without exposing credentials.
-  Future<SubscriptionUsage> subscriptionUsage(Subscription subscription) async =>
-      SubscriptionUsage.fromJson(subscription, await rpc.call('appAuth/usage', {'provider': subscription.wire}));
+  Future<SubscriptionUsage> subscriptionUsage(Subscription subscription) async {
+    if (subscription != Subscription.chatgpt && subscription != Subscription.claude) {
+      return const SubscriptionUsage(status: SubscriptionUsageStatus.unsupported);
+    }
+    return SubscriptionUsage.fromJson(subscription, await rpc.call('appAuth/usage', {'provider': subscription.wire}));
+  }
 
   /// `appAuth/list`: every subscription the bridge knows, signed in or not.
   /// Throws `remote/unknown-method` (or similar) when the bridge is absent.
@@ -206,7 +226,7 @@ extension DshSubscriptions on DshClient {
     return [
       for (final entry in asListOrEmpty(result['providers']))
         if (asMap(entry) case final map?)
-          if (Subscription.fromWire(asString(map['id'])) case final s?) SubscriptionStatus.fromJson(s, map),
+          if (Subscription.fromListing(map) case final s?) SubscriptionStatus.fromJson(s, map),
     ];
   }
 

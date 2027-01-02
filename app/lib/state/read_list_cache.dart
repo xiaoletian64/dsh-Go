@@ -53,11 +53,13 @@ class ReadListCache {
   ReadListCache({
     DateTime Function()? now,
     this.ttl = const Duration(minutes: 10),
+    Duration? sessionTtl,
     this.persistedTtl = const Duration(days: 7),
     this.maxEntries = 32,
     this.maxEntryBytes = 256 * 1024,
     this.maxBytes = 2 * 1024 * 1024,
-  }) : now = now ?? _monotonicClock();
+  }) : sessionTtl = sessionTtl ?? ttl,
+       now = now ?? _monotonicClock();
 
   static DateTime Function() _monotonicClock() {
     final start = DateTime.now();
@@ -67,6 +69,10 @@ class ReadListCache {
 
   final DateTime Function() now;
   final Duration ttl;
+
+  /// How long a sessions list outlives [ttl] (the drawer keeps showing it
+  /// during a commute); other kinds always use [ttl].
+  final Duration sessionTtl;
 
   /// How long an entry restored from a previous process stays readable.
   final Duration persistedTtl;
@@ -85,6 +91,8 @@ class ReadListCache {
   Stream<void> get changes => _changes.stream;
   int get encodedBytes => _bytes;
   int get entryCount => _entries.length;
+  DateTime? snapshotAt(ReadListKey? key) => _entries[key]?.at;
+  DateTime _expires(ReadListKey key, DateTime at) => at.add(key.kind == ReadListKind.sessions ? sessionTtl : ttl);
   ReadListOrigin? origin(Object? value) => value == null ? null : _origins[value];
 
   int beginRefresh(ReadListKind kind, ReadListIdentity? identity) {
@@ -174,7 +182,7 @@ class ReadListCache {
         stamp == null ||
         !stamp.confirmed ||
         stamp.identity != key.identity ||
-        !now().isBefore(stamp.at.add(ttl))) {
+        !now().isBefore(_expires(key, stamp.at))) {
       return false;
     }
     final previous = _entries[key];
@@ -198,7 +206,7 @@ class ReadListCache {
       _remove(_entries.keys.first);
     }
     if (maxEntries <= 0) return false;
-    _entries[key] = ReadListEntry(data, stamp.at, stamp.revision, bytes, projection, stamp.at.add(ttl));
+    _entries[key] = ReadListEntry(data, stamp.at, stamp.revision, bytes, projection, _expires(key, stamp.at));
     _bytes += bytes;
     _arm();
     _notify();
@@ -527,7 +535,9 @@ int _sessionsBytes(
 }
 
 final readListCacheProvider = Provider((ref) {
-  final cache = ReadListCache();
+  // Retain title-only session lists during a commute. Other snapshots
+  // still expire after ten minutes. Changing identity selects a new key.
+  final cache = ReadListCache(sessionTtl: const Duration(hours: 1));
   ref.onDispose(cache.close);
   return cache;
 });

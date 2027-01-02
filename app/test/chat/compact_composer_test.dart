@@ -1,10 +1,12 @@
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/agents_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/fullscreen_draft.dart';
+import 'package:dsh_app/ui/chat/model_sheet.dart';
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/chat/widgets/plus_panel.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -12,6 +14,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 
@@ -26,6 +29,7 @@ void _view(WidgetTester tester, Size size, double keyboard) {
 Future<TextEditingController> _open(
   WidgetTester tester, {
   required Size size,
+  bool child = false,
   double keyboard = 0,
   double scale = 1,
 }) async {
@@ -45,7 +49,17 @@ Future<TextEditingController> _open(
   await tester.pumpWidget(
     testApp(
       MediaQuery.withClampedTextScaling(minScaleFactor: scale, maxScaleFactor: scale, child: const ChatScreen()),
-      overrides: harness.overrides,
+      overrides: [
+        ...harness.overrides,
+        if (child)
+          subagentParentProvider('s1').overrideWithValue(
+            const SubagentParent(
+              address: SubagentAddress(parentSessionId: 'parent', childSessionId: 's1'),
+              label: 'Member',
+              parentTitle: 'Parent',
+            ),
+          ),
+      ],
     ),
   );
   await pumpFrames(tester);
@@ -55,6 +69,57 @@ Future<TextEditingController> _open(
 const _draft = 'first\nsecond\nthird\nfourth\nfifth\nsixth';
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('the model footer stays above the keyboard and gesture bar at 1080x2311, 3x, 90% text', (tester) async {
+    const size = Size(1080, 2311);
+    final input = await _open(tester, size: size / 3, scale: 0.9);
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = size;
+    tester.view.viewPadding = const FakeViewPadding(top: 84, bottom: 66);
+    tester.view.padding = const FakeViewPadding(top: 84, bottom: 66);
+    await pumpFrames(tester);
+    final field = find.byType(TextField);
+    await tester.tap(field);
+    input.text = '第一行\n第二行';
+    final footer = find.byType(ComposerModelPill);
+    for (final keyboard in [972.0, 0.0]) {
+      final gesture = keyboard > 0 ? 0.0 : 66.0;
+      tester.view.padding = FakeViewPadding(top: 84, bottom: gesture);
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await pumpFrames(tester);
+      expect(footer.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(footer).dy, lessThanOrEqualTo((size.height - keyboard - gesture) / 3));
+      expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(tester.getTopLeft(footer).dy));
+    }
+    input.clear();
+    await pumpFrames(tester);
+    expect(footer.hitTestable(), findsNothing);
+  });
+
+  testWidgets('a focused member draft uses the full row even without a model picker', (tester) async {
+    const size = Size(354, 737);
+    final input = await _open(tester, size: size, child: true);
+    final field = find.byType(TextField);
+    final compact = tester.getSize(field).width;
+    await tester.tap(field);
+    await pumpFrames(tester);
+    expect(tester.getSize(field).width, greaterThan(compact));
+    _view(tester, size, 330);
+    const draft = '请检查这段较长的子任务说明，保留每项验证的结果和对应的文件路径，最后把需要进一步确认的地方列出来。';
+    await tester.enterText(field, draft);
+    await pumpFrames(tester);
+    expect(find.byType(ComposerModelPill), findsNothing);
+    expect(tester.getSize(field).width, greaterThan(compact));
+    expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(tester.getTopLeft(find.byType(AttachButton)).dy));
+    _view(tester, size, 0);
+    await pumpFrames(tester);
+    expect(input.text, draft);
+    expect(tester.getSize(field).width, greaterThan(compact));
+    input.clear();
+    await pumpFrames(tester);
+    expect(tester.getSize(field).width, compact);
+  });
+
   testWidgets('holding plus previews expansion in place; dragging away or cancellation keeps the draft', (
     tester,
   ) async {
@@ -126,6 +191,64 @@ void main() {
     await pumpFrames(tester);
     expect(find.byType(FullscreenDraft), findsOneWidget);
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'offline');
+  });
+
+  testWidgets('a committed Chinese sentence backspaces one character at either caret position', (tester) async {
+    final input = await _open(tester, size: const Size(390, 844));
+    await tester.tap(find.byType(TextField));
+    await pumpFrames(tester);
+    const sentence = '请先运行所有测试';
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: sentence,
+        selection: TextSelection.collapsed(offset: sentence.length),
+        composing: TextRange(start: 2, end: sentence.length),
+      ),
+    );
+    tester.testTextInput.updateEditingValue(input.value.copyWith(composing: TextRange.empty));
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, '请先运行所有测');
+    input.selection = const TextSelection.collapsed(offset: 4);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(input.text, '请先运所有测');
+    expect(input.selection.baseOffset, 3);
+  });
+
+  testWidgets('the ordinary long-press menu can recover an empty draft and redo the clear', (tester) async {
+    mockClipboard(tester);
+    final input = await _open(tester, size: const Size(390, 844));
+    final field = find.byType(TextField);
+    await tester.enterText(field, _draft);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.enterText(field, '');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.longPress(field);
+    await pumpFrames(tester);
+    await tester.tap(find.text(appL10n.macMenuUndo));
+    await pumpFrames(tester);
+    expect(input.text, _draft);
+    await tester.longPress(field);
+    await pumpFrames(tester);
+    await tester.tap(find.text(appL10n.macMenuRedo));
+    await pumpFrames(tester);
+    expect(input.text, isEmpty);
+  });
+
+  testWidgets('fullscreen can undo and redo an accidental clear made before expansion', (tester) async {
+    final input = await _open(tester, size: const Size(390, 844));
+    final field = find.byType(TextField);
+    await tester.enterText(field, _draft);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.enterText(field, '');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.longPress(find.byType(AttachButton));
+    await pumpFrames(tester);
+    await tester.tap(find.byTooltip(appL10n.macMenuUndo));
+    await pumpFrames(tester);
+    expect(input.text, _draft);
+    await tester.tap(find.byTooltip(appL10n.macMenuRedo));
+    await pumpFrames(tester);
+    expect(input.text, isEmpty);
   });
 
   testWidgets('fullscreen reuses the focused field through composition, rotation and Done', (tester) async {

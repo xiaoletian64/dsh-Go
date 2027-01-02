@@ -9,7 +9,7 @@ import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../settings/settings_widgets.dart';
 
 /// Local, native-only recovery: available even when DSH's workspace RPC is down.
@@ -96,28 +96,14 @@ class _WorkspaceRecoverySettingsState extends ConsumerState<WorkspaceRecoverySet
       },
     );
     try {
-      final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(initial.workspaceRecovery ? l10n.workspaceRecoveryDisable : l10n.workspaceRecoveryEnable),
-          content: SingleChildScrollView(
-            child: Text(
-              initial.workspaceRecovery ? l10n.workspaceRecoveryDisableBody : l10n.workspaceRecoveryEnableBody,
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(
-              key: const ValueKey('workspace-recovery-confirm'),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(
-                initial.workspaceRecovery ? l10n.workspaceRecoveryDisableStart : l10n.workspaceRecoveryEnableStart,
-              ),
-            ),
-          ],
-        ),
+      final active = initial.workspaceRecovery;
+      final confirmed = await showConfirm(
+        context,
+        title: active ? l10n.workspaceRecoveryDisableAsk : l10n.workspaceRecoveryEnableAsk,
+        body: active ? l10n.workspaceRecoveryDisableBody : l10n.workspaceRecoveryEnableBody,
+        action: active ? l10n.workspaceRecoveryDisableStart : l10n.workspaceRecoveryEnableStart,
       );
-      return confirmed == true && mounted && owned && route?.isCurrent != false;
+      return confirmed && mounted && owned && route?.isCurrent != false;
     } finally {
       hosts.close();
       runtimes.close();

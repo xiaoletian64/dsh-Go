@@ -113,8 +113,7 @@ class FeelPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     mapOf(
                         "haptics" to (usable != null),
                         "sounds" to true,
-                        // How finely the motor plays: Dart keeps the faint, quick beats (a reply's texture, a
-                        // slider's steps) to a linear motor's primitives or tuned clicks.
+                        // Dart defaults reply feedback to off on coarser motors and omits slider steps.
                         "motor" to (usable?.let { motor(it).name.lowercase() } ?: "basic"),
                     ),
                 )

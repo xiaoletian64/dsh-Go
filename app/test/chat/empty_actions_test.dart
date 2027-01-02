@@ -4,6 +4,7 @@
 // eyeballed; goldens in light and dark. Regenerate with
 // `flutter test --update-goldens test/chat/empty_actions_test.dart`.
 
+import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
@@ -78,6 +79,29 @@ void main() {
     chatClock = () => DateTime(2026, 10, 23, 15, 20);
     tipStart = (_) => 0;
   });
+
+  for (final ios in [true, false]) {
+    testWidgets('a tap in the blank chat dismisses the iPhone keyboard only (iOS: $ios)', (tester) async {
+      await _pumpChat(tester);
+      final field = find.descendant(of: find.byType(Composer), matching: find.byType(TextField));
+      await tester.enterText(field, '还没发的草稿');
+      await tester.pump();
+      tester.view.viewInsets = FakeViewPadding(bottom: 270 * tester.view.devicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      await pumpFrames(tester, 8);
+      final focus = tester.widget<TextField>(field).focusNode!;
+      expect(focus.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      await tester.tapAt(const Offset(5, 130));
+      await pumpFrames(tester, 4);
+      expect(focus.hasFocus, !ios);
+      expect(tester.testTextInput.isVisible, !ios);
+      expect(tester.widget<TextField>(field).controller!.text, '还没发的草稿');
+      await tester.tap(field);
+      await tester.pump();
+      expect(focus.hasFocus, isTrue);
+    }, variant: TargetPlatformVariant.only(ios ? TargetPlatform.iOS : TargetPlatform.android));
+  }
 
   group('geometry', () {
     testWidgets('suggestions: two equal columns of cards, edge to edge with the composer', (tester) async {
@@ -323,6 +347,20 @@ void main() {
       expect(find.text('丙'), findsOneWidget);
       await tester.pump(const Duration(seconds: 3));
       expect(find.text('丙'), findsOneWidget);
+    });
+
+    testWidgets('desktop tips stay still until tapped', (tester) async {
+      final wasDesktop = debugDesktop;
+      debugDesktop = true;
+      addTearDown(() => debugDesktop = wasDesktop);
+      usePhoneView(tester);
+      await tester.pumpWidget(testApp(const Scaffold(body: TipLine(tips: ['甲', '乙', '丙'], start: 0))));
+      await tester.pump(tipDwell * 2);
+      await tester.pumpAndSettle();
+      expect(find.text('甲'), findsOneWidget);
+      await tester.tap(find.byType(TipLine));
+      await tester.pumpAndSettle();
+      expect(find.text('乙'), findsOneWidget);
     });
 
     testWidgets('with reduced motion the tip stays until tapped', (tester) async {

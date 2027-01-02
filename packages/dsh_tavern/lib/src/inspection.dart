@@ -97,7 +97,7 @@ class TavernTurnInspection {
   final DateTime? finishedAt;
   final TavernInspectionStatus status;
 
-  /// Null if failure occurred before a complete assembly was available.
+  /// Null before assembly finishes or after a saved prompt has been cleared.
   final PromptAssembly? prompt;
 
   /// Actual WI admission trace, including entry ids and match reasons.

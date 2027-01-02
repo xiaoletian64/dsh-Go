@@ -23,7 +23,7 @@ internal class SelectedFileBudget(
     }
 
     companion object {
-        /** A launch screen's clip: 30 MB (lib/launch/custom_launch.dart maxVideoBytes); a wallpaper asks 15. */
+        /** A launch screen's clip: 30 MB (lib/launch/custom_launch.dart maxVideoBytes); a wallpaper photo asks 25. */
         const val OWN_MAX = 30 * 1024 * 1024
     }
 

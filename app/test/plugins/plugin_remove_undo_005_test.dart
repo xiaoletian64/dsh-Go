@@ -85,7 +85,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       await tester.tap(
-        outcome == 'cancel' ? find.widgetWithText(TextButton, '取消') : find.widgetWithText(FilledButton, '卸载'),
+        outcome == 'cancel' ? find.widgetWithText(FilledButton, '取消') : find.widgetWithText(FilledButton, '卸载'),
       );
       await tester.pumpAndSettle();
       if (outcome == 'cancel' || outcome == 'consent-host') {

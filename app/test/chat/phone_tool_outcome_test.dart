@@ -51,6 +51,13 @@ Future<void> _row(WidgetTester tester, ToolChatItem item) async {
 }
 
 void main() {
+  testWidgets('the localized phone row keeps the exact tool ID in its details (#4274)', (tester) async {
+    final item = _item(ToolStatus.succeeded, '已打开');
+    await _row(tester, item);
+    expect(ToolView.of(item).verb, _zh.systemActionsCanOpen);
+    expect(find.text(item.name), findsOneWidget);
+  });
+
   for (final (what, status, result, word, sentence, fault) in <(String, ToolStatus, String, String, String, bool)>[
     (
       'a page opened',

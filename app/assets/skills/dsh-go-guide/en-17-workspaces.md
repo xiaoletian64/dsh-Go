@@ -9,7 +9,21 @@ Pinned workspaces appear first, followed by groups and then the rest, each showi
 
 To switch workspaces, tap **All chats** or the current workspace name in the chat drawer. With five or more workspaces, you can search by name, folder path or group. The selection only changes when you tap a result.
 
+Add **Workspace** to the swipe shortcuts in interface settings. Once the host's workspace list has loaded, swipe left in a chat and tap **Workspace** to switch directly.
+
+To see multiple workspaces at once, choose **Project** in the switcher. Tap a project name to collapse or expand the group. Pinned chats come first within each project. Choose **All chats** to return to date groups.
+
+When one registered workspace is inside another, choose **Project tree** in the switcher. Collapse a parent to hide its subprojects. Expand it to restore their previous open or closed states. Choose **Project** for a flat list. The drawer remembers your choice for each host. Chats stay in their original workspaces.
+
+On the DSH sidebar, **Ungrouped** lists chats that the host has not assigned to a workspace, even before their first message. It appears when there are matching chats. With five or more, search by title, directory or session ID. Opening a result keeps your current workspace selected.
+
+During a connection gap the drawer can show the last confirmed chat list and its refresh time for the same host, account and workspace. This read-only copy stays in memory for up to an hour. It does not survive an app restart or save message bodies or images.
+
 ## Managing workspaces
+
+With multiple workspaces, select **View by folder** to collapse or expand their parent folders. Pinned workspaces stay at the top. Select **View by group** to return to your own groups. The folder view uses registered paths only and never scans the disk.
+
+Choose **Group** for a workspace, then tap the plus sign beside an existing group to create a subgroup. Slashes remain part of the name. Tap a group to collapse or expand it. Search in the switcher still finds hidden workspaces. Drag a handle to reorder workspaces within a group. This device remembers grouping, expansion and order separately for each host.
 
 Tap a workspace to open its actions:
 
@@ -20,7 +34,11 @@ Tap a workspace to open its actions:
 
 Tap **Add workspace** to pick a folder on the host and make it the active workspace.
 
+On a remote host, Desktop, Documents and Downloads appear first when those folders exist in your home directory. When you enter a path with only the last folder missing, a **Create** button appears if the host allows creation in the parent folder. Check the new folder, then tap **Add** to register the workspace.
+
 ## Browsing and previewing files
+
+Use the new folder icon in a writable directory to create a folder there. On Remote hosts that support uploads, original files go to the root of the chat’s workspace. Press and hold a file to download or share it.
 
 <!-- nav: catalogAllFeatures,catalogFiles -->
 `All features › Files`

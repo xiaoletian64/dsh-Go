@@ -1,5 +1,6 @@
 // 普通通知使用现有 title/text/fullText；锁屏内容隐藏由系统设置控制，待真机核实。
 import notificationManager from '@ohos.notificationManager';
+import image from '@ohos.multimedia.image';
 import commonEventManager from '@ohos.commonEventManager';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import Want from '@ohos.app.ability.Want';
@@ -384,6 +385,19 @@ export default class NotifyPlugin implements FlutterPlugin, AbilityAware, NewWan
     NotifyPlugin.liveOwner = undefined;
   }
 
+  private async liveIcon(png: Any): Promise<image.PixelMap | undefined> {
+    if (!(png instanceof Uint8Array)) return undefined;
+    try {
+      const source = image.createImageSource(png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength));
+      try {
+        return await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+      } finally { await source.release(); }
+    } catch (_) {
+      // A missing or damaged portrait must not prevent a progress notification.
+      return undefined;
+    }
+  }
+
   // This build has no Huawei LiveViewKit. Keep its ordinary fallback independent
   // of HMS types and report that capability separately from a system live view.
   private async showLive(call: MethodCall, generation: number): Promise<void> {
@@ -414,14 +428,20 @@ export default class NotifyPlugin implements FlutterPlugin, AbilityAware, NewWan
     const agent = await this.openAgent(route, signer);
     const request: notificationManager.NotificationRequest = {
       id: 0, label: LIVE_LABEL, notificationSlotType: SLOT,
-      tapDismissed: true, isAlertOnce: true, wantAgent: agent,
+      tapDismissed: false, isAlertOnce: true, wantAgent: agent,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: 'DSH Go', text: text } }
     };
-    this.ensureCurrent(generation);
-    await notificationManager.publish(request);
-    NotifyPlugin.liveOwner = this;
-    this.ensureCurrent(generation);
+    const icon = await this.liveIcon(call.argument('petPng'));
+    try {
+      if (icon) request.largeIcon = icon;
+      this.ensureCurrent(generation);
+      await notificationManager.publish(request);
+      NotifyPlugin.liveOwner = this;
+      this.ensureCurrent(generation);
+    } finally {
+      if (icon) await icon.release();
+    }
   }
 
   private async show(call: MethodCall, generation: number): Promise<void> {

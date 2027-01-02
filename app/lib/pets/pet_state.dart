@@ -201,7 +201,7 @@ class PetBubble {
   /// The request, to answer on the bubble; only for a single conversation.
   final PetAsk? ask;
 
-  /// 问一句's reply, masked, on one line (the overlay shows two lines of it).
+  /// 问一句's reply, masked, on one line (the overlay scrolls it).
   final String? preview;
 
   /// The title as the bubble shows it (cut at [petTitleMax]); null when
@@ -245,17 +245,17 @@ class PetBubble {
     );
   }
 
-  Map<String, Object?> toMap() => {
+  Map<String, Object?> toMap({bool hideDetails = false}) => {
     'id': id,
     'kind': kind.name,
-    'text': text,
-    'title': ?title,
+    'text': hideDetails ? verb : text,
+    if (!hideDetails) 'title': ?title,
     'count': count,
     'host': target.host.encode(),
     'sessionId': target.sessionId,
     'untilMs': until.millisecondsSinceEpoch,
-    if (count == 1 && preview != null) 'detail': preview,
-    if (count == 1 && ask != null) 'ask': ask!.toMap(kind),
+    if (!hideDetails && count == 1 && preview != null) 'detail': preview,
+    if (!hideDetails && count == 1 && ask != null) 'ask': ask!.toMap(kind),
   };
 
   @override
@@ -317,7 +317,10 @@ class PetState {
     this.reduceMotion = false,
     this.canStop = false,
     this.hosts = const [],
+    this.overlayOpacity = 100,
     this.fade = true,
+    this.animateIdle = false,
+    this.autoTuck = true,
     this.alertSound = true,
     this.alertHaptics = true,
   });
@@ -360,18 +363,23 @@ class PetState {
   /// The floating pet's 切换主机, when there are two or more; else empty.
   final List<PetHostChoice> hosts;
 
+  final int overlayOpacity;
+
   /// 「闲着时变淡」 (the overlay's dimming).
   final bool fade;
+  final bool animateIdle;
+  final bool autoTuck;
 
   /// The app's 声音 / 触感: whether the floating pet's result bubble, standing
   /// in for its quieted notification, may ring and buzz.
   final bool alertSound;
   final bool alertHaptics;
 
-  Map<String, Object?> toMap() => {
+  Map<String, Object?> toMap({bool hideDetails = false}) => {
     'state': state.name,
     'tier': tier,
-    if (bubble case final bubble?) 'bubble': bubble.toMap(),
+    if (hideDetails) 'hideDetails': true,
+    if (bubble case final bubble?) 'bubble': bubble.toMap(hideDetails: hideDetails),
     if (target case final target?) 'target': target.toMap(),
     'active': active,
     'foreground': foreground,
@@ -382,7 +390,10 @@ class PetState {
     'reduceMotion': reduceMotion,
     'canStop': canStop,
     'hosts': [for (final h in hosts) h.toMap()],
+    'overlayOpacity': overlayOpacity,
     'fade': fade,
+    'animateIdle': animateIdle,
+    'autoTuck': autoTuck,
     'alertSound': alertSound,
     'alertHaptics': alertHaptics,
   };
@@ -403,7 +414,10 @@ class PetState {
       other.reduceMotion == reduceMotion &&
       other.canStop == canStop &&
       listEquals(other.hosts, hosts) &&
+      other.overlayOpacity == overlayOpacity &&
       other.fade == fade &&
+      other.animateIdle == animateIdle &&
+      other.autoTuck == autoTuck &&
       other.alertSound == alertSound &&
       other.alertHaptics == alertHaptics;
 
@@ -422,7 +436,10 @@ class PetState {
     reduceMotion,
     canStop,
     Object.hashAll(hosts),
+    overlayOpacity,
     fade,
+    animateIdle,
+    autoTuck,
     alertSound,
     alertHaptics,
   );

@@ -22,12 +22,12 @@
 "Close caption" = "자막 닫기";
 "Always show the pet?" = "펫을 항상 표시할까요?";
 "Enable the picture-in-picture pet?" = "펫 화면 속 화면(PiP)을 켤까요?";
-"The pet may keep its video and audio session active after phone control ends, allowing the local engine to continue while Picture in Picture is playing. iOS may interrupt it. This uses more battery; you can turn it off at any time." = "휴대폰 제어가 끝난 뒤에도 펫의 비디오·오디오 세션을 유지해 화면 속 화면(PiP) 재생 중 로컬 엔진이 계속 동작할 수 있습니다. iOS가 중단할 수 있으며 배터리를 더 사용합니다. 언제든 끌 수 있습니다.";
-"While a phone-control task is running, a visible pet video can continue in Picture in Picture when you leave DSH Go. iOS may interrupt it. This uses an audio session and may affect other audio. It stops when the task ends unless you separately choose Always show." = "휴대폰 제어 작업 중 DSH Go를 나가도 화면 속 화면(PiP)으로 펫을 계속 표시할 수 있습니다. iOS가 중단할 수 있으며 오디오 세션을 사용해 다른 소리에 영향을 줄 수 있습니다. 항상 표시를 따로 선택하지 않으면 작업이 끝날 때 멈춥니다.";
+"The pet stays in Picture in Picture after phone control ends, keeping the local engine running. This uses more battery." = "휴대폰 제어가 끝난 뒤에도 펫이 화면 속 화면(PiP)에 남아 로컬 엔진을 계속 실행합니다. 배터리를 더 사용합니다.";
+"During phone control, the pet stays in Picture in Picture when you leave DSH Go, until the task ends. Other audio may be affected." = "휴대폰 제어 중 DSH Go를 나가면 펫이 화면 속 화면(PiP)에 남고 작업이 끝나면 닫힙니다. 다른 소리에 영향을 줄 수 있습니다.";
 "Cancel" = "취소";
 "Enable" = "켜기";
 "Phone control paused" = "휴대폰 제어 일시정지됨";
-"Choose whether to continue this task or stop it. Returning to DSH Go is not approval for another action." = "이 작업을 계속할지 중지할지 선택하세요. DSH Go로 돌아가는 것은 다른 작업에 대한 승인이 아닙니다.";
+"Continue this task or stop it?" = "이 작업을 계속할까요, 중지할까요?";
 "Keep paused" = "일시정지 유지";
 "Continue" = "계속";
 "Stop task" = "작업 중지";

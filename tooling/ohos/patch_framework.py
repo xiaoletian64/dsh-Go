@@ -68,15 +68,15 @@ EDITS = (
 
 def main():
     widgets = pathlib.Path(sys.argv[1]) / 'packages/flutter/lib/src/widgets'
-    sources = {name: (widgets / name).read_text() for name, _, _ in EDITS}
+    sources = {name: (widgets / name).read_text(encoding='utf-8') for name, _, _ in EDITS}
     for name, old, new in EDITS:
         if sources[name].count(new) != 1:
             if sources[name].count(old) != 1:
                 sys.exit(f'{widgets / name}: not the source patch_framework.py expects:\n{old}')
             sources[name] = sources[name].replace(old, new)
     for name, source in sources.items():
-        if (widgets / name).read_text() != source:
-            (widgets / name).write_text(source)
+        if (widgets / name).read_text(encoding='utf-8') != source:
+            (widgets / name).write_text(source, encoding='utf-8')
             print(f'{name}: patched')
 
 

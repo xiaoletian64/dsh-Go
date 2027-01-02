@@ -61,6 +61,7 @@ class TavernDirectorSnapshot {
   TavernDirectorSnapshot({
     required this.chatId,
     required this.automaticEnabled,
+    this.injectBeat = true,
     required this.pendingJobs,
     required this.running,
     this.latestSuccess,
@@ -78,6 +79,10 @@ class TavernDirectorSnapshot {
   /// director_settings_unavailable in [issues]. This conservative view does
   /// not change the saved automatic-execution setting.
   final bool automaticEnabled;
+
+  /// Whether a current plan can contribute its next beat to the prompt.
+  /// Previewing a plan and choosing a suggested reply remain independent.
+  final bool injectBeat;
 
   /// Includes active/preparing jobs and cancelled local reads still draining,
   /// not only the waiting queue. Network cancellation does not wait for a

@@ -95,7 +95,7 @@ class PrivilegedInputReasonTest {
         val expected = mapOf(
             "textTargetChanged" to "后台屏输入框或焦点已改变，未继续输入（detail）",
             "textUnsupported" to "此输入框不支持直接写入文字（detail）",
-            "deviceUnavailable" to "不打扰模式暂不可用，请检查授权、服务和设备支持情况（detail）",
+            "deviceUnavailable" to "后台屏暂不可用。请在「手机操控 → 更多设置 → 检查手机操控」分别核对设备、通道和临时后台屏创建结果（detail）",
             null to "（detail）",
         )
         for ((code, message) in expected) {

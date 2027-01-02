@@ -11,6 +11,7 @@ import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../common/brief_notice.dart';
 import '../common/display_image.dart';
+import '../common/expand_reveal.dart';
 import '../common/fluid_bits.dart';
 
 /// Plugin icon, app-store style: a rounded square (continuous corners, about
@@ -303,8 +304,9 @@ class _PluginLogBoxState extends State<PluginLogBox> {
             label: Text(_open ? l10n.commonCollapse : (widget.title ?? l10n.pluginsViewDetails)),
           ),
         ),
-        if (_open)
-          DecoratedBox(
+        ExpandReveal(
+          open: _open,
+          child: DecoratedBox(
             decoration: ShapeDecoration(color: colors.codeWellBg, shape: Squircle.border(AppShape.sm)),
             child: Stack(
               children: [
@@ -335,6 +337,7 @@ class _PluginLogBoxState extends State<PluginLogBox> {
               ],
             ),
           ),
+        ),
       ],
     );
   }
@@ -413,6 +416,29 @@ class PluginTrustNote extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Code or a command to read before agreeing to it: monospace, left to right, whole.
+class CodeWell extends StatelessWidget {
+  const CodeWell(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = DshColors.of(context);
+    return DecoratedBox(
+      decoration: ShapeDecoration(color: colors.codeWellBg, shape: Squircle.border(AppShape.sm)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Text(
+          text,
+          textDirection: TextDirection.ltr,
+          style: AppType.monoSmall(color: colors.codeWellFg),
         ),
       ),
     );

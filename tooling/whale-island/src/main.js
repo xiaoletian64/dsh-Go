@@ -312,7 +312,7 @@ function resolveQualityMode(requested) {
   return detectIsMobile() ? 'balanced' : 'high';
 }
 
-function postBridgeMessage(payload) {
+export function postBridgeMessage(payload) {
   try {
     if (window.WhaleIslandBridge && typeof window.WhaleIslandBridge.postMessage === 'function') {
       window.WhaleIslandBridge.postMessage(JSON.stringify(payload));
@@ -449,7 +449,7 @@ export async function mountWhaleIsland(container, initialConfig = {}) {
   renderer.setPixelRatio(getTargetDpr());
   renderer.setSize(w0, h0);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false; // Static shadow map: re-bake only on rebuild/mood change -> 0 shadow passes during 60fps orbiting!
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;

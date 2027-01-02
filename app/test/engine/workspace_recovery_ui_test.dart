@@ -8,6 +8,7 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:flutter/material.dart';
@@ -21,7 +22,9 @@ import '../safe_mode/support.dart';
 import '../shell/golden_harness.dart';
 
 const _tile = ValueKey('workspace-recovery');
-const _confirm = ValueKey('workspace-recovery-confirm');
+final _confirm = find.byWidgetPredicate(
+  (w) => w is FilledButton && const {'启用并重启', '使用原索引并重启'}.contains((w.child as Text?)?.data),
+);
 const _channel = MethodChannel('dsh/runtime');
 
 class _Active extends ActiveHostController {
@@ -155,14 +158,15 @@ void main() {
       reason: 'installed local runtime must expose index rescue without DSH RPC',
     );
     await tester.ensureVisible(find.byKey(_tile));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(_tile));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
   }
 
   Future<void> confirm(WidgetTester tester) async {
-    await tester.ensureVisible(find.byKey(_confirm));
-    await tester.tap(find.byKey(_confirm));
+    await tester.ensureVisible(_confirm);
+    await tester.tap(_confirm);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }
@@ -172,10 +176,9 @@ void main() {
     expect(f.container.read(localRuntimeProvider).status.isRunning, true);
     expect(f.container.read(activeConnectionProvider).hasError, true);
     await open(tester);
-    expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('启用工作区索引救援')), findsOneWidget);
+    expect(find.descendant(of: find.byType(ConfirmDialog), matching: find.text('改用救援索引？')), findsOneWidget);
     expect(find.textContaining('原索引'), findsWidgets);
     expect(find.textContaining('空工作区'), findsOneWidget);
-    expect(find.textContaining('未修复原索引'), findsOneWidget);
     expect(f.runtime.calls, isEmpty);
     expect(f.native, isEmpty);
   });
@@ -198,7 +201,7 @@ void main() {
       {'enabled': true},
     ]);
     expect(find.text('恢复使用原索引'), findsOneWidget);
-    expect(find.textContaining('已切至救援索引'), findsOneWidget);
+    expect(find.textContaining('正在使用救援索引'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -289,8 +292,8 @@ void main() {
     final f = await pump(tester, runtime: _Runtime(recovery: true));
     await open(tester);
     expect(find.text('恢复使用原索引'), findsWidgets);
-    expect(find.textContaining('原故障可能复现'), findsOneWidget);
-    expect(find.descendant(of: find.byType(AlertDialog), matching: find.textContaining('救援索引和期间新建的对话都会保留')), findsOneWidget);
+    expect(find.textContaining('原来的故障可能再出现'), findsOneWidget);
+    expect(find.descendant(of: find.byType(ConfirmDialog), matching: find.textContaining('救援索引和期间的新对话都保留')), findsOneWidget);
     await confirm(tester);
     expect(f.runtime.calls, ['stop', 'set:false', 'start']);
     expect(f.native, [
@@ -303,7 +306,7 @@ void main() {
     final f = await pump(tester, runtime: _Runtime(phase: RuntimePhase.installed));
     expect(f.runtime.wire.containsKey('workspaceRecovery'), false);
     await open(tester);
-    expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('启用工作区索引救援')), findsOneWidget);
+    expect(find.descendant(of: find.byType(ConfirmDialog), matching: find.text('改用救援索引？')), findsOneWidget);
     expect(find.text('恢复使用原索引'), findsNothing);
     expect(f.native, isEmpty);
   });
@@ -315,9 +318,10 @@ void main() {
     await confirm(tester);
     expect(f.native, hasLength(1));
     await tester.ensureVisible(find.byKey(_tile));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(_tile));
     await tester.pump();
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
     expect(f.native, hasLength(1));
     f.holdNative!.complete();
     await tester.pumpAndSettle();
@@ -362,7 +366,7 @@ void main() {
   testWidgets('the full confirmation remains reachable on a narrow large-text screen', (tester) async {
     final f = await pump(tester, scale: 2, narrow: true);
     await open(tester);
-    expect(find.byKey(_confirm), findsOneWidget);
+    expect(_confirm, findsOneWidget);
     await confirm(tester);
     expect(f.native, [
       {'enabled': true},

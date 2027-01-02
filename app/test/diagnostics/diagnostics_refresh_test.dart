@@ -4,17 +4,20 @@ import 'dart:convert';
 import 'package:dsh_app/diagnostics/diagnostics_bundle.dart';
 import 'package:dsh_app/diagnostics/diagnostics_channel.dart';
 import 'package:dsh_app/diagnostics/diagnostics_export.dart';
+import 'package:dsh_app/diagnostics/diagnostics_sections.dart';
 import 'package:dsh_app/diagnostics/system_ime_diagnostics.dart';
 import 'package:dsh_app/diagnostics/system_ime_evidence.dart';
 import 'package:dsh_app/diagnostics/diagnostics_publish.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/phone_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -80,8 +83,10 @@ class _SystemChannel extends DiagnosticsChannel {
 }
 
 class _Phone extends PhoneChannel {
+  PhoneStatus current = const PhoneStatus.notReady();
+
   @override
-  Future<PhoneStatus> status() async => const PhoneStatus.notReady();
+  Future<PhoneStatus> status() async => current;
 }
 
 class _Voice extends VoiceSettingsController {
@@ -158,6 +163,11 @@ void main() {
   final reports = <String, String>{};
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    // Keep manual Android exports inside fake time when a test doesn't need
+    // a particular platform sample. Individual tests install their own reply.
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('dsh/diagnostics'), (_) async => null);
+    messenger.setMockMethodCallHandler(const MethodChannel('dsh/phone'), (_) async => null);
     written.clear();
     manualFlags.clear();
     reports.clear();
@@ -198,6 +208,186 @@ void main() {
       DiagnosticsPublisher.channel,
       null,
     );
+  });
+
+  testWidgets('#1526 only a manual Android ZIP captures the current window and insets in physical pixels', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    tester.view
+      ..devicePixelRatio = 3.25
+      ..physicalSize = const Size(684, 970)
+      ..viewPadding = const FakeViewPadding(top: 60, bottom: 32)
+      ..viewInsets = const FakeViewPadding(bottom: 494);
+    final f = _Fixture(extra: [operatingSystemProvider.overrideWithValue('android')]);
+    final export = f.container.read(diagnosticsExporterProvider);
+    Map summary(DiagnosticsSnapshot snapshot) {
+      final entry = DiagnosticsBundle.entries(snapshot).singleWhere((e) => e.name == 'summary.json');
+      return jsonDecode(utf8.decode(entry.bytes)) as Map;
+    }
+
+    final small = await export.collect(systemImeAt);
+    tester.view
+      ..physicalSize = const Size(1216, 2688)
+      ..viewPadding = const FakeViewPadding(left: 4, top: 106, right: 7, bottom: 72)
+      ..resetViewInsets();
+    final restored = await export.collect(systemImeAt);
+    expect(summary(small)['flutterWindow'], {
+      'widthPx': 684,
+      'heightPx': 970,
+      'devicePixelRatio': 3.25,
+      'viewPaddingPx': {'left': 0, 'top': 60, 'right': 0, 'bottom': 32},
+      'viewInsetsPx': {'left': 0, 'top': 0, 'right': 0, 'bottom': 494},
+    });
+    expect(summary(restored)['flutterWindow'], {
+      'widthPx': 1216,
+      'heightPx': 2688,
+      'devicePixelRatio': 3.25,
+      'viewPaddingPx': {'left': 4, 'top': 106, 'right': 7, 'bottom': 72},
+      'viewInsetsPx': {'left': 0, 'top': 0, 'right': 0, 'bottom': 0},
+    });
+    expect(DiagnosticsBundle.summary(restored), isNot(contains('flutterWindow')));
+    expect(diagnosticsSections(restored)['summary'], isNot(contains('flutterWindow')));
+    expect(diagnosticsAnalysisFacts(restored), isNot(contains('flutterWindow')));
+    final ordinary = await f.container.read(Provider((ref) => collectDiagnostics(ref, systemImeAt)));
+    expect(summary(ordinary), isNot(contains('flutterWindow')));
+    final ios = _Fixture(extra: [operatingSystemProvider.overrideWithValue('ios')]);
+    final other = await ios.container.read(diagnosticsExporterProvider).collect(systemImeAt);
+    expect(summary(other), isNot(contains('flutterWindow')));
+  });
+
+  testWidgets('manual Android ZIP counts only known current stop sources, without task identifiers', (tester) async {
+    final f = _Fixture(extra: [operatingSystemProvider.overrideWithValue('android')]);
+    final channel = f.container.read(phoneChannelProvider) as _Phone;
+    const tasks = [
+      {'id': 1, 'sessionId': 'privateSession', 'stopped': true, 'stopSource': 'SCREEN_OFF'},
+      {'id': 2, 'stopped': true, 'stopSource': 'SCREEN_OFF'},
+      {'id': 3, 'stopped': true, 'stopSource': 'USER'},
+      {'id': 4, 'stopped': true, 'stopSource': 'ACCESSIBILITY'},
+      {'id': 5, 'stopped': true, 'stopSource': 'ENVIRONMENT'},
+      {'id': 6, 'stopped': true, 'stopSource': 'privateReason'},
+      {'id': 7, 'stopped': false, 'stopSource': 'USER'},
+    ];
+    channel.current = PhoneStatus.fromMap({'taskProtocol': 1, 'tasks': tasks});
+    final exporter = f.container.read(diagnosticsExporterProvider);
+    final snapshot = await exporter.collect(systemImeAt);
+    final entry = DiagnosticsBundle.entries(snapshot).singleWhere((e) => e.name == 'summary.json');
+    final body = utf8.decode(entry.bytes);
+    expect(body, isNot(contains('privateSession')));
+    expect(body, isNot(contains('privateReason')));
+    expect((jsonDecode(body) as Map)['androidTaskStops'], {
+      'SCREEN_OFF': 2,
+      'USER': 1,
+      'ACCESSIBILITY': 1,
+      'ENVIRONMENT': 1,
+    });
+    expect(diagnosticsSections(snapshot)['summary'], isNot(contains('androidTaskStops')));
+    expect(diagnosticsAnalysisFacts(snapshot), isNot(contains('androidTaskStops')));
+    final ordinary = await f.container.read(Provider((ref) => collectDiagnostics(ref, systemImeAt)));
+    channel.current = PhoneStatus.fromMap({'tasks': tasks});
+    final legacy = await exporter.collect(systemImeAt);
+    for (final other in [ordinary, legacy]) {
+      final summary = DiagnosticsBundle.entries(other).singleWhere((e) => e.name == 'summary.json');
+      expect(jsonDecode(utf8.decode(summary.bytes)), isNot(contains('androidTaskStops')));
+    }
+  });
+
+  testWidgets('manual Android ZIP reports only the selected shell channel and known status codes', (tester) async {
+    const phone = MethodChannel('dsh/phone');
+    final methods = <String>[];
+    final reply = <String, Object?>{
+      'v': 1,
+      'enabled': true,
+      'backend': 'shizuku',
+      'ready': false,
+      'reasonCode': 'shizukuBindTimeout',
+      'uid': 2000,
+      'shizuku': {'installed': true, 'running': true, 'granted': true},
+      'adb': {'paired': true, 'connected': false},
+      'root': {'available': true},
+      'command': 'private command',
+      'stdout': 'private output',
+      'port': 4321,
+    };
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(phone, (call) async {
+      methods.add(call.method);
+      return reply;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(phone, null));
+    final f = _Fixture(extra: [operatingSystemProvider.overrideWithValue('android')]);
+    await f.publisher.publish(includeSystemIme: true);
+    await f.container.read(Provider((ref) => collectDiagnostics(ref, systemImeAt)));
+    final ios = _Fixture(extra: [operatingSystemProvider.overrideWithValue('ios')]);
+    await ios.container.read(diagnosticsExporterProvider).collect(systemImeAt);
+    expect(methods, isEmpty);
+
+    final exporter = f.container.read(diagnosticsExporterProvider);
+    Future<Object?> read() async {
+      final sample = await exporter.collect(systemImeAt);
+      expect(diagnosticsSections(sample)['summary'], isNot(contains('androidShell')));
+      expect(diagnosticsAnalysisFacts(sample), isNot(contains('androidShell')));
+      final summary = DiagnosticsBundle.entries(sample).singleWhere((e) => e.name == 'summary.json');
+      final json = jsonDecode(utf8.decode(summary.bytes)) as Map;
+      return json['androidShell'];
+    }
+
+    expect(await read(), {
+      'enabled': true,
+      'backend': 'shizuku',
+      'ready': false,
+      'reason': 'shizukuBindTimeout',
+      'installed': true,
+      'running': true,
+      'granted': true,
+    });
+    reply.addAll({'backend': 'adb', 'reasonCode': 'privateDeviceName'});
+    expect(await read(), {'enabled': true, 'backend': 'adb', 'ready': false, 'paired': true});
+    reply.addAll({'backend': 'root', 'ready': true, 'reasonCode': null});
+    expect(await read(), {'enabled': true, 'backend': 'root', 'ready': true, 'available': true});
+    reply['enabled'] = false;
+    expect(await read(), {'enabled': false});
+    reply['v'] = 0;
+    expect(await read(), isNull);
+    expect(methods, List.filled(5, 'androidShellStatus'));
+  });
+
+  testWidgets('only manual Android ZIP export samples memory; the AI and automatic reports do not', (tester) async {
+    const native = MethodChannel('dsh/diagnostics');
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native, (call) async {
+      calls.add(call.method);
+      return {
+        'rssKb': 32000,
+        'pssKb': 25000,
+        'javaHeapKb': 3000,
+        'engineRssKb': 81000,
+        'helpersRssKb': 4096,
+        'codeKb': -1,
+        'pid': 31,
+        'path': 'private',
+      };
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native, null));
+    final f = _Fixture(extra: [operatingSystemProvider.overrideWithValue('android')]);
+    await f.publisher.publish();
+    await f.publisher.publish(includeSystemIme: true);
+    expect(calls, isEmpty);
+    final snapshot = await f.container.read(diagnosticsExporterProvider).collect(systemImeAt);
+    expect(calls, ['appProcessMemory']);
+    final summary = DiagnosticsBundle.entries(snapshot).singleWhere((e) => e.name == 'summary.json');
+    final json = jsonDecode(utf8.decode(summary.bytes)) as Map;
+    expect(json['appProcessMemory'], {
+      'rssKb': 32000,
+      'pssKb': 25000,
+      'javaHeapKb': 3000,
+      'engineRssKb': 81000,
+      'helpersRssKb': 4096,
+    });
+    expect(diagnosticsSections(snapshot)['summary'], isNot(contains('appProcessMemory')));
+    expect(diagnosticsAnalysisFacts(snapshot), isNot(contains('appProcessMemory')));
+    final other = _Fixture(extra: [operatingSystemProvider.overrideWithValue('ios')]);
+    expect((await other.container.read(diagnosticsExporterProvider).collect(systemImeAt)).appProcessMemory, isEmpty);
+    expect(calls, ['appProcessMemory']);
   });
 
   for (final succeeds in [true, false]) {

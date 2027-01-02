@@ -5,6 +5,7 @@ import 'package:dsh_app/phone/operator/phone_operator_credentials.dart';
 import 'package:dsh_app/state/account_state.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/engine_settings/field_sheets.dart' show FieldSheetFrame;
 import 'package:dsh_app/ui/onboarding/connect_page.dart';
 import 'package:dsh_app/ui/providers/provider_form_page.dart';
 import 'package:flutter/material.dart';
@@ -53,7 +54,7 @@ void main() {
     await tester.tap(find.text('手动添加'));
     await settle(tester);
     await tester.enterText(
-      find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)),
+      find.descendant(of: find.byType(FieldSheetFrame), matching: find.byType(TextField)),
       'deepseek-ai/DeepSeek-V3.2',
     );
     await tester.tap(find.widgetWithText(FilledButton, '添加'));

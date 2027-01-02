@@ -82,7 +82,7 @@ internal class VoiceCallServiceState {
 class VoiceCallService : Service() {
     interface Callbacks {
         fun onToggleMute()
-        fun onHangUp()
+        fun onHangUp(taskRemoved: Boolean = false)
         fun onBackgroundChanged(active: Boolean)
     }
 
@@ -142,7 +142,7 @@ class VoiceCallService : Service() {
         // Swiping the app away from recents ends the call instead of keeping the mic open invisibly.
         val cb = callbacks
         stopServiceSelf()
-        cb?.onHangUp()
+        cb?.onHangUp(taskRemoved = true)
         super.onTaskRemoved(rootIntent)
     }
 

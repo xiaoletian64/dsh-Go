@@ -19,6 +19,21 @@ if [[ ! -f "$IMAGE_CODEC" || ! -s "$IMAGE_CODEC" || ! -r "$IMAGE_CODEC" ]]; then
   exit 1
 fi
 
+# A standalone library is useful in local component builds, but does not
+# install Linux. Ship the verified data and library together in runner HAPs.
+linux_args=()
+linux_lib="$DSH_OHOS_NATIVE_LIBS/libdsh_linux.so"
+if [[ -n "${DSH_OHOS_LINUX_ASSETS:-}" || -e "$linux_lib" ]]; then
+  if [[ -z "${DSH_OHOS_LINUX_ASSETS:-}" || ! -s "$DSH_OHOS_LINUX_ASSETS/install-manifest.json" \
+        || ! -f "$linux_lib" || ! -s "$linux_lib" || ! -r "$linux_lib" ]]; then
+    echo 'package-hap: supply both DSH_OHOS_LINUX_ASSETS and libdsh_linux.so in DSH_OHOS_NATIVE_LIBS' >&2
+    exit 1
+  fi
+  linux_args=(--linux-assets "$DSH_OHOS_LINUX_ASSETS")
+else
+  echo 'package-hap: this build does not include the optional local Linux environment' >&2
+fi
+
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dsh-go-ohos.XXXXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
@@ -38,7 +53,7 @@ cp runtime/ohos/node/build-tools/package{,-lock}.json "$ESBUILD/"
 PROCESS=runtime/ohos/process
 NODE_PATH="$PREPARED/process/node_modules" "$NODE" "$PROCESS/build-rg-regex.mjs" "$ESBUILD"
 
-python3 -I -B runtime/ohos/package/compose-runtime.py --target ohos --node "$NODE" \
+python3 -I -B runtime/ohos/package/compose-runtime.py --target ohos --node "$NODE" "${linux_args[@]}" \
   --dsh-prefix "$PREPARED/dsh" --process-prefix "$PREPARED/process" \
   --target-report "$PREPARED/target-report.json" --prepared-inputs "$PREPARED/prepared-inputs.json" \
   --regex-artifact "$PROCESS/build/re2js-unicode.mjs" --esbuild-prefix "$ESBUILD" \
@@ -48,5 +63,13 @@ python3 -I -B runtime/ohos/package/compose-runtime.py --target ohos --node "$NOD
 bash tooling/ohos/check-arkts.sh --sdk "$OHOS_SDK" --work "$WORK/arkts" --full --hms-stubs \
   --aot "$AOT" --native "$DSH_OHOS_NATIVE_LIBS" --node-headers "$DSH_NODE_HEADERS" \
   --runtime "$WORK/composed/dsh-runtime-rawfile.zip"
+
+if ((${#linux_args[@]})); then
+  python3 -I -B - "$WORK/arkts/hap-audit.json" <<'PY_LINUX'
+import json, pathlib, sys
+if not json.loads(pathlib.Path(sys.argv[1]).read_bytes()).get("linuxAssets"):
+    sys.exit("package-hap: requested Linux assets missing from the HAP audit")
+PY_LINUX
+fi
 
 cp -- "$WORK"/arkts/check-*/app/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap "$HAP"

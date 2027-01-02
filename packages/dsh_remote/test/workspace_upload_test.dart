@@ -19,6 +19,127 @@ void main() {
     setUp(() => f = _Fixture());
     tearDown(() => f.carrier.close());
 
+    test('binary upload sends at most four chunks in order and commits after all acknowledgements', () async {
+      f.session.capabilities.add('workspace.upload.binary.v1');
+      await f.connect();
+      const size = 256 * 1024;
+      final bytes = Uint8List(4 * size + 3)..setAll(4 * size, [255, 0, 3]);
+      final held = Completer<void>();
+      final chunks = <Uint8List>[];
+      f.rpc.handler = (method, params) async {
+        final id = params['uploadId'];
+        if (method == 'workspace.upload.open') {
+          expect(params['encoding'], 'binary-v1');
+          return {'uploadId': id, 'chunkBytes': size, 'encoding': 'binary-v1'};
+        }
+        if (method == 'workspace.upload.chunk.binary') {
+          final offset = params['offset']! as int;
+          expect(offset, chunks.length * size);
+          final data = params['data']! as Uint8List;
+          chunks.add(data);
+          if (offset < 4 * size) await held.future;
+          return {'uploadId': id, 'receivedBytes': offset + data.length};
+        }
+        expect(method, 'workspace.upload.commit');
+        expect(chunks.map((c) => c.length), [size, size, size, size, 3]);
+        return {'name': 'a.bin', 'path': './a.bin', 'bytes': bytes.length};
+      };
+      final pending = f.carrier.uploadWorkspaceFile('s', bytes, name: 'a.bin');
+      await Future<void>.delayed(Duration.zero);
+      held.complete();
+      final beforeAck = chunks.length;
+      expect((await pending).bytes, bytes.length);
+      expect(beforeAck, 4);
+      expect(chunks.last, [255, 0, 3]);
+    });
+
+    test('one slow binary acknowledgement does not stall the other upload slots', () async {
+      f.session.capabilities.add('workspace.upload.binary.v1');
+      await f.connect();
+      final delayed = Completer<void>();
+      final offsets = <int>[];
+      final progress = <int>[];
+      f.rpc.handler = (method, params) async {
+        final id = params['uploadId'];
+        if (method == 'workspace.upload.open') {
+          return {'uploadId': id, 'chunkBytes': 2, 'encoding': 'binary-v1'};
+        }
+        if (method == 'workspace.upload.chunk.binary') {
+          final offset = params['offset']! as int;
+          offsets.add(offset);
+          if (offset == 0) await delayed.future;
+          return {'uploadId': id, 'receivedBytes': offset + (params['data']! as Uint8List).length};
+        }
+        expect(method, 'workspace.upload.commit');
+        return {'name': 'a.bin', 'path': './a.bin', 'bytes': 9};
+      };
+      final upload = f.carrier.uploadWorkspaceFile('s', Uint8List(9), name: 'a.bin', onProgress: progress.add);
+      await Future<void>.delayed(Duration.zero);
+      final sent = offsets.toList(), acknowledged = progress.toList();
+      expect(f.rpc.methods, isNot(contains('workspace.upload.commit')));
+      delayed.complete();
+      await upload;
+      expect(sent, [0, 2, 4, 6, 8]);
+      expect(acknowledged, [2, 4, 6, 7]);
+      expect(progress.last, 9);
+      expect(f.rpc.methods.last, 'workspace.upload.commit');
+    });
+
+    test('an invalid acknowledgement stops a partially pending window and retires progress', () async {
+      f.session.capabilities.add('workspace.upload.binary.v1');
+      await f.connect();
+      final delayed = Completer<void>();
+      final progress = <int>[];
+      f.rpc.handler = (method, params) async {
+        final id = params['uploadId'];
+        if (method == 'workspace.upload.open') {
+          return {'uploadId': id, 'chunkBytes': 1, 'encoding': 'binary-v1'};
+        }
+        if (method == 'workspace.upload.chunk.binary') {
+          final offset = params['offset']! as int;
+          if (offset == 1) return {'uploadId': id, 'receivedBytes': 0};
+          await delayed.future;
+          return {'uploadId': id, 'receivedBytes': offset + 1};
+        }
+        return f.rpc.reply(method, params);
+      };
+      await expectLater(
+        f.carrier.uploadWorkspaceFile('s', Uint8List(10), name: 'a.bin', onProgress: progress.add),
+        throwsA(_code('INVALID_MESSAGE')),
+      );
+      delayed.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(progress, isEmpty);
+      expect(f.rpc.methods, ['workspace.upload.open', ...List.filled(4, 'workspace.upload.chunk.binary'), 'workspace.upload.abort']);
+    });
+
+    for (final stage in ['open', 'chunk']) {
+      test('bad binary $stage acknowledgement aborts once without a fallback or a commit', () async {
+        f.session.capabilities.add('workspace.upload.binary.v1');
+        await f.connect();
+        f.rpc.handler = (method, params) {
+          final id = params['uploadId'];
+          if (method == 'workspace.upload.open') {
+            return {'uploadId': id, 'chunkBytes': 1, if (stage != 'open') 'encoding': 'binary-v1'};
+          }
+          if (method == 'workspace.upload.chunk.binary') {
+            expect(params['data'], isA<Uint8List>());
+            return {'uploadId': id, 'receivedBytes': 0};
+          }
+          return f.rpc.reply(method, params);
+        };
+        await expectLater(
+          f.carrier.uploadWorkspaceFile('s', [1, 2, 3, 4, 5], name: 'file.bin'),
+          throwsA(_code('INVALID_MESSAGE')),
+        );
+        expect(f.rpc.methods, [
+          'workspace.upload.open',
+          if (stage == 'chunk') ...List.filled(4, 'workspace.upload.chunk.binary'),
+          'workspace.upload.abort',
+        ]);
+      });
+    }
+
     test('requires a live capability, never cached capabilities or an implicit reconnect', () async {
       expect(f.carrier, isA<WorkspaceUploadCarrier>());
       expect(f.carrier.supportsWorkspaceUpload, isFalse);
@@ -80,6 +201,82 @@ void main() {
       client.routeSubagent(const SubagentAddress(parentSessionId: 's1', childSessionId: 's2'));
       expect(await client.tryStagePromptFile('s2', [1], name: name), isNull);
       expect(f.rpc.calls, isEmpty);
+    });
+
+    test('large receipt uploads yield before dispatch and preserve the serialized request and prompt order', () async {
+      await f.connect();
+      f.session.capabilities.add('harness.remote.transfer.v1');
+      final client = DshClient.withCarrier(f.carrier);
+      addTearDown(client.close);
+      final bytes = Uint8List(directRemoteCallBytes);
+      bytes[0] = 71;
+      bytes[bytes.length - 1] = 253;
+      final encoded = BytesBuilder(copy: false);
+      final direct = <String>[];
+      var ticked = false;
+      var index = 0;
+      f.rpc.handler = (method, args) {
+        switch (method) {
+          case 'harness.remote.call':
+            direct.add(args['endpoint']! as String);
+            return {
+              'ok': true,
+              'value': {'receiptId': 'small'},
+            };
+          case 'harness.remote.transfer.open':
+            expect(ticked, isTrue, reason: 'encoding should let the UI event loop run');
+          case 'harness.remote.transfer.chunk':
+            expect(args['index'], index++);
+            encoded.add(base64Decode(args['data']! as String));
+          case 'harness.remote.transfer.commit':
+            return {
+              'kind': 'inline',
+              'response': {
+                'ok': true,
+                'value': {'receiptId': 'large'},
+              },
+            };
+          case 'harness.remote.transfer.close':
+            return null;
+          default:
+            fail('unexpected RPC: $method');
+        }
+        return null;
+      };
+      final small = await client.tryStagePromptFile('s1', [1, 2], name: 'a.txt');
+      Timer.run(() => ticked = true);
+      final large = await client.tryStagePromptFile('s1', bytes, name: '视频.mp4');
+      expect(large?.receiptId, 'large');
+      await client.prompt('s1', '', fileReceiptIds: [small!.receiptId, large!.receiptId]);
+      expect(direct, ['fileUploads/upload', 'session/prompt']);
+      expect(f.rpc.methods, [
+        'harness.remote.call',
+        'harness.remote.transfer.open',
+        ...List.filled(index, 'harness.remote.transfer.chunk'),
+        'harness.remote.transfer.commit',
+        'harness.remote.transfer.close',
+        'harness.remote.call',
+      ]);
+      final request = jsonDecode(utf8.decode(encoded.takeBytes())) as Map;
+      expect(request['endpoint'], 'fileUploads/upload');
+      expect(request['payload']['args']['agentId'], 's1');
+      expect(request['payload']['args']['request']['name'], '视频.mp4');
+      expect(request['payload']['args']['request']['data'], base64Encode(bytes));
+    });
+
+    test('a disconnected tunnel cannot dispatch a file after encoding', () async {
+      await f.connect();
+      f.session.capabilities.add('harness.remote.transfer.v1');
+      Timer.run(() => unawaited(f.rpc.close()));
+      await expectLater(
+        f.carrier.call('fileUploads/upload', {
+          'agentId': 's1',
+          'request': {'data': 'a' * (directRemoteCallBytes + 4), 'name': 'large.bin'},
+        }),
+        throwsA(isA<DshCarrierLostException>()),
+      );
+      expect(f.rpc.calls, isEmpty);
+      expect(f.opens, 1);
     });
 
     test('only a pre-dispatch plugin refusal permits a workspace upload', () async {
@@ -204,7 +401,9 @@ void main() {
         await f.connect();
         f.rpc.chunkBytes = chunkBytes;
         final bytes = Uint8List.fromList(List.generate(2 * chunkBytes + 1, (i) => i % 256));
-        final result = await f.carrier.uploadWorkspaceFile('session-1', bytes, name: 'file.bin');
+        final progress = <int>[];
+        final result = await f.carrier.uploadWorkspaceFile('session-1', bytes, name: 'file.bin', onProgress: progress.add);
+        expect(progress, [chunkBytes, 2 * chunkBytes, bytes.length]);
         final chunks = f.rpc.calls.where((c) => c.$1 == 'workspace.upload.chunk').map((c) => c.$2).toList();
         expect(chunks.map((p) => p['offset']), [0, chunkBytes, 2 * chunkBytes]);
         expect(chunks.map((p) => base64Decode(p['data']! as String).length), [chunkBytes, chunkBytes, 1]);
@@ -541,6 +740,47 @@ void main() {
     ]);
     expect(protocol.calls[1].$2['data'], 'YWJj');
     expect(host.calls, isEmpty, reason: 'workspace uploads must not use Gateway or fileUploads/upload');
+  });
+
+  test('a real tunnel reassembles consecutive binary chunks including a short tail', () async {
+    final server = await FakeRemoteServer.start();
+    final host = await FakeRemoteHost.start(server);
+    final account = RemoteAccount(secrets: MemorySecretStore(), serverUrl: server.url);
+    addTearDown(() async {
+      await account.close();
+      await host.close();
+      await server.close();
+      expect(server.protocolErrors, isEmpty);
+    });
+    host.capabilities.addAll(['workspace.upload.v1', 'workspace.upload.binary.v1']);
+    final received = BytesBuilder(copy: false);
+    host.workspaceUpload = (method, params) async {
+      final id = params['uploadId'];
+      switch (method) {
+        case 'workspace.upload.open':
+          expect(params['encoding'], 'binary-v1');
+          return {'uploadId': id, 'chunkBytes': 256 * 1024, 'encoding': 'binary-v1'};
+        case 'workspace.upload.chunk.binary':
+          expect(params['offset'], received.length);
+          received.add(params['data']! as Uint8List);
+          return {'uploadId': id, 'receivedBytes': received.length};
+        default:
+          expect(method, 'workspace.upload.commit');
+          return {'name': 'a.bin', 'path': './a.bin', 'bytes': received.length};
+      }
+    };
+    await account.loginWithPassword(FakeRemoteServer.account, FakeRemoteServer.password);
+    final client = await account.connectHost((await account.listHosts()).single);
+    final data = Uint8List(1024 * 1024 + 13);
+    for (var i = 0; i < data.length; i++) {
+      data[i] = i % 251;
+    }
+    final progress = <int>[];
+    final result = await client.uploadWorkspaceFile('s', data, name: 'a.bin', onProgress: progress.add);
+    expect(result.bytes, data.length);
+    expect(progress, [for (var i = 1; i <= 4; i++) i * 256 * 1024, data.length]);
+    expect(received.takeBytes(), data);
+    expect(host.rpcMethods.where((m) => m == 'workspace.upload.chunk.binary'), hasLength(5));
   });
 }
 

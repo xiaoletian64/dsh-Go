@@ -124,6 +124,33 @@ class GuestDnsWriteTest {
         assertEquals("old configuration\n", target.readText())
     }
 
+    @Test fun manualServersKeepOrderSkipDiscoveryAndCanBeCleared() {
+        val root = temporary.newFolder()
+        val v4 = InetAddress.getByName("192.0.2.53")
+        val v6 = InetAddress.getByName("2001:db8::53")
+        val custom = GuestSetup.decodeDnsServers(listOf(v6.address, v4.address, v6.address))!!
+        assertEquals(listOf(v6.hostAddress, v4.hostAddress), custom)
+        val report = GuestSetup.writeResolvConfFromNetwork(root, { error("must not read network") }, ::replace, custom)
+        assertEquals(DnsConfigOutcome.WRITTEN, report.outcome)
+        assertEquals(DnsNetworkRead.CUSTOM, report.networkRead)
+        assertTrue(line(report).contains("custom(2)"))
+        assertFalse(line(report).contains("192.0.2.53"))
+        val target = File(root, "etc/resolv.conf")
+        assertEquals(custom.map { "nameserver $it" }, target.readLines().filter { it.startsWith("nameserver ") })
+
+        val automatic = GuestSetup.writeResolvConfFromNetwork(root, { listOf(v4) }, ::replace, emptyList())
+        assertEquals(DnsNetworkRead.READ, automatic.networkRead)
+        assertEquals(GuestSetup.pickDns(listOf(v4)), automatic.requestedServers)
+        assertFalse(target.readText().contains(v6.hostAddress!!))
+    }
+
+    @Test fun invalidResolverPayloadDoesNotBecomeFileText() {
+        assertNull(GuestSetup.decodeDnsServers(listOf("invalid\noptions timeout:20")))
+        assertNull(GuestSetup.decodeDnsServers(listOf(ByteArray(8))))
+        assertNull(GuestSetup.decodeDnsServers(List(4) { ByteArray(4) }))
+        assertEquals(emptyList<String>(), GuestSetup.decodeDnsServers(emptyList<ByteArray>()))
+    }
+
     @Test fun networkReadFailureStillWritesFallbackAndIsVisible() {
         val root = temporary.newFolder()
         val report = GuestSetup.writeResolvConfFromNetwork(root, { throw SecurityException("private-network-detail") }, ::replace)

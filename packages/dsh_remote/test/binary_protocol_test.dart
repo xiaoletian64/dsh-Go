@@ -8,10 +8,39 @@ import 'package:dsh_remote/src/protocol/messages.dart';
 import 'package:dsh_remote/src/util/bytes.dart';
 import 'package:test/test.dart';
 
-JsonMap _fixture(String name) =>
-    jsonDecode(File('test/fixtures/protocol-v1/$name.json').readAsStringSync()) as JsonMap;
+JsonMap _fixture(String name) => jsonDecode(File('test/fixtures/protocol-v1/$name.json').readAsStringSync()) as JsonMap;
 
 void main() {
+  test('DSHUP v1 keeps raw upload bytes out of the JSON header', () {
+    final data = Uint8List.sublistView(Uint8List.fromList([4, 255, 0, 1]), 1, 3);
+    final params = {'sessionId': 's', 'uploadId': 'u', 'offset': 0, 'data': data};
+    final request = RemoteMessage(
+      'rpc.request',
+      {'method': 'workspace.upload.chunk.binary', 'params': params},
+      id: 'm',
+      timestamp: 1,
+    );
+    final frame = request.encode();
+    expect(frame.take(8), [68, 83, 72, 85, 80, 1, 0, 0]);
+    final end = 12 + ByteData.sublistView(frame).getUint32(8);
+    expect(jsonDecode(utf8.decode(frame.sublist(12, end))), {
+      'v': 1,
+      'id': 'm',
+      'type': 'rpc.request',
+      'timestamp': 1,
+      'payload': {
+        'method': 'workspace.upload.chunk.binary',
+        'params': {'sessionId': 's', 'uploadId': 'u', 'offset': 0},
+      },
+    });
+    expect(frame.sublist(end), [255, 0]);
+    expect(params['data'], same(data));
+    for (final length in [0, 256 * 1024 + 1]) {
+      params['data'] = Uint8List(length);
+      expect(request.encode, throwsA(isA<ProtocolError>()));
+    }
+  });
+
   test('negotiation uses the existing JSON envelope', () {
     final fixture = _fixture('negotiation/secure-message-limit');
     for (final key in ['request', 'accepted']) {

@@ -96,6 +96,7 @@ class _Phone {
 
 Future<void> _edit(WidgetTester tester, String text, {bool save = true}) async {
   await tester.enterText(find.byType(TextField), text);
+  await tester.pump();
   if (save) {
     await tester.tap(find.widgetWithText(FilledButton, '保存'));
     await tester.pumpAndSettle();

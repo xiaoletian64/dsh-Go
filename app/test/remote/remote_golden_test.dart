@@ -12,6 +12,7 @@ import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/ui/remote/direct_host_form.dart';
 import 'package:dsh_app/ui/remote/host_key_dialog.dart';
 import 'package:dsh_app/ui/remote/host_switcher.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
@@ -151,6 +152,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
     },
   );
+
+  goldenBoth('direct_form_new', () => const DirectHostFormPage(), overrides: () => _remote(active: HostRef.local));
 
   goldenBoth('ssh_form_new', () => const SshHostFormPage(), overrides: () => _remote(active: HostRef.local));
 

@@ -50,7 +50,7 @@ void main() {
     final gate = native.closeGate = Completer<void>();
     final peer = await flutterPeerConnector([], handlers);
     await native.emitPeer({'event': 'iceConnectionState', 'state': 'failed'});
-    expect(closed, hasLength(1));
+    expect(closed, ['ICE RTCIceConnectionStateFailed']);
 
     var completed = false;
     final closing = peer.close().then((_) => completed = true);

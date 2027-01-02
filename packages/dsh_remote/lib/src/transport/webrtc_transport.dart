@@ -162,11 +162,13 @@ class WebRtcTransport implements LeaseAwareTransport {
       );
     final connectionId = _control.info.connectionId;
     var servers = const <RemoteIceServer>[];
+    final lookup = Stopwatch()..start();
     try {
       servers = await fetchIceServers(connectionId).timeout(iceServersTimeout);
     } on Object {
       // No STUN / TURN: host candidates can still reach a Host on the LAN.
     }
+    lookup.stop();
     // Preserve authorization/Control failures that arrived during the REST
     // request before a missing TURN configuration can trigger fallback.
     _check();
@@ -181,6 +183,7 @@ class WebRtcTransport implements LeaseAwareTransport {
     const ceiling = Duration(seconds: 15);
     final serverTimeout = _control.webrtcFallbackTimeout;
     final timeout = serverTimeout == null ? localTimeout : (serverTimeout > ceiling ? ceiling : serverTimeout);
+    if (!_relayOnly) _control.markDirectStart(lookup.elapsedMilliseconds, timeout);
     final RemotePeerConnection peer;
     try {
       // The deadline includes native creation and offer generation: either

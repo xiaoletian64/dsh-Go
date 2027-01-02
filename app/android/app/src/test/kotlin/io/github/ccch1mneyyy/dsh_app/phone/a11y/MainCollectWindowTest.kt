@@ -16,7 +16,7 @@ class MainCollectWindowTest {
 
     private fun capture(vararg windows: UiWindow, alsoShown: List<Int> = emptyList(),
                         offscreen: List<Int> = emptyList()) = Capture(
-        windows.toList(), emptyList(), false, area, "two.app", false, false, false, takenAt = 0,
+        windows.toList(), emptyList(), false, area, "two.app", false, false, null, takenAt = 0,
         imageWindows = (windows.map { it.id } + alsoShown).map { CapturedImageWindow(it, 1, null) },
         allWindowIds = (windows.map { it.id } + alsoShown + offscreen).toIntArray(),
     )

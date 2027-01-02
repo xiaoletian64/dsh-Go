@@ -63,6 +63,17 @@ void main() {
   final failed = find.text(appL10n.engineSubscriptionModelsFailed);
   final retry = find.text(appL10n.commonRetry);
 
+  testWidgets('refresh reads a changed catalog without signing out', (tester) async {
+    final reads = await pumpPage(tester, [_catalog(groups: []), _catalog()]);
+    expect(noModels, findsOneWidget);
+    expect(reads(), 1);
+    await tester.tap(find.byTooltip(appL10n.agentModelsRefresh));
+    await settle(tester);
+    expect(reads(), 2);
+    expect(noModels, findsNothing);
+    expect(find.text('GPT-5.1 Codex'), findsOneWidget);
+  });
+
   testWidgets('D5 initial catalog error must not be presented as an empty catalog', (tester) async {
     final reads = await pumpPage(tester, [StateError('review-only unavailable')]);
     final container = ProviderScope.containerOf(tester.element(find.byType(SubscriptionPage)));

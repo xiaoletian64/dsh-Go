@@ -45,6 +45,29 @@ void main() {
     expect(parseDshUiReply(sent)?.chipLabel, contains('方案 B'));
   });
 
+  testWidgets('an earlier failed submission cannot answer or disable a later options card', (tester) async {
+    final failed = PendingPrompt(
+      requestId: 'failed',
+      text: '[dsh-ui reply] 选一个方案\n选择：方案 A',
+      time: DateTime(2026),
+      failureSeq: 1,
+    );
+    final harness = await _pump(tester, _state().copyWith(pending: [failed]));
+    expect(find.text('未送达 · 已保留'), findsOneWidget);
+    await tester.tap(find.text('方案 B'));
+    await pumpFrames(tester);
+    final sent = harness.controllers['s1']!.sent.single;
+    expect(parseDshUiReply(sent)?.chipLabel, contains('方案 B'));
+  });
+
+  testWidgets('an answer still in flight disables the card', (tester) async {
+    final pending = PendingPrompt(requestId: 'sending', text: '[dsh-ui reply] 选一个方案\n选择：方案 A', time: DateTime(2026));
+    final harness = await _pump(tester, _state().copyWith(pending: [pending]));
+    await tester.tap(find.text('方案 B').first);
+    await pumpFrames(tester);
+    expect(harness.controllers['s1']!.sent, isEmpty);
+  });
+
   testWidgets('answered: the user side is a tag and the card is read-only', (tester) async {
     final harness = await _pump(tester, _state(answered: true));
     expect(find.byType(DshUiReplyChip), findsOneWidget);

@@ -389,6 +389,23 @@ void main() {
       expect(at(32, 10, 0), closeTo(30, 18));
     });
 
+    testWidgets('#1437 a forum image is re-encoded even if a small original fits', (tester) async {
+      final source = await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        canvas.drawColor(const ui.Color(0xff116699), ui.BlendMode.src);
+        final image = await recorder.endRecording().toImage(12, 8);
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        image.dispose();
+        return Uint8List.fromList([...data!.buffer.asUint8List(), ...utf8.encode('trailing information')]);
+      });
+      final encoded = (await tester.runAsync(() => shrinkImage(source!, keepOriginal: false)))!;
+      expect(encoded.mediaType, 'image/jpeg');
+      expect((encoded.width, encoded.height), (12, 8));
+      expect(latin1.decode(encoded.bytes), isNot(contains('trailing information')));
+      expect((await tester.runAsync(() => shrinkImage(source!)))!.bytes, same(source));
+    });
+
     testWidgets('large pictures shrink to 1600 on the long side', (tester) async {
       final png = await tester.runAsync(() async {
         final recorder = ui.PictureRecorder();

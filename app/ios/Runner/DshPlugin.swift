@@ -5,51 +5,8 @@ import QuickLook
 import UIKit
 import UserNotifications
 
-/// Resolves localized strings from Runner's `.lproj` bundles following an explicit locale
-/// override, `flutter.app_language` (`lib/state/locale_state.dart`), or system languages,
-/// falling back to English when unsupported.
-enum AppLocalizer {
-  private static func lprojName(for code: String) -> String? {
-    let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if lower.hasPrefix("zh") { return "zh-Hans" }
-    if lower.hasPrefix("ja") { return "ja" }
-    if lower.hasPrefix("ru") { return "ru" }
-    if lower.hasPrefix("es") { return "es" }
-    if lower.hasPrefix("ko") { return "ko" }
-    if lower.hasPrefix("en") { return "en" }
-    return nil
-  }
-
-  private static func loadBundle(_ lproj: String) -> Bundle? {
-    guard let path = Bundle.main.path(forResource: lproj, ofType: "lproj") else { return nil }
-    return Bundle(path: path)
-  }
-
-  private static func bundle(for explicitLocale: String?, followSystem: Bool) -> Bundle? {
-    let candidate: String? = explicitLocale
-      ?? (followSystem ? nil : UserDefaults.standard.string(forKey: "flutter.app_language"))
-    if let candidate, !candidate.isEmpty, candidate != "system" {
-      return loadBundle(lprojName(for: candidate) ?? "en")
-    }
-    for preferred in Locale.preferredLanguages {
-      if let lproj = lprojName(for: preferred) {
-        return loadBundle(lproj)
-      }
-    }
-    return loadBundle("en")
-  }
-
-  static func string(_ key: String, locale: String? = nil, followSystem: Bool = false) -> String {
-    guard let bundle = bundle(for: locale, followSystem: followSystem) else { return key }
-    return bundle.localizedString(forKey: key, value: key, table: nil)
-  }
-}
-
-// The app's own platform channels on iOS. The Android side of each is under
-// android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/. A channel nobody
-// registers reaches Dart as MissingPluginException, which already means "not on
-// this platform": `dsh/runtime` (no local engine), `dsh/update`, `dsh/phone`,
-// `dsh/pet_overlay` and the rest stay that way until there is something to say.
+// AppDelegate registers phone and pet channels separately. Remote-only
+// builds keep runtime/events silent and omit the runtime method channel.
 
 final class DshPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
   private static var instance: DshPlugin?
@@ -90,6 +47,7 @@ final class DshPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
       LaunchChannel(messenger: messenger),
       StartupChannel(messenger: messenger),
       LaunchClipChannel(messenger: messenger, textures: registrar.textures()),
+      MediaVideoChannel(messenger: messenger, textures: registrar.textures()),
       NativeFilesChannel(messenger: messenger),
       NativeMediaChannel(messenger: messenger),
       IslandsChannel(registrar: registrar),
@@ -474,8 +432,10 @@ private struct LocalEngineFiles {
         // Never recurse into or publish a symlink from the output scan.
         if type == .typeDirectory {
           if level < maxDepth { walk(entry, level: level + 1) }
-        } else if type == .typeRegular, let path = resolve(entry.path),
-          path.hasPrefix(expected + "/"),
+        } else if type == .typeRegular, let path = canonical(entry.path),
+          // Entries already use the current root. Reuse their attributes only
+          // if resolving the path still identifies the same output location.
+          path == entry.path, path.hasPrefix(expected + "/"), manager.isReadableFile(atPath: path),
           let size = values[.size] as? NSNumber, let modified = values[.modificationDate] as? Date
         {
           rows.append(["path": path, "bytes": size.int64Value, "modified": Int64(modified.timeIntervalSince1970 * 1000)])
@@ -488,11 +448,14 @@ private struct LocalEngineFiles {
 }
 
 /// Opening, saving and previewing the files a turn produced.
-private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
+private final class FilesChannel: NSObject, QLPreviewControllerDataSource, UIDocumentPickerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
   private let channel: FlutterMethodChannel
   private let pdfQueue = DispatchQueue(label: "dsh.pdf")
   private var pdf: (path: String, document: PDFDocument)?
   private var previewing: URL?
+  private var saving: (picker: UIDocumentPickerViewController, reply: FlutterResult)?
 
   init(messenger: any FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "dsh/files", binaryMessenger: messenger)
@@ -502,6 +465,9 @@ private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
       let args = arguments(call)
       let path = args["path"] as? String ?? ""
       switch call.method {
+      case "pasteImage":
+        guard let maxBytes = args["maxBytes"] as? Int else { return result(nil) }
+        ShareChannel.pasteImage(from: UIPasteboard.general.itemProviders, maxBytes: maxBytes, result: result)
       case "resolveGuest":
         self.pdfQueue.async {
           let path = self.localFiles.resolve(path)
@@ -515,7 +481,12 @@ private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
         }
       case "open":
         self.open(path: path, name: args["name"] as? String, chooser: args["chooser"] as? Bool ?? false, result: result)
-      case "saveToDownloads": self.save(path: path, name: args["name"] as? String, result: result)
+      case "saveToDownloads":
+        if args["chooseLocation"] as? Bool == true {
+          self.chooseDocument(path: path, result: result)
+        } else {
+          self.save(path: path, name: args["name"] as? String, result: result)
+        }
       case "pdfInfo": self.pdfInfo(path: path, result: result)
       case "pdfPage":
         self.pdfPage(path: path, page: args["page"] as? Int ?? 0, width: args["width"] as? Int ?? 0, result: result)
@@ -588,6 +559,38 @@ private final class FilesChannel: NSObject, QLPreviewControllerDataSource {
   }
 
   // Save
+
+  /// The exporter has already staged the ZIP under its displayed file name.
+  /// Keep it alive in Dart until the system finishes copying or the user cancels.
+  private func chooseDocument(path: String, result: @escaping FlutterResult) {
+    guard saving == nil, let top = topViewController() else {
+      return result(FlutterError(code: "busy", message: "cannot present save picker", details: nil))
+    }
+    let picker = UIDocumentPickerViewController(forExporting: [URL(fileURLWithPath: path)], asCopy: true)
+    saving = (picker, result)
+    picker.delegate = self
+    picker.presentationController?.delegate = self
+    top.present(picker, animated: true)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let current = saving, current.picker === controller else { return }
+    saving = nil
+    current.reply(urls.first?.absoluteString)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    guard let current = saving, current.picker === controller else { return }
+    saving = nil
+    current.reply(FlutterError(code: "cancelled", message: nil, details: nil))
+  }
+
+  // Interactive dismissal may bypass the document picker delegate.
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    if let picker = presentationController.presentedViewController as? UIDocumentPickerViewController {
+      documentPickerWasCancelled(picker)
+    }
+  }
 
   /// Into the app's Documents, which the Files app shows under the app's name
   /// (UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace). No dialog, like the

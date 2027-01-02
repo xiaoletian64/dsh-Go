@@ -69,9 +69,24 @@ class ShizukuCleanupTest {
     @Test fun timeoutDoesNotCompleteOrReplaceTheOldCleanup() {
         val cleanup = ShizukuCleanup()
         assertEquals("unbindTimeout", cleanup.await(0, TimeUnit.MILLISECONDS))
+        assertFalse(cleanup.failed)
         assertEquals("unbindTimeout", cleanup.await(0, TimeUnit.MILLISECONDS))
         cleanup.complete(null)
+        assertFalse(cleanup.failed)
         assertNull(cleanup.await(0, TimeUnit.MILLISECONDS))
+    }
+
+    @Test fun statusReportsOnlyTheFailedAttemptUntilCleanupIsRetried() {
+        for (reason in listOf("unbindFailed", "unbindDispatchFailed")) {
+            val previous = ShizukuCleanup()
+            previous.complete(reason)
+            assertTrue(previous.failed)
+            val retry = ShizukuCleanup()
+            assertFalse(retry.failed)
+            retry.complete(null)
+            assertFalse(retry.failed)
+            assertTrue(previous.failed)
+        }
     }
 
     @Test fun aLaterCleanupAttemptCannotCompleteTheOldAttempt() {

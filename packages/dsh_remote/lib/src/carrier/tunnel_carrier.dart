@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'package:dsh_client/dsh_client.dart';
 
 import '../channel/rpc_client.dart';
+import '../protocol/messages.dart' show binaryUploadChunkBytes, binaryUploadMethod;
 import '../state.dart';
 import '../transport/transport.dart';
 import '../util/bytes.dart';
@@ -23,7 +24,12 @@ part 'remote_endpoints.dart';
 part 'workspace_download.dart';
 
 /// Omit binary results from diagnostics, including base64 on older Hosts.
-const Set<String> base64ResultEndpoints = {'workspaceFiles/readBytes', 'officeToPdf/render', 'officeKit/render', agentBackendsImageEndpoint};
+const Set<String> base64ResultEndpoints = {
+  'workspaceFiles/readBytes',
+  'officeToPdf/render',
+  'officeKit/render',
+  agentBackendsImageEndpoint,
+};
 
 String _hostEndpoint(String endpoint, String? version) {
   final relocation = switch (endpoint) {
@@ -86,9 +92,13 @@ class RemoteHostSession {
   final RemoteNetworkDiagnostics? networkDiagnostics;
   final Future<RemoteNetworkDiagnostics> Function()? inspectNetwork;
 
+  // A probe can finish after reconnect. Only callers on this tunnel share it.
+  Future<bool>? _probing;
+
   // Generic transfer support is not evidence of file receipt support.
   bool _hasIssuedReceipt = false;
 
+  bool get supportsAsyncCompaction => capabilities.contains('remote.compaction.async.v1');
   bool get supportsTransfer => capabilities.contains('harness.remote.transfer.v1');
   bool get supportsStreamTransfer => capabilities.contains('harness.remote.stream.transfer.v1');
 
@@ -119,16 +129,19 @@ typedef RemoteSessionOpener = Future<RemoteHostSession> Function(RemoteFailure? 
 ///   `RATE_LIMITED`, ...) surface as `{ok: false}` [DshRemoteException]s.
 class RemoteTunnelCarrier extends DshCarrier
     with _WorkspaceDownload
-    implements WorkspaceUploadCarrier, InlineFileUploadCarrier, SessionListCarrier {
+    implements WorkspaceUploadProgressCarrier, InlineFileUploadCarrier, SessionListCarrier {
   RemoteTunnelCarrier({
     required this.hostId,
     required RemoteSessionOpener open,
     this.callTimeout = const Duration(seconds: 65),
-    this.streamControlTimeout = const Duration(seconds: 15),
+    Duration? streamControlTimeout,
     this.healthInterval = const Duration(seconds: 25),
     this.healthTimeout = const Duration(seconds: 10),
     DshTracer? tracer,
-  }) : _open = open,
+  }) : streamControlTimeout = streamControlTimeout ?? _defaultControlTimeout,
+       _followOpenTimeout =
+           streamControlTimeout ?? (callTimeout > _defaultControlTimeout ? callTimeout : _defaultControlTimeout),
+       _open = open,
        _tracer = tracer;
 
   final String hostId;
@@ -137,7 +150,12 @@ class RemoteTunnelCarrier extends DshCarrier
   /// Ordinary unary deadline. Speech recognition has its own budget.
   @override
   final Duration callTimeout;
+  static const _defaultControlTimeout = Duration(seconds: 15);
   final Duration streamControlTimeout;
+
+  // Hosts can prepare history before acknowledging session/follow. Give that
+  // open the ordinary RPC budget unless the caller set an explicit deadline.
+  final Duration _followOpenTimeout;
 
   /// `harness.transport.describe` health probe cadence and deadline. The
   /// periodic probe is skipped while the Host keeps sending: a busy channel is
@@ -150,7 +168,6 @@ class RemoteTunnelCarrier extends DshCarrier
   RemoteHostSession? _session;
   Future<RemoteHostSession>? _opening;
   Timer? _health;
-  Future<bool>? _probing;
   bool _closed = false;
   RemoteFailure? _lastFailure;
   final StreamController<RemoteFailure> _failures = StreamController.broadcast();
@@ -174,7 +191,10 @@ class RemoteTunnelCarrier extends DshCarrier
   @override
   bool canSendInlineFile(Map<String, Object?> args, int encodedDataBytes) {
     final live = _session;
-    if (live != null && !live.isClosed && live.supportsTransfer && (!supportsWorkspaceUpload || live._hasIssuedReceipt)) {
+    if (live != null &&
+        !live.isClosed &&
+        live.supportsTransfer &&
+        (!supportsWorkspaceUpload || live._hasIssuedReceipt)) {
       return true;
     }
     final overhead = utf8ByteLength(jsonEncode(_request('fileUploads/upload', args)));
@@ -259,7 +279,14 @@ class RemoteTunnelCarrier extends DshCarrier
       failure = _lastFailure ?? _failureFromError(mux.lastError);
     }
     final previous = _state;
-    if (previous != null && previous.phase == phase && previous.failure?.code == failure?.code) {
+    // ICE, Control and Relay failures can share both codes across retries.
+    final causeChanged =
+        failure != null && failure.code == 'CONNECTION_FAILED' && failure.message != previous?.failure?.message;
+    if (previous != null &&
+        previous.phase == phase &&
+        previous.failure?.code == failure?.code &&
+        previous.failure?.closeCode == failure?.closeCode &&
+        !causeChanged) {
       return;
     }
     final next = RemoteConnectionState(
@@ -317,7 +344,9 @@ class RemoteTunnelCarrier extends DshCarrier
           _session = null;
           _health?.cancel();
           if (reason.code != 'CLIENT_CLOSED') {
-            _recordFailure(RemoteFailure(reason.code, reason.message, retryable: reason.retryable));
+            _recordFailure(
+              RemoteFailure(reason.code, reason.message, retryable: reason.retryable, closeCode: reason.closeCode),
+            );
           }
         }
       }),
@@ -344,16 +373,30 @@ class RemoteTunnelCarrier extends DshCarrier
     final session = _session;
     if (session == null) return Future.value(true);
     session.rpc.channel.checkControlHealth();
-    return _probing ??= _check(session, timeout ?? healthTimeout).whenComplete(() => _probing = null);
+    return session._probing ??= _check(session, timeout).whenComplete(() => session._probing = null);
   }
 
-  Future<bool> _check(RemoteHostSession session, Duration timeout) async {
+  Future<bool> _check(RemoteHostSession session, Duration? timeout) async {
+    final probe = Stopwatch()..start();
     try {
-      await session.rpc.call('harness.transport.describe', const <String, Object?>{}, timeout: timeout);
+      await session.rpc.call(
+        'harness.transport.describe',
+        const <String, Object?>{},
+        timeout: timeout ?? healthTimeout,
+      );
     } on RemoteRpcException catch (error) {
       if (!error.isLocal || _session != session) return true; // a Host answer is a healthy channel
       if (error.code == 'RATE_LIMITED') return true; // No RPC slot was available to send the probe.
-      _recordFailure(RemoteFailure('CONNECTION_FAILED', 'Health check failed: ${error.message}', retryable: true));
+      // A slow describe can time out despite other replies. Measure the
+      // actual wait: the timer may itself be delayed on a busy isolate.
+      if (error.code == 'RPC_TIMEOUT') {
+        if (probe.elapsed > session.rpc.sinceInbound) return true;
+        // A blocked download can delay both replies. Confirm once, without
+        // replaying the application call or extending an explicit deadline.
+        if (timeout == null && session.rpc.hasPendingCalls) return _check(session, healthTimeout);
+      }
+      final code = error.code == 'RPC_TIMEOUT' ? error.code : 'CONNECTION_FAILED';
+      _recordFailure(RemoteFailure(code, 'Health check failed: ${error.message}', retryable: true));
       await session.close();
       return false;
     }
@@ -429,7 +472,16 @@ class RemoteTunnelCarrier extends DshCarrier
     final forceTransfer = isDsBotCall && args['endpoint'] == 'state' && session.supportsTransfer;
     Uint8List? encoded;
     if (forceTransfer || _mayExceedJsonBytes(request, directRemoteCallBytes)) {
-      encoded = utf8.encode(jsonEncode(request));
+      if (endpoint == 'fileUploads/upload') {
+        // The receipt payload is one large base64 string. Build its transfer
+        // envelope off the UI isolate before dispatching on the same tunnel.
+        encoded = await _encodeLargeUpload(request);
+        if (_closed || _session != session || session.isClosed) {
+          throw const DshCarrierLostException('remote connection closed while preparing an upload');
+        }
+      } else {
+        encoded = utf8.encode(jsonEncode(request));
+      }
     }
     Object? response;
     try {
@@ -442,7 +494,9 @@ class RemoteTunnelCarrier extends DshCarrier
         response = await _callTransferred(session, endpoint, encoded!, timeout, clock: clock);
       } else {
         try {
-          final budget = clock != null ? _remaining(timeout!, clock) : timeout ?? (speech ? _speechTimeout : callTimeout);
+          final budget = clock != null
+              ? _remaining(timeout!, clock)
+              : timeout ?? (speech ? _speechTimeout : callTimeout);
           response = await session.rpc.call('harness.remote.call', request, timeout: budget);
         } on RemoteRpcException catch (error) {
           if (!error.isLocal && _dispatchRefusals.contains(error.code)) {
@@ -467,10 +521,12 @@ class RemoteTunnelCarrier extends DshCarrier
       final receipt = asString(asMap(result.value)?['receiptId']);
       if (receipt != null && receipt.trim().isNotEmpty) session._hasIssuedReceipt = true;
     }
-    _tracer?.call(DshTraceEntry('in', 'rpc', {
-      'endpoint': endpoint,
-      if (!privatePayload && !base64ResultEndpoints.contains(endpoint)) 'body': response,
-    }));
+    _tracer?.call(
+      DshTraceEntry('in', 'rpc', {
+        'endpoint': endpoint,
+        if (!privatePayload && !base64ResultEndpoints.contains(endpoint)) 'body': response,
+      }),
+    );
     return result;
   }
 
@@ -631,10 +687,15 @@ class RemoteTunnelCarrier extends DshCarrier
 
   // ---------------------------------------------------------------------------
   // Workspace files (independent top-level RPCs, not Gateway endpoints).
-  // Wire contract: plugin 0.6.2, ds-harness-remote commit 479b943.
+  // Base contract: plugin 0.6.2. Optional DSHUP v1: ds-harness-remote c93c5288.
 
   @override
-  Future<WorkspaceUploadedFile> uploadWorkspaceFile(String sessionId, List<int> bytes, {required String name}) async {
+  Future<WorkspaceUploadedFile> uploadWorkspaceFile(
+    String sessionId,
+    List<int> bytes, {
+    required String name,
+    void Function(int receivedBytes)? onProgress,
+  }) async {
     final session = _session;
     if (!supportsWorkspaceUpload || session == null) {
       throw const DshRemoteException(
@@ -657,6 +718,7 @@ class RemoteTunnelCarrier extends DshCarrier
     }
     final uploadId = uuidV7();
     final scope = <String, Object?>{'sessionId': sessionId, 'uploadId': uploadId};
+    final binary = session.capabilities.contains('workspace.upload.binary.v1');
     var committed = false;
     try {
       final opened = asMap(
@@ -664,15 +726,21 @@ class RemoteTunnelCarrier extends DshCarrier
           ...scope,
           'name': name,
           'totalBytes': totalBytes,
+          if (binary) 'encoding': 'binary-v1',
         }),
       );
       final chunkBytes = opened?['chunkBytes'];
-      if (opened?['uploadId'] != uploadId || chunkBytes is! int || chunkBytes < 1 || chunkBytes > 64 * 1024) {
+      if (opened?['uploadId'] != uploadId ||
+          (binary && opened?['encoding'] != 'binary-v1') ||
+          chunkBytes is! int ||
+          chunkBytes < 1 ||
+          chunkBytes > (binary ? binaryUploadChunkBytes : 64 * 1024)) {
         throw const DshRemoteException('INVALID_MESSAGE', 'Invalid workspace upload open acknowledgement.');
       }
-      for (var offset = 0; offset < totalBytes;) {
+
+      Future<int> sendChunk(int offset) async {
         final end = offset + chunkBytes < totalBytes ? offset + chunkBytes : totalBytes;
-        final List<int> chunk;
+        final Uint8List chunk;
         if (bytes is Uint8List) {
           chunk = Uint8List.sublistView(bytes, offset, end);
         } else {
@@ -680,20 +748,42 @@ class RemoteTunnelCarrier extends DshCarrier
           if (slice.any((byte) => byte < 0 || byte > 255)) {
             throw const DshRemoteException('INVALID_MESSAGE', 'Invalid workspace upload bytes.');
           }
-          chunk = slice;
+          chunk = Uint8List.fromList(slice);
         }
         final ack = asMap(
-          await _workspaceUploadCall(session, 'workspace.upload.chunk', {
+          await _workspaceUploadCall(session, binary ? binaryUploadMethod : 'workspace.upload.chunk', {
             ...scope,
             'offset': offset,
-            'data': base64Encode(chunk),
+            'data': binary ? chunk : base64Encode(chunk),
           }),
         );
         if (ack?['uploadId'] != uploadId || ack?['receivedBytes'] != end || ack?['receivedBytes'] is! int) {
           throw const DshRemoteException('INVALID_MESSAGE', 'Invalid workspace upload chunk acknowledgement.');
         }
-        offset = end;
+        return chunk.length;
       }
+
+      // Claim offsets synchronously to keep wire order. Each binary slot can
+      // refill as soon as its own acknowledgement arrives, up to four in flight.
+      var next = 0, received = 0;
+      var failed = false;
+      Future<void> sendNext() async {
+        while (!failed && next < totalBytes) {
+          final offset = next;
+          next += chunkBytes;
+          try {
+            final accepted = await sendChunk(offset);
+            if (failed) return;
+            received += accepted;
+            onProgress?.call(received);
+          } catch (_) {
+            failed = true;
+            rethrow;
+          }
+        }
+      }
+
+      await Future.wait([for (var i = 0; i < (binary ? 4 : 1); i++) sendNext()], eagerError: true);
       final result = asMap(await _workspaceUploadCall(session, 'workspace.upload.commit', scope));
       final finalName = result?['name'];
       if (finalName is! String ||
@@ -737,7 +827,10 @@ class RemoteTunnelCarrier extends DshCarrier
   }
 
   static final RegExp _unsafeWorkspaceNameChars = RegExp(r'[\x00-\x1f\x7f/\\<>:"|?*]');
-  static final RegExp _reservedWorkspaceName = RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', caseSensitive: false);
+  static final RegExp _reservedWorkspaceName = RegExp(
+    r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
+    caseSensitive: false,
+  );
 
   static bool _safeWorkspaceUploadName(String name, {int maxBytes = 220}) =>
       name.isNotEmpty &&
@@ -805,15 +898,19 @@ Map<String, Object?> _serviceDetails(Map<String, Object?> error) {
 }
 
 /// One secure connection seen as a mux link.
-class _TunnelLink implements DshMuxLink {
+class _TunnelLink implements MuxTransferLink {
   _TunnelLink(this._carrier, this._session);
 
   final RemoteTunnelCarrier _carrier;
   final RemoteHostSession _session;
   final Set<String> _streams = {};
   final Map<String, Future<void>> _pendingFrames = {};
+  // Frame handling is serial within each stream, so only one transfer can be active.
+  final _frameTransfers = <String, String>{};
   StreamSubscription<RemoteEvent>? _events;
   DshMuxFrameHandler? _onFrame;
+  @override
+  void Function(String, MuxTransferProgress)? onTransfer;
   DshMuxLossHandler? _onLost;
   bool _closed = false;
 
@@ -863,7 +960,9 @@ class _TunnelLink implements DshMuxLink {
         'error': {
           'code': error is RemoteRpcException ? error.code : 'INVALID_MESSAGE',
           'message': 'Remote stream transfer failed: $error',
-          'details': const <String, Object?>{},
+          // A read consumes its index on the Host. Let watch reopen the
+          // stream on a transient failure instead of replaying that index.
+          'details': {if (error is RemoteRpcException && error.retryable) 'retryable': true},
         },
       });
     });
@@ -875,7 +974,11 @@ class _TunnelLink implements DshMuxLink {
     );
   }
 
-  Future<Map<String, Object?>> _readFrame(String streamId, Map<String, Object?> data) async {
+  void _emitItem(String streamId, Map<String, Object?> frame) {
+    _emit({'type': 'item', 'streamId': streamId, 'value': frame['value']});
+  }
+
+  Future<void> _deliverTransferredFrame(String streamId, Map<String, Object?> data) async {
     final descriptor = asMap(data['transfer']);
     final id = asString(descriptor?['transferId']);
     if (!_session.supportsStreamTransfer ||
@@ -885,6 +988,7 @@ class _TunnelLink implements DshMuxLink {
         !RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(id)) {
       throw const DshProtocolException('Unnegotiated or ambiguous remote stream transfer');
     }
+    _frameTransfers[streamId] = id;
     try {
       final bytes = asInt(descriptor['totalBytes']);
       final chunks = asInt(descriptor['totalChunks']);
@@ -895,15 +999,28 @@ class _TunnelLink implements DshMuxLink {
           chunks != (bytes + remoteTransferChunkBytes - 1) ~/ remoteTransferChunkBytes) {
         throw const DshProtocolException('Invalid remote stream transfer descriptor');
       }
-      final watch = Stopwatch()..start();
       final out = BytesBuilder(copy: false);
+      void progress(int count) {
+        if (chunks! <= 1) return;
+        onTransfer?.call(streamId, (
+          receivedBytes: out.length,
+          totalBytes: bytes,
+          receivedChunks: count,
+          totalChunks: chunks,
+        ));
+      }
+
+      progress(0);
       for (var index = 0; index < chunks!; index++) {
-        if (_closed || !_streams.contains(streamId)) throw const DshClosedException('Stream cancelled');
-        final remainingTime = _carrier.callTimeout - watch.elapsed;
-        if (remainingTime <= Duration.zero) throw const DshProtocolException('Remote stream transfer timed out');
+        // Budget each read separately. A large snapshot can take longer than
+        // a single RPC while the Host keeps delivering chunks.
         final chunk = asMapOrEmpty(
-          await _rpc.call('harness.remote.transfer.read', {'transferId': id, 'index': index}, timeout: remainingTime),
+          await _rpc.call('harness.remote.transfer.read', {
+            'transferId': id,
+            'index': index,
+          }, timeout: _carrier.callTimeout),
         );
+        if (_closed || !_streams.contains(streamId)) throw const DshClosedException('Stream cancelled');
         final text = asString(chunk['data']);
         if (chunk['transferId'] != id || chunk['index'] != index || text == null) {
           throw const DshProtocolException('Out-of-order remote stream transfer');
@@ -915,6 +1032,7 @@ class _TunnelLink implements DshMuxLink {
           throw const DshProtocolException('Invalid remote stream transfer chunk');
         }
         out.add(decoded);
+        progress(index + 1);
       }
       final payload = out.takeBytes();
       final frame = asMap(
@@ -928,14 +1046,23 @@ class _TunnelLink implements DshMuxLink {
           frame.containsKey('transfer')) {
         throw const DshProtocolException('Invalid transferred remote stream frame');
       }
-      return frame;
+      // A complete snapshot can render now. Keep the cleanup acknowledgement
+      // in this stream's queue so subsequent frames still respect backpressure.
+      if (_streams.contains(streamId)) _emitItem(streamId, frame);
     } finally {
-      // Releases Host backpressure even on malformed data or cancellation.
-      try {
-        await _rpc.call('harness.remote.transfer.close', {'transferId': id}, timeout: const Duration(seconds: 5));
-      } on Object {
-        /* The connection may already have gone away. */
-      }
+      await _releaseFrame(streamId);
+    }
+  }
+
+  // Cancellation must release Host backpressure even if transfer.read is
+  // still waiting. The read's finally then has nothing left to close.
+  Future<void> _releaseFrame(String streamId) async {
+    final id = _frameTransfers.remove(streamId);
+    if (id == null || _rpc.isClosed) return;
+    try {
+      await _rpc.call('harness.remote.transfer.close', {'transferId': id}, timeout: const Duration(seconds: 5));
+    } on Object {
+      /* The connection may already have gone away. */
     }
   }
 
@@ -947,9 +1074,8 @@ class _TunnelLink implements DshMuxLink {
     switch (event.event) {
       case 'harness.remote.frame':
         if (data!['hasValue'] != true) return;
-        final frame = data.containsKey('transfer') ? await _readFrame(streamId, data) : data;
-        if (_closed || !_streams.contains(streamId)) return;
-        _emit({'type': 'item', 'streamId': streamId, 'value': frame['value']});
+        if (data.containsKey('transfer')) return _deliverTransferredFrame(streamId, data);
+        _emitItem(streamId, data);
       case 'harness.remote.stream.closed':
         _streams.remove(streamId);
         switch (data!['reason']) {
@@ -999,7 +1125,7 @@ class _TunnelLink implements DshMuxLink {
           'endpoint': endpoint,
           'payload': payload,
           if (_session.supportsStreamTransfer) 'transferFrames': true,
-        }, timeout: _carrier.streamControlTimeout)
+        }, timeout: endpoint == 'session/follow' ? _carrier._followOpenTimeout : _carrier.streamControlTimeout)
         .then(
           (_) {},
           onError: (Object error) {
@@ -1018,9 +1144,12 @@ class _TunnelLink implements DshMuxLink {
                 'code': code,
                 'message': message,
                 'details': {
-                  if (error is RemoteRpcException && !error.isLocal && code == 'METHOD_NOT_ALLOWED')
-                    ...{'endpoint': endpoint, 'remote': true},
+                  if (error is RemoteRpcException && !error.isLocal && code == 'METHOD_NOT_ALLOWED') ...{
+                    'endpoint': endpoint,
+                    'remote': true,
+                  },
                   if (error is RemoteRpcException) ...asMapOrEmpty(error.details),
+                  if (error is RemoteRpcException && error.retryable) 'retryable': true,
                 },
               },
             });
@@ -1033,6 +1162,7 @@ class _TunnelLink implements DshMuxLink {
     _rpc
         .call('harness.remote.stream.close', {'streamId': streamId}, timeout: _carrier.streamControlTimeout)
         .then((_) {}, onError: (Object _) {});
+    unawaited(_releaseFrame(streamId));
   }
 
   @override
@@ -1118,6 +1248,9 @@ bool _mayExceedJsonBytes(Object? value, int limit) {
 
   return walk(value, 0);
 }
+
+Future<Uint8List> _encodeLargeUpload(Map<String, Object?> request) =>
+    Isolate.run(() => utf8.encode(jsonEncode(request)), debugName: 'dsh-upload-json');
 
 Future<T> _decodeLargeTransfer<T>(Uint8List bytes, T Function(String) decode) =>
     Isolate.run(() => decode(utf8.decode(bytes)), debugName: 'dsh-transfer-json');

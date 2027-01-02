@@ -3,6 +3,7 @@
 # Preserve maxBytes=0 raw progress and spill/gap metadata while combining fast paths; 0.3 already passes this constraint but the optimized paths must not dereference an absent chunk; test: subprocess-zero-tail.test.mjs.
 # Complete spill Buffer writes or discard partial recovery files; 0.3 accepts a short writeSync count as complete; test: subprocess-spill-short.test.mjs (real RLIMIT_FSIZE short writes/EFBIG and recovery).
 # Resolve Direct executables and pass PTY launch through its process adapter; 0.3 uses native host names and node-pty bypasses child_process hooks; tests: direct-runtime-boundaries.test.mjs, direct-runtime-pty.test.mjs.
+# A Linux scope bootstrap consumes cwd/argv outside Direct's guest path adapter. Keep Direct on the existing process-tree owner; test: direct-runtime-pty.test.mjs.
 --- a/node_modules/@deepseek-ai/dsh-subprocess-local/lib/output.js
 +++ b/node_modules/@deepseek-ai/dsh-subprocess-local/lib/output.js
 @@ -1,4 +1,4 @@
@@ -109,7 +110,15 @@
  		if (command.length === 0) throw new Error("subprocess-local: executable must be non-empty");
  		signal?.throwIfAborted();
  		const environment = childEnv(env);
-@@ -1667,7 +1668,8 @@
+@@ -1601,1 +1602,6 @@
+-			const decision = this.linuxScope.select();
++			// The native scope bootstrap would receive guest paths before Direct can map them.
++			if (globalThis[Symbol.for("dsh.go.direct")]?.command) {
++				this.warnFallback(platform, kind, "the native scope bootstrap cannot resolve Direct guest paths");
++				return "fallback";
++			}
++			const decision = this.linuxScope.select();
+@@ -1667,7 +1673,8 @@
  				options.cwd = scope.cwd;
  				options.env = scope.env;
  			}

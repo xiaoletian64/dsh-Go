@@ -13,6 +13,7 @@ import android.os.Build
 import android.net.Uri
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.injectGuard
 import io.github.ccch1mneyyy.dsh_app.R
+import io.github.ccch1mneyyy.dsh_app.notify.LiveActivity
 import io.github.ccch1mneyyy.dsh_app.shortcuts.EntryActivity
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -192,9 +193,13 @@ class NotificationGate(
         intent.data = Uri.fromParts("dsh-phone-result", key, draftId)
         val pi = PendingIntent.getActivity(app, RESULT_ID, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val title = when {
+            display == null -> AppStrings.get(app, R.string.phone_prompt_result_title)
+            LiveActivity.hidePhoneDetails(app) -> AppStrings.APP_NAME
+            else -> AppStrings.get(app, R.string.phone_skill_draft_title, display)
+        }
         nm.notify(key, RESULT_ID, builder(channel).setSmallIcon(R.drawable.ic_stat_dsh)
-            .setContentTitle(PhoneNotificationMarker.label(if (display == null) AppStrings.get(app, R.string.phone_prompt_result_title)
-                else AppStrings.get(app, R.string.phone_skill_draft_title, display)))
+            .setContentTitle(PhoneNotificationMarker.label(title))
             .setContentText(AppStrings.get(app, if (display == null) R.string.phone_prompt_result_text else R.string.phone_skill_draft_open))
             .setContentIntent(pi).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
         true

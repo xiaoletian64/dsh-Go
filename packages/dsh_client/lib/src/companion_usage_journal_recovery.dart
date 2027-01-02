@@ -44,11 +44,16 @@ const _noCheckpointOnClose = 1006;
   return (probe: null, otherHandle: otherHandle);
 }
 
-(String, String)? _journalDescriptorIdentity(String process, Link fd) {
+({String? inode, String? mount}) _journalDescriptorInfo(String process, Link fd) {
   final slot = fd.path.substring(fd.path.lastIndexOf('/') + 1);
   final info = File('$process/fdinfo/$slot').readAsLinesSync();
   final inode = info.where((line) => line.startsWith('ino:')).firstOrNull?.substring(4).trim();
   final mount = info.where((line) => line.startsWith('mnt_id:')).firstOrNull?.substring(7).trim();
+  return (inode: inode, mount: mount);
+}
+
+(String, String)? _journalDescriptorIdentity(String process, Link fd) {
+  final (:inode, :mount) = _journalDescriptorInfo(process, fd);
   if (inode == null || mount == null) {
     return null;
   }
@@ -90,7 +95,14 @@ int? _journalHandleCount(String path) {
       } on PathNotFoundException {
         // The enumeration itself can have already closed its directory handle.
         continue;
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
+        // An inherited log descriptor can name a path outside our mount
+        // namespace. A different inode rules it out even without its mount.
+        if (Platform.isLinux && handle is Link && error.osError?.errorCode == 2) {
+          ownId ??= _openJournalIdentity('/proc/self', entries, target);
+          final inode = _journalDescriptorInfo('/proc/self', handle).inode;
+          if (ownId != null && inode != null && inode != ownId.$2) continue;
+        }
         // Other entries can still prove that a second reader is present.
         incomplete = true;
       }

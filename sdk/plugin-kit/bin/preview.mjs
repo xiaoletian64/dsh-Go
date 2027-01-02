@@ -85,7 +85,20 @@ export function main(argv, run = spawnSync) {
       ...cmd.options, cwd: appDir, stdio: 'inherit', env: { ...process.env, DSH_PLUGIN_PREVIEW_REQUEST: join(job.out, 'request.json') },
     })
     if (result.error) throw result.error
-    if (result.status !== 0) { process.stderr.write(`Flutter preview failed; partial output: ${job.out}\n`); return 3 }
+    if (result.status !== 0) {
+      process.stderr.write(`Flutter preview failed; partial output: ${job.out}\n`)
+      if (!job.request.themes.some(theme => existsSync(join(job.out, `${theme}.png`)))) {
+        process.stderr.write(job.opts.lang === 'zh'
+          ? '若日志显示 “Connection closed before test suite loaded”，请等其他 Flutter 测试结束，用新的 --out 目录重试。\n'
+          : 'For “Connection closed before test suite loaded”, wait for other Flutter tests to finish and retry with a new --out directory.\n')
+        if (process.platform === 'win32' && /[^\x00-\x7f]/.test(appDir)) {
+          process.stderr.write(job.opts.lang === 'zh'
+            ? '若 shaderc 找不到已存在的文件，请尝试将仓库放在纯 ASCII 路径下。\n'
+            : 'If shaderc cannot find an existing include, try an ASCII-only checkout path.\n')
+        }
+      }
+      return 3
+    }
     let nativeFatal = false
     for (const theme of job.request.themes) {
       if (!existsSync(join(job.out, `${theme}.png`))) throw new Error(`Flutter did not write ${theme}.png`)

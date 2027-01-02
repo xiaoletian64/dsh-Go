@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
-import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,9 +14,10 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import io.github.ccch1mneyyy.dsh_app.phone.SafetyRules
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.Box
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.PhoneA11yService
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.TreeCapture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
@@ -44,50 +44,18 @@ class SkydiveA11yExecutor(private val appContext: Context) {
 
     fun isConnected(): Boolean = PhoneA11yService.isConnected()
 
+    // Accessibility draws the whole stroke on release. Discard stale points without a gesture.
+    fun cancelDrag() = synchronized(dragLock) { dragPoints.clear() }
+
     fun close() {
-        synchronized(dragLock) { dragPoints.clear() }
+        cancelDrag()
         runCatching { gestureThread.quitSafely() }
     }
 
     /** Returns the top-most application or full-screen system window package on the main display. */
     fun foregroundPackage(physW: Int, physH: Int): String? {
         val service = PhoneA11yService.instance ?: return null
-        val screenArea = (physW.toLong() * physH.toLong()).coerceAtLeast(1L)
-        val windows = runCatching { service.windows }.getOrNull()
-        if (!windows.isNullOrEmpty()) {
-            val rect = Rect()
-            try {
-                for (w in windows.sortedByDescending { it.layer }) {
-                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        w.type != AccessibilityWindowInfo.TYPE_SYSTEM
-                    ) continue
-                    w.getBoundsInScreen(rect)
-                    val interW = (minOf(rect.right, physW) - maxOf(rect.left, 0)).coerceAtLeast(0)
-                    val interH = (minOf(rect.bottom, physH) - maxOf(rect.top, 0)).coerceAtLeast(0)
-                    val share = (interW.toLong() * interH.toLong()).toDouble() / screenArea.toDouble()
-                    if (share <= 0.0) continue
-                    if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM && share < 0.5) continue
-                    val root = runCatching { w.root }.getOrNull()
-                        ?: (if (w.isActive || w.isFocused) runCatching { service.rootInActiveWindow }.getOrNull() else null)
-                        ?: continue
-                    try {
-                        val pkg = root.packageName?.toString()
-                        if (!pkg.isNullOrBlank()) return pkg
-                    } finally {
-                        releaseNode(root)
-                    }
-                }
-            } finally {
-                @Suppress("DEPRECATION")
-                if (Build.VERSION.SDK_INT < 33) windows.forEach { runCatching { it.recycle() } }
-            }
-        }
-        val activeRoot = runCatching { service.rootInActiveWindow }.getOrNull() ?: return null
-        return try {
-            activeRoot.packageName?.toString()
-        } finally {
-            releaseNode(activeRoot)
-        }
+        return TreeCapture.foregroundPackage(service, Box(0, 0, physW, physH))
     }
 
     fun execute(

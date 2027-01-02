@@ -9,6 +9,7 @@ import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/state/update_state.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/onboarding/api_key_page.dart';
 import 'package:dsh_app/ui/onboarding/onboarding_scaffold.dart';
@@ -19,6 +20,7 @@ import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/web/local_web_screen.dart';
+import 'package:dsh_app/update/version.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -145,19 +147,22 @@ void main() {
     },
   );
 
-  // Below the fold of the settings page (about, licences).
+  // Anchor to the last row so adding settings above it can't push it out of the shot.
   goldenBoth(
     'settings_bottom',
     () => const SettingsScreen(),
     overrides: () => [
+      appUpdateProvider.overrideWithBuild((_, _) => const AppUpdateState(current: AppVersion(1, 0, 2, build: 1))),
       localRuntimeProvider.overrideWith(
         () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
       ),
       settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
     ],
     before: (tester) async {
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -3000));
-      await tester.pump(const Duration(milliseconds: 600));
+      final about = find.text('关于 DSH Go');
+      await tester.scrollUntilVisible(about, 300, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(about.hitTestable(), findsOneWidget);
     },
   );
 

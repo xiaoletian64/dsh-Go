@@ -20,7 +20,21 @@ internal class TreeTransactions<C : Any>(private val close: (C) -> Boolean) {
         return true
     }
 
-    // Preview polling must not issue unregister RPCs on every frame.
+    enum class Preview { IDLE, BUSY, CLEANUP_PENDING }
+
+    // Other displays share this connection. A preview poll must neither wait for
+    // a live tree nor issue unregister RPCs on every frame.
+    fun preview(): Preview {
+        if (!lock.tryLock()) return Preview.BUSY
+        return try {
+            when {
+                lock.holdCount > 1 -> Preview.BUSY
+                pending != null -> Preview.CLEANUP_PENDING
+                else -> Preview.IDLE
+            }
+        } finally { lock.unlock() }
+    }
+
     fun isIdle(): Boolean = lock.withLock { pending == null }
     fun ready(): Boolean = lock.withLock { drain() }
     fun closeOwned(scope: Any): Boolean = lock.withLock {

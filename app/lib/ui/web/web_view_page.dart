@@ -8,10 +8,15 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import '../../diagnostics/app_error_log.dart';
 import '../../l10n/l10n.dart';
+import '../common/brief_notice.dart';
 import '../common/empty_view.dart';
 import '../common/expand_reveal.dart';
+import '../features/session_export_page.dart';
+import '../plugins/islands/island_platform.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -23,14 +28,23 @@ import 'web_target.dart';
 import 'web_view_background.dart';
 import 'web_view_guard.dart';
 
+/// Keep credentials in the identity so a new login replaces the controller,
+/// but never print them in widget trees or Flutter exception diagnostics.
+class WebLaunchKey extends ValueKey<Record> {
+  const WebLaunchKey(super.value);
+
+  @override
+  String toString() => '[WebLaunchKey]';
+}
+
 /// Full-bleed WebView with floating glass controls (back · title · reload · open).
 ///
 /// The page's own background runs edge to edge — behind the status bar, the
 /// controls, a side camera cutout and the gesture bar — with no divider; a
 /// fade of the page colour behind the controls gives content room to breathe
 /// as it scrolls up. The page's content stays inside the safe area: injected
-/// CSS for DSH Web and the top / bottom of other pages, the WebView's own
-/// bounds for their sides (fixed-position elements ignore body padding).
+/// CSS for DSH Web, the WebView's own bounds for other pages (fixed-position
+/// elements and viewport-sized layouts ignore body padding).
 class WebViewPage extends StatefulWidget {
   const WebViewPage({
     super.key,
@@ -39,11 +53,16 @@ class WebViewPage extends StatefulWidget {
     this.subtitle,
     this.allowOpenExternal = false,
     this.externalDisabledReason,
+    this.unauthorizedHint,
+    this.localEngine = false,
     this.reloadAfterBackground,
     this.lightBackground = const Color(0xFFFFFFFF),
     this.darkBackground = const Color(0xFF151517),
     this.dshWeb = false,
+    this.sidebarBrowser = false,
+    this.mobileEnterSends = false,
     this.phoneLayout = true,
+    this.hybridComposition = false,
     this.openTarget,
     this.leading,
     this.root = false,
@@ -60,6 +79,12 @@ class WebViewPage extends StatefulWidget {
   final bool allowOpenExternal;
   final String? externalDisabledReason;
 
+  /// A host-specific way to recover from a rejected DSH Web sign-in.
+  final String? unauthorizedHint;
+
+  /// SSH forwards also use loopback, so the URL alone cannot identify the local engine.
+  final bool localEngine;
+
   /// Reload when returning from the background after this long (remote pages
   /// lose their socket when Android suspends the WebView).
   final Duration? reloadAfterBackground;
@@ -75,12 +100,21 @@ class WebViewPage extends StatefulWidget {
   /// the way back above its sidebar.
   final bool dshWeb;
 
+  /// User-entered web pages show their current origin without any DSH bridges.
+  final bool sidebarBrowser;
+
+  /// Only the bundled DSH editor reads this opt-in.
+  final bool mobileEnterSends;
+
   /// With [dshWeb]: adapt the layout. Off leaves DSH Web's own layout alone:
   /// at phone widths its drawer keeps a leading seat in the header row for
   /// its sidebar opener, and the handle takes the far left of that row while
   /// the seat moves past it ([WebChrome.seat]); wider windows show the app's
   /// bar ([WebChrome.bar]).
   final bool phoneLayout;
+
+  /// A separate display path for Android devices with frozen texture views.
+  final bool hybridComposition;
 
   /// With [dshWeb]: the page to land on after the first load
   /// (`assets/web/dsh_web_open.js`); null opens the home page.
@@ -246,7 +280,7 @@ class WebPageInsets {
     final topChrome = padding.top + WebChromeMetrics.barHeight;
     if (!dshWeb) {
       // The page's content starts where the feather runs out, fully clear at
-      // rest. Its sides are the WebView's own bounds (see [WebViewPage]).
+      // rest. The native viewport reserves these insets on all four edges.
       final fade = topChrome + 24;
       final bottom = typing ? 0.0 : gesture;
       return WebPageInsets(chrome: WebChrome.bar, rootTop: fade, layerTop: fade, bottom: bottom, rootBottom: bottom);
@@ -628,16 +662,24 @@ class _WebViewPageState extends State<WebViewPage> {
   late final AppLifecycleListener _lifecycle;
   late final WebViewGuard _guard = WebViewGuard(onGone: _onRendererGone);
   final _files = WebFileChooser();
+  String? _browserOrigin;
   int _progress = 0;
+  Timer? _navigationWait;
+  bool _stalled = false;
+  bool _pluginStalled = false;
+  final _pageFailures = <String>{};
   bool _loading = true;
-  String? _error;
+  bool _replayedLogin = false;
+  ({String detail, bool loginRejected})? _error;
   DateTime? _hiddenAt;
+  int _resumeCheck = 0;
   Brightness? _bgFor;
   WebPageInsets? _insets;
   WebPageInsets? _appliedInsets;
 
   /// The keyboard the page is laid out for ([WebKeyboard]).
   final _keyboard = WebKeyboard();
+  final _webFocus = FocusNode(debugLabel: 'WebView');
   double _keyboardRaw = 0;
   Timer? _keyboardRest;
 
@@ -668,96 +710,249 @@ class _WebViewPageState extends State<WebViewPage> {
     _syncPause();
   }
 
+  @override
+  void didUpdateWidget(WebViewPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.mobileEnterSends != oldWidget.mobileEnterSends) _updateEnterKey();
+  }
+
+  // Apply this in place: restarting the WebView would discard its draft.
+  void _updateEnterKey() {
+    if (!widget.localEngine || !widget.dshWeb || _loading || _error != null || _gone) return;
+    final script =
+        'if (location.origin === ${jsonEncode(widget.url.origin)}) '
+        'window.__dshMobileEnterSends = ${widget.mobileEnterSends};';
+    unawaited(_controller.runJavaScript(script).catchError((_) {}));
+  }
+
+  void _beginNavigation() {
+    _resumeCheck++;
+    _pageFailures.clear();
+    _pluginStalled = false;
+    _loading = true;
+    _bridgeReady = false;
+    _progress = 0;
+    _watchNavigation();
+  }
+
+  // A page can stall before the first callback or partway through loading.
+  // Offer a manual retry without abandoning a slow but working connection.
+  void _watchNavigation() {
+    if (!widget.dshWeb) return;
+    _navigationWait?.cancel();
+    _stalled = false;
+    _navigationWait = Timer(const Duration(seconds: 12), () => _set(() => _stalled = true));
+  }
+
+  void _finishNavigation() {
+    _loading = false;
+    _navigationWait?.cancel();
+    _navigationWait = null;
+    _stalled = false;
+  }
+
   /// A new WebView for [WebViewPage.url].
   void _open() {
     _files.invalidate();
-    final controller = _controller = WebViewController();
-    _loading = true;
-    _progress = 0;
+    final generation = _generation;
+    final controller = _controller = WebViewController(
+      // Android's permission request exposes resource types, not the origin
+      // of the requesting frame. Keep the default denial and explain it.
+      // Leave WebKit's own media prompt intact.
+      onPermissionRequest: widget.dshWeb && defaultTargetPlatform == TargetPlatform.android
+          ? (request) {
+              unawaited(request.deny());
+              if (!request.types.contains(WebViewPermissionResourceType.microphone)) return;
+              if (!mounted || _gone || _appHidden || !_routeVisible || _generation != generation) return;
+              if (ModalRoute.isCurrentOf(context) != false) showBriefNotice(context, context.l10n.webMicrophoneUnsupported);
+            }
+          : null,
+    );
     _error = null;
+    if (widget.sidebarBrowser) _browserOrigin = widget.url.origin;
+    _beginNavigation();
     _appliedInsets = null;
     _sidebarOpen = false;
-    unawaited(_setUp(controller));
+    unawaited(
+      _setUp(controller).catchError((_) {
+        // Without the delegate the page has no navigation policy or load
+        // callbacks. Reopening creates a fresh controller and installs both.
+        if (!mounted || _gone || controller != _controller) return;
+        _closePage();
+        WebViewGuard.release(controller);
+      }),
+    );
   }
 
   Future<void> _setUp(WebViewController controller) async {
-    await Future.wait(
-      [
-        controller.setJavaScriptMode(JavaScriptMode.unrestricted),
-        _files.attach(controller),
-        controller.setNavigationDelegate(
-          NavigationDelegate(
-            // DSH Web keeps to its own origin; other pages open in the browser.
-            onNavigationRequest: widget.dshWeb ? _onDshWebNavigation : null,
-            onPageStarted: (_) {
-              if (!mounted || _gone || controller != _controller) return;
-              _files.invalidate();
+    bool current() => mounted && !_gone && controller == _controller;
+    var pendingLogin = widget.dshWeb && widget.url.queryParameters.containsKey('token');
+
+    // A replaced renderer can still post its last session or paste receipt.
+    Future<void> channel(String name, void Function(JavaScriptMessage) receive) async {
+      try {
+        await controller.addJavaScriptChannel(
+          name,
+          onMessageReceived: (message) {
+            if (current()) receive(message);
+          },
+        );
+      } catch (_) {
+        // Optional app integration. The web interface works on its own.
+      }
+    }
+
+    await Future.wait([
+      controller.setJavaScriptMode(JavaScriptMode.unrestricted),
+      _files.attach(controller).catchError((_) {}),
+      controller.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: widget.dshWeb || widget.sidebarBrowser
+              ? (request) {
+                  if (!current()) return NavigationDecision.prevent;
+                  if (widget.dshWeb) return _onDshWebNavigation(request);
+                  return sidebarBrowserUrl(request.url) != null
+                      ? NavigationDecision.navigate
+                      : NavigationDecision.prevent;
+                }
+              : null,
+          onPageStarted: (url) {
+            if (!current()) return;
+            if (widget.sidebarBrowser) _browserOrigin = sidebarBrowserUrl(url)?.origin;
+            _files.invalidate();
+            _error = null;
+            _set(_beginNavigation);
+          },
+          onProgress: (p) {
+            if (!current() || !_loading || p <= _progress) return;
+            _watchNavigation();
+            _set(() => _progress = p);
+          },
+          onPageFinished: (url) {
+            if (!current()) return;
+            if (widget.sidebarBrowser) _browserOrigin = sidebarBrowserUrl(url)?.origin;
+            _set(_finishNavigation);
+            if (_error != null) return;
+            // A new DSH login is recorded on the host if Android stops the
+            // process before WebView has saved the session cookie.
+            if (pendingLogin) {
+              pendingLogin = false;
+              unawaited(IslandPlatform.instance.flushCookies());
+            }
+            _appliedInsets = null;
+            _applyInsets();
+            if (widget.mobileEnterSends) _updateEnterKey();
+            if (widget._adapt) unawaited(_injectPhoneLayout());
+            if (widget.dshWeb) unawaited(_injectBackBridge());
+            if (widget.dshWeb) unawaited(_injectOpenBridge());
+            if (widget.dshWeb) unawaited(_injectSessionDownload());
+            if (widget.dshWeb) unawaited(_injectSidebarBridge());
+            if (widget.dshWeb && widget.onSession != null) {
+              unawaited(_injectStateBridge());
+            }
+          },
+          onHttpError: (error) {
+            if (!current() || !widget.dshWeb || !_loading) return;
+            // Android reports subresource failures too. WKWebView instead
+            // reports navigation responses without a URL.
+            final uri = error.request?.uri ?? error.response?.uri;
+            final status = error.response?.statusCode;
+            if (status == null) return;
+            if (uri != null &&
+                (uri.path != widget.url.path ||
+                    dshWebNavigation(widget.url, uri.toString(), true) != DshWebNavigation.stay)) {
+              return;
+            }
+            // A plugin may request the same path with its own query. Only
+            // the launch query and the clean redirect belong to sign-in.
+            if (uri != null && uri.hasQuery && uri.query != widget.url.query) return;
+            // DSH redirects the launch URL to the same path without its
+            // token. Reopen that launch once if the cookie didn't stick.
+            // A new controller isolates late callbacks from the error page.
+            if (status == 401 &&
+                !_replayedLogin &&
+                uri != null &&
+                !uri.hasQuery &&
+                widget.url.queryParameters.containsKey('token')) {
+              _replayedLogin = true;
+              WebViewGuard.release(controller);
+              _reopen();
+              return;
+            }
+            appErrorLog.record(AppErrorSource.platform, 'DSH Web HTTP $status', StackTrace.empty);
+            _set(() {
+              _finishNavigation();
+              _error = (
+                detail: 'HTTP $status',
+                loginRejected: widget.localEngine ? uri != null && (status == 401 || status == 403) : status == 401,
+              );
+            });
+          },
+          onWebResourceError: (error) {
+            if (!current()) return;
+            if (kDebugMode) {
+              // URLs and descriptions may contain the Host's token.
+              debugPrint(
+                '[webview] resource: code=${error.errorCode} '
+                'type=${error.errorType?.name ?? 'unknown'} mainFrame=${error.isForMainFrame}',
+              );
+            }
+            if (error.isForMainFrame ?? true) {
+              final detail = '${error.errorType?.name ?? 'WebView'} (${error.errorCode})';
+              if (widget.dshWeb) appErrorLog.record(AppErrorSource.platform, 'DSH Web $detail', StackTrace.empty);
               _set(() {
-                _loading = true;
-                _error = null;
+                _finishNavigation();
+                _error = (detail: widget.dshWeb ? detail : error.description, loginRejected: false);
               });
-            },
-            onProgress: (p) {
-              if (!mounted || _gone || controller != _controller) return;
-              _set(() => _progress = p);
-            },
-            onPageFinished: (_) {
-              if (!mounted || _gone || controller != _controller) return;
-              _set(() => _loading = false);
-              _appliedInsets = null;
-              _applyInsets();
-              if (widget._adapt) unawaited(_injectPhoneLayout());
-              if (widget.dshWeb) unawaited(_injectBackBridge());
-              if (widget.dshWeb) unawaited(_injectOpenBridge());
-              if (widget.dshWeb) unawaited(_injectSidebarBridge());
-              if (widget.dshWeb && widget.onSession != null) {
-                unawaited(_injectStateBridge());
-              }
-            },
-            onWebResourceError: (error) {
-              if (!mounted || _gone || controller != _controller) return;
-              if (kDebugMode) {
-                // URLs and descriptions may contain the Host's token.
-                debugPrint(
-                  '[webview] resource: code=${error.errorCode} '
-                  'type=${error.errorType?.name ?? 'unknown'} mainFrame=${error.isForMainFrame}',
-                );
-              }
-              if (error.isForMainFrame ?? true) {
-                _set(() {
-                  _loading = false;
-                  _error = error.description;
-                });
-              }
-            },
-          ),
+            }
+          },
         ),
-        // Before the first load: Android only injects a channel on load.
-        if (widget.dshWeb && (widget.openTarget != null || widget.link != null))
-          controller.addJavaScriptChannel('DshAppOpen', onMessageReceived: _onOpened),
-        if (widget.dshWeb && widget.link != null)
-          controller.addJavaScriptChannel('DshAppCompose', onMessageReceived: (m) => widget.link?._composed(m.message)),
-        if (widget.dshWeb && widget.onSession != null)
-          controller.addJavaScriptChannel('DshAppState', onMessageReceived: _onState),
-        // Whether DSH Web's own sidebar drawer covers the page (the seat
-        // marker steps aside while it does).
-        if (widget.dshWeb) controller.addJavaScriptChannel('DshAppSidebar', onMessageReceived: _onSidebar),
-      ].map((f) => f.catchError((_) {})),
-    );
-    if (!mounted || controller != _controller) return;
+      ),
+      // Before the first load: Android only injects a channel on load.
+      if (widget.dshWeb && (widget.openTarget != null || widget.link != null)) channel('DshAppOpen', _onOpened),
+      if (widget.dshWeb && widget.link != null) channel('DshAppCompose', (m) => widget.link?._composed(m.message)),
+      if (widget.dshWeb && widget.onSession != null) channel('DshAppState', _onState),
+      if (widget.dshWeb) channel('DshAppSidebar', _onSidebar),
+    ]);
+    if (!current()) return;
     // After the navigation delegate: the guard wraps the client it set.
     await _guard.attach(controller, dark: _dark, textZoom: _textZoom);
-    if (!mounted || controller != _controller) return;
-    await controller.loadRequest(widget.url).catchError((_) {});
+    if (!current()) return;
+    await _load(controller);
+  }
+
+  Future<void> _load(WebViewController controller, {bool reload = false}) async {
+    // Keep the previous error until this page actually starts, but let
+    // a silent retry offer a fresh controller too.
+    if (widget.dshWeb && !_loading) _set(_beginNavigation);
+    try {
+      if (reload) {
+        await controller.reload();
+      } else {
+        await controller.loadRequest(widget.url);
+      }
+    } catch (_) {
+      // Platform rejection precedes onPageStarted, so no resource error
+      // will arrive. The exception may include the complete launch URL.
+      if (!mounted || _gone || controller != _controller) return;
+      setState(() {
+        _finishNavigation();
+        _error = (detail: '', loginRejected: false);
+      });
+    }
+  }
+
+  void _closePage() {
+    _files.invalidate();
+    setState(() {
+      _gone = true;
+      _finishNavigation();
+    });
   }
 
   void _onRendererGone(bool crashed) {
     if (_gone || !mounted) return;
-    _files.invalidate();
-    setState(() {
-      _gone = true;
-      _loading = false;
-    });
+    _closePage();
     // The dead WebView leaves the tree this frame; then it is destroyed.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_guard.destroy());
@@ -779,6 +974,16 @@ class _WebViewPageState extends State<WebViewPage> {
 
   NavigationDecision _onDshWebNavigation(NavigationRequest request) {
     final decision = dshWebNavigation(widget.url, request.url, request.isMainFrame);
+    if (request.isMainFrame && decision == DshWebNavigation.stay) {
+      final id = dshSessionDownload(Uri.parse(request.url));
+      if (id != null) {
+        if (!_loading && _error == null && ModalRoute.of(context)?.isCurrent == true) {
+          final page = SessionExportPage.web(context, sessionId: id, origin: widget.url.origin);
+          unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page)));
+        }
+        return NavigationDecision.prevent;
+      }
+    }
     if (decision == DshWebNavigation.external) {
       unawaited(launchUrl(Uri.parse(request.url), mode: LaunchMode.externalApplication).catchError((_) => false));
     }
@@ -790,6 +995,19 @@ class _WebViewPageState extends State<WebViewPage> {
   static final _sources = <String, String>{};
 
   static Future<String> _source(String key, Future<String> Function() load) async => _sources[key] ??= await load();
+
+  /// The official export clicks a detached download anchor. Some WebViews
+  /// consume those before the navigation delegate sees them.
+  Future<void> _injectSessionDownload() async {
+    final controller = _controller;
+    try {
+      final source = await _source('export', () => rootBundle.loadString('assets/web/dsh_web_export.js', cache: false));
+      if (!mounted || !identical(controller, _controller)) return;
+      await controller.runJavaScript('($source)(${jsonEncode(widget.url.origin)});');
+    } catch (_) {
+      // A document already navigating away gets the hook on the next load.
+    }
+  }
 
   /// "Open this page" bridge.
   static Future<String> _openBridge() =>
@@ -808,25 +1026,23 @@ class _WebViewPageState extends State<WebViewPage> {
   /// [DshWebLink] calls wait for the load that works (重试), rather than
   /// being spent on a page with no DSH Web in it.
   Future<void> _injectOpenBridge() async {
-    if (_error != null) return;
+    final controller = _controller;
     final link = widget.link;
+    bool current() =>
+        mounted && controller == _controller && !_loading && !_gone && _error == null && !(link?._retired ?? false);
     try {
       final bridge = await _openBridge();
-      if (!mounted || (link?._retired ?? false)) return;
-      await _controller.runJavaScript(bridge);
-      if (_pendingScripts.isNotEmpty) {
-        final scripts = [..._pendingScripts];
-        _pendingScripts.clear();
-        for (final script in scripts) {
-          // A host switch can retire even a batch already copied out above.
-          if (!mounted || (link?._retired ?? false)) return;
-          await _controller.runJavaScript(script);
-        }
+      if (!current()) return;
+      await controller.runJavaScript(bridge);
+      while (_pendingScripts.isNotEmpty && current()) {
+        await controller.runJavaScript(_pendingScripts.removeAt(0));
       }
+      if (!current()) return;
+      _bridgeReady = true;
       final target = widget.openTarget;
       if (_targetSent || target == null || target.isHome) return;
       _targetSent = true;
-      await _controller.runJavaScript(target.openScript);
+      await controller.runJavaScript(target.openScript);
     } catch (_) {
       // Error page without a DOM: the next load injects again.
     }
@@ -860,8 +1076,49 @@ class _WebViewPageState extends State<WebViewPage> {
   /// The page's sidebar drawer went up or down: the marker in its header row
   /// steps aside for it, so it never covers the sidebar's own brand and rows.
   void _onSidebar(JavaScriptMessage message) {
+    final type = message.message;
+    if (type == 'scriptError' || type == 'promiseRejected') {
+      if (!_loading && _error == null && _pageFailures.add(type)) {
+        appErrorLog.record(AppErrorSource.platform, 'DSH Web $type', StackTrace.empty);
+      }
+      return;
+    }
+    if (message.message == 'pluginBootSlow' || message.message == 'pluginBootClear') {
+      if (_loading || _error != null) return;
+      final stalled = message.message == 'pluginBootSlow';
+      if (_pluginStalled != stalled) setState(() => _pluginStalled = stalled);
+      return;
+    }
+    // Plugin boot can fail before the official sidebar ever mounts. Keep the
+    // page and its controls available; no external browser handoff.
+    final notice = switch (message.message) {
+      'emptyRoot' => context.l10n.webPageBlank,
+      'pluginImportFailed' => context.l10n.webPluginImportFailed,
+      'legacyWebView' when defaultTargetPlatform == TargetPlatform.android => context.l10n.webLegacyEngine,
+      'missingStructuredClone' when defaultTargetPlatform == TargetPlatform.android =>
+        context.l10n.webMissingStructuredClone,
+      _ => null,
+    };
+    if (notice != null) {
+      if (_loading || _error != null || ModalRoute.isCurrentOf(context) == false) return;
+      final controller = _controller;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(notice),
+          persist: false,
+          action: SnackBarAction(
+            label: context.l10n.commonRetry,
+            onPressed: () {
+              if (mounted && !_gone && controller == _controller) unawaited(_load(controller));
+            },
+          ),
+        ),
+      );
+      return;
+    }
+    if (message.message != 'open' && message.message != 'closed') return;
     final open = message.message == 'open';
-    if (open != _sidebarOpen && mounted) setState(() => _sidebarOpen = open);
+    if (open != _sidebarOpen) setState(() => _sidebarOpen = open);
   }
 
   /// Session tracking (`assets/web/dsh_web_state.js`).
@@ -879,11 +1136,13 @@ class _WebViewPageState extends State<WebViewPage> {
     if (state != null && mounted) widget.onSession?.call(state.sessionId);
   }
 
-  /// [DshWebLink] calls made before the page (and its bridge) loaded.
+  // Page finish precedes bridge installation. New arrivals must stay behind
+  // any navigation already queued for this document.
+  bool _bridgeReady = false;
   final _pendingScripts = <String>[];
 
   Future<void> _run(String script) async {
-    if (_loading || _error != null || _gone) {
+    if (!_bridgeReady || _error != null || _gone) {
       _pendingScripts.add(script);
       return;
     }
@@ -1001,6 +1260,7 @@ class _WebViewPageState extends State<WebViewPage> {
   }
 
   void _onHide() {
+    _resumeCheck++;
     _hiddenAt = DateTime.now();
     _appHidden = true;
     _syncPause();
@@ -1014,6 +1274,7 @@ class _WebViewPageState extends State<WebViewPage> {
     _hiddenAt = null;
     if (after == null || hidden == null || _gone || DateTime.now().difference(hidden) <= after) return;
     final controller = _controller;
+    final check = _resumeCheck;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && widget.dshWeb) {
       try {
         final count = await controller
@@ -1028,15 +1289,18 @@ class _WebViewPageState extends State<WebViewPage> {
         // Missing bridge, timeout or WebView error: keep the recovery reload.
       }
     }
-    // Asking JavaScript yields: the person may leave or background us again.
-    if (!mounted || _gone || _hiddenAt != null || !identical(controller, _controller)) return;
-    await controller.reload();
+    // The next foreground check or a new navigation takes precedence, even
+    // when this page and controller survived both background trips.
+    if (!mounted || _gone || check != _resumeCheck) return;
+    await _load(controller, reload: true);
   }
 
   @override
   void dispose() {
     widget.link?._detach(this);
     _keyboardRest?.cancel();
+    _navigationWait?.cancel();
+    _webFocus.dispose();
     _files.dispose();
     _guard.dispose();
     if (!_gone) WebViewGuard.release(_controller);
@@ -1074,8 +1338,11 @@ class _WebViewPageState extends State<WebViewPage> {
 
   Future<void> _openExternal() async {
     final current = _gone ? null : await _controller.currentUrl();
-    final uri = Uri.tryParse(current ?? '') ?? widget.url;
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final address = current ?? widget.url.toString();
+    final uri = widget.sidebarBrowser ? sidebarBrowserUrl(address) : Uri.tryParse(address);
+    if (uri == null) return;
+    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false);
+    if (!opened && mounted) showBriefNotice(context, context.l10n.webBrowserUnavailable);
   }
 
   @override
@@ -1097,7 +1364,7 @@ class _WebViewPageState extends State<WebViewPage> {
     );
     // DSH Web lifts its root above the keyboard; other pages shrink above it.
     final shrink = widget.dshWeb ? 0.0 : keyboard;
-    if (insets != _insets) {
+    if (widget.dshWeb && insets != _insets) {
       _insets = insets;
       WidgetsBinding.instance.addPostFrameCallback((_) => _applyInsets());
     }
@@ -1118,16 +1385,14 @@ class _WebViewPageState extends State<WebViewPage> {
             fit: StackFit.expand,
             children: [
               Padding(
-                // DSH Web pads its own root (its backgrounds run under a
-                // cutout); other sites stay out of the cutout and the side
-                // navigation bar, fixed headers and footers included.
+                // The remote console can anchor its composer to the viewport,
+                // independent of the body or a #root element. Size the WebView
+                // itself. The keyboard replaces the gesture inset.
                 padding: widget.dshWeb
                     ? EdgeInsets.zero
-                    : EdgeInsets.only(left: padding.left, right: padding.right, bottom: shrink),
+                    : EdgeInsets.fromLTRB(padding.left, insets.rootTop, padding.right, insets.bottom + shrink),
                 // A dead WebView leaves the tree; a reopen is a new one.
-                child: _gone
-                    ? const SizedBox.expand()
-                    : WebViewWidget(key: ValueKey(_generation), controller: _controller),
+                child: _gone ? const SizedBox.expand() : _webView(),
               ),
               // No divider: the page colour fades in behind the controls.
               if (!widget.dshWeb)
@@ -1164,6 +1429,16 @@ class _WebViewPageState extends State<WebViewPage> {
                     ),
                   ),
                 )
+              else if (_loading && _stalled)
+                _LoadError(
+                  detail: '',
+                  message: context.l10n.webPageBlank,
+                  onRetry: () {
+                    if (!_stalled || !_loading) return;
+                    WebViewGuard.release(_controller);
+                    _reopen();
+                  },
+                )
               else if (_error case final error?)
                 Positioned.fill(
                   child: ColoredBox(
@@ -1175,8 +1450,32 @@ class _WebViewPageState extends State<WebViewPage> {
                         padding.right,
                         insets.layerBottom + shrink,
                       ),
-                      child: _LoadError(detail: error, onRetry: () => unawaited(_controller.loadRequest(widget.url))),
+                      child: _LoadError(
+                        detail: error.detail,
+                        message: error.loginRejected ? widget.unauthorizedHint : null,
+                        onRetry: () => unawaited(_load(_controller)),
+                      ),
                     ),
+                  ),
+                )
+              else if (_pluginStalled)
+                Positioned(
+                  left: padding.left,
+                  right: padding.right,
+                  bottom: insets.layerBottom,
+                  child: MaterialBanner(
+                    content: Text(context.l10n.webPluginBootSlow),
+                    actions: [
+                      TextButton(
+                        onPressed: () => unawaited(_load(_controller)),
+                        child: Text(context.l10n.commonRetry),
+                      ),
+                      IconButton(
+                        tooltip: context.l10n.commonClose,
+                        onPressed: () => setState(() => _pluginStalled = false),
+                        icon: const Icon(AppIcons.close),
+                      ),
+                    ],
                   ),
                 ),
               if (_loading)
@@ -1202,6 +1501,45 @@ class _WebViewPageState extends State<WebViewPage> {
         ),
       ),
     );
+  }
+
+  Widget _webView() {
+    final view = _platformView();
+    if (defaultTargetPlatform != TargetPlatform.android) return view;
+    // Android's WebView can take native focus without updating Flutter's
+    // focus tree. Keep arrow keys (including Shift and repeats) out of
+    // WidgetsApp's directional traversal and let the platform dispatch them.
+    return Focus(
+      focusNode: _webFocus,
+      autofocus: true,
+      skipTraversal: true,
+      includeSemantics: false,
+      onKeyEvent: (_, event) => switch (event.logicalKey) {
+        LogicalKeyboardKey.arrowLeft ||
+        LogicalKeyboardKey.arrowRight ||
+        LogicalKeyboardKey.arrowUp ||
+        LogicalKeyboardKey.arrowDown => KeyEventResult.skipRemainingHandlers,
+        _ => KeyEventResult.ignored,
+      },
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          if (!_webFocus.hasFocus) _webFocus.requestFocus();
+        },
+        child: view,
+      ),
+    );
+  }
+
+  Widget _platformView() {
+    final platform = _controller.platform;
+    if (widget.hybridComposition && platform is AndroidWebViewController) {
+      return WebViewWidget.fromPlatformCreationParams(
+        key: ValueKey(_generation),
+        params: AndroidWebViewWidgetCreationParams(controller: platform, displayWithHybridComposition: true),
+      );
+    }
+    return WebViewWidget(key: ValueKey(_generation), controller: _controller);
   }
 
   /// DSH Web as shipped at phone widths: its own drawer layout keeps a
@@ -1325,7 +1663,7 @@ class _WebViewPageState extends State<WebViewPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Text.rich(
                         TextSpan(
-                          text: widget.title,
+                          text: _browserOrigin ?? widget.title,
                           style: theme.textTheme.titleSmall,
                           children: [
                             if (widget.subtitle case final sub?)
@@ -1345,7 +1683,7 @@ class _WebViewPageState extends State<WebViewPage> {
                 GlassIconButton(
                   icon: AppIcons.refresh,
                   tooltip: context.l10n.webRefresh,
-                  onPressed: () => _gone ? _reopen() : unawaited(_controller.reload()),
+                  onPressed: () => _gone ? _reopen() : unawaited(_load(_controller, reload: true)),
                 ),
                 const SizedBox(width: 8),
                 GlassIconButton(
@@ -1404,7 +1742,9 @@ class RendererGone extends StatelessWidget {
 /// The page didn't load: one line, one button, and the WebView's own
 /// error text behind 「详情」.
 class _LoadError extends StatefulWidget {
-  const _LoadError({required this.detail, required this.onRetry});
+  const _LoadError({required this.detail, this.message, required this.onRetry});
+
+  final String? message;
 
   final String detail;
   final VoidCallback onRetry;
@@ -1428,7 +1768,7 @@ class _LoadErrorState extends State<_LoadError> {
             EmptyView(
               icon: AppIcons.offline,
               title: context.l10n.webPageNotOpened,
-              message: context.l10n.webCheckConnection,
+              message: widget.message ?? context.l10n.webCheckConnection,
               action: FilledButton(
                 style: FilledButton.styleFrom(minimumSize: const Size(120, 44)),
                 onPressed: widget.onRetry,
@@ -1467,8 +1807,6 @@ class _LoadErrorState extends State<_LoadError> {
 class DshWebLink {
   _WebViewPageState? _page;
   bool _retired = false;
-  Completer<WebComposeResult>? _composing;
-  final _correlateComposeReplies = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   final _composeReplies = <String, Completer<WebComposeResult>>{};
   int _composeNumber = 0;
 
@@ -1478,6 +1816,19 @@ class DshWebLink {
 
   bool get attached => _page != null;
 
+  /// A confirmation belongs to the page that opened the menu. A host change,
+  /// reconnect, or renderer replacement invalidates it.
+  VoidCallback? captureReopen() {
+    final page = _page;
+    if (page == null || page._gone) return null;
+    final controller = page._controller;
+    return () {
+      if (_page != page || page._gone || page._controller != controller) return;
+      WebViewGuard.release(controller);
+      page._reopen();
+    };
+  }
+
   /// The web home switched hosts. Nothing still waiting for the old page can
   /// run on its replacement, and an unacknowledged paste uses its fallback.
   void retire() {
@@ -1485,9 +1836,10 @@ class DshWebLink {
     _queued.clear();
     _page?._pendingScripts.clear();
     _page = null;
-    for (final reply in [?_composing, ..._composeReplies.values]) {
-      if (!reply.isCompleted) reply.complete(const WebComposeResult());
+    for (final reply in _composeReplies.values) {
+      reply.complete(const WebComposeResult());
     }
+    _composeReplies.clear();
   }
 
   void _attach(_WebViewPageState page) {
@@ -1527,30 +1879,28 @@ class DshWebLink {
   }) async {
     if (_retired) return const WebComposeResult();
     final done = Completer<WebComposeResult>();
-    final requestId = _correlateComposeReplies ? '${++_composeNumber}' : null;
-    if (requestId == null) {
-      _composing = done;
-    } else {
-      _composeReplies[requestId] = done;
-    }
+    // Multiple selections can be pasted before the first receipt arrives.
+    final requestId = '${++_composeNumber}';
+    _composeReplies[requestId] = done;
+    final ios = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final draft = {
-      'requestId': ?requestId,
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) 'composerAttachmentCount': true,
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) 'requireOpenedTarget': true,
+      'requestId': requestId,
+      if (ios) 'composerAttachmentCount': true,
+      'requireOpenedTarget': true,
       'text': text,
       'files': [
         for (final f in files) {'name': f.name, 'type': ?f.type, 'data': f.base64},
       ],
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) 'guardTextFallback': true,
+      'guardTextFallback': true,
     };
     final script = 'window.__dshAppCompose && window.__dshAppCompose(${jsonEncode(draft)});';
     try {
       await _send(script);
       return await done.future.timeout(timeout, onTimeout: () => const WebComposeResult());
     } finally {
-      if (requestId != null) {
-        _composeReplies.remove(requestId);
-        // A failed paste must not be sent later, after its caller has fallen back.
+      _composeReplies.remove(requestId);
+      if (ios) {
+        // iOS expires a queued paste once its caller has fallen back.
         _queued.remove(script);
         _page?._pendingScripts.remove(script);
       }
@@ -1558,37 +1908,22 @@ class DshWebLink {
   }
 
   void _composed(String message) {
-    Completer<WebComposeResult>? done;
-    if (_correlateComposeReplies) {
-      try {
-        final reply = jsonDecode(message);
-        if (reply is! Map || reply['requestId'] is! String) return;
-        done = _composeReplies.remove(reply['requestId']);
-      } on FormatException {
-        return;
-      }
-    } else {
-      done = _composing;
+    try {
+      final reply = jsonDecode(message);
+      if (reply is! Map) return;
+      final files = reply['files'];
+      _composeReplies
+          .remove(reply['requestId'])
+          ?.complete(WebComposeResult(text: reply['text'] == true, files: files is int ? files : 0));
+    } on FormatException {
+      return;
     }
-    if (done == null || done.isCompleted) return;
-    done.complete(WebComposeResult.parse(message));
   }
 }
 
 /// What [DshWebLink.compose] put in the composer.
 class WebComposeResult {
   const WebComposeResult({this.text = false, this.files = 0});
-
-  static WebComposeResult parse(String message) {
-    try {
-      final json = jsonDecode(message);
-      if (json is! Map) return const WebComposeResult();
-      final files = json['files'];
-      return WebComposeResult(text: json['text'] == true, files: files is int ? files : 0);
-    } on FormatException {
-      return const WebComposeResult();
-    }
-  }
 
   /// The text is in the composer.
   final bool text;

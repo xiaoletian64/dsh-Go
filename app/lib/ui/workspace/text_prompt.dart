@@ -108,25 +108,54 @@ class _TextPromptState extends State<_TextPrompt> {
       },
       onSubmitted: (_) => _submit(),
     );
+    const size = Size.fromHeight(46), padding = EdgeInsets.symmetric(horizontal: 12, vertical: 10);
     return AlertDialog(
-      title: Text(widget.title),
+      scrollable: widget.caption != null,
+      title: Text(widget.title, textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
+      titlePadding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+      actionsPadding: const EdgeInsets.all(20),
       content: widget.caption == null
           ? field
           : Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
                   widget.caption!,
+                  textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 field,
               ],
             ),
+      // The pair of keys every ConfirmDialog ends with.
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(l10n.commonCancel)),
-        FilledButton(onPressed: _submit, child: Text(widget.confirm)),
+        Row(
+          spacing: 10,
+          children: [
+            Expanded(
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: size,
+                  padding: padding,
+                  foregroundColor: theme.colorScheme.onSurface,
+                  backgroundColor: theme.colorScheme.onSurface.withValues(alpha: 0.06),
+                ),
+                onPressed: () => Navigator.pop(context),
+                child: Text(l10n.commonCancel, textAlign: TextAlign.center),
+              ),
+            ),
+            Expanded(
+              child: FilledButton(
+                style: FilledButton.styleFrom(minimumSize: size, padding: padding),
+                onPressed: _submit,
+                child: Text(widget.confirm, textAlign: TextAlign.center),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

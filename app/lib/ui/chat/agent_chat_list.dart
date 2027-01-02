@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
+import '../../plugins/native/native_surface.dart' show nativeTurnNoteForBackendProvider;
 import '../../state/agent_backend_state.dart';
+import '../../state/agent_workspace.dart';
 import '../../state/attachments.dart' show splitUploadedFiles;
 import '../../state/chat_state.dart' show CommandNotice, PendingPrompt, SendMode;
 import '../../state/settings_state.dart';
@@ -16,9 +18,14 @@ import 'agent/agent_cards.dart';
 import 'agent/agent_images.dart';
 import 'chat_list.dart' show ChatRowList, StatusBarTop, replyStampOf;
 import 'chat_rows.dart';
+import 'dsh_ui/dsh_ui.dart' show DshUiReplyChip, DshUiScope, DshUiState, dshUiReplyChip, dshUiStateFor;
+import 'render/markdown_image.dart' show MarkdownImageScope;
+import 'turn_summary.dart' show agentReplyArtifacts;
 import 'widgets/approval_card.dart';
+import 'widgets/artifact_card.dart';
 import 'widgets/assistant_message.dart';
 import 'widgets/attachments.dart' show HeldPicture, SentAttachments;
+import 'widgets/open_file.dart' show openSessionFile;
 import 'widgets/change_card.dart';
 import 'widgets/command_row.dart';
 import 'widgets/message_stamp.dart';
@@ -44,6 +51,8 @@ class AgentChatList extends ConsumerStatefulWidget {
     this.approvals = const [],
     this.questions = const [],
     this.pending,
+    this.onLoadEarlier,
+    this.loadingEarlier = false,
     this.onRespond,
     this.onAllowAlways,
     this.onAllowForSession,
@@ -60,9 +69,11 @@ class AgentChatList extends ConsumerStatefulWidget {
     this.bottomPadding = 0,
     this.scrolledUnder,
     this.sessionId,
+    this.workspace,
     this.backend = 'dsh',
   });
 
+  final AgentWorkspace? workspace;
   final List<ChatItem> items;
   final List<TurnTrace> turns;
   final bool running;
@@ -72,6 +83,8 @@ class AgentChatList extends ConsumerStatefulWidget {
   final List<ApprovalRequest> approvals;
   final List<UserQuestionRequest> questions;
   final PendingPrompt? pending;
+  final VoidCallback? onLoadEarlier;
+  final bool loadingEarlier;
   final ApprovalResponder? onRespond;
   final ApprovalAllowAll? onAllowAlways;
   final ApprovalAllowForSession? onAllowForSession;
@@ -130,12 +143,16 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
   /// so it is not taken for new content.
   List<ChatRow> _rows = const [];
   ({
+    String? workspaceId,
     List<ChatItem> items,
     List<ApprovalRequest> approvals,
     List<UserQuestionRequest> questions,
     PendingPrompt? pending,
     bool running,
     bool fold,
+    bool keepFoldedReplies,
+    bool hideReasoning,
+    int liveProcessCount,
     List<CommandNotice> commands,
     List<TurnTrace> turns,
   })?
@@ -188,15 +205,21 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
   /// reply that has not begun. On the fluid tier a reply that has not begun
   /// keeps its place, drawn as nothing (see [_row]), so its first words are
   /// revealed as they arrive instead of appearing in a lump.
-  static List<ChatItem> _shown(List<ChatItem> items, {required bool fluid}) {
+  List<ChatItem> _shown(List<ChatItem> items, {required bool fluid}) {
     bool empty(AssistantChatItem item) =>
-        item.text.trim().isEmpty && item.reasoning.trim().isEmpty && !item.interrupted && !(fluid && item.streaming);
+        item.text.trim().isEmpty &&
+        item.reasoning.trim().isEmpty &&
+        !item.interrupted &&
+        !(fluid && item.streaming) &&
+        !_hasImages(item.rowKey ?? item.id);
     if (!items.any((item) => item is AssistantChatItem && empty(item))) return items;
     return [
       for (final item in items)
         if (item is! AssistantChatItem || !empty(item)) item,
     ];
   }
+
+  bool _hasImages(String key) => widget.transcript?.imagesOf(key).isNotEmpty ?? false;
 
   static bool _same<T>(List<T> a, List<T> b, [bool Function(T a, T b)? equal]) {
     if (identical(a, b)) return true;
@@ -226,23 +249,31 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
 
   List<ChatRow> _rowsFor({required bool fold, required bool fluid}) {
     final made = (
+      workspaceId: widget.workspace?.id,
       items: _shown(widget.items, fluid: fluid),
       approvals: widget.approvals,
       questions: widget.readOnly ? const <UserQuestionRequest>[] : widget.questions,
       pending: widget.pending,
       running: widget.running,
       fold: fold,
+      hideReasoning: ref.watch(inlineThinkingHiddenProvider),
+      keepFoldedReplies: fold && ref.watch(settingsProvider.select((s) => s.keepFoldedReplies)),
+      liveProcessCount: fold ? ref.watch(settingsProvider.select((s) => s.liveProcessCount)) : 0,
       commands: _commands(),
       turns: widget.turns,
     );
     final last = _made;
     if (last != null &&
+        last.workspaceId == made.workspaceId &&
         _same(last.items, made.items) &&
         _same(last.approvals, made.approvals) &&
         _same(last.questions, made.questions) &&
         identical(last.pending, made.pending) &&
         last.running == made.running &&
         last.fold == made.fold &&
+        last.keepFoldedReplies == made.keepFoldedReplies &&
+        last.hideReasoning == made.hideReasoning &&
+        last.liveProcessCount == made.liveProcessCount &&
         _same(last.commands, made.commands, _sameCommand) &&
         _same(last.turns, made.turns, _sameTurn)) {
       return _rows;
@@ -256,12 +287,22 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       running: made.running,
       commands: made.commands,
       turns: made.turns,
+      artifacts: widget.workspace == null
+          ? const []
+          : agentReplyArtifacts(made.items, made.turns, widget.workspace!.root),
       foldTurns: fold,
+      keepFoldedReplies: made.keepFoldedReplies,
+      hideReasoning: made.hideReasoning,
+      hasReplyImages: _hasImages,
+      liveProcessCount: made.liveProcessCount,
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      MarkdownImageScope(sessionId: widget.workspace?.id, baseDir: widget.workspace?.root, child: _list(context));
+
+  Widget _list(BuildContext context) {
     final rows = _rowsFor(
       fold: ref.watch(settingsProvider.select((s) => s.foldCompletedTurns)),
       fluid: AppMotion.fluid(context),
@@ -277,6 +318,8 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       buildRow: _row,
       turns: widget.turns,
       waiting: widget.readOnly ? 0 : widget.approvals.length + widget.questions.length,
+      onLoadEarlier: widget.onLoadEarlier,
+      loadingEarlier: widget.loadingEarlier,
       topInset: widget.topPadding,
       bottomInset: widget.bottomPadding,
       scrolledUnder: widget.scrolledUnder,
@@ -291,6 +334,10 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
     final session = ref.read(agentChatProvider).session?.key ?? '';
     return SentAttachments.held(
       files: [for (final path in files) FileAttachment(name: path.split(RegExp(r'[\\/]')).last)],
+      onOpenFile: switch (widget.workspace) {
+        final workspace? => (index) => openSessionFile(context, workspace.id, files[index]),
+        null => null,
+      },
       <HeldPicture>[
         for (final image in images)
           (
@@ -298,8 +345,7 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
             name: image.name,
             width: image.width,
             height: image.height,
-            watch: (ref) => ref.watch(agentImageProvider((session, image.id))),
-            read: (container) => container.read(agentImageProvider((session, image.id)).future),
+            provider: agentImageProvider((session, image.id)),
           ),
       ],
     );
@@ -320,9 +366,22 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
     );
   }
 
+  Widget _footnote(TurnTrace trace) => Consumer(
+    builder: (context, ref, _) {
+      final sessionId = widget.sessionId;
+      return TurnFootnote(
+        trace: trace,
+        onTap: widget.onOpenTurn,
+        notes: sessionId == null
+            ? null
+            : ref.watch(nativeTurnNoteForBackendProvider((sessionId, trace.turn, widget.backend))),
+      );
+    },
+  );
+
   Widget _reply(AssistantChatItem item, {required bool showActions, TurnTrace? footnote}) {
     final stamp = replyStampOf(item);
-    return _AgentReplyScope(
+    final message = _AgentReplyScope(
       sessionId: widget.sessionId,
       messageId: item.id,
       backend: widget.backend,
@@ -336,13 +395,61 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
         showActions: showActions,
         onQuote: widget.readOnly ? null : widget.onQuote,
         onSecondLook:
-            widget.readOnly || widget.running || !identical(widget.items.whereType<AssistantChatItem>().lastOrNull, item)
+            widget.readOnly ||
+                widget.running ||
+                !identical(widget.items.whereType<AssistantChatItem>().lastOrNull, item)
             ? null
             : widget.onSecondLook,
-        footnote: footnote == null ? null : TurnFootnote(trace: footnote, onTap: widget.onOpenTurn),
+        footnote: footnote == null ? null : _footnote(footnote),
         onTap: stamp == null ? null : () => _toggleStamp(item.key),
         stamp: stamp == null ? null : MessageStampLine(id: item.key, open: _stamp, label: stamp),
       ),
+    );
+    final sessionId = widget.sessionId;
+    if (widget.readOnly || sessionId == null || (!item.text.contains('dsh-ui') && !item.text.contains('{'))) {
+      return message;
+    }
+    final shown = ref.read(agentChatProvider);
+    if (!identical(widget.transcript, shown.transcript)) return message;
+
+    DshUiState stateFor(AgentChatView view) => dshUiStateFor(
+      items: view.items,
+      messageId: item.id,
+      running: view.running,
+      pending: [if (view.pending case final p? when !p.failed) p.text],
+    );
+
+    // Reattaching may replace the session object, or reuse an earlier
+    // message ID for a changed card. Check the refreshed log before sending.
+    bool canAnswer(AgentChatView current) =>
+        mounted &&
+        !widget.readOnly &&
+        current.conversation == shown.conversation &&
+        current.session?.key == shown.session?.key &&
+        stateFor(current).canAnswer &&
+        current.items.whereType<AssistantChatItem>().any((m) => m.id == item.id && m.text == item.text);
+
+    // A tap may outlive the card (e.g. a form editor closing during a switch).
+    // Recheck the active session and reply order before submitting to the agent.
+    Future<bool> reply(String text) async {
+      if (!mounted || widget.readOnly) return false;
+      final current = ref.read(agentChatProvider);
+      if (current.conversation != shown.conversation ||
+          !identical(current.session, shown.session) ||
+          !stateFor(current).canAnswer) {
+        return false;
+      }
+      return ref.read(agentChatProvider.notifier).answerCard(text, canAnswer);
+    }
+
+    return DshUiScope(
+      key: ValueKey((shown.conversation, sessionId, item.id)),
+      sessionId: sessionId,
+      messageId: item.id,
+      state: stateFor(shown),
+      cardsOnly: true,
+      onReply: shown.session == null ? null : reply,
+      child: message,
     );
   }
 
@@ -353,6 +460,8 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       return PeerMessages(delivery: peer, items: widget.items, attachments: _sentAttachments('u${item.seq}', const []));
     }
     final (:text, :files) = splitUploadedFiles(item.text);
+    final attachments = _sentAttachments('u${item.seq}', files);
+    if (dshUiReplyChip(text) case final label? when attachments == null) return DshUiReplyChip(label: label);
     return NativeMessageScope(
       sessionId: widget.sessionId,
       messageId: item.requestId ?? 'u${item.seq}',
@@ -360,7 +469,7 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       child: UserBubble(
         item: item,
         text: text,
-        attachments: _sentAttachments('u${item.seq}', files),
+        attachments: attachments,
         onQuote: widget.readOnly ? null : widget.onQuote,
         onTap: () => _toggleStamp(key),
         stamp: MessageStampLine(id: key, open: _stamp, label: () => formatWhen(item.time), end: true),
@@ -370,6 +479,9 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
 
   Widget _row(ChatRow row) {
     final respond = widget.readOnly ? _noRespond : (widget.onRespond ?? _noRespond);
+    if (row case PendingRow(:final prompt) when !prompt.failed && prompt.attachments.isEmpty) {
+      if (dshUiReplyChip(prompt.text) case final label?) return DshUiReplyChip(label: label, pending: true);
+    }
     return switch (row) {
       UserRow(:final item, :final key) => _sent(item, key),
       // The same bubble the agent echoes, its pictures from this phone until then.
@@ -388,10 +500,7 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       ),
       TurnFootnoteRow(:final trace) => Bleed(
         horizontal: 8,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TurnFootnote(trace: trace, onTap: widget.onOpenTurn),
-        ),
+        child: Align(alignment: Alignment.centerLeft, child: _footnote(trace)),
       ),
       ToolCallRow(:final item, :final card) => _withImages(
         ToolRow(
@@ -417,9 +526,9 @@ class _AgentChatListState extends ConsumerState<AgentChatList> {
       final PeerTalkRow row => PeerTalk(row: row, self: ref.read(agentChatProvider).session?.backendId ?? ''),
       // The list draws the fold itself, with this for the rows inside.
       TurnProcessRow() => const SizedBox.shrink(),
-      NoticeRowData(:final item) => NoticeRow(item: item),
+      NoticeRowData(:final item) => NoticeRow(item: item, fromAgent: true),
       ChangeCardRow(:final files) => ChangeCard(files: files, sessionId: widget.sessionId, backend: widget.backend),
-      ArtifactCardRow() => const SizedBox.shrink(),
+      ArtifactCardRow(:final group) => ArtifactCard(sessionId: widget.workspace!.id, group: group),
       CommandNoticeRow(:final notice) => CommandRow(notice: notice),
       ApprovalRow(:final request) => ApprovalCard(
         request: request,
@@ -456,13 +565,9 @@ class _AgentReplyScope extends ConsumerWidget {
     final fenceKey = ref.watch(nativeBridgeProvider) == null
         ? ''
         : ref.watch(
-            nativeMessageFencesProvider(backend).select((fences) => fences.map((f) => '${f.package}/${f.id}').join(',')),
+            nativeMessageFencesProvider(backend)
+                .select((fences) => fences.map((f) => '${f.package}/${f.id}').join(',')),
           );
-    return NativeMessageScope(
-      sessionId: sessionId,
-      messageId: messageId,
-      backend: backend,
-      child: builder(fenceKey),
-    );
+    return NativeMessageScope(sessionId: sessionId, messageId: messageId, backend: backend, child: builder(fenceKey));
   }
 }

@@ -250,7 +250,7 @@ void main() {
       expect(find.text('登录后可看'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('overview-pull-request')));
       await tester.pumpAndSettle();
-      expect(find.text('octo/app 可能是私有仓库，登录 GitHub 后才能看到它的 PR 和检查。'), findsOneWidget);
+      expect(find.text('看不到 octo/app 的 PR，登录 GitHub 后再试'), findsOneWidget);
       expect(find.widgetWithText(TextButton, '登录 GitHub'), findsOneWidget);
       await tester.ensureVisible(find.byKey(const ValueKey('pull-request-open')));
       await tester.tap(find.byKey(const ValueKey('pull-request-open')));

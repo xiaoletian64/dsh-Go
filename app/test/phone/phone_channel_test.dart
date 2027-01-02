@@ -131,7 +131,7 @@ void main() {
     expect(pair.ok, isFalse);
     expect(pair.reason, phoneNotReadyReason);
     expect(await channel.getPolicies(), isNull);
-    expect(await channel.actionLog(), isEmpty);
+    expect(await channel.actionLog(), isNull);
   });
 
   test('PlatformException becomes a reason, not a crash', () async {
@@ -300,7 +300,7 @@ void main() {
         {'time': 1761000000000, 'tool': 'tap', 'decision': 'paused'},
       ],
     ).install();
-    final log = await channel.actionLog();
+    final log = (await channel.actionLog())!;
     expect(log, hasLength(7));
     expect(log[0].time, DateTime.fromMillisecondsSinceEpoch(1761000000 * 1000));
     expect(log[0].decision, PhoneDecision.denied);

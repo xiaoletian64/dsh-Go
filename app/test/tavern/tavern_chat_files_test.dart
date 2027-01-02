@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/tavern/tavern_character_page.dart';
@@ -52,6 +53,7 @@ Future<List<List<TavernChatFile>>> _open(
   _Files tavern,
   List<TavernChatFile> picked, {
   Future<List<TavernChatFile>> Function()? picker,
+  TavernChatSave? save,
 }) async {
   final shared = <List<TavernChatFile>>[];
   tester.view.physicalSize = const Size(1080, 2400);
@@ -63,6 +65,7 @@ Future<List<List<TavernChatFile>>> _open(
         tavernProvider.overrideWith((ref) => tavern),
         tavernChatPickerProvider.overrideWithValue(picker ?? () async => picked),
         tavernChatSinkProvider.overrideWithValue((files) async => shared.add(files)),
+        if (save != null) tavernChatSaveProvider.overrideWithValue(save),
       ],
       child: MaterialApp(
         theme: withTestFonts(buildLightTheme()),
@@ -139,11 +142,7 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('a chat exports from its long-press menu, named after the character', (tester) async {
-    final tavern = _Files();
-    final chat = await tavern.createChat('sample-innkeeper');
-    final shared = await _open(tester, tavern, const []);
-
+  Future<void> showExport(WidgetTester tester, String chat) async {
     // To the middle of the screen, clear of the floating header.
     await tester.scrollUntilVisible(
       find.byKey(ValueKey('tavern-chat-$chat')),
@@ -154,6 +153,47 @@ void main() {
     await tester.pumpAndSettle();
     await tester.longPress(find.byKey(ValueKey('tavern-chat-$chat')));
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('a chat can also be saved from its long-press menu', (tester) async {
+    final tavern = _Files();
+    final chat = await tavern.createChat('sample-innkeeper');
+    final saved = <TavernChatFile>[];
+    final shared = await _open(
+      tester,
+      tavern,
+      const [],
+      save: (file) async {
+        saved.add(file);
+        return saved.length == 1 ? null : Uri.parse('content://docs/chat');
+      },
+    );
+    for (var i = 0; i < 2; i++) {
+      await showExport(tester, chat);
+      await tester.tap(find.text('保存到文件'));
+      await tester.pumpAndSettle();
+      expect(find.text('已保存'), i == 0 ? findsNothing : findsOneWidget);
+    }
+    expect(shared, isEmpty);
+    expect(saved.last.fileName, endsWith('.jsonl'));
+    expect(utf8.decode(saved.last.bytes), '{}\n');
+  });
+
+  test('saving branches keeps every JSONL under its linked file name', () {
+    final files = [_file('林晚.jsonl'), _file('林晚 - branch.jsonl')];
+    final bundle = bundleTavernBranches(files);
+    expect(bundle.fileName, '林晚.zip');
+    expect(tavernFileMime(bundle.fileName), 'application/zip');
+    final archive = ZipDecoder().decodeBytes(bundle.bytes);
+    expect(archive.files.map((e) => e.name), files.map((e) => e.fileName));
+    expect(archive.files.last.content, files.last.bytes);
+  });
+
+  testWidgets('a chat exports from its long-press menu, named after the character', (tester) async {
+    final tavern = _Files();
+    final chat = await tavern.createChat('sample-innkeeper');
+    final shared = await _open(tester, tavern, const []);
+    await showExport(tester, chat);
     await tester.tap(find.text('导出聊天记录'));
     await tester.pumpAndSettle();
 

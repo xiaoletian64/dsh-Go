@@ -414,6 +414,55 @@ void main() {
   });
 
   group('on the phone', () {
+    testWidgets('#1950 edit the live slider directly to recalculate without sending', (tester) async {
+      final sent = <String>[];
+      final source = {
+        'v': 2,
+        'type': 'stack',
+        'data': {'rate': 0.65, 'power': 35},
+        'calc': {'cost': 'power*24*30/1000*rate'},
+        'children': [
+          {
+            'type': 'metric',
+            'label': 'Monthly',
+            'value': {'=': 'cost', 'prefix': '¥', 'digits': 2},
+          },
+          {'type': 'slider', 'label': 'Rate', 'bind': 'rate', 'min': 0, 'max': 2, 'step': 0.01},
+        ],
+      };
+      await pumpCard(tester, card(source, sent: sent));
+      final rate = find.byKey(const ValueKey('slider-value:view.children[1]'));
+      expect(find.text('¥16.38'), findsOneWidget);
+      await tester.tap(rate);
+      await pumpFrames(tester);
+      final field = find.byType(TextField);
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).controller!.text, '0.65');
+      for (final invalid in ['3', 'NaN', '']) {
+        await tester.enterText(field, invalid);
+        await tester.pump();
+        expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, '完成')).onPressed, isNull);
+      }
+      await tester.enterText(field, '1.236');
+      await tester.pump();
+      expect(find.text('≈ 1.24'), findsOneWidget);
+      expect(tester.widget<Slider>(find.byType(Slider)).value, 0.65);
+      // Some keyboards deliver the final edit and Done before another frame.
+      await tester.enterText(field, '0,75');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await pumpFrames(tester, 12);
+      expect(field, findsNothing);
+      expect(find.text('¥18.90'), findsOneWidget);
+      expect(tester.widget<Slider>(find.byType(Slider)).value, 0.75);
+      await tester.tap(rate);
+      await pumpFrames(tester);
+      await tester.enterText(field, '1');
+      await tester.tap(find.widgetWithText(FilledButton, '取消'));
+      await pumpFrames(tester);
+      expect(tester.widget<Slider>(find.byType(Slider)).value, 0.75);
+      expect(sent, isEmpty);
+    });
+
     testWidgets('an edit redraws the card at once, without the model', (tester) async {
       final sent = <String>[];
       await pumpCard(tester, card(budget, sent: sent));

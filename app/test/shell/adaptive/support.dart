@@ -11,6 +11,7 @@ import 'package:dsh_app/state/bots_state.dart' show dsBotApiFactoryProvider;
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/commands_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/custom_mcp_state.dart' show customMcpServersProvider;
 import 'package:dsh_app/state/drawer_view_state.dart' show drawerClockProvider;
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/notify_state.dart';
@@ -22,6 +23,8 @@ import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart' show chatClock;
 import 'package:dsh_app/ui/chat/widgets/live_clock.dart' show runClock;
+import 'package:dsh_app/ui/plugins/connector_accounts.dart' show connectorAccountsProvider;
+import 'package:dsh_app/ui/plugins/connectors_page.dart' show mcpServersProvider;
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -69,8 +72,11 @@ class FixedLayoutPrefs extends LayoutPrefsController {
 
 /// The drawer's workspace switcher would open a socket on the fake host.
 class _Workspaces extends WorkspacesController {
+  _Workspaces(this.value);
+  final WorkspacesState value;
+
   @override
-  WorkspacesState build() => const WorkspacesState();
+  WorkspacesState build() => value;
 }
 
 class _Panels extends SessionPanelsController {
@@ -132,6 +138,7 @@ const sampleUsage = SessionUsage(
 List<Override> homeOverrides({
   String? session = 's1',
   LayoutPrefs prefs = const LayoutPrefs(loaded: true),
+  WorkspacesState workspaces = const WorkspacesState(),
   ChatState Function(String id)? chat,
 }) => [
   activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(fakeConnection)),
@@ -152,7 +159,10 @@ List<Override> homeOverrides({
   sessionPanelsProvider.overrideWith2(_Panels.new),
   layoutPrefsProvider.overrideWith(() => FixedLayoutPrefs(prefs)),
   // The shell's hosts: no sockets, no native side.
-  workspacesProvider.overrideWith(_Workspaces.new),
+  workspacesProvider.overrideWith(() => _Workspaces(workspaces)),
+  mcpServersProvider.overrideWith((ref) => Stream.value(null)),
+  connectorAccountsProvider.overrideWith((ref) => Stream.value(null)),
+  customMcpServersProvider.overrideWith((ref) => Stream.value(null)),
   dsBotApiFactoryProvider.overrideWithValue((_) => null),
   notifyChannelProvider.overrideWithValue(FakeNotifyChannel()),
   alertSourceFactoryProvider.overrideWithValue((_) => FakeAlertSource()),
@@ -163,11 +173,12 @@ Widget homeApp({
   Brightness brightness = Brightness.light,
   String? session = 's1',
   LayoutPrefs prefs = const LayoutPrefs(loaded: true),
+  WorkspacesState workspaces = const WorkspacesState(),
   ChatState Function(String id)? chat,
 }) => testApp(
   HomeShell(chatBuilder: (openDrawer) => ChatScreen(onOpenDrawer: openDrawer, backdrop: false)),
   brightness: brightness,
-  overrides: homeOverrides(session: session, prefs: prefs, chat: chat),
+  overrides: homeOverrides(session: session, prefs: prefs, workspaces: workspaces, chat: chat),
 );
 
 /// Fixed clocks, as the session detail goldens use.

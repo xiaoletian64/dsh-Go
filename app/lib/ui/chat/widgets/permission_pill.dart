@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
+import '../../common/smooth_size.dart';
 import '../../features/feature_format.dart' show permissionName;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -107,15 +108,14 @@ class StripRiskChip extends StatefulWidget {
   });
 
   /// 「自动允许中 ×」: a tap switches auto-approve off.
-  factory StripRiskChip.autoApprove(BuildContext context, {Key? key, required VoidCallback onDisable}) =>
-      StripRiskChip(
-        key: key,
-        icon: AppIcons.autoApprove,
-        label: context.l10n.chatAutoApproving,
-        semanticsLabel: context.l10n.chatAutoApproveCommands,
-        onTap: onDisable,
-        closes: true,
-      );
+  factory StripRiskChip.autoApprove(BuildContext context, {Key? key, required VoidCallback onDisable}) => StripRiskChip(
+    key: key,
+    icon: AppIcons.autoApprove,
+    label: context.l10n.chatAutoApproving,
+    semanticsLabel: context.l10n.chatAutoApproveCommands,
+    onTap: onDisable,
+    closes: true,
+  );
 
   /// 「⚠ 完全权限」: a tap opens the conversation's permissions.
   factory StripRiskChip.permission(
@@ -197,7 +197,7 @@ class _StripRiskChipState extends State<StripRiskChip> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(widget.icon, size: StripRiskChip.glyph, color: fg),
-                  AnimatedSize(
+                  SmoothSize(
                     duration: AppMotion.of(context, AppMotion.standard),
                     curve: AppMotion.std,
                     child: _words

@@ -159,7 +159,7 @@ class CompanionAgentMemoryTools {
 
   static const _maintenanceDescriptions = <String, String>{
     'remember':
-        'Save or update a fact, preference or episode. about_you is shared; our_story belongs to this character.',
+        'Save or update a fact, preference or episode. about_you is shared; our_story appears only on this character’s memory page.',
     'forget': 'Forget a card or complete changes group, preserving independent clauses. Maintenance cannot erase original chat or create a confirmation request; deleteChat does not change that. Report only the actual card changes.',
     'revise': 'Correct a card or complete changes group. Keep its ID and preserve independent clauses.',
     'related': 'Read and grant same-source candidates and required effects for a card; without card, return only stale cleanup IDs.',
@@ -438,7 +438,7 @@ class CompanionAgentMemoryTools {
   static const definitions = <CompanionAgentTool>[
     CompanionAgentTool(
       name: 'remember',
-      description: 'Save a concise fact, preference or episode. about_you is shared; our_story is private to the captured character. Maintenance must use actual supplied source IDs or reference IDs. At most three distinct entries change in one turn (one parent across maintenance roles).',
+      description: 'Save a concise fact, preference or episode. about_you is shared. The user can view and edit our_story on this character’s memory page, not on other characters’ pages. Maintenance must use actual supplied source IDs or reference IDs. At most three distinct entries change in one turn (one parent across maintenance roles).',
       inputSchema: {
         'type': 'object',
         'properties': {

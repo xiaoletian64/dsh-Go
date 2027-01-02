@@ -839,6 +839,7 @@ class CompanionWelcome extends StatelessWidget {
     this.onSecondary,
     this.tertiary,
     this.onTertiary,
+    this.onRecoverChats,
   });
 
   final String title;
@@ -854,6 +855,7 @@ class CompanionWelcome extends StatelessWidget {
   /// One more way in under the others (创意工坊).
   final String? tertiary;
   final VoidCallback? onTertiary;
+  final VoidCallback? onRecoverChats;
   final PetStateName state;
   final String? error;
 
@@ -920,6 +922,7 @@ class CompanionWelcome extends StatelessWidget {
         if (secondary case final label? when !busy)
           Padding(padding: const EdgeInsets.only(top: 6), child: quieter(label, onSecondary)),
         if (tertiary case final label? when !busy) quieter(label, onTertiary),
+        if (onRecoverChats != null && !busy) quieter(context.l10n.companionRecoverChats, onRecoverChats),
         Padding(
           padding: const EdgeInsets.only(top: 14),
           child: Text(

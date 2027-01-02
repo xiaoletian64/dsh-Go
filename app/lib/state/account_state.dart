@@ -11,16 +11,14 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:ui' show Brightness;
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../desktop/dsh_presence.dart';
-import '../desktop/platform.dart';
 import '../l10n/l10n.dart';
+import '../links/system_browser.dart';
 import '../remote/computer/computer_link.dart';
 import '../runtime/local_footprint.dart';
 import '../runtime/runtime_bridge.dart';
@@ -76,21 +74,7 @@ class SystemAccountBrowser implements AccountBrowser {
   const SystemAccountBrowser();
 
   @override
-  Future<bool> open(Uri url) async {
-    // HarmonyOS's url_launcher answers the in-app mode with a developer's toast,
-    // and desktop platforms open OAuth directly in the system browser.
-    final modes = Platform.operatingSystem == 'ohos' || isDesktop
-        ? const [LaunchMode.externalApplication]
-        : const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication];
-    for (final mode in modes) {
-      try {
-        if (await launchUrl(url, mode: mode)) return true;
-      } catch (_) {
-        // No Custom Tabs provider: try the next mode.
-      }
-    }
-    return false;
-  }
+  Future<bool> open(Uri url) => openBrowserLink(url);
 }
 
 final accountBrowserProvider = Provider<AccountBrowser>((ref) => const SystemAccountBrowser());
@@ -651,31 +635,50 @@ class AccountController extends Notifier<AccountState> {
 
   // ── Sign-in ──
 
+  Future<void> _startEngine() async {
+    try {
+      await ref.read(accountEngineStarterProvider)();
+    } catch (_) {
+      // The API wait reports an engine that never comes up.
+    }
+  }
+
   Future<void> _start(_Run run) async {
     // Nothing to wait 90 s for: say so at once. (The runtime's state lives
     // as long as the app; without it there is no report to go by.)
+    ProviderSubscription<DshClient?>? agents;
     if (ref.read(defaultHostProvider).isThisComputer) {
       if (ref.exists(dshPresenceProvider) && ref.read(dshPresenceProvider).value?.installed == false) {
         _fail(run, const SignInFailure(SignInFailureKind.noRuntime));
         return;
       }
+      // A cold computer with another agent selected connects without DSH.
+      // If the tap preceded that connection, start DSH when it arrives.
+      agents = ref.listen(
+        remoteConnectionProvider(HostRef.thisComputer).select((value) {
+          final host = value.asData?.value;
+          return host != null && host.isThisComputer && !host.hasDsh ? host.client : null;
+        }),
+        (_, client) {
+          if (client != null && identical(_run, run) && !run.cancelled) unawaited(_startEngine());
+        },
+      );
     } else if (ref.exists(localRuntimeProvider) && ref.read(localRuntimeProvider).status.runtimeMissing) {
       _fail(run, const SignInFailure(SignInFailureKind.noRuntime));
       return;
     }
-    try {
-      await ref.read(accountEngineStarterProvider)();
-    } catch (_) {
-      // The wait below reports an engine that never comes up.
-    }
     final AccountApi api;
     try {
+      await _startEngine();
+      if (!ref.mounted || !identical(_run, run)) return;
       api = await _waitForApi();
     } on _Cancelled {
       return;
     } on TimeoutException {
       _fail(run, const SignInFailure(SignInFailureKind.engine));
       return;
+    } finally {
+      agents?.close();
     }
     if (!ref.mounted || !identical(_run, run)) return;
     if (api is DshAccountApi) {

@@ -1,6 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Test
 
 class BackgroundOpenTasksTest {
@@ -21,6 +21,15 @@ class BackgroundOpenTasksTest {
     @Test fun beingListedFirstDoesNotMeanThatATaskIsShowing() {
         assertEquals(BackgroundOpenTasks.Found(12, false, "own"), select(own.copy(focused = false)))
         assertEquals(BackgroundOpenTasks.Found(12, false, "own"), select(own.copy(visible = false)))
+    }
+
+    @Test fun ambiguousLaunchDoesNotAssumeATimeoutOrRecommendRetrying() {
+        val message = Reasons.of("launchUnconfirmed")
+        assertFalse(message, message.contains("4 秒"))
+        assertFalse(message, message.contains("再打开一次"))
+        assertTrue(message, message.contains("重读后台屏"))
+        assertTrue(message, message.contains("交给用户"))
+        assertTrue(Reasons.of("launchDenied").contains("拒绝"))
     }
 
     @Test fun requiresACompleteSingleDisplayRoster() {

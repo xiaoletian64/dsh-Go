@@ -7,7 +7,9 @@ import Darwin
 /// Setup-only channel. It is never registered as a model tool, and never returns
 /// pairing bytes, a Keychain value, an import URL, or a native launch credential.
 @MainActor
-final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocumentPickerDelegate {
+final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocumentPickerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
   static let shared = IOSPhoneLink()
   private let pairing = IOSPhonePairingStore.shared
   private let core = IOSPhoneCoreDevice.shared
@@ -96,11 +98,11 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
           return ["ok": false, "code": "ERR_PHONE_CLIPBOARD_STALE"]
         }
         let prompt: String
-        if discard { prompt = "丢弃本 App 内存中保存的旧剪贴板副本，之后无法恢复它。现在的剪贴板保持原样。" }
-        else if overwrite { prompt = "请先核对目标应用已完成或取消粘贴。这会用保存的旧内容覆盖现在的剪贴板，即使剪贴板已被其他操作更改。恢复内容仅此设备可用。" }
-        else { prompt = "请先核对目标应用已完成或取消粘贴。只在剪贴板仍属于上次临时输入时恢复原内容；发现后续复制会停止恢复。恢复内容仅此设备可用。" }
-        let selected = await self.ask(title: discard ? "丢弃保存的剪贴板？" : "恢复原剪贴板？",
-          message: prompt, choices: [("confirm", discard ? "丢弃旧副本" : "已核对，恢复"), ("cancel", "取消")])
+        if discard { prompt = "丢弃后无法找回，现在的剪贴板不变。" }
+        else if overwrite { prompt = "先确认目标应用已粘贴完。现在剪贴板里的内容会被覆盖。" }
+        else { prompt = "先确认目标应用已粘贴完。你之后复制过新内容的话，不会被覆盖。" }
+        let selected = try await self.ask(title: discard ? "丢弃保存的剪贴板？" : "恢复原剪贴板？",
+          message: prompt, choices: [("confirm", discard ? "丢弃" : "恢复"), ("cancel", "取消")])
         guard selected == "confirm", self.current(id), self.foreground,
           IOSPhoneClipboard.shared.restorationID == saved else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         do {
@@ -131,8 +133,8 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
       }
       begin(reply) { [weak self] id in
         guard let self else { return ["ok": false, "code": "ERR_PHONE_CANCELLED"] }
-        let allowed = await self.ask(title: "启用这台手机的开发者连接？",
-          message: "配对凭据可以连接本机开发者服务，用于读屏、触摸和输入。每个手机任务首次需要批准，授权最多 30 分钟；可随时暂停、关闭连接或清除凭据。",
+        let allowed = try await self.ask(title: "启用这台手机的开发者连接？",
+          message: "DSH 将能读取屏幕、点击和输入。每个任务先问你一次，授权最多 30 分钟。",
           choices: [("enable", "启用"), ("cancel", "取消")])
         guard allowed == "enable", self.current(id), self.foreground else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         guard self.pairing.hasRecord, !self.legacyPresent else { return self.answer(false, code: "ERR_PHONE_PAIRING_REQUIRED") }
@@ -147,9 +149,9 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
       }
       begin(reply) { [weak self] id in
         guard let self else { return ["ok": false, "code": "ERR_PHONE_CANCELLED"] }
-        let allowed = await self.ask(title: "启用 XCTest 增强？",
-          message: "需要另外安装并签名 PhoneRunner。它能提供元素树；部分应用可能要求重新登录或拒绝使用。默认仍是 CoreDevice，可在应用规则中选择。",
-          choices: [("enable", "启用增强"), ("cancel", "取消")])
+        let allowed = try await self.ask(title: "启用 XCTest 增强？",
+          message: "能更准确地识别界面，需要先安装并签名 PhoneRunner。部分应用可能要求重新登录或拒绝使用。",
+          choices: [("enable", "启用"), ("cancel", "取消")])
         guard allowed == "enable", self.current(id), self.foreground else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         self.invalidate(); self.defaults.set(true, forKey: "dsh.ios.phone.xctest.enabled")
         return self.answer(true)
@@ -168,14 +170,14 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
       let migrate = call.method == "migrateLegacyPairing"
       begin(reply) { [weak self] id in
         guard let self else { return ["ok": false, "code": "ERR_PHONE_CANCELLED"] }
-        let selected = await self.ask(title: "怎样保存配对凭据？",
-          message: "记住：保存在本机钥匙串，不同步、不备份，需设置设备解锁密码；移除密码会使记录失效。仅本次：只放内存，退出 App 后清除。" + (migrate ? "迁移成功后会删除 App 文稿中的旧配对文件。" : "原始导入文件仍由你自行保管。"),
-          choices: [("device", "记住在这台手机上（推荐）"), ("session", "只用这一次"), ("cancel", "取消")])
+        let selected = try await self.ask(title: "怎样保存配对凭据？",
+          message: "记住时存进本机钥匙串，需要已设锁屏密码；只用一次时退出 App 即清除。" + (migrate ? "迁移后会删除旧的配对文件。" : ""),
+          choices: [("device", "记住（推荐）"), ("session", "只用这一次"), ("cancel", "取消")])
         guard let selected, let storage = IOSPhonePairingStore.Storage(rawValue: selected), self.current(id), self.foreground else {
           return self.answer(false, code: "ERR_PHONE_CANCELLED")
         }
         let url: URL?
-        if migrate { url = self.legacyPresent ? self.legacy : nil } else { url = await self.pickPairing() }
+        if migrate { url = self.legacyPresent ? self.legacy : nil } else { url = try await self.pickPairing() }
         guard let url, self.current(id), self.foreground else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         do {
           let record = try await self.pairingReader.read(url, scoped: !migrate, ownerID: id)
@@ -190,8 +192,8 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
         guard let self else { return ["ok": false, "code": "ERR_PHONE_CANCELLED"] }
         guard self.enabled, self.pairing.hasRecord, !self.legacyPresent else { return self.answer(false, code: "ERR_PHONE_LINK_DISABLED") }
         guard !IOSPhoneControl.shared.hasActivePhoneTask else { return self.answer(false, code: "ERR_PHONE_BUSY") }
-        let allowed = await self.ask(title: "下载本机开发者镜像？",
-          message: "将从第三方 DeveloperDiskImage 镜像仓库下载约 17 MB 的固定校验镜像并缓存在本机。此步骤不需要 LocalDevVPN，可先在可访问 GitHub 的网络下完成，随后再切换 LocalDevVPN 挂载。",
+        let allowed = try await self.ask(title: "下载开发者镜像？",
+          message: "从第三方仓库 DeveloperDiskImage 下载约 17 MB，需要能访问 GitHub。",
           choices: [("download", "下载"), ("cancel", "取消")])
         guard allowed == "download", self.current(id), self.foreground else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         let variant = self.neededDDIVariant ?? IOSPhoneDDICache.defaultVariant()
@@ -218,11 +220,11 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
         if mount {
           let cached = self.cache.hasCachedFiles(targetVariant)
           allowInlineDownload = !cached
-          let allowed = await self.ask(
-            title: cached ? "挂载本机开发者镜像？" : "准备本机开发者镜像？",
+          let allowed = try await self.ask(
+            title: cached ? "挂载开发者镜像？" : "下载并挂载开发者镜像？",
             message: cached
-              ? "将校验本机已缓存的固定镜像，向 Apple 请求本机个性化，再经 LocalDevVPN 挂载到这台手机。不会卸载或替换其他正在使用的镜像。"
-              : "需要时会下载约 17 MB 的固定校验镜像，并向 Apple 请求本机个性化，再挂载到这台手机。镜像来自 DeveloperDiskImage 镜像仓库；不会卸载或替换其他正在使用的镜像。",
+              ? "会向 Apple 请求这台手机的签名，再挂载已下载的镜像。"
+              : "从第三方仓库 DeveloperDiskImage 下载约 17 MB，再向 Apple 请求这台手机的签名后挂载。",
             choices: [("mount", cached ? "挂载" : "下载并挂载"), ("cancel", "取消")])
           guard allowed == "mount", self.current(id), self.foreground else { return self.answer(false, code: "ERR_PHONE_CANCELLED") }
         }
@@ -249,8 +251,10 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
           }
         }
         guard live() else { self.core.stop(ownerID: coreOwner); return self.answer(false, code: "ERR_PHONE_CANCELLED") }
-        if mount, case .failure(let failure) = checked, failure.code == "ERR_PHONE_DDI_INTEGRITY" {
-          for variant in IOSPhoneDDICache.Variant.allCases { self.cache.discardCached(variant) }
+        if mount, case .failure(let failure) = checked, failure.code == "ERR_PHONE_DDI_INTEGRITY",
+           let name = failure.variant, let variant = IOSPhoneDDICache.Variant(rawValue: name) {
+          self.neededDDIVariant = variant
+          self.cache.discardCached(variant)
         }
         if case .success = checked { self.neededDDIVariant = nil }
         let snapshot = self.core.state
@@ -258,20 +262,26 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
         self.core.stop(ownerID: coreOwner)
         switch checked {
         case .success: return self.answer(true)
-        case .failure(let failure): return self.answer(false, code: failure.code)
+        case .failure(let failure):
+          // cancelOperation removes the caller before stopping CoreDevice.
+          // A stopped response with a live caller is an interrupted setup.
+          let code = failure.code == "ERR_PHONE_CANCELLED" ? "ERR_PHONE_PREPARATION_INTERRUPTED" : failure.code
+          return self.answer(false, code: code)
         }
       }
     default: reply(FlutterMethodNotImplemented)
     }
   }
 
-  private func begin(_ reply: @escaping FlutterResult, work: @escaping @MainActor (UUID) async -> [String: Any]) {
+  private func begin(_ reply: @escaping FlutterResult, work: @escaping @MainActor (UUID) async throws -> [String: Any]) {
     guard foreground else { reply(answer(false, code: "ERR_PHONE_FOREGROUND_REQUIRED")); return }
     guard operationID == nil else { reply(answer(false, code: "ERR_PHONE_BUSY")); return }
     let id = UUID(); operationID = id; result = reply; progress = [:]
     operation = Task { [weak self] in
       guard let self, self.current(id) else { return }
-      let value = await work(id)
+      let value: [String: Any]
+      do { value = try await work(id) }
+      catch { value = self.answer(false, code: self.safeCode(error)) }
       guard self.operationID == id else { return }
       let callback = self.result
       self.result = nil; self.operationID = nil; self.operation = nil; self.progress = [:]
@@ -305,8 +315,18 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
     IOSPhoneControl.shared.revokePhoneTask()
   }
 
-  private func ask(title: String, message: String, choices: [(String, String)]) async -> String? {
-    guard foreground, let host = presenter(), host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return nil }
+  private struct PromptUnavailable: Error {}
+
+  private func setupPresenter() throws -> UIViewController {
+    guard let host = presenter(), host.viewIfLoaded?.window != nil, host.presentedViewController == nil else {
+      throw PromptUnavailable()
+    }
+    return host
+  }
+
+  private func ask(title: String, message: String, choices: [(String, String)]) async throws -> String? {
+    guard foreground else { return nil }
+    let host = try setupPresenter()
     return await withCheckedContinuation { continuation in
       let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
       for (id, label) in choices {
@@ -327,11 +347,13 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
     }
   }
 
-  private func pickPairing() async -> URL? {
-    guard foreground, let host = presenter(), host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return nil }
+  private func pickPairing() async throws -> URL? {
+    guard foreground else { return nil }
+    let host = try setupPresenter()
     return await withCheckedContinuation { continuation in
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.propertyList, .data], asCopy: false)
       picker.allowsMultipleSelection = false; picker.delegate = self
+      picker.presentationController?.delegate = self
       pickedFile = continuation; modal = picker
       host.present(picker, animated: true)
     }
@@ -346,6 +368,11 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
     guard modal === controller else { return }
     let callback = pickedFile; pickedFile = nil; modal = nil
     callback?.resume(returning: nil)
+  }
+  // Some Files sheets dismiss on a swipe without calling the picker delegate.
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard let picker = presentationController.presentedViewController as? UIDocumentPickerViewController else { return }
+    documentPickerWasCancelled(picker)
   }
 
   private func removeLegacy() throws {
@@ -364,7 +391,8 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
     value.utf8.count <= 255 && value.range(of: #"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil
   }
   private func safeCode(_ error: Error) -> String {
-    (error as? IOSPhonePairingError)?.code ?? (error as? IOSPhoneDDIError)?.rawValue
+    if error is PromptUnavailable { return "ERR_PHONE_PROMPT_UNAVAILABLE" }
+    return (error as? IOSPhonePairingError)?.code ?? (error as? IOSPhoneDDIError)?.rawValue
       ?? (error as? IOSPhoneClipboardError)?.rawValue
       ?? (error as? IOSPhonePairingReadError)?.rawValue ?? "ERR_PHONE_CONFIGURATION"
   }

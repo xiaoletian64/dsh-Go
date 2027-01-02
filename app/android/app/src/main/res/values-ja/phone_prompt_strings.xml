@@ -12,7 +12,7 @@
     <string name="phone_prompt_later">あとで</string>
     <string name="phone_prompt_stop">タスクを停止</string>
     <string name="phone_prompt_continue">続行</string>
-    <string name="phone_prompt_remaining">残り %1$d 秒・無応答の場合は許可されません</string>
+    <string name="phone_prompt_remaining">%1$d 秒後に閉じます</string>
     <string name="phone_prompt_result_channel">スマホ操作の結果</string>
     <string name="phone_prompt_result_title">DSH Go · タスク完了</string>
     <string name="phone_prompt_result_text">結果を見る</string>

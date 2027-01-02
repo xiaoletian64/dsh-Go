@@ -4,6 +4,7 @@ import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/tavern/tavern_character_page.dart';
 import 'package:dsh_app/ui/tavern/tavern_lorebook_page.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -76,6 +77,23 @@ void main() {
     );
     expect(find.text('关键词：地下室、酒窖'), findsOneWidget);
     expect(find.descendant(of: find.byKey(const ValueKey('tavern-lore-1')), matching: find.text('常驻')), findsOneWidget);
+    expect(find.byType(Switch), findsNWidgets(2));
+  });
+
+  testWidgets('search the embedded book by body and clear a missing query', (tester) async {
+    await _open(tester, 'sample-innkeeper');
+    final search = find.byKey(const ValueKey('tavern-entry-search'));
+    final input = find.descendant(of: search, matching: find.byType(TextField));
+    await tester.enterText(input, '钥匙只有林晚有');
+    await tester.pumpAndSettle();
+    expect(find.text('地下室'), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+    await tester.enterText(input, '不存在的词');
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到「不存在的词」'), findsOneWidget);
+    expect(find.byType(Switch), findsNothing);
+    await tester.tap(find.descendant(of: search, matching: find.byIcon(AppIcons.clear)));
+    await tester.pumpAndSettle();
     expect(find.byType(Switch), findsNWidgets(2));
   });
 
@@ -203,7 +221,7 @@ void main() {
     await tester.tap(delete);
     await tester.pumpAndSettle();
     expect(find.text('删除条目「码头」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(await _entries(tavern, 'sample-innkeeper'), hasLength(2));
     expect(find.text('2 条'), findsOneWidget);

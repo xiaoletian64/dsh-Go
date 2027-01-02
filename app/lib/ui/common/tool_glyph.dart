@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
+import '../../l10n/phone_tools.dart';
 import '../theme/app_icons.dart';
 import '../theme/semantic_colors.dart';
 
@@ -34,7 +35,7 @@ abstract final class ToolGlyphs {
       'forget' => ToolTone.terminal,
       'read' || 'read_image' || 'present' || 'photo_view' => ToolTone.read,
       _ when canonical.startsWith('photos_') => ToolTone.read,
-      'write' || 'edit' || 'str_replace_editor' => ToolTone.edit,
+      'write' || 'edit' || 'str_replace_editor' || 'apply_patch' => ToolTone.edit,
       'grep' || 'glob' || 'recall' => ToolTone.search,
       'web_fetch' || 'web_search' || 'map_open' => ToolTone.web,
       'subagent' ||
@@ -75,7 +76,7 @@ abstract final class ToolGlyphs {
       'read' => AppIcons.document,
       'read_image' => AppIcons.image,
       'present' => AppIcons.artifacts,
-      'write' || 'edit' || 'str_replace_editor' => AppIcons.edit,
+      'write' || 'edit' || 'str_replace_editor' || 'apply_patch' => AppIcons.edit,
       'grep' => AppIcons.search,
       'glob' => AppIcons.folderOpen,
       'web_fetch' => AppIcons.web,
@@ -125,6 +126,7 @@ abstract final class ToolGlyphs {
       'read_image' => appL10n.botsGlyphImage,
       'present' => appL10n.botsGlyphDeliver,
       'write' => appL10n.botsGlyphWrite,
+      'apply_patch' => appL10n.chatApplyPatch,
       'edit' || 'str_replace_editor' => appL10n.commonEdit,
       'grep' => appL10n.botsGlyphSearch,
       'glob' => appL10n.botsGlyphFindFiles,
@@ -164,7 +166,7 @@ abstract final class ToolGlyphs {
       'photo_view' => appL10n.companionToolPhotos,
       _ when canonical.startsWith('photos_') => appL10n.companionToolPhotos,
       'map_open' => appL10n.companionToolMapOpen,
-      _ when name.startsWith('mcp__') => name.split('__').last,
+      _ when name.startsWith('mcp__') => phoneMcpLabel(name) ?? name.split('__').last,
       _ => canonical,
     };
   }

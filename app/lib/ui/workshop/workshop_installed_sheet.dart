@@ -16,7 +16,7 @@ import '../../l10n/l10n.dart';
 import '../../state/workshop_installed_state.dart';
 import '../../workshop/workshop_models.dart';
 import '../../workshop/workshop_repository.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../plugins/plugin_widgets.dart' show PluginAvatar;
@@ -168,28 +168,17 @@ class WorkshopInstalledSheet extends ConsumerWidget {
 
   Future<void> _askUninstall(BuildContext context, WorkshopInstalledRow row, String title) async {
     final l10n = context.l10n;
-    final colors = DshColors.of(context);
     final lost = const {'workshop_not_found', 'workshop_version_withdrawn'}.contains(row.remoteUnavailable);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.workshopInstalledRemoveTitle(title)),
-        content: Text(
-          lost
-              ? '${l10n.workshopInstalledRemoveMessage}\n\n${l10n.workshopInstalledRemoveNoReinstall}'
-              : l10n.workshopInstalledRemoveMessage,
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.hubPluginUninstall),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.workshopInstalledRemoveTitle(title),
+      body: lost
+          ? '${l10n.workshopInstalledRemoveMessage}\n\n${l10n.workshopInstalledRemoveNoReinstall}'
+          : l10n.workshopInstalledRemoveMessage,
+      action: l10n.hubPluginUninstall,
+      danger: true,
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     // The object the person was looking at when they said yes, unchanged.
     Navigator.of(context).pop(WorkshopInstalledUninstall(row.local));
   }

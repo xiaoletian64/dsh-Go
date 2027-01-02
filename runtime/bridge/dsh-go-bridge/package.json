@@ -12,6 +12,7 @@
   },
   "files": [
     "lib/index.js",
+    "lib/tool-access.js",
     "lib/plugin-config.js",
     "lib/web-promise.js",
     "lib/web-array.js",

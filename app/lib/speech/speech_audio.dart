@@ -54,17 +54,29 @@ final class CallError extends SpeechAudioEvent {
   final String reason;
 }
 
+/// Android input policy changed for this recorder, independently of the mute button.
+final class CallMicSilenced extends SpeechAudioEvent {
+  const CallMicSilenced(this.silenced);
+  final bool silenced;
+}
+
+final class CallAudioFocus extends SpeechAudioEvent {
+  const CallAudioFocus(this.code);
+  final int code;
+}
+
 /// Native side started or lost background continuation for the active call.
 final class CallBackgroundEvent extends SpeechAudioEvent {
   const CallBackgroundEvent({required this.active});
   final bool active;
 }
 
-/// User tapped a control on the ongoing call notification (mute / hang up).
+/// Ongoing notification controls or removal of the app from recents.
 final class CallActionEvent extends SpeechAudioEvent {
-  const CallActionEvent(this.action, {this.muted});
+  const CallActionEvent(this.action, {this.muted, this.taskRemoved = false});
   final String action;
   final bool? muted;
+  final bool taskRemoved;
 }
 
 /// How long the person may pause before what they said counts as finished
@@ -119,10 +131,13 @@ class SpeechAudio {
       ),
       'micLevel' => MicLevel(value()),
       'callError' => CallError('${args['reason']}'),
+      'callMicSilenced' when args['silenced'] is bool => CallMicSilenced(args['silenced'] as bool),
+      'callAudioFocus' when args['code'] is int => CallAudioFocus(args['code'] as int),
       'callBackground' => CallBackgroundEvent(active: args['active'] == true),
       'callAction' when args['action'] is String => CallActionEvent(
         args['action'] as String,
         muted: args['muted'] is bool ? args['muted'] as bool : null,
+        taskRemoved: args['taskRemoved'] == true,
       ),
       _ => null,
     };
@@ -166,12 +181,14 @@ class SpeechAudio {
 
   Future<CallStart> startCall({
     required bool bargeIn,
+    bool volumeGate = false,
     CallPause pause = CallPause.normal,
     bool background = false,
     String? title,
   }) async => switch (await _invoke<String>('callStart', {
     'bargeIn': bargeIn,
     'pause': pause.name,
+    if (volumeGate) 'volumeGate': true,
     if (background) 'background': true,
     if (title != null && title.isNotEmpty) 'title': title,
   })) {
@@ -218,8 +235,8 @@ class SpeechAudio {
   Future<void> playing(bool on) => _invoke<void>('callPlaying', {'on': on});
 
   /// Loudspeaker or not; the answer is what is in effect.
-  Future<bool> speaker(bool on) async {
-    if (!requiresSpeakerAck) return await _invoke<bool>('callSpeaker', {'on': on}) ?? on;
+  Future<bool> speaker(bool on, {bool manual = false}) async {
+    if (!requiresSpeakerAck) return await _invoke<bool>('callSpeaker', {'on': on, if (manual) 'manual': true}) ?? on;
     final accepted = await _channel.invokeMethod<bool>('callSpeaker', {'on': on});
     if (accepted == null) {
       throw PlatformException(code: 'speech-output', message: 'speaker acknowledgement missing');

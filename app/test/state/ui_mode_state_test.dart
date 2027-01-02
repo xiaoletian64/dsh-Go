@@ -1,3 +1,4 @@
+import 'package:dsh_app/state/app_mode_state.dart';
 import 'package:dsh_app/state/ui_mode_state.dart';
 import 'package:dsh_app/ui/web/web_target.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,15 @@ Future<UiModeState> _loaded(ProviderContainer c) async {
 }
 
 void main() {
+  test('closing settings before mode preferences return releases both controllers', () async {
+    SharedPreferences.setMockInitialValues({});
+    final c = ProviderContainer();
+    expect(c.read(appModeProvider).loaded, isFalse);
+    expect(c.read(uiModeProvider).loaded, isFalse);
+    c.dispose();
+    await Future<void>.delayed(Duration.zero);
+  });
+
   test('a new install starts native', () async {
     SharedPreferences.setMockInitialValues({});
     final c = ProviderContainer();

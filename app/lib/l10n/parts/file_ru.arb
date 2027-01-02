@@ -3,8 +3,20 @@
   "fileSharedText": "Отправленный текст.txt",
   "fileChatFallback": "чат",
   "fileUploadToHost": "Отправить файлы на компьютер",
-  "fileUploadToHostHint": "В рабочую область этого чата на компьютере, без сжатия",
+  "fileUploadToHostHint": "Исходный файл попадёт в рабочую папку чата",
   "fileUploadProgress": "Отправка {done}/{total}: {name}",
   "fileUploadDone": "Отправлено на компьютер: {names}",
-  "fileUploadFailed": "Не удалось отправить на компьютер"
+  "fileUploadFailed": "Не удалось отправить на компьютер",
+  "fileUploadPercent": "{percent}% · {name}",
+  "fileDisplayOptions": "Сортировка и вид",
+  "fileSortByName": "По имени",
+  "fileSortRecent": "Сначала недавно изменённые",
+  "fileSortLargest": "Сначала крупные файлы",
+  "fileShowHidden": "Показывать скрытые файлы и папки",
+  "fileHiddenOnly": "В этой папке только скрытые объекты",
+  "fileWordText": "Просмотр текста",
+  "fileWordLayout": "Макет в PDF",
+  "fileWordTextNote": "В текстовом режиме не отображаются изображения и исходная вёрстка.",
+  "fileRecentlyViewed": "Недавно открытые",
+  "fileClearRecentlyViewed": "Очистить историю просмотра файлов этого чата"
 }

@@ -2,14 +2,14 @@
 # End-to-end check of dsh_remote against the real upstream stack, fully
 # isolated in a temp dir (own DSH_HOME, loopback only):
 #
-#   ds-harness-remote apps/server (self-hosted, password login, Relay only)
+#   ds-harness-remote apps/server (self-hosted, password login)
 #     <- Host: `dsh web` + ds-harness-remote@$PLUGIN_VERSION plugin from npm
 #     <- Client: test/live_remote_test.dart (this package), no model prompts
 #
 # Usage: tool/e2e/run_e2e.sh [--keep]
 # Env:   UPSTREAM   ds-harness-remote checkout (default ../../.refs/ds-harness-remote-upstream)
 #        DSH_BIN    dsh launcher for the Host (default: dsh on PATH)
-#        PLUGIN_VERSION (default 0.5.23)
+#        PLUGIN_VERSION (default 0.6.13)
 #        PLUGIN_SPEC  anything `dsh plugin add` accepts, e.g. a packed upstream
 #                     tarball (default ds-harness-remote@$PLUGIN_VERSION)
 #        RELAY_ATTACH=1  mount tool/e2e/relay-node.ts on the Server so it offers
@@ -17,28 +17,25 @@
 #                     Relay node); needs Host plugin >= 0.6.0, and the run fails
 #                     unless both sides attached and frames crossed the node
 #        RELAY_CLIENT_HOST=10.0.2.2  advertise an emulator-reachable Relay node to clients
-#        WEBRTC=1     let the Server negotiate LAN / P2P / TURN and forward
-#                     WebRTC signaling like the hosted one (tool/e2e/patch-webrtc.mjs;
-#                     no STUN / TURN servers). The Dart test has no WebRTC stack
-#                     and stays on the Relay; pair it with SERVE=1 for a client
-#                     that has one (tool/e2e/p2p_emulator.sh)
+#        WEBRTC=1     enable native signaling or patch older relay-only Servers.
+#                     The Dart VM only uses the Relay. Pair this with SERVE=1
+#                     for the Android probe (tool/e2e/p2p_emulator.sh).
 #        SERVE=1      skip the Dart test: write SERVER_URL / ACCOUNT / PASSWORD to
 #                     $WORK/serve.env and keep the stack up until $WORK/stop exists
-#        PLUGIN_OPTIONAL=1  install the plugin's optional dependencies too
-#                     (@roamhq/wrtc, the Host's native WebRTC; without it werift)
-# Needs: node >= 22, npm, network access to the npm registry, dart.
+#        PLUGIN_OPTIONAL=0  skip optional dependencies such as @roamhq/wrtc
+# Needs node >= 22, npm, pnpm, access to the npm registry and Dart.
 set -euo pipefail
 
 PKG="$(cd "$(dirname "$0")/../.." && pwd)"
 UPSTREAM="${UPSTREAM:-$PKG/../../.refs/ds-harness-remote-upstream}"
 DSH_BIN="${DSH_BIN:-dsh}"
-PLUGIN_VERSION="${PLUGIN_VERSION:-0.5.23}"
+PLUGIN_VERSION="${PLUGIN_VERSION:-0.6.13}"
 PLUGIN_SPEC="${PLUGIN_SPEC:-ds-harness-remote@$PLUGIN_VERSION}"
 RELAY_ATTACH="${RELAY_ATTACH:-0}"
 WEBRTC="${WEBRTC:-0}"
 SERVE="${SERVE:-0}"
-OPTIONAL_FLAG="--no-optional"
-[[ "${PLUGIN_OPTIONAL:-0}" == 1 ]] && OPTIONAL_FLAG=""
+OPTIONAL_FLAG=""
+[[ "${PLUGIN_OPTIONAL:-1}" == 0 ]] && OPTIONAL_FLAG="--no-optional"
 KEEP=0
 [[ "${1:-}" == "--keep" ]] && KEEP=1
 
@@ -69,22 +66,23 @@ if [[ "$RELAY_ATTACH" == 1 ]]; then
   log "mounting the E2E Relay node (transport.relay.attach)"
   node "$PKG/tool/e2e/patch-relay-attach.mjs" "$WORK/server/src/server" "ws://127.0.0.1:$PORT/ws/v1/relay"
 fi
-if [[ "$WEBRTC" == 1 ]]; then
+if [[ "$WEBRTC" == 1 ]] && ! grep -q DSH_SERVER_WEBRTC_ENABLED "$WORK/server/src/server/main.ts"; then
   log "turning on WebRTC signaling (transport.lan/p2p/turn)"
   node "$PKG/tool/e2e/patch-webrtc.mjs" "$WORK/server/src/server"
 fi
 echo '{"name":"e2e-server","private":true,"type":"module"}' > "$WORK/server/package.json"
 (cd "$WORK/server" && npm_config_cache="$WORK/npm-cache" npm install --silent --no-audit --no-fund \
-  --registry=https://registry.npmjs.org/ ws@8.21.3 zod@4.6.7 esbuild@0.24.2 >/dev/null)
+  --registry=https://registry.npmjs.org/ ws@8.23.0 zod@4.6.7 esbuild@0.24.2 >/dev/null)
 (cd "$WORK/server" && ./node_modules/.bin/esbuild src/server/main.ts --bundle --platform=node --format=esm \
-  --target=node22 --alias:@dsh-remote/protocol=./src/protocol/index.ts --outfile=dist/main.js --log-level=warning \
+  --target=node22 --alias:@ds-harness-remote/protocol=./src/protocol/index.ts \
+  --alias:@dsh-remote/protocol=./src/protocol/index.ts --outfile=dist/main.js --log-level=warning \
   --banner:js="import { createRequire } from 'module'; const require = createRequire(import.meta.url);")
 
 SERVER_URL="http://127.0.0.1:$PORT"
 ACCOUNT="e2e-owner@example.test"
 PASSWORD="e2e-$(node -e 'console.log(require("crypto").randomBytes(18).toString("base64url"))')"
 (cd "$WORK/server" && DSH_SERVER_ACCOUNT="$ACCOUNT" DSH_SERVER_PASSWORD="$PASSWORD" DSH_SERVER_PUBLIC_URL="$SERVER_URL" \
-  DSH_SERVER_PORT="$PORT" DSH_SERVER_HOST=127.0.0.1 DSH_SERVER_DATA_FILE="$WORK/server-data/state.json" \
+  DSH_SERVER_WEBRTC_ENABLED="$WEBRTC" DSH_SERVER_PORT="$PORT" DSH_SERVER_HOST=127.0.0.1 DSH_SERVER_DATA_FILE="$WORK/server-data/state.json" \
   exec node dist/main.js >"$WORK/server.log" 2>&1) &
 SERVER_PID=$!
 wait_for "$WORK/server.log" "listening" 20

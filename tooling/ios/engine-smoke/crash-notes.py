@@ -1,37 +1,84 @@
 #!/usr/bin/env python3
-# python3 crash-notes.py MINUTES: the crash reports macOS wrote in the last MINUTES minutes (the
-# simulator's processes are ordinary Mac processes), as annotations: what killed it, and the
-# crashed thread's frames. A job log needs a GitHub sign-in to read; annotations don't.
+"""Summarize recent simulator crashes for CI or inspect one local Apple .ips report."""
+import argparse
 import json
-import pathlib
-import sys
+from pathlib import Path
 import time
 
-since = time.time() - float(sys.argv[1]) * 60
-folder = pathlib.Path.home() / 'Library/Logs/DiagnosticReports'
-reports = sorted(p for p in folder.glob('*.ips') if p.stat().st_mtime >= since) if folder.is_dir() else []
-for report in reports[:6]:
+
+def summary(report):
     text = report.read_text(errors='replace')
-    head, _, body = text.partition('\n')
     try:
-        data = json.loads(body)
+        data = json.loads(text)
     except ValueError:
-        print(f'::notice title=crash {report.name}::{text[:900]!r}')
-        continue
+        # Apple usually puts a separate metadata object on the first line.
+        data = json.loads(text.partition('\n')[2])
     images = data.get('usedImages', [])
+    threads = data.get('threads', [])
+    thread = next((item for item in threads if item.get('triggered')), None)
+    index = data.get('faultingThread')
+    if thread is None and isinstance(index, int) and 0 <= index < len(threads):
+        thread = threads[index]
     exception = data.get('exception', {})
-    lines = [f"{data.get('procName', '?')} {exception.get('type', '')} {exception.get('signal', '')} "
-             f"{exception.get('subtype', '')} {data.get('termination', {}).get('indicator', '')}".strip()]
-    for thread in data.get('threads', []):
-        if not thread.get('triggered'):
+    termination = data.get('termination', {})
+    lines = [' '.join(str(field) for field in (
+        data.get('procName'), exception.get('type'), exception.get('signal'),
+        termination.get('namespace'), termination.get('code'),
+    ) if field is not None)]
+    if not thread:
+        lines.append('no faulting thread')
+        return lines
+    frames = thread.get('frames', [])
+    lines.append(f'{len(frames)} frames')
+    seen = set()
+    for frame in frames[:24]:
+        index = frame.get('imageIndex')
+        image = images[index] if isinstance(index, int) and 0 <= index < len(images) else {}
+        name = Path(image.get('name', '?')).name
+        if image.get('uuid') and index not in seen:
+            lines.append(f"{name} UUID {image['uuid']}")
+            seen.add(index)
+        location = name
+        if 'imageOffset' in frame:
+            location += f"+{frame['imageOffset']:#x}"
+        if 'symbol' in frame:
+            location += f" {frame['symbol']}+{frame.get('symbolLocation', 0)}"
+        if 'sourceFile' in frame:
+            location += f" {Path(frame['sourceFile']).name}:{frame.get('sourceLine', '')}"
+        lines.append(location)
+    return lines
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('minutes', nargs='?', type=float, help='look back this many minutes for CI')
+    mode.add_argument('--file', type=Path, help='print a local summary without CI annotations')
+    args = parser.parse_args()
+    if args.file:
+        reports = [args.file]
+    else:
+        since = time.time() - args.minutes * 60
+        folder = Path.home() / 'Library/Logs/DiagnosticReports'
+        reports = sorted(p for p in folder.glob('*.ips') if p.stat().st_mtime >= since)[:6]
+        if not reports:
+            print(f'::notice title=crash reports::none in the last {args.minutes:g} minutes')
+    for number, report in enumerate(reports, 1):
+        try:
+            lines = summary(report)
+        except (OSError, ValueError, TypeError, AttributeError):
+            # Reports contain device IDs, paths and arbitrary process data. Never
+            # put the file name, raw text or exception into public annotations.
+            if args.file:
+                parser.error('could not read an Apple crash report')
+            print(f'::notice title=crash {number}::unreadable Apple crash report')
             continue
-        for frame in thread.get('frames', [])[:24]:
-            index = frame.get('imageIndex')
-            image = images[index].get('name', '?') if isinstance(index, int) and index < len(images) else '?'
-            symbol = frame.get('symbol', hex(frame.get('imageOffset', 0)))
-            where = f" {frame['sourceFile']}:{frame.get('sourceLine', '')}" if 'sourceFile' in frame else ''
-            lines.append(f'{image} {symbol}+{frame.get("symbolLocation", 0)}{where}')
-    note = ' | '.join(lines).replace('%', '%25')
-    print(f'::error title=crash {report.name}::{note[:3500]}')
-if not reports:
-    print('::notice title=crash reports::none in the last %s minutes' % sys.argv[1])
+        if args.file:
+            print(*lines, sep='\n')
+        else:
+            note = ' | '.join(lines).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print(f'::error title=crash {number}::{note[:3500]}')
+
+
+if __name__ == '__main__':
+    main()

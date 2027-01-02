@@ -73,6 +73,14 @@ typedef HiveAttachment = ({String name, String mediaType, Uint8List bytes});
 /// What a Host takes with one message, from its `here.files`; a Host without it takes no attachments.
 typedef HiveAttachmentLimits = ({int maxFiles, int maxFileBytes, int maxMessageBytes});
 
+/// A finished task's file as it is now. Large files may have metadata only.
+/// `changed` signals a difference, never proof of a particular build or test.
+typedef HiveMadePreview = ({Uint8List? bytes, int size, int? mtimeMs, bool changed});
+
+/// One window of a finished task's file, or of a file next to a page it made. `size` is the whole
+/// file's; `version` is opaque and differs once the file does.
+typedef HiveMadeWindow = ({Uint8List data, int offset, int size, int? mtimeMs, String version, bool changed});
+
 /// Specification for one member when opening a room ([HiveWatch.openRoom])
 /// or adding seats to an existing room ([HiveWatch.addSeat]).
 class RoomMemberSpec {
@@ -156,6 +164,7 @@ class HiveHostView {
     required this.rooms,
     required this.talk,
     this.attachments,
+    this.boardArchive = false,
     this.isPhone = false,
     this.neighbours = const [],
     this.deletedRooms = const {},
@@ -178,6 +187,7 @@ class HiveHostView {
   /// What this Host takes along with words said in a room; null when it takes none (an older Host).
   /// Offer attachments only when this is set.
   final HiveAttachmentLimits? attachments;
+  final bool boardArchive;
 
   /// True when this Host runs inside the mobile app's own runtime (`here.phone`).
   final bool isPhone;
@@ -190,7 +200,7 @@ class HiveHostView {
 }
 
 class _NeighbourWatch {
-  _NeighbourWatch(this.nodeId);
+  _NeighbourWatch(this.nodeId, [this.retry = 0]);
 
   final String nodeId;
   final feeds = <String, FeedSubscription>{};
@@ -198,7 +208,7 @@ class _NeighbourWatch {
   final deletedRooms = <String>{};
   List<HiveTalk> talk = [];
   JsonMap here = const {};
-  bool gone = false;
+  int retry;
 
   void close() {
     for (final feed in feeds.values) {
@@ -208,10 +218,33 @@ class _NeighbourWatch {
   }
 }
 
+/// The app owns the single last-room file and its account proof. An unknown
+/// identity disables both reading and writing. This never holds a session or
+/// authorizes a decision: those come from the live directory alone.
+abstract interface class HiveRoomCache {
+  String? get identity;
+  Future<JsonMap?> read(String key);
+  Future<void> write(String key, JsonMap? snapshot);
+}
+
+class _RoomWindow {
+  String? epoch;
+  int first = 0, last = 0;
+  bool loading = false;
+}
+
+typedef _SavedRoom = ({String id, FeedPosition from, RoomLog log, _RoomWindow? window});
+
 /// Follows one Host's agents, what they say to each other and their rooms
 /// (`lib/agents/rooms.js`), over a channel of its own, and speaks in the rooms.
 class HiveWatch {
-  HiveWatch(this._channel);
+  HiveWatch(this._channel, {HiveRoomCache? cache, String? draftOwner}) : _cache = cache, _draftOwner = draftOwner;
+
+  final HiveRoomCache? _cache;
+  final String? _draftOwner;
+  final _windows = <String, _RoomWindow>{};
+  String? _preferred, _cacheKey;
+  Timer? _saving;
 
   final AgentChannel _channel;
   final _changes = StreamController<HiveHostView>.broadcast();
@@ -219,6 +252,8 @@ class HiveWatch {
   final _rooms = <String, RoomLog>{};
   final _deletedRooms = <String>{};
   final _neighbours = <String, _NeighbourWatch>{};
+  final _neighbourRetries = <String, Timer>{};
+  final _exhaustedNeighbours = <String, String?>{};
   List<HiveTalk> _talk = [];
   JsonMap _here = const {};
   String? _host;
@@ -230,6 +265,13 @@ class HiveWatch {
 
   HiveHostView view = HiveHostView.empty;
 
+  /// An opaque scope for room drafts, stable when the same owner reconnects.
+  /// A temporary loss of account proof must not reassign the current draft.
+  Object? get roomOwner => _draftOwner == null || _host == null ? _cacheKey : (_draftOwner, _host);
+
+  /// A previously linked Host is unavailable. [view] still holds its last snapshot.
+  bool get connectionLost => !_closed && _host != null && _channel._linkedValue != true;
+
   /// Every change, at most one per frame's worth of news.
   Stream<HiveHostView> get changes => _changes.stream;
 
@@ -239,7 +281,10 @@ class HiveWatch {
     _again?.cancel();
     _again = null;
     _pushes ??= _channel.pushes.listen((push) {
-      if (push is AgentChannelDown) _retry();
+      if (push is AgentChannelDown) {
+        if (connectionLost) _tell();
+        _retry();
+      }
     });
     try {
       return await _join();
@@ -273,38 +318,94 @@ class HiveWatch {
     final host = _channel._feeds.host!;
     _stopNodes ??= _channel._feeds.node.listenNodes((_) => _syncNeighbours());
     if (host == _host) {
+      // Live feeds resume on their own. A feed that ended with "gone" no longer has a reader.
+      for (final room in _rooms.keys.toList()) {
+        _followRoom(room);
+      }
       _syncNeighbours();
-      return true; // what was followed goes on by itself
+      _tell(); // A quiet room may have no new records to signal that the link is back.
+      return true;
     }
     for (final feed in _feeds.values) {
       feed.close();
     }
     _feeds.clear();
-    for (final neighbour in _neighbours.values) {
-      neighbour.close();
-    }
-    _neighbours.clear();
+    _clearNeighbours();
+    // A replacement node replays its own snapshot. Reusing a RoomLog here
+    // would merge equal room/record ids across otherwise independent hosts.
+    _saving?.cancel();
+    _preferred = null;
+    _cacheKey = null;
+    _windows.clear();
+    _rooms.clear();
+    _here = const {};
     _deletedRooms.clear();
     _talk = [];
+    if (_host != null) {
+      _configured.clear();
+      _tell();
+    }
     _host = host;
     final previous = _supported;
     final supported = _supported = Completer<bool>();
     if (previous != null && !previous.isCompleted) previous.complete(supported.future);
+    _SavedRoom? saved;
+    if (_key case final key?) {
+      _cacheKey = key;
+      final data = await _cache!.read(key);
+      if (_closed || _host != host) return false;
+      if (_key == key && data != null) saved = _restore(data);
+    }
+    // Even a warm log must wait for the live directory. Give it the first
+    // subscription, never select a page or change a read receipt here.
+    final pending = <String, bool>{};
+    int? directoryEnd;
     _follow(
       'hive',
       (entries, change) {
+        if (change.reset && supported.isCompleted) {
+          // A host may keep the same node id across a fresh directory.
+          // Readers opened on the previous directory cannot vouch for it.
+          _saving?.cancel();
+          if (_preferred != null) unawaited(_cache!.write(_cacheKey!, null));
+          for (final id in _rooms.keys) {
+            _feeds.remove('t/$id')?.close();
+          }
+          pending.clear();
+          _rooms.clear();
+          _windows.clear();
+          _deletedRooms.clear();
+          _here = const {};
+        }
         if (!supported.isCompleted) supported.complete(true);
+        directoryEnd = change.head ?? directoryEnd;
         for (final entry in entries) {
           final body = asMapOrEmpty(entry.body);
           if (asMap(body['here']) case final here?) _here = here;
           if (asString(body['room']) case final room?) {
             if (body['deleted'] == true) {
+              pending.remove(room);
               _dropRoom(room);
             } else if (!_deletedRooms.contains(room)) {
-              _followRoom(room);
+              pending[room] = body['recent'] == 1;
             }
           }
         }
+        if (saved case final prior?) {
+          if (_key == _cacheKey && pending.containsKey(prior.id)) {
+            _preferred = prior.id;
+            _followRoom(prior.id, recent: pending.remove(prior.id), saved: prior);
+          } else if ((entries.lastOrNull?.pos ?? change.floor ?? 0) < (directoryEnd ?? 0)) {
+            return;
+          } else if (_key == _cacheKey) {
+            unawaited(_cache!.write(_cacheKey!, null));
+          }
+          saved = null;
+        }
+        for (final room in pending.entries) {
+          _followRoom(room.key, recent: room.value);
+        }
+        pending.clear();
       },
       onGone: () {
         if (!supported.isCompleted) supported.complete(false);
@@ -312,9 +413,21 @@ class HiveWatch {
     );
     _follow('talk', (entries, change) {
       _talk = _mergeTalk(change.reset ? const [] : _talk, entries);
-    }, onGone: () {});
+    });
     _syncNeighbours();
     return supported.future.timeout(const Duration(seconds: 20), onTimeout: () => true);
+  }
+
+  void _clearNeighbours() {
+    for (final timer in _neighbourRetries.values) {
+      timer.cancel();
+    }
+    _neighbourRetries.clear();
+    _exhaustedNeighbours.clear();
+    for (final neighbour in _neighbours.values) {
+      neighbour.close();
+    }
+    _neighbours.clear();
   }
 
   /// Discovers reachable Hosts behind [_host] over [_channel]'s [HiveNode] mesh,
@@ -323,6 +436,12 @@ class HiveWatch {
     final host = _host;
     if (_closed || host == null) return;
     final node = _channel._feeds.node;
+    _neighbourRetries.removeWhere((id, timer) {
+      if (node.nextHop(id) == host) return false;
+      timer.cancel();
+      return true;
+    });
+    _exhaustedNeighbours.removeWhere((id, boot) => node.nextHop(id) != host || node.cards[id]?.boot != boot);
     var changed = false;
     for (final id in _neighbours.keys.toList(growable: false)) {
       if (node.nextHop(id) == host) continue;
@@ -333,7 +452,9 @@ class HiveWatch {
     }
     for (final id in node.cards.keys.toList(growable: false)) {
       if (id == node.id || id == host || _neighbours.containsKey(id)) continue;
-      if (node.nextHop(id) != host) continue;
+      if (_neighbourRetries.containsKey(id) || _exhaustedNeighbours.containsKey(id) || node.nextHop(id) != host) {
+        continue;
+      }
       final neighbour = _neighbours[id] = _NeighbourWatch(id);
       _followNeighbour(neighbour);
     }
@@ -344,13 +465,23 @@ class HiveWatch {
     final node = _channel._feeds.node;
     neighbour.feeds['hive'] = node.subscribe(
       '${neighbour.nodeId}/hive',
-      (entries, _) {
+      (entries, change) {
+        if (change.reset) {
+          // The mesh link can outlive the directory that opened these room feeds.
+          for (final name in neighbour.feeds.keys.toList(growable: false)) {
+            if (name.startsWith('t/')) neighbour.feeds.remove(name)?.close();
+          }
+          neighbour.rooms.clear();
+          neighbour.deletedRooms.clear();
+          neighbour.here = const {};
+        }
         for (final entry in entries) {
           final body = asMapOrEmpty(entry.body);
           if (asMap(body['here']) case final here?) {
             neighbour.here = here;
             final hostId = asString(here['id']) ?? '';
             if (hostId.isNotEmpty) {
+              neighbour.retry = 0;
               // If this Host restarted under a new node id, drop its stale node entry.
               for (final other in _neighbours.values.toList(growable: false)) {
                 if (!identical(other, neighbour) && asString(other.here['id']) == hostId) {
@@ -359,14 +490,10 @@ class HiveWatch {
                 }
               }
               if (!neighbour.feeds.containsKey('talk')) {
-                neighbour.feeds['talk'] = node.subscribe(
-                  '${neighbour.nodeId}/talk',
-                  (talkEntries, change) {
-                    neighbour.talk = _mergeTalk(change.reset ? const [] : neighbour.talk, talkEntries);
-                    _tell();
-                  },
-                  onGone: () => neighbour.feeds.remove('talk'),
-                );
+                neighbour.feeds['talk'] = node.subscribe('${neighbour.nodeId}/talk', (talkEntries, change) {
+                  neighbour.talk = _mergeTalk(change.reset ? const [] : neighbour.talk, talkEntries);
+                  _tell();
+                }, onGone: () => neighbour.feeds.remove('talk'));
               }
             }
           }
@@ -383,62 +510,219 @@ class HiveWatch {
         _tell();
       },
       onGone: () {
+        final id = neighbour.nodeId;
+        if (!identical(_neighbours[id], neighbour)) return;
+        _neighbours.remove(id);
         final hadHost = (asString(neighbour.here['id']) ?? '').isNotEmpty;
-        neighbour.gone = true;
-        neighbour.here = const {};
         neighbour.close();
         if (hadHost) _tell();
+        // A route can be advertised before its hive feed. Relay-only nodes
+        // never publish one, so cap retries until the route drops or the node reboots.
+        final host = _host;
+        if (_closed || host == null || node.nextHop(id) != host) return;
+        const delays = [2, 5, 10];
+        final retry = neighbour.retry;
+        if (retry >= delays.length) {
+          _exhaustedNeighbours[id] = node.cards[id]?.boot;
+          return;
+        }
+        _neighbourRetries[id] = Timer(Duration(seconds: delays[retry]), () {
+          _neighbourRetries.remove(id);
+          if (_closed || _host != host || node.nextHop(id) != host) return;
+          final next = _neighbours[id] = _NeighbourWatch(id, retry + 1);
+          _followNeighbour(next);
+        });
       },
     );
   }
 
   void _followNeighbourRoom(_NeighbourWatch neighbour, String id) {
     if (neighbour.feeds.containsKey('t/$id') || neighbour.deletedRooms.contains(id)) return;
-    final log = neighbour.rooms.putIfAbsent(id, RoomLog.new);
-    neighbour.feeds['t/$id'] = _channel._feeds.node.subscribe(
-      '${neighbour.nodeId}/t/$id',
-      (entries, _) {
-        for (final entry in entries) {
-          // File/made `here` is relative to the directly linked Host that answers `room-file`/`room-made`.
-          if (RoomRecord.fromJson(entry.body, host: () => asString(_here['id'])) case final record?) {
-            log.know(record);
-            if (record.deleted) {
-              neighbour.deletedRooms.add(id);
-              neighbour.rooms.remove(id);
-            }
+    var log = neighbour.rooms.putIfAbsent(id, RoomLog.new);
+    neighbour.feeds['t/$id'] = _channel._feeds.node.subscribe('${neighbour.nodeId}/t/$id', (entries, change) {
+      if (change.reset) log = neighbour.rooms[id] = RoomLog();
+      for (final entry in entries) {
+        // File/made `here` is relative to the directly linked Host that answers `room-file`/`room-made`.
+        if (RoomRecord.fromJson(entry.body, host: () => asString(_here['id'])) case final record?) {
+          log.know(record);
+          if (record.deleted) {
+            neighbour.deletedRooms.add(id);
+            neighbour.rooms.remove(id);
           }
         }
-        _tell();
-      },
-      onGone: () => neighbour.feeds.remove('t/$id'),
-    );
+      }
+      _tell();
+    }, onGone: () => neighbour.feeds.remove('t/$id'));
+  }
+
+  String? get _key {
+    final owner = _cache?.identity;
+    return owner == null || _host == null ? null : '$owner/$_host';
+  }
+
+  RoomRecord? _record(Object? body) => RoomRecord.fromJson(body, host: () => asString(_here['id']));
+
+  _SavedRoom? _restore(JsonMap data) {
+    final id = asString(data['room']), from = FeedPosition.fromJson(data['position']);
+    final records = asListOrEmpty(data['records']);
+    if (id == null || from.epoch == null || records.isEmpty || records.length > from.after) return null;
+    if (data['count'] != records.length) return null;
+    final log = RoomLog();
+    for (final row in records) {
+      final record = _record(row);
+      if (record == null || record.deleted || !log.know(record)) return null;
+    }
+    _RoomWindow? window;
+    if (data['first'] case final int first) {
+      final last = asInt(data['last']);
+      if (last == null || first < 0 || first > last || last > from.after || (first == 0 && last != 0)) return null;
+      window = _RoomWindow()
+        ..epoch = from.epoch
+        ..first = first
+        ..last = last;
+    }
+    return (id: id, from: from, log: log, window: window);
+  }
+
+  /// Only an explicit visit changes which direct room survives a restart.
+  void preferRoom(String id) {
+    if (_closed || !_rooms.containsKey(id) || id == _preferred) return;
+    _cacheKey ??= _key;
+    if (_cacheKey == null) return;
+    _preferred = id;
+    _saving?.cancel();
+    unawaited(_save());
+  }
+
+  void _saveSoon(String id) {
+    if (id != _preferred) return;
+    _saving?.cancel();
+    if (_key != _cacheKey) return;
+    _saving = Timer(const Duration(milliseconds: 450), () => unawaited(_save()));
+  }
+
+  Future<void> _save() async {
+    _saving = null;
+    final id = _preferred, pos = _feeds['t/$id']?.position, log = _rooms[id], window = _windows[id];
+    if (id == null || _key != _cacheKey || pos?.epoch == null || log == null || log.all.isEmpty) return;
+    await _cache!.write(_cacheKey!, {
+      'room': id,
+      'position': pos!.toJson(),
+      'count': log.all.length,
+      if (window != null) ...{'first': window.first, 'last': window.last},
+      'records': [for (final record in log.all) record.json],
+    });
   }
 
   void _dropRoom(String id) {
     _deletedRooms.add(id);
     _feeds.remove('t/$id')?.close();
     _rooms.remove(id);
+    _windows.remove(id);
+    if (_preferred == id) {
+      _saving?.cancel();
+      _preferred = null;
+      unawaited(_cache!.write(_cacheKey!, null));
+    }
   }
 
-  void _follow(String name, void Function(List<FeedEntry>, FeedChange) take, {required void Function() onGone}) {
-    _feeds[name] = _channel._feeds.node.subscribe('$_host/$name', (entries, change) {
-      take(entries, change);
-      _tell();
-    }, onGone: onGone);
+  void _follow(
+    String name,
+    void Function(List<FeedEntry>, FeedChange) take, {
+    String? path,
+    FeedPosition from = const FeedPosition(),
+    void Function()? onGone,
+  }) {
+    FeedSubscription? reader;
+    var gone = false;
+    reader = _channel._feeds.node.subscribe(
+      '$_host/${path ?? name}',
+      from: from,
+      (entries, change) {
+        take(entries, change);
+        _tell();
+      },
+      onGone: () {
+        gone = true;
+        if (identical(_feeds[name], reader)) _feeds.remove(name);
+        onGone?.call();
+      },
+    );
+    // A local link can reply before subscribe returns.
+    if (!gone) _feeds[name] = reader;
   }
 
-  void _followRoom(String id) {
+  void _followRoom(String id, {bool? recent, _SavedRoom? saved}) {
     if (_feeds.containsKey('t/$id') || _deletedRooms.contains(id)) return;
-    final log = _rooms.putIfAbsent(id, RoomLog.new);
-    _follow('t/$id', (entries, _) {
-      // A record is known by its id: reading the feed again brings nothing twice.
-      for (final entry in entries) {
-        if (RoomRecord.fromJson(entry.body, host: () => asString(_here['id'])) case final record?) {
-          log.know(record);
-          if (record.deleted) _dropRoom(id);
+    final paged = recent ?? _windows.containsKey(id);
+    if (paged != (saved?.window != null)) saved = null;
+    if (paged) _windows[id] = _RoomWindow();
+    var log = _rooms.putIfAbsent(id, RoomLog.new);
+    _follow('t/$id', path: paged ? 't/$id/recent' : null, from: saved?.from ?? const FeedPosition(), (entries, change) {
+      if (saved case final prior?) {
+        saved = null;
+        if (!change.reset) {
+          if (_key != _cacheKey || (change.head ?? 0) < prior.from.after) return _restartRoom(id);
+          log = _rooms[id] = prior.log;
+          if (prior.window case final window?) _windows[id] = window;
         }
       }
-    }, onGone: () {});
+      if (change.reset) {
+        log = _rooms[id] = RoomLog();
+        if (paged) _windows[id] = _RoomWindow()..epoch = change.epoch;
+      }
+      final window = _windows[id];
+      for (final entry in entries) {
+        if (entry.notes?['n'] case final int n when window != null) {
+          // Offline for more than a page: a rotated slot is no longer a
+          // continuous suffix. Read the fresh tail and let history fill up.
+          if (window.last > 0 && n != window.last + 1) return _restartRoom(id);
+          if (window.first == 0) window.first = n;
+          window.last = n;
+        }
+        if (_record(entry.body) case final record?) {
+          if (record.deleted) return _dropRoom(id);
+          log.know(record);
+        }
+      }
+      _saveSoon(id);
+    }, onGone: paged ? () => _restartRoom(id, legacy: true) : null);
+  }
+
+  void _restartRoom(String id, {bool legacy = false}) {
+    _feeds.remove('t/$id')?.close();
+    final recent = _windows.remove(id) != null && !legacy;
+    _rooms.remove(id);
+    if (!_closed) _followRoom(id, recent: recent);
+  }
+
+  bool hasEarlier(String id) => (_windows[id]?.first ?? 0) > 1;
+
+  /// Reads only speech, independently of the live subscription's watermark.
+  Future<void> earlier(String id) async {
+    final window = _windows[id];
+    if (window == null || window.loading || window.first <= 1) return;
+    final owner = _key;
+    window.loading = true;
+    try {
+      final page = asMapOrEmpty(
+        await _channel.request('room-earlier', {'room': id, 'epoch': window.epoch, 'before': window.first}),
+      );
+      // A login can change without replacing the client or the room epoch.
+      if (_closed || _windows[id] != window || _key != owner) return;
+      final next = asInt(page['before']), rows = asListOrEmpty(page['records']);
+      if (page['reset'] == true || next == null || next < 1 || next + rows.length != window.first || rows.isEmpty) {
+        return _restartRoom(id);
+      }
+      for (final row in rows) {
+        if (_record(row) case final record?) _rooms[id]!.know(record);
+      }
+      window.first = next;
+      _saveSoon(id);
+      _tell();
+    } finally {
+      window.loading = false;
+    }
   }
 
   static HiveAsk? _askOf(Object? json) {
@@ -489,6 +773,9 @@ class HiveWatch {
       for (final entry in rooms.entries)
         if (entry.value.view().deleted) entry.key,
     };
+    // Session inventory can lag behind the tombstone. Preserve the independent conversation.
+    String? membership(JsonMap session, String field) =>
+        deleted.contains(asString(session['room'])) ? null : asString(session[field]);
     return HiveHostView(
       id: asString(here['id']) ?? '',
       name: asString(here['name']) ?? '',
@@ -508,8 +795,8 @@ class HiveWatch {
               busy: session['busy'] == true,
               waiting: session['waiting'] == true,
               asks: [for (final ask in asListOrEmpty(session['asks'])) ?_askOf(ask)],
-              room: asString(session['room']),
-              seat: asString(session['seat']),
+              room: membership(session, 'room'),
+              seat: membership(session, 'seat'),
               doing: switch (asMap(session['doing'])) {
                 final doing? => (
                   name: asString(doing['name']) ?? '',
@@ -537,6 +824,7 @@ class HiveWatch {
         ),
         null => null,
       },
+      boardArchive: asMap(here['features'])?['boardArchive'] == 1,
       isPhone: here['phone'] == true,
       neighbours: neighbours,
       deletedRooms: Set.unmodifiable(deleted),
@@ -550,25 +838,37 @@ class HiveWatch {
     final seenHosts = <String>{if (ownId.isNotEmpty) ownId};
     final neighbours = <HiveHostView>[];
     for (final neighbour in _neighbours.values) {
-      if (neighbour.gone) continue;
       final id = asString(neighbour.here['id']) ?? '';
       if (id.isEmpty || !seenHosts.add(id)) continue;
-      neighbours.add(
-        _viewOf(neighbour.here, neighbour.rooms, neighbour.talk, deletedRooms: neighbour.deletedRooms),
-      );
+      neighbours.add(_viewOf(neighbour.here, neighbour.rooms, neighbour.talk, deletedRooms: neighbour.deletedRooms));
     }
     view = _viewOf(_here, _rooms, _talk, neighbours: neighbours, deletedRooms: _deletedRooms);
     _changes.add(view);
   });
 
-  /// What sessions agents open for each other start with, by agent: the person's picks
-  /// for new chats. Hosts from before this are left alone.
-  Future<void> keepDefaults(Map<String, ({String? model, String? mode, String? effort})> defaults) =>
-      _channel.request('peer-defaults', {
-        'defaults': defaults.map(
-          (agent, picked) => MapEntry(agent, {'model': ?picked.model, 'mode': ?picked.mode, 'effort': ?picked.effort}),
-        ),
-      });
+  final _configured = <String, JsonMap>{};
+
+  /// A newly connected device has no say over picks it never made. Clearing
+  /// the last pick is an explicit reset (older Hosts clean it to an empty row).
+  Future<void> keepDefaults(Map<String, ({String? model, String? mode, String? effort})> defaults) async {
+    final changes = <String, JsonMap?>{};
+    for (final MapEntry(key: agent, value: picked) in defaults.entries) {
+      final row = {'model': ?picked.model, 'mode': ?picked.mode, 'effort': ?picked.effort};
+      if (row.isNotEmpty) {
+        changes[agent] = _configured[agent] = row;
+      } else if (_configured.containsKey(agent)) {
+        changes[agent] = _configured[agent] = {'reset': true};
+      } else {
+        // Older Hosts ignore null. New ones also drop a previous device's mode.
+        changes[agent] = null;
+      }
+    }
+    if (changes.isEmpty) return;
+    await _channel.request('peer-defaults', {'defaults': changes});
+    for (final MapEntry(key: agent, value: row) in changes.entries) {
+      if (row?['reset'] == true && identical(_configured[agent], row)) _configured.remove(agent);
+    }
+  }
 
   static String? _trimmedNonEmpty(String? value) {
     final trimmed = value?.trim();
@@ -589,7 +889,8 @@ class HiveWatch {
     Map<String, String> folders,
     Map<String, String> modes,
     List<String> first,
-  })? _legacyOpenPayload({
+  })?
+  _legacyOpenPayload({
     required List<RoomMemberSpec> members,
     required String? cwd,
     required Map<String, String> folders,
@@ -794,17 +1095,21 @@ class HiveWatch {
 
   /// Speaks in a room: to everybody, or to the seat [to], with [attachments] if any. Only for a Host
   /// that takes them ([HiveHostView.attachments]): an older one would drop them without a word.
-  Future<void> say(String room, String text, {String? to, List<HiveAttachment> attachments = const []}) =>
-      _channel.request('room-say', {
-        'room': room,
-        'text': text,
-        'to': ?to,
-        if (attachments.isNotEmpty)
-          'files': [
-            for (final file in attachments)
-              {'name': file.name, 'mediaType': file.mediaType, 'data': base64Encode(file.bytes)},
-          ],
-      });
+  Future<void> say(String room, String text, {String? to, List<HiveAttachment> attachments = const []}) async {
+    final log = _rooms[room];
+    await _channel.request('room-say', {
+      'room': room,
+      'text': text,
+      'to': ?to,
+      if (attachments.isNotEmpty)
+        'files': [
+          for (final file in attachments)
+            {'name': file.name, 'mediaType': file.mediaType, 'data': base64Encode(file.bytes)},
+        ],
+    });
+    // Acknowledgement means the Host has the room. Resume its feed, never resend the message.
+    if (!_closed && log != null && identical(log, _rooms[room])) _followRoom(room);
+  }
 
   /// The bytes of a file said in [room] ([RoomFile.id]). Throws when this Host does not hold them
   /// ([RoomFile.here] is false), or is too old to know of files.
@@ -817,12 +1122,75 @@ class HiveWatch {
   /// The bytes of a file the finished [task] of [room] made ([RoomTask.made]), for a preview. Throws when
   /// this Host does not hold it ([RoomMade.here] is false), it is gone, or over 2 MiB, or the Host is too old.
   Future<Uint8List> roomMade(String room, String task, String path) async {
-    final data = asString(
-      asMap(await _channel.request('room-made', {'room': room, 'task': task, 'path': path}))?['data'],
-    );
-    if (data == null) throw const DshProtocolException('room-made: the reply has no data');
-    return base64Decode(data);
+    final preview = await _readMade(room, task, path, allowMetadata: false);
+    return preview.bytes!;
   }
+
+  /// Refreshes the file from its Host. New Hosts report changes since task completion and
+  /// can return just the size and modification time when a file is too large to preview.
+  Future<HiveMadePreview> roomMadePreview(String room, String task, String path) =>
+      _readMade(room, task, path, allowMetadata: true);
+
+  Future<HiveMadePreview> _readMade(String room, String task, String path, {required bool allowMetadata}) async {
+    final reply = asMap(
+      await _channel.request('room-made', {
+        'room': room,
+        'task': task,
+        'path': path,
+        if (allowMetadata) 'allowMetadata': true,
+      }),
+    );
+    final data = asString(reply?['data']), size = asInt(reply?['size']), mtimeMs = asInt(reply?['mtimeMs']);
+    if (data == null && (!allowMetadata || size == null || mtimeMs == null)) {
+      throw const DshProtocolException('room-made: the reply has no data');
+    }
+    final bytes = data == null ? null : base64Decode(data);
+    return (bytes: bytes, size: bytes?.length ?? size!, mtimeMs: mtimeMs, changed: reply?['changed'] == true);
+  }
+
+  /// Up to [length] bytes (at most 1 MiB; 0 only describes the file) from [offset] of a file the finished
+  /// [task] made, of any size, or of [asset], a file in the folder of the page at [path]. Null when the
+  /// Host is too old to read in windows ([roomMadePreview] still works there).
+  Future<HiveMadeWindow?> readMade(
+    String room,
+    String task,
+    String path, {
+    String? asset,
+    int offset = 0,
+    required int length,
+  }) async {
+    final Object? result;
+    try {
+      result = await _channel.request('room-made-read', {
+        'room': room,
+        'task': task,
+        'path': path,
+        'asset': ?asset,
+        'offset': offset,
+        'length': length,
+      });
+    } on DshRemoteException catch (error) {
+      // Narrower than the link's check: a bad-request here is about this read, not an older Host.
+      if (error.code == 'agent-backends/unknown-op' || error.code == 'unknown-op') return null;
+      rethrow;
+    }
+    final reply = asMapOrEmpty(result);
+    final data = asString(reply['data']), size = asInt(reply['size']), version = asString(reply['version']);
+    if (data == null || size == null || version == null) {
+      throw const DshProtocolException('room-made-read: the reply has no window');
+    }
+    return (
+      data: base64Decode(data),
+      offset: asInt(reply['offset']) ?? offset,
+      size: size,
+      mtimeMs: asInt(reply['mtimeMs']),
+      version: version,
+      changed: reply['changed'] == true,
+    );
+  }
+
+  /// Archive the completed board while keeping its records and results.
+  Future<void> archiveBoard(String room) => _channel.request('room-board-archive', {'room': room});
 
   /// Puts a task on the list, for anybody or for the seat [to].
   Future<void> addTask(String room, String title, {String? to}) =>
@@ -834,6 +1202,13 @@ class HiveWatch {
   /// Decides what a task waits for.
   Future<void> answer(String room, String task, String text) =>
       _channel.request('room-answer', {'room': room, 'task': task, 'text': text});
+
+  /// The live seat's model and effort choices, without attaching to its chat.
+  Future<AgentSessionCapabilities> sessionCapabilities(String session) => _channel.sessionCapabilities(session);
+
+  /// Re-read the live seat's model options without opening a separate conversation.
+  Future<AgentSessionCapabilities> refreshSessionModels(String session) =>
+      _channel.sessionCapabilities(session, refreshModels: true);
 
   /// Answers what [session] asks ([HiveSession.asks]): the [option] chosen, or the person's own
   /// [text] for a question that takes it. Somebody may have answered already, here or in the
@@ -863,6 +1238,9 @@ class HiveWatch {
 
   Future<void> dispose() async {
     _closed = true;
+    final saving = _saving?.isActive == true;
+    _saving?.cancel();
+    final flush = saving ? _save() : null;
     _again?.cancel();
     _again = null;
     _soon?.cancel();
@@ -874,13 +1252,9 @@ class HiveWatch {
     for (final feed in _feeds.values) {
       feed.close();
     }
-    for (final neighbour in _neighbours.values) {
-      neighbour.close();
-    }
-    _neighbours.clear();
-    await _pushes?.cancel();
-    await _changes.close();
-    await _channel.dispose();
+    _clearNeighbours();
+    // Stop the link deadline now, even when a paused listener delays close().
+    await Future.wait([?flush, ?_pushes?.cancel(), _changes.close(), _channel.dispose()]);
   }
 }
 

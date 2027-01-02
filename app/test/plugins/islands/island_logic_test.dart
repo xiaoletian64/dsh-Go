@@ -256,6 +256,26 @@ void main() {
       expect(islandsWithoutGuard, isFalse, reason: 'never on in a normal build');
     });
 
+    test('a stalled response body leaves the guard inconclusive and allows a later probe', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var requests = 0;
+      server.listen((request) {
+        final response = request.response..statusCode = 401;
+        if (++requests == 1) {
+          response.write('partial');
+          response.flush();
+        } else {
+          response.close();
+        }
+      });
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      final first = probeRouteGuard(base, timeout: const Duration(milliseconds: 300));
+      expect(await first.timeout(const Duration(seconds: 2)), RouteGuard.unknown);
+      expect(await probeRouteGuard(base), RouteGuard.present);
+      expect(requests, 2);
+    });
+
     test('the probe calls a plugin route without a cookie', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       var status = 401;

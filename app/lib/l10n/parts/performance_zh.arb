@@ -13,7 +13,7 @@
   "performanceAnimations": "界面动效",
   "performanceSystemMotion": "同时遵循系统的移除动画设置",
   "performanceFluid": "灵动动效",
-  "performanceFluidHint": "弹性回弹、按压光晕、卡片展开成页面。几乎不增加耗电",
+  "performanceFluidHint": "回弹、按压光晕和卡片展开",
   "performanceMotionDetails": "动效细节",
   "performanceMotionDetailsHint": "按需开启渐进模糊、扫光与文字出场",
   "performanceProgressiveBlur": "渐进边缘模糊",
@@ -29,9 +29,15 @@
   "performanceRefresh": "刷新率",
   "performanceRefreshMax": "最高",
   "performanceRefreshSystem": "系统",
-  "performanceRefreshHint": "自动：动时用最高刷新率，停下交回系统；系统：完全由系统决定。",
-  "performanceRefreshHintOhos": "自动：动画和滚动时用最高刷新率，停下交回系统；最高：一直最高，更耗电也更热；系统：不额外要求。",
+  "performanceRefreshHint": "自动：滑动时最高，停下后交给系统",
+  "performanceRefreshHintOhos": "自动：滑动时最高，停下后交给系统。一直最高会更耗电、更热。",
   "performanceFrameCache": "帧缓存",
   "performanceFrameCacheHint": "更顺滑，触摸响应略慢一点",
-  "searchKwRefreshRate": "刷新率 高刷 120Hz 90Hz 流畅"
+  "searchKwRefreshRate": "刷新率 高刷 120Hz 90Hz 流畅",
+  "performanceKeepScreenOn": "任务运行时保持屏幕常亮",
+  "performanceKeepScreenOnHint": "看着运行中的对话或后台屏时不熄屏",
+  "performanceSlowConnect": "延长本机引擎连接等待",
+  "performanceSlowConnectHint": "网络慢、总在重试时打开，重启引擎后生效",
+  "performanceEngineHeapCap": "本机引擎堆上限 (MiB)",
+  "performanceEngineHeapHint": "下次启动生效。设得太低，长对话可能中断。"
 }

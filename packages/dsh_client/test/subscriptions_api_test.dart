@@ -194,12 +194,13 @@ void main() {
       }
     });
 
-    test('unknown ids, malformed entries and non-true flags are dropped or read as signed out', () async {
+    test('accepts host ids, skips malformed entries, and only accepts literal true', () async {
       final client = DshClient.withCarrier(
         _ScriptedCarrier({
           'appAuth/list': (_) => ok({
             'providers': [
               {'id': 'github-copilot', 'signedIn': true},
+              {'id': '  ', 'signedIn': true},
               'not a map',
               null,
               {'signedIn': true},
@@ -209,10 +210,45 @@ void main() {
         }),
       );
       final list = await client.subscriptions();
-      expect(list, hasLength(1));
-      expect(list.single.subscription, Subscription.claude);
-      expect(list.single.signedIn, isFalse);
-      expect(list.single.account, isNull);
+      expect(list, hasLength(2));
+      expect(list.first.subscription.displayName, 'github-copilot');
+      expect(list.first.signedIn, isTrue);
+      expect(list.last.subscription, Subscription.claude);
+      expect(list.last.signedIn, isFalse);
+      expect(list.last.account, isNull);
+    });
+
+    test('#284 host-defined ids round-trip without treating custom routes as subscriptions', () async {
+      final carrier = _ScriptedCarrier({
+        'appAuth/list': (_) => ok({
+          'providers': [
+            {'id': 'xai', 'displayName': 'Grok'},
+            {'id': 'future-service', 'displayName': 'Future Service'},
+          ],
+        }),
+        'appAuth/begin': (_) => ok({'attemptId': 'attempt'}),
+        'appAuth/signOut': (_) => ok({}),
+      });
+      final client = DshClient.withCarrier(carrier);
+      final list = await client.subscriptions();
+      expect(list.map((item) => item.subscription.displayName), ['Grok', 'Future Service']);
+      expect(Subscription.fromWire('xai'), isNull);
+      final future = list.last.subscription;
+      expect(future, Subscription.fromListing({'id': 'future-service'}));
+      await client.beginLogin(future);
+      await client.signOut(future);
+      expect((await client.subscriptionUsage(list.first.subscription)).status, SubscriptionUsageStatus.unsupported);
+      expect(_sent(carrier), [
+        ['appAuth/list', <String, Object?>{}],
+        [
+          'appAuth/begin',
+          {'provider': 'future-service'},
+        ],
+        [
+          'appAuth/signOut',
+          {'provider': 'future-service'},
+        ],
+      ]);
     });
 
     test('an empty or odd result is an empty list', () async {

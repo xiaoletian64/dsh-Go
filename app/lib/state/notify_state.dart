@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,15 +13,19 @@ import '../notify/notify_channel.dart';
 import '../phone/phone_channel.dart';
 import '../phone/phone_approval.dart';
 import '../companion/companion_state.dart';
-import '../pets/pet_signals.dart' show petHearAlert, petOnScreenProvider, petEventBusProvider;
+import '../pets/pet_signals.dart' show petClockProvider, petHearAlert, petOnScreenProvider, petEventBusProvider;
+import 'agent_activity_state.dart';
+import 'agent_backend_state.dart';
 import 'app_info.dart';
 import 'android_features.dart';
 import 'bots_state.dart';
 import 'chat_state.dart';
 import 'connection_state.dart';
+import 'draft_store.dart' show sshDraftTarget;
 import 'hosts_state.dart';
 import 'phone_turn_end.dart';
 import 'phone_state.dart' show phoneChannelProvider;
+import 'read_list_identity.dart' show selectedHostConnection;
 import 'sessions_state.dart';
 
 export '../notify/chat_alerts.dart';
@@ -29,6 +34,18 @@ export '../notify/notify_channel.dart';
 final notifyChannelProvider = Provider<NotifyChannel>((ref) => NotifyChannel());
 
 // ── Settings ─────────────────────────────────────────────────────────────────
+
+/// The same conversation ID can exist on several hosts. Store only a digest,
+/// including the SSH target so editing a saved destination doesn't carry mutes over.
+String resultMuteKey(HostRef host, String sessionId, {String? sshTarget}) =>
+    sha256.convert(utf8.encode(jsonEncode([host.kind.name, host.id, sshTarget, sessionId]))).toString();
+
+bool resultMuted(Ref ref, HostRef host, String sessionId) {
+  final muted = ref.read(notifyPrefsProvider).mutedResults;
+  if (muted.isEmpty) return false;
+  final ssh = host.kind == HostKind.ssh ? ref.read(hostsProvider).sshById(host.id) : null;
+  return muted.contains(resultMuteKey(host, sessionId, sshTarget: ssh == null ? null : sshDraftTarget(ssh)));
+}
 
 /// 设置 → 通知: a master switch plus one per kind of event.
 class NotifyPrefs {
@@ -39,6 +56,9 @@ class NotifyPrefs {
     this.approval = true,
     this.question = true,
     this.live = true,
+    this.liveChipStatus = false,
+    this.hideDetails = false,
+    this.mutedResults = const {},
     this.loaded = false,
   });
 
@@ -58,7 +78,13 @@ class NotifyPrefs {
 
   /// 实时活动: the status bar chip / island while DSH works (lib/notify/live_activity.dart).
   final bool live;
+  final bool liveChipStatus;
+  final bool hideDetails;
+  final Set<String> mutedResults;
   final bool loaded;
+
+  /// Don't reveal a title while the saved preference is still being read.
+  bool get redact => !loaded || hideDetails;
 
   bool allows(AlertKind kind) =>
       enabled &&
@@ -76,6 +102,9 @@ class NotifyPrefs {
     bool? approval,
     bool? question,
     bool? live,
+    bool? liveChipStatus,
+    bool? hideDetails,
+    Set<String>? mutedResults,
     bool? loaded,
   }) => NotifyPrefs(
     enabled: enabled ?? this.enabled,
@@ -84,6 +113,9 @@ class NotifyPrefs {
     approval: approval ?? this.approval,
     question: question ?? this.question,
     live: live ?? this.live,
+    liveChipStatus: liveChipStatus ?? this.liveChipStatus,
+    hideDetails: hideDetails ?? this.hideDetails,
+    mutedResults: mutedResults ?? this.mutedResults,
     loaded: loaded ?? this.loaded,
   );
 }
@@ -96,6 +128,9 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
     approval: 'notify_approval',
     question: 'notify_question',
     live: 'notify_live',
+    liveChipStatus: 'notify_live_chip_status',
+    hideDetails: 'notify_hide_details',
+    mutedResults: 'notify_muted_results_v1',
   );
 
   late Future<void> _loaded;
@@ -116,6 +151,9 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
         approval: prefs.getBool(_keys.approval) ?? true,
         question: prefs.getBool(_keys.question) ?? true,
         live: prefs.getBool(_keys.live) ?? true,
+        liveChipStatus: prefs.getBool(_keys.liveChipStatus) ?? false,
+        hideDetails: prefs.getBool(_keys.hideDetails) ?? false,
+        mutedResults: Set.unmodifiable(prefs.getStringList(_keys.mutedResults) ?? const <String>[]),
         loaded: true,
       );
     } catch (_) {
@@ -141,7 +179,26 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
   Future<void> setFailed(bool v) => _save(_keys.failed, v, (s) => s.copyWith(failed: v));
   Future<void> setApproval(bool v) => _save(_keys.approval, v, (s) => s.copyWith(approval: v));
   Future<void> setQuestion(bool v) => _save(_keys.question, v, (s) => s.copyWith(question: v));
+  Future<void> setHideDetails(bool v) => _save(_keys.hideDetails, v, (s) => s.copyWith(hideDetails: v));
   Future<void> setLive(bool v) => _save(_keys.live, v, (s) => s.copyWith(live: v));
+  Future<void> setLiveChipStatus(bool v) => _save(_keys.liveChipStatus, v, (s) => s.copyWith(liveChipStatus: v));
+
+  Future<void> setResultMuted(String key, bool muted) async {
+    await _loaded;
+    if (!ref.mounted || state.mutedResults.contains(key) == muted) return;
+    final updated = {...state.mutedResults};
+    if (muted) {
+      updated.add(key);
+    } else {
+      updated.remove(key);
+    }
+    state = state.copyWith(mutedResults: Set.unmodifiable(updated));
+    try {
+      await (await SharedPreferences.getInstance()).setStringList(_keys.mutedResults, updated.toList());
+    } catch (_) {
+      // Kept for this run only.
+    }
+  }
 }
 
 final notifyPrefsProvider = NotifierProvider<NotifyPrefsController, NotifyPrefs>(NotifyPrefsController.new);
@@ -188,6 +245,10 @@ final launchNoticeShownProvider = NotifierProvider<FlagController, bool>(() => F
 /// A conversation on a host.
 typedef ChatTarget = ({HostRef host, String sessionId});
 
+/// The call route can be up before its first session exists or in a light
+/// companion room that has no host session at all.
+final voiceCallOpenProvider = NotifierProvider<FlagController, bool>(() => FlagController(false));
+
 /// The conversation a voice call is having, while the call is up.
 final callChatProvider = NotifierProvider<CallChat, ChatTarget?>(CallChat.new);
 
@@ -198,12 +259,41 @@ class CallChat extends Notifier<ChatTarget?> {
   void set(ChatTarget? target) => state = target;
 }
 
+// The selected agent remains attached while a turn is running, even
+// when the app is in the background. Reuse that attachment. Opening another
+// feed would also wake idle sessions just to observe them.
+final agentActivityProvider = NotifierProvider<AgentActivityController, AgentActivity?>(AgentActivityController.new);
+
+class AgentActivityController extends Notifier<AgentActivity?> {
+  @override
+  AgentActivity? build() {
+    final host = ref.watch(activeHostProvider);
+    if (host.kind != HostKind.ssh && ref.watch(agentBackendChoiceProvider) == null) return null;
+    if (host.kind == HostKind.ssh || host.kind == HostKind.relay) {
+      // A retained client belongs to the previous host during a switch.
+      if (selectedHostConnection(ref.watch(activeConnectionProvider), host) == null) return null;
+    }
+    final backend = ref.watch(activeAgentBackendProvider);
+    if (backend == null) return null;
+    // Simultaneous requests share a card. A muted approval must not mask an enabled question.
+    final preferQuestion = ref.watch(notifyPrefsProvider.select((p) => !p.approval && p.question));
+    final activity = agentChatProvider.select(
+      (view) => view.backendId == backend ? agentActivityOf(view, host: host, preferQuestion: preferQuestion) : null,
+    );
+    // A new attachment, an entire turn and a title update can arrive before
+    // the next frame. Observe each transition, including while backgrounded.
+    return ref.listen(activity, (_, next) => state = next).read();
+  }
+}
+
 /// The conversation the person is looking at right now, or null. On a call,
 /// the call's: they hear it and speak to it, though the chat is under the call.
 final viewedChatProvider = Provider<ChatTarget?>((ref) {
   if (!ref.watch(appForegroundProvider)) return null;
   if (ref.watch(callChatProvider) case final call?) return call;
   if (!ref.watch(chatOnScreenProvider)) return null;
+  final agent = ref.watch(agentActivityProvider.select((a) => a == null ? null : (host: a.host, sessionId: a.id)));
+  if (agent != null) return agent;
   final session = ref.watch(currentSessionProvider);
   if (session == null) return null;
   return (host: ref.watch(activeHostProvider), sessionId: session);
@@ -245,25 +335,53 @@ AlertDelivery deliveryFor(
   return petOnScreen ? AlertDelivery.pet : AlertDelivery.banner;
 }
 
+/// A task explicitly sent in the room's full chat can nudge the pet when
+/// finished. Keep the room title, reply and system notifications private.
+void petRoomTaskEnded(Ref ref, String sessionId, TurnEndedEvent end) {
+  final host = ref.read(activeHostProvider);
+  if (!ref.read(companionSessionFilterProvider)(host, sessionId) || resultMuted(ref, host, sessionId)) return;
+  final prefs = ref.read(notifyPrefsProvider);
+  if (!prefs.loaded) return;
+  final alert = ChatAlert(
+    host: host,
+    sessionId: sessionId,
+    kind: TurnOutcome(seq: end.seq, reason: end.reason).kind,
+    key: turnKey,
+    title: untitledSession,
+    text: '',
+    turnEndKind: end.reason.kind,
+    cancelCause: end.reason.cancelCause,
+  );
+  final delivery = deliveryFor(
+    alert,
+    prefs: prefs,
+    foreground: ref.read(appForegroundProvider),
+    viewed: ref.read(viewedChatProvider),
+    petOnScreen: ref.read(petOnScreenProvider),
+  );
+  if (delivery == AlertDelivery.pet || delivery == AlertDelivery.system) petHearAlert(ref, alert, bubble: true);
+}
+
 /// Whether [host]'s [sessionId] is the conversation being looked at ([viewedChatProvider]). Its
 /// alerts aren't delivered; the chat page feels them itself (lib/ui/chat/chat_screen.dart).
 bool isViewedChat(ChatTarget? viewed, HostRef host, String sessionId) =>
     viewed != null && viewed.host == host && viewed.sessionId == sessionId;
 
-NotifyPost postFor(ChatAlert alert, {bool reAlert = true}) => NotifyPost(
+NotifyPost postFor(ChatAlert alert, {bool reAlert = true, bool hideDetails = false}) => NotifyPost(
   group: notifyGroup(alert.host, alert.sessionId),
   key: alert.key,
   attention: alert.kind.attention,
-  title: alert.title,
-  text: alert.text,
+  title: hideDetails ? AppInfo.name : alert.title,
+  text: hideDetails ? alert.kind.publicText : alert.text,
   publicText: alert.kind.publicText,
   sessionId: alert.sessionId,
   host: alert.host,
   kind: alert.kind.name,
   eventId: alert.eventId,
-  canApprove: alert.canApprove,
-  fullText: alert.fullText,
-  requestToken: alert.petToken,
+  // A decision belongs in the chat when its details are not on the card.
+  canApprove: !hideDetails && alert.canApprove,
+  fullText: hideDetails ? null : alert.fullText,
+  requestToken: hideDetails ? null : alert.petToken,
   reAlert: reAlert,
 );
 
@@ -356,6 +474,15 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     // Watching the phone task from the start, wherever alerts are (web mode too), so the turn
     // that drove the phone is known when it ends (_onAlert).
     ref.listen(phoneTurnEndProvider, (_, _) {});
+    ref.listen(activeHostProvider, (_, host) {
+      // A local request may still be waiting while a different host is in
+      // view. Keep its normal notification without taking over that screen.
+      final prompt = _phonePrompt;
+      if (prompt == null || !prompt.submitted || prompt.alert.host == host) return;
+      final pending = _phoneCurrent(prompt);
+      _cancelPhonePrompt();
+      if (pending) _deliver(prompt.alert);
+    });
     ref.listen(localConnectionProvider, (_, next) {
       _attach(HostRef.local, next.value);
     }, fireImmediately: true);
@@ -367,6 +494,24 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       }
       if (host != null) _attach(host, conn);
     }, fireImmediately: true);
+    ref.listen(agentActivityProvider, (previous, next) {
+      final same = sameAgent(previous, next);
+      final changed = !same || previous?.waiting != next?.waiting;
+      if (changed && previous?.waiting != null) {
+        _onWithdraw(previous!.host, previous.id, 'agent:${previous.waiting!.id}');
+      }
+      if (next == null) return;
+      if (next.running && previous?.running != true) _maybePromptIosNotificationPermission();
+      final waiting = next.waiting;
+      if (waiting != null && changed) {
+        _deliver(agentAlert(next, waiting.kind), agent: true);
+      } else if (agentTurnEnd(previous, next) case final kind?) {
+        final reply = kind == AlertKind.done && !ref.read(notifyPrefsProvider).redact
+            ? agentPetReply(ref.read(agentChatProvider))
+            : null;
+        _deliver(agentAlert(next, kind, petReply: reply), agent: true);
+      }
+    });
     ref.listen(viewedChatProvider, (_, viewed) {
       if (viewed != null) _seen(viewed);
     }, fireImmediately: true);
@@ -378,6 +523,17 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         _inactiveTerminal.clear();
         unawaited(_channel.cancelAll());
       }
+    });
+    ref.listen(notifyPrefsProvider.select((p) => p.redact), (was, redact) {
+      // Clear earlier previews. Pending prompts are offered again on backgrounding.
+      if (was == false && redact) unawaited(_channel.cancelAll());
+    });
+    ref.listen(notifyPrefsProvider.select((p) => p.mutedResults), (_, muted) {
+      if (muted.isEmpty) return;
+      _bannerQueue.removeWhere(_muted);
+      _inactiveTerminal.removeWhere((e) => _muted(e.alert));
+      final banner = _banner;
+      if (banner != null && _muted(banner)) _advanceBanner();
     });
     ref.listen(appInactiveProvider, (_, inactive) {
       // Returned to active resumed screen: buffered terminal alerts were seen.
@@ -407,13 +563,15 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         final seenKeys = <(HostRef, String, String)>{};
         for (final alert in terminal) {
           if (seenKeys.add((alert.host, alert.sessionId, alert.key))) {
-            unawaited(_channel.show(postFor(alert)));
+            _post(alert);
           }
         }
       }
       if (!foreground) {
         // A request may have been quiet because its conversation was visible.
         // Revisit every host; only local requests can use the phone prompt.
+        final agent = ref.read(agentActivityProvider);
+        if (agent?.waiting case final waiting?) _deliver(agentAlert(agent!, waiting.kind), agent: true);
         final pending = [for (final (_, tracker) in _trackers.values) ...tracker.pendingAlerts];
         for (final alert in pending) {
           if (!_offerPhonePrompt(alert)) _deliver(alert);
@@ -553,6 +711,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     return switch (connection.kind) {
       HostKind.local => null,
       HostKind.ssh => HostRef.ssh(id),
+      HostKind.direct => HostRef.direct(id),
       HostKind.relay => HostRef.relay(id, name: active.id == id ? active.name : null),
       HostKind.computer => HostRef.computer(id),
     };
@@ -610,13 +769,27 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       onRunningEdge: (_) {
         if (attached()) _maybePromptIosNotificationPermission();
       },
-      skipApproval: (sessionId) =>
-          attached() && scope.exists(chatProvider(sessionId)) && scope.read(chatProvider(sessionId)).autoApprove,
+      skipApproval: (request) {
+        // Local and remote trackers can both be live, while chatProvider is
+        // scoped to the selected host. A session id alone cannot match them.
+        if (!attached() ||
+            scope.read(activeHostProvider) != host ||
+            !identical(scope.read(activeConnectionProvider).value?.client, connection.client)) {
+          return false;
+        }
+        final chat = chatProvider(request.sessionId);
+        return scope.exists(chat) && scope.read(chat).autoAnswered.contains(request.eventId);
+      },
       announceDelay: timing.announce,
       reconcileDelay: timing.reconcile,
     );
     _trackers[host] = (connection, tracker);
     tracker.start();
+  }
+
+  void _post(ChatAlert alert, {bool reAlert = true}) {
+    final hide = ref.read(notifyPrefsProvider).redact;
+    unawaited(_channel.show(postFor(alert, reAlert: reAlert, hideDetails: hide)));
   }
 
   void _onReannounce(ChatAlert alert) {
@@ -635,7 +808,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
           petOnScreen: ref.read(petOnScreenProvider),
         ) ==
         AlertDelivery.system) {
-      unawaited(_channel.show(postFor(alert, reAlert: false)));
+      _post(alert, reAlert: false);
     }
   }
 
@@ -710,12 +883,21 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         })) {
       return;
     }
+    void deliver() {
+      if (alert.endSeq == null || scope.read(notifyPrefsProvider).loaded) return _deliver(alert);
+      unawaited(
+        scope.read(notifyPrefsProvider.notifier)._loaded.then((_) {
+          if (current()) _deliver(alert);
+        }),
+      );
+    }
+
     final phone = phoneController.onTurnEnd(alert);
-    if (phone == null) return _deliver(alert);
+    if (phone == null) return deliver();
     unawaited(
       phone.then((result) {
         // Asked back and blocked (some vendors): the notification is the way there.
-        if (current() && result.current && !result.notified) _deliver(alert);
+        if (current() && result.current && !result.notified) deliver();
       }),
     );
   }
@@ -744,6 +926,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
   bool _offerPhonePrompt(ChatAlert alert) {
     if (!alert.host.isLocal ||
         !alert.kind.attention ||
+        ref.read(activeHostProvider) != alert.host ||
         alert.eventId == null ||
         ref.read(appForegroundProvider) ||
         _phonePrompt != null ||
@@ -792,7 +975,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
             key: prompt.alert.key,
             attention: true,
             title: AppInfo.name,
-            text: prompt.alert.text,
+            text: prompt.scope.read(notifyPrefsProvider).redact ? prompt.alert.kind.publicText : prompt.alert.text,
             publicText: prompt.alert.kind.publicText,
             sessionId: prompt.alert.sessionId,
             host: prompt.alert.host,
@@ -808,7 +991,11 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     try {
       final status = await prompt.channel.status().timeout(const Duration(seconds: 2));
       if (!_phoneCurrent(prompt)) return;
-      if (!status.ready || !status.enabled || status.task.stopped || prompt.scope.read(appForegroundProvider)) {
+      if (!status.ready ||
+          !status.enabled ||
+          status.task.stopped ||
+          prompt.scope.read(appForegroundProvider) ||
+          prompt.scope.read(activeHostProvider) != prompt.alert.host) {
         _deliver(prompt.alert);
         return;
       }
@@ -837,6 +1024,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         text: approval?.text ?? prompt.alert.fullText ?? prompt.alert.text,
         canApprove: approval != null,
       );
+      prompt.submitted = false;
       if (!_phoneCurrent(prompt)) return;
       final decision = switch (result.decision) {
         PhonePromptDecision.allowOnce when result.presented != 'none' => ApprovalDecision.allowOnce,
@@ -879,13 +1067,24 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     }
   }
 
-  void _deliver(ChatAlert alert) {
+  // Only host turn outcomes carry an end sequence. A local send failure is
+  // actionable even in a conversation whose background results are muted.
+  bool _muted(ChatAlert alert) =>
+      !alert.kind.attention && alert.endSeq != null && resultMuted(ref, alert.host, alert.sessionId);
+
+  void _deliver(ChatAlert alert, {bool agent = false}) {
     // DS Bot's own conversations: it sends its own notifications.
-    if (ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId)) return;
+    if (!agent && ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId)) return;
     // The companion's reply is on her page; it isn't a finished task. A request
     // that really waits on the person (an older host's preset has tools) still
     // goes through.
-    if (!alert.kind.attention && ref.read(companionSessionFilterProvider)(alert.host, alert.sessionId)) return;
+    if (!agent && !alert.kind.attention && ref.read(companionSessionFilterProvider)(alert.host, alert.sessionId)) {
+      return;
+    }
+    if (_muted(alert)) {
+      if (!agent) petHearAlert(ref, alert);
+      return;
+    }
     final prefs = ref.read(notifyPrefsProvider);
     final foreground = ref.read(appForegroundProvider);
     final delivery = deliveryFor(
@@ -893,11 +1092,15 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       prefs: prefs,
       foreground: foreground,
       viewed: ref.read(viewedChatProvider),
-      petOnScreen: ref.read(petOnScreenProvider),
+      petOnScreen: !agent && ref.read(petOnScreenProvider),
     );
     // The pet hears every alert (it moves for the one on screen too); it
     // speaks up for those that would have reached the person.
-    petHearAlert(ref, alert, bubble: delivery == AlertDelivery.pet || delivery == AlertDelivery.system);
+    if (!agent) {
+      petHearAlert(ref, alert, bubble: delivery == AlertDelivery.pet || delivery == AlertDelivery.system);
+    } else if (delivery == AlertDelivery.system && agentPetTurn(ref.read(agentChatProvider))) {
+      ref.read(petEventBusProvider).alert(alert, ref.read(petClockProvider)(), bubble: true, asked: true);
+    }
     switch (delivery) {
       case AlertDelivery.none:
         if (foreground &&
@@ -917,7 +1120,7 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
         _showBanner(alert);
         alert.kind.feel();
       case AlertDelivery.system:
-        unawaited(_channel.show(postFor(alert)));
+        _post(alert);
     }
   }
 
@@ -1005,7 +1208,17 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     // Always select: it also stops a still-pending restore of the last host
     // from switching away again on a cold start.
     ref.read(activeHostProvider.notifier).select(host);
-    ref.read(currentSessionProvider.notifier).select(sessionId);
+    final current = ref.read(currentSessionProvider.notifier);
+    final choice = ref.read(agentBackendChoiceProvider.notifier);
+    if (agentTarget(host, sessionId) case final agent?) {
+      current.cancelPendingRestore();
+      unawaited(choice.select(agent.backend));
+      ref.read(agentChatProvider.notifier).openNotification(agent.id);
+      return;
+    }
+    // The native session behind an agent can already have this ID.
+    unawaited(choice.select(null));
+    current.select(sessionId);
   }
 }
 

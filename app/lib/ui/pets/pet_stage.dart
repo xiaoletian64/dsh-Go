@@ -30,7 +30,7 @@ import '../../pets/pet_signals.dart';
 import '../../pets/pet_state.dart';
 import '../../state/chat_state.dart';
 import '../../state/hosts_state.dart';
-import '../../state/sessions_state.dart';
+import '../../state/notify_state.dart' show chatAlertsProvider, isViewedChat, viewedChatProvider;
 import '../../state/ui_mode_state.dart';
 import '../chat/run_info.dart';
 import '../chat/widgets/approval_card.dart';
@@ -105,6 +105,26 @@ class _PetStageState extends ConsumerState<PetStage> {
   final _registry = PerchRegistry();
   final _content = GlobalKey();
   final _scrolling = ValueNotifier<bool>(false);
+  bool? _afterLayout;
+
+  // A folding message can end a scroll from applyContentDimensions, while
+  // the bubble is in layout. Publish only the last state of that frame.
+  void _setScrolling(bool value) {
+    final binding = SchedulerBinding.instance;
+    if (binding.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      _afterLayout = null;
+      _scrolling.value = value;
+      return;
+    }
+    if (_afterLayout == null) {
+      binding.addPostFrameCallback((_) {
+        final next = _afterLayout;
+        _afterLayout = null;
+        if (mounted && next != null) _scrolling.value = next;
+      });
+    }
+    _afterLayout = value;
+  }
 
   @override
   void dispose() {
@@ -116,14 +136,12 @@ class _PetStageState extends ConsumerState<PetStage> {
   /// Go and look: the conversation on screen scrolls to what waits (or its
   /// newest reply); another conversation opens.
   Future<void> _reveal(PetTarget target, PetBubbleKind kind) async {
-    final here = ref.read(activeHostProvider) == target.host && ref.read(currentSessionProvider) == target.sessionId;
-    if (here) {
+    if (isViewedChat(ref.read(viewedChatProvider), target.host, target.sessionId)) {
       _scrollTo(kind);
       return;
     }
     if (!await DiscardGuard.confirmLeave(context) || !mounted) return;
-    ref.read(activeHostProvider.notifier).select(target.host);
-    ref.read(currentSessionProvider.notifier).select(target.sessionId);
+    ref.read(chatAlertsProvider.notifier).open(target.host, target.sessionId);
   }
 
   /// Brings the waiting card (or the latest reply) into view.
@@ -185,8 +203,8 @@ class _PetStageState extends ConsumerState<PetStage> {
         onPointerDown: (_) => ref.read(petInteractionProvider.notifier).touch(),
         child: NotificationListener<ScrollNotification>(
           onNotification: (n) {
-            if (n is ScrollStartNotification) _scrolling.value = true;
-            if (n is ScrollEndNotification) _scrolling.value = false;
+            if (n is ScrollStartNotification) _setScrolling(true);
+            if (n is ScrollEndNotification) _setScrolling(false);
             return false;
           },
           child: NotificationListener<SizeChangedLayoutNotification>(
@@ -955,7 +973,7 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
     });
   }
 
-  void _onDragEnd([DragEndDetails? _]) {
+  void _onDragEnd([DragEndDetails? release]) {
     final spot = _spot;
     if (!_dragging || spot == null) return;
     // Let go: it settles on the perch, out of any area it keeps out of.
@@ -966,6 +984,7 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
       _lift = 0;
     });
     unawaited(ref.read(petPrefsProvider.notifier).setPosition(x / spot.rect.width));
+    if (release != null) _play(_pack?.reactionOutOf('drop', PetLayer.random));
     final drop = AppMotion.of(context, AppMotion.standard);
     if (drop == Duration.zero) {
       _drop.value = 1;
@@ -1073,20 +1092,9 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
     // Resume before the first visible fade-in frame; a reversed fade keeps running.
     if (shown) _bodyFullyHidden = false;
     final pauseSprite = !visible && (_bodyFullyHidden || fadeDuration == Duration.zero);
-    // On desktop Skia, stride high-rate ambient idle/sleeping loops to preserve exact
-    // real-time cycle duration without presenting 20 full-window frames per second.
-    final ambientIdle =
-        isDesktop &&
-        !_dragging &&
-        !_walking &&
-        _reaction == null &&
-        _variant == null &&
-        (pet.state == PetStateName.idle || pet.state == PetStateName.sleeping);
-    final spriteMinFrameMs = !ambientIdle
-        ? 0
-        : pet.state == PetStateName.sleeping
-        ? 200
-        : 120;
+    // After the pet falls asleep, let the desktop compositor rest too.
+    // A one-shot animation must still play through and deliver its onEnd.
+    final ambient = isDesktop && !_dragging && !_walking && _reaction == null && _variant == null;
 
     final body = CompositedTransformFollower(
       link: spot.link,
@@ -1120,9 +1128,12 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
               onPanUpdate: _onDragUpdate,
               onPanEnd: _onDragEnd,
               onPanCancel: _onDragEnd,
-              child: _HitRect(
-                rect: hitRect,
-                child: RepaintBoundary(
+              // An accepted Flutter pan also ends on pointer cancellation. Settle it
+              // here first, so only a genuine release plays the landing animation.
+              child: Listener(
+                onPointerCancel: (_) => _onDragEnd(),
+                child: _HitRect(
+                  rect: hitRect,
                   child: SizedBox.fromSize(
                     key: const ValueKey('pet-body'),
                     size: canvas,
@@ -1132,7 +1143,8 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
                       scale: s,
                       flip: flip,
                       paused: pauseSprite,
-                      minFrameMs: spriteMinFrameMs,
+                      still: ambient && pet.state == PetStateName.sleeping && anim.loop,
+                      minFrameMs: ambient && pet.state == PetStateName.idle ? 120 : 0,
                       onShown: () {
                         if (_ready) return;
                         // Shown during a frame: ready right after it.
@@ -1158,6 +1170,7 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
     final headArt = math.min(pack.contentBox.top, stateAnim.box.top) * s;
     final bubbleBox = Size(math.max(0, _stage.width - 2 * PetMetrics.bubbleMargin), room);
     final centre = spot.rect.left + origin.dx + pack.anchorX * s - PetMetrics.bubbleMargin;
+    final scrolling = widget.scrolling;
     final speech = TweenAnimationBuilder<double>(
       tween: Tween(end: headArt),
       duration: AppMotion.of(context, AppMotion.standard),
@@ -1166,7 +1179,15 @@ class PetLayerState extends ConsumerState<PetLayer> with TickerProviderStateMixi
         link: spot.link,
         showWhenUnlinked: false,
         offset: Offset(PetMetrics.bubbleMargin - spot.rect.left, origin.dy + head - PetBubbleMetrics.lift - room),
-        child: child,
+        // Keep hit testing inside the follower when scrolling stops. The
+        // original expiry still applies while the bubble is hidden.
+        child: scrolling == null
+            ? child
+            : ValueListenableBuilder(
+                valueListenable: scrolling,
+                child: child,
+                builder: (_, moving, child) => Offstage(offstage: moving, child: child),
+              ),
       ),
       child: SizedBox.fromSize(
         size: bubbleBox,

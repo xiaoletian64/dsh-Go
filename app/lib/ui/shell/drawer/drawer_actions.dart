@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart' show SessionSummary;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../feel/feel.dart';
@@ -17,23 +18,23 @@ import '../../../state/drawer_view_state.dart';
 import '../../../state/connection_state.dart';
 import '../../../state/hosts_state.dart';
 import '../../../state/read_list_identity.dart';
+import '../../../state/session_deletion_state.dart';
 import '../../../state/sessions_state.dart';
 import '../../../state/workspaces_state.dart';
+import '../../workspace/text_prompt.dart';
 import 'folder_sheets.dart';
+import 'folder_workspace_sheet.dart';
 import '../session_search_page.dart' show showSessionSearch;
 import 'archive_notice.dart';
 import '../../common/brief_notice.dart';
 
-void _toast(ScaffoldMessengerState? messenger, String text, {String? undoLabel, VoidCallback? onUndo}) {
-  if (messenger == null) return;
-  messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text(text),
-      persist: false,
-      action: onUndo == null ? null : SnackBarAction(label: undoLabel ?? appL10n.shellUndo, onPressed: onUndo),
-    ),
-  );
+Future<void> copySessionId(BuildContext context, String id) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: id));
+    if (context.mounted) showBriefNotice(context, context.l10n.commonCopied);
+  } on PlatformException {
+    if (context.mounted) showBriefNotice(context, context.l10n.commonFailedTryAgain);
+  }
 }
 
 /// 「对话列表」: the sheet, then what was picked in it.
@@ -56,14 +57,19 @@ Future<void> openDrawerViewOptions(BuildContext context, WidgetRef ref, {VoidCal
 }
 
 /// 新建文件夹, filing [sessionIds] in it. Returns the new folder's id.
-Future<String?> createFolderFlow(BuildContext context, WidgetRef ref, {List<String> sessionIds = const []}) async {
+Future<String?> createFolderFlow(
+  BuildContext context,
+  WidgetRef ref, {
+  List<String> sessionIds = const [],
+  bool Function()? isCurrent,
+}) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final owner = container.read(activeHostProvider);
   var retired = false;
   final subscription = container.listen(activeHostProvider, (_, next) {
     if (next != owner) retired = true;
   });
-  bool owned() => !retired && !subscription.closed;
+  bool owned() => !retired && !subscription.closed && (isCurrent?.call() ?? true);
   try {
     final view = ref.read(drawerViewProvider.notifier);
     final draft = await showFolderEditor(context, takenNames: ref.read(drawerViewProvider).folders.map((f) => f.name));
@@ -109,7 +115,14 @@ Future<void> folderActionsFlow(
   bool owned() => !retired && !subscription.closed;
   Future<void>? undo;
   try {
-    final action = await showFolderActionSheet(context, folder);
+    final registry = ref.read(workspacesProvider);
+    final linked = registry.byId(folder.autoFile?.id);
+    final action = await showFolderActionSheet(
+      context,
+      folder,
+      canLink: registry.ready && registry.workspaces.isNotEmpty,
+      linkedWorkspace: linked == null ? null : workspaceTitle(linked),
+    );
     if (!context.mounted || action == null || !owned()) return;
     switch (action) {
       case FolderAction.newChat:
@@ -117,6 +130,21 @@ Future<void> folderActionsFlow(
         ref.read(currentSessionProvider.notifier).select(null);
         ref.read(pendingSessionFolderProvider.notifier).select(folder.id);
         onNewChat?.call();
+      case FolderAction.titlePrefix:
+        final prefix = await showTextPrompt(
+          context,
+          title: context.l10n.shellTitlePrefix,
+          initial: folder.byTitle?.prefix ?? '',
+          caption: context.l10n.shellTitlePrefixHint,
+        );
+        if (!context.mounted || prefix == null || !owned()) return;
+        await ref.read(drawerViewProvider.notifier).setTitlePrefix(folder.id, prefix, isCurrent: owned);
+      case FolderAction.linkWorkspace:
+        final pick = await showFolderWorkspaceSheet(context, folder, ref.read(drawerViewProvider), registry.workspaces);
+        if (!context.mounted || pick == null || !owned()) return;
+        final workspace = ref.read(workspacesProvider).byId(pick.id);
+        if (pick.id != null && workspace == null) return;
+        await ref.read(drawerViewProvider.notifier).linkWorkspace(folder.id, workspace, isCurrent: owned);
       case FolderAction.edit:
         await editFolderFlow(context, ref, folder);
       case FolderAction.delete:
@@ -151,6 +179,7 @@ Future<void> moveToFolderFlow(BuildContext context, WidgetRef ref, List<String> 
   final view = ref.read(drawerViewProvider);
   final viewNotifier = ref.read(drawerViewProvider.notifier);
   final selection = ref.read(drawerSelectionProvider.notifier);
+  final chosen = ref.read(drawerSelectionProvider);
   final organization = ref.read(drawerOrganizationProvider);
   final ids = sessionIds.expand(organization.folderTargets).toSet().toList();
   final homes = sessionIds.map(organization.folderIdFor).toSet();
@@ -162,40 +191,51 @@ Future<void> moveToFolderFlow(BuildContext context, WidgetRef ref, List<String> 
   for (final folderId in listed.values.nonNulls) {
     counts.update(folderId, (count) => count + 1, ifAbsent: () => 1);
   }
-  final pick = await showMoveToFolderSheet(
-    context,
-    folders: view.folders,
-    counts: counts,
-    currentFolder: homes.length == 1 ? homes.first : null,
-    anyFiled: homes.any((h) => h != null),
-  );
-  if (!context.mounted || pick == null) return;
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  String? target;
-  switch (pick) {
-    case PickFolder(:final folderId):
-      target = folderId;
-    case PickNoFolder():
-      target = null;
-    case PickNewFolder():
+  final owner = captureSessionDeletionOwner(ref);
+  if (owner == null) return;
+  bool owned() => owner.current;
+  bool sameSelection() => owned() && identical(owner.container.read(drawerSelectionProvider), chosen);
+  try {
+    final pick = await showMoveToFolderSheet(
+      context,
+      folders: view.folders,
+      counts: counts,
+      currentFolder: homes.length == 1 ? homes.first : null,
+      anyFiled: homes.any((h) => h != null),
+    );
+    if (!context.mounted || pick == null || !sameSelection()) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final String? target;
+    final Map<String, String?> previous;
+    if (pick is PickNewFolder) {
       // The editor files them; undo takes them back out (the folder stays).
       final folderOf = view.folderOf;
-      final before = {for (final id in ids) id: folderOf[id]};
-      final id = await createFolderFlow(context, ref, sessionIds: ids);
-      if (id == null) return;
-      selection.end();
-      final name = ref.read(drawerViewProvider).byId(id)?.name ?? '';
-      _toast(messenger, appL10n.shellMovedToFolder(name), onUndo: () => viewNotifier.restoreAssignments(before));
-      return;
+      previous = {for (final id in ids) id: folderOf[id]};
+      target = await createFolderFlow(context, ref, sessionIds: ids, isCurrent: sameSelection);
+      if (target == null) return;
+    } else {
+      target = pick is PickFolder ? pick.folderId : null;
+      previous = await viewNotifier.moveSessions(ids, target, isCurrent: sameSelection);
+      if (previous.isEmpty) return;
+    }
+    if (!sameSelection()) return;
+    selection.end();
+    if (!owned() || messenger == null || !messenger.mounted) return;
+    final name = target == null ? null : owner.container.read(drawerViewProvider).byId(target)?.name;
+    Future<void>? undo;
+    final notice = messenger.showUndoNotice(
+      name == null ? appL10n.shellMovedOutOfFolder : appL10n.shellMovedToFolder(name),
+      undoLabel: appL10n.shellUndo,
+      window: const Duration(seconds: 4),
+      onUndo: () {
+        if (owned()) undo = viewNotifier.restoreAssignments(previous, isCurrent: owned);
+      },
+    );
+    await notice.closed;
+    await undo;
+  } finally {
+    owner.close();
   }
-  final previous = await viewNotifier.moveSessions(ids, target);
-  selection.end();
-  final name = target == null ? null : ref.read(drawerViewProvider).byId(target)?.name;
-  _toast(
-    messenger,
-    name == null ? appL10n.shellMovedOutOfFolder : appL10n.shellMovedToFolder(name),
-    onUndo: () => viewNotifier.restoreAssignments(previous),
-  );
 }
 
 /// Bulk 置顶: pins the chosen conversations, or unpins them when all are
@@ -272,7 +312,8 @@ Future<void> pinSelectionFlow(BuildContext context, WidgetRef ref) async {
       return;
     }
     if (done == 0) {
-      _toast(messenger, unpin ? appL10n.shellUnpinFailed : appL10n.shellPinFailed);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text(unpin ? appL10n.shellUnpinFailed : appL10n.shellPinFailed)));
       return;
     }
     messenger.showBriefNotice(unpin ? appL10n.shellChatsUnpinned(done) : appL10n.shellChatsPinned(done));

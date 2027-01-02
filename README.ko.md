@@ -118,7 +118,7 @@
 
 ## 설치
 
-- **Android (8.0+):** [GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) 또는 [go.chimneys.ai](https://go.chimneys.ai/download)에서 `arm64` APK 다운로드(앱 내 업데이트 지원).
+- **Android (8.0+):** [GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) 또는 [go.chimneys.ai](https://go.chimneys.ai/download)에서 `arm64` APK 다운로드(앱 내 업데이트 지원). 이 APK를 설치하려면 Android에서 `arm64-v8a`를 지원해야 합니다. `armeabi-v7a`만 지원하는 32비트 시스템에는 설치할 수 없습니다.
 - **iOS (15.0+):** Releases의 `*-ios-unsigned.ipa`를 직접 서명하거나 [app/ios/README.md](app/ios/README.md)에 따라 빌드합니다.
 - **HarmonyOS (7.0 / API 26+):** Releases의 `*-ohos-unsigned.hap`을 사이드로드합니다([첫 기기 가이드](docs/design/harmonyos/first-device.md) · [app/ohos/README.md](app/ohos/README.md)).
 - **Windows (x64):** `dsh-go-windows-x64-*.zip` 압축을 풀고 바로 실행합니다(Node 22·VC++ 런타임 내장, 휴대폰 QR 스캔으로 LAN 페어링).

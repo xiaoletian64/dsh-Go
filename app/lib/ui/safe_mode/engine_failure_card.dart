@@ -9,6 +9,7 @@ import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../../state/engine_control.dart';
 import '../../state/safe_mode_state.dart';
+import '../../state/settings_state.dart';
 import '../common/status_chip.dart';
 import '../engine/diagnostics_export_card.dart';
 import '../engine/engine_status.dart';
@@ -44,6 +45,30 @@ class FailureCardModel {
   final List<FailureAction> secondary;
   final StatusTone tone;
 
+  static String _launchHint(
+    String summary, {
+    required bool tawcRecoveryAvailable,
+    required bool engineRepairAvailable,
+  }) {
+    if (tawcRecoveryAvailable) return appL10n.phoneFailureTawcHint;
+    if (summary ==
+        '/usr/bin/env: error while loading shared libraries: libc.so.6: cannot open shared object file: No such file or directory') {
+      return appL10n.engineGuestLibcMissing;
+    }
+    if (engineRepairAvailable && summary == 'ReferenceError: existsSync is not defined') {
+      return appL10n.engineLocalScriptInvalid;
+    }
+    if (engineRepairAvailable && summary.contains('dsh-web-app/cordis.patch.yml: YAMLException:')) {
+      return appL10n.engineBundledOverlayInvalid;
+    }
+    if (summary.contains('uv_thread_create(')) return appL10n.engineThreadStartFailed;
+    // CrashClassifier keeps this assertion verbatim. PRoot versions use different source line numbers.
+    if (summary.startsWith('./tracee/event.c:') && summary.endsWith('assertion "IS_IN_SYSENTER(tracee)" failed')) {
+      return appL10n.engineProotTraceFailed;
+    }
+    return appL10n.phoneFailureLaunchHint;
+  }
+
   /// [held]: the engine won't start by itself until someone says so ([EngineControl.shouldAutoStart]).
   static FailureCardModel of(
     RuntimeFailure f, {
@@ -51,6 +76,7 @@ class FailureCardModel {
     bool hasThirdPartyPlugins = false,
     bool held = false,
     bool tawcRecoveryAvailable = false,
+    bool engineRepairAvailable = false,
     bool rootMaintenanceAvailable = false,
   }) {
     if (f.safeMode && f.kind.isFatal) {
@@ -68,13 +94,27 @@ class FailureCardModel {
     }
     switch (f.kind) {
       case FailureKind.launchFailed:
+        if (f.exitCode == 132 && f.summary == 'proot info: vpid 1: terminated with signal 4') {
+          return FailureCardModel(
+            title: appL10n.phoneFailureLaunch,
+            body: appL10n.engineIllegalInstruction,
+            detail: f.summary,
+            primary: FailureAction.remote,
+            secondary: const [FailureAction.retry, FailureAction.showLog],
+          );
+        }
         return FailureCardModel(
           title: appL10n.phoneFailureLaunch,
-          body: tawcRecoveryAvailable ? appL10n.phoneFailureTawcHint : appL10n.phoneFailureLaunchHint,
+          body: _launchHint(
+            f.summary ?? '',
+            tawcRecoveryAvailable: tawcRecoveryAvailable,
+            engineRepairAvailable: engineRepairAvailable,
+          ),
           detail: f.causeUnknown ? null : f.summary,
           primary: tawcRecoveryAvailable ? FailureAction.retryWithTawcroot : FailureAction.retry,
           secondary: [
             if (tawcRecoveryAvailable) FailureAction.retry,
+            if (engineRepairAvailable) FailureAction.reinstallEngine,
             // HarmonyOS: a safe run that couldn't launch can still go back to the person's own configuration.
             if (f.safeMode && f.causeUnknown) FailureAction.startNormal,
             if (rootMaintenanceAvailable) FailureAction.enterRootMaintenance,
@@ -87,8 +127,13 @@ class FailureCardModel {
           return _unclean(f, lkgUseful: lkgUseful, hasThirdPartyPlugins: hasThirdPartyPlugins, held: held);
         }
         return FailureCardModel(
-          title: appL10n.phoneFailureKilled,
-          body: appL10n.phoneFailureKilledHint,
+          title: f.unconfirmedProcessExit ? appL10n.engineExitUnconfirmed : appL10n.phoneFailureKilled,
+          body: !f.unconfirmedProcessExit
+              ? appL10n.phoneFailureKilledHint
+              : f.summary == null
+              ? appL10n.engineExitUnconfirmedHint(f.exitCode)
+              : appL10n.engineExitSignalHint,
+          detail: f.unconfirmedProcessExit ? f.summary : null,
           primary: FailureAction.retry,
           secondary: const [FailureAction.background, FailureAction.showLog],
           tone: StatusTone.warn,
@@ -175,6 +220,7 @@ enum FailureAction {
   enterRootMaintenance,
   retry,
   retryWithTawcroot,
+  reinstallEngine,
   startNormal,
   background,
   remote,
@@ -187,12 +233,32 @@ enum FailureAction {
     FailureAction.enterRootMaintenance => appL10n.fileSharingFailureAction,
     FailureAction.retry => appL10n.commonRetry,
     FailureAction.retryWithTawcroot => appL10n.phoneFailureRetryWithTawcroot,
+    FailureAction.reinstallEngine => appL10n.phoneFailureReinstallEngine,
     FailureAction.startNormal => appL10n.phoneFailureStartNormal,
     FailureAction.background => appL10n.phoneEngineKeepAlive,
     FailureAction.remote => appL10n.commonRemoteHost,
     FailureAction.showLog => appL10n.commonViewLogs,
   };
 }
+
+/// An interrupted HarmonyOS boot record can just mean the OS reclaimed the
+/// app. With manual start, leave that first notice on the engine page. A
+/// current process exit carries an error or launch failure and stays visible.
+final homeEngineFailureProvider = Provider<bool>((ref) {
+  final status = ref.watch(localRuntimeProvider.select((s) => s.status));
+  if (!EngineFailureCard.visibleFor(status)) return false;
+  final failure = status.failure!;
+  final uncleanBoot =
+      failure.kind == FailureKind.killed &&
+      failure.causeUnknown &&
+      !failure.safeMode &&
+      failure.exitCode == 0 &&
+      status.error == null &&
+      status.launchFailureReason == null &&
+      status.strikes < 2 &&
+      EngineControl.shouldAutoStart(status);
+  return !uncleanBoot || ref.watch(settingsProvider.select((s) => s.autoStartLocal));
+});
 
 /// Card for an engine that stopped on its own: why, and what to do about it. Renders
 /// nothing unless there is a failure and the engine is idle, so it can be dropped into
@@ -228,6 +294,8 @@ class EngineFailureCard extends ConsumerWidget {
       hasThirdPartyPlugins: thirdParty.isNotEmpty,
       held: held,
       tawcRecoveryAvailable: status.tawcRecoveryAvailable,
+      engineRepairAvailable:
+          ref.watch(operatingSystemProvider) == 'android' && SafeModeActions.canReinstallEngine(status),
       rootMaintenanceAvailable: rootMaintenanceAvailable,
     );
     final hazards = failure.safeMode && failure.kind.isFatal
@@ -250,6 +318,8 @@ class EngineFailureCard extends ConsumerWidget {
           unawaited(SafeModeActions.retry(context));
         case FailureAction.retryWithTawcroot:
           unawaited(SafeModeActions.retryWithTawcroot(context));
+        case FailureAction.reinstallEngine:
+          unawaited(SafeModeActions.reinstallEngine(context));
         case FailureAction.startNormal:
           unawaited(SafeModeActions.startNormal(context));
         case FailureAction.showLog:

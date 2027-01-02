@@ -10,6 +10,7 @@ import '../../../state/artifact_files.dart';
 import '../../../state/artifacts.dart';
 import '../../../state/attachments.dart';
 import '../../../state/chat_state.dart';
+import '../../../state/draft_store.dart' show chatDraftOwnerProvider;
 import '../../../state/sessions_state.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -64,15 +65,16 @@ List<ToolImageRef> collectToolImageRefs(Iterable<ToolChatItem> tools) {
 }
 
 String _resolveWorkspacePath(WidgetRef ref, MarkdownImageScope? scope, String? sessionId, String rawPath) {
-  final chat = sessionId == null ? null : chatProvider(sessionId);
-  final header = chat != null && ref.exists(chat) ? ref.read(chat.notifier).header : null;
+  if (sessionId == null) return rawPath;
+  final chat = chatProvider(sessionId);
+  final header = ref.exists(chat) ? ref.read(chat.notifier).header : null;
   final knownSessions = ref.exists(sessionsProvider) ? ref.read(sessionsProvider).value : null;
   final cwd = header?.cwd ?? knownSessions?.where((s) => s.sessionId == sessionId).firstOrNull?.cwd;
   return workspaceImagePath(
     rawPath,
     baseDir: scope?.baseDir,
     cwd: cwd,
-    local: ref.read(artifactFilesProvider).isLocal,
+    local: ref.read(artifactFilesFor(sessionId)).isLocal,
   );
 }
 
@@ -117,7 +119,7 @@ class ToolImages extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scope = MarkdownImageScope.maybeOf(context);
-    final sessionId = scope?.sessionId ?? ref.watch(currentSessionProvider);
+    final sessionId = scope == null ? ref.watch(currentSessionProvider) : scope.sessionId;
     final turn = scope?.turn;
     final sources = <({String name, ImageProvider? image, String? path, ImageAttachment? attachment})>[];
     for (final attachment in view.images) {
@@ -143,7 +145,7 @@ class ToolImages extends ConsumerWidget {
         image: ToolImageRef.workspacePath(rawPath),
         resolvedPath: path,
       );
-      sources.add((name: path.split('/').last, image: image, path: path, attachment: null));
+      sources.add((name: baseName(path), image: image, path: path, attachment: null));
     }
     final gallery = [
       for (final source in sources)
@@ -175,6 +177,7 @@ class ToolImages extends ConsumerWidget {
 
     if (inline && sources.length == 1) {
       final source = sources.first;
+      if (source.path != null && sessionId == null) return Text(context.l10n.chatImageOffline);
       return LayoutBuilder(
         builder: (context, constraints) => Align(
           alignment: AlignmentDirectional.centerStart,
@@ -186,6 +189,7 @@ class ToolImages extends ConsumerWidget {
             maxWidth: constraints.maxWidth,
             maxHeight: _inlineMaxHeight,
             placeholderSize: _inlinePlaceholderSize,
+            canOpenOriginal: source.path != null,
             onTap: () => open(0),
           ),
         ),
@@ -232,7 +236,7 @@ class ToolImageStrip extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     if (images.isEmpty) return const SizedBox.shrink();
     final scope = MarkdownImageScope.maybeOf(context);
-    final sessionId = scope?.sessionId ?? ref.watch(currentSessionProvider);
+    final sessionId = scope == null ? ref.watch(currentSessionProvider) : scope.sessionId;
     final turn = scope?.turn;
     final dsh = DshColors.of(context);
     final hasWallpaper = DshSurfaces.maybeOf(context)?.hasWallpaper ?? false;
@@ -277,30 +281,42 @@ class ToolImageStrip extends ConsumerWidget {
       // Capture container before navigation: the collapsed row may unmount while
       // the full-screen viewer is open.
       final container = ProviderScope.containerOf(context, listen: false);
+      final owner = container.read(chatDraftOwnerProvider);
+      bool sameOwner() => container.read(chatDraftOwnerProvider) == owner;
       final gallery = <ViewerImage>[];
       for (var i = 0; i < images.length; i++) {
         final item = images[i];
         final loaded = i < visibleProviders.length ? visibleProviders[i] : null;
         if (item.attachment case final attachment?) {
           final name = attachment.name ?? fallbackName;
-          gallery.add(
-            loaded != null
-                ? ViewerImage(name: name, image: loaded)
-                : ViewerImage.lazy(
-                    name: name,
-                    load: () async => MemoryImage(await container.read(sessionImageProvider((sessionId, attachment)).future)),
-                  ),
-          );
-        } else if (item.path case final rawPath?) {
-          final path = resolvedPaths[i] ?? _resolveWorkspacePath(ref, scope, sessionId, rawPath);
-          final name = path.split('/').last;
+          final provider = sessionImageProvider((sessionId, attachment));
           gallery.add(
             loaded != null
                 ? ViewerImage(name: name, image: loaded)
                 : ViewerImage.lazy(
                     name: name,
                     load: () async {
-                      final files = container.read(artifactFilesProvider);
+                      if (!sameOwner()) throw StateError(appL10n.pluginsOperationHostChanged);
+                      return MemoryImage(await container.read(provider.future));
+                    },
+                    onRetry: () {
+                      if (!sameOwner()) return;
+                      final current = container.read(provider);
+                      if (current.hasError && !current.isLoading) container.invalidate(provider);
+                    },
+                  ),
+          );
+        } else if (item.path case final rawPath?) {
+          final path = resolvedPaths[i] ?? _resolveWorkspacePath(ref, scope, sessionId, rawPath);
+          final name = baseName(path);
+          gallery.add(
+            loaded != null
+                ? ViewerImage(name: name, image: loaded)
+                : ViewerImage.lazy(
+                    name: name,
+                    load: () async {
+                      if (!sameOwner()) throw StateError(appL10n.pluginsOperationHostChanged);
+                      final files = container.read(artifactFilesFor(sessionId));
                       final file = await files.materialize(
                         sessionId,
                         Artifact(
@@ -340,7 +356,7 @@ class ToolImageStrip extends ConsumerWidget {
             size: _tileSize,
             radius: _tileRadius,
             decodePx: decodePx,
-            label: images[i].attachment?.name ?? images[i].path?.split('/').last ?? fallbackName,
+            label: images[i].attachment?.name ?? (images[i].path == null ? fallbackName : baseName(images[i].path!)),
             image: visibleProviders[i],
             onTap: canOpen ? () => openAt(i) : null,
           ),
@@ -471,6 +487,7 @@ class _InlinePreview extends StatelessWidget {
     required this.maxWidth,
     required this.maxHeight,
     required this.placeholderSize,
+    required this.canOpenOriginal,
     required this.onTap,
   });
 
@@ -481,6 +498,7 @@ class _InlinePreview extends StatelessWidget {
   final double maxWidth;
   final double maxHeight;
   final double placeholderSize;
+  final bool canOpenOriginal;
   final VoidCallback onTap;
 
   Size _placeholderBox() {
@@ -504,7 +522,15 @@ class _InlinePreview extends StatelessWidget {
     Widget placeholder() => SizedBox(
       width: box.width,
       height: box.height,
-      child: Center(child: Icon(AppIcons.image, size: 24, color: dsh.textTertiary)),
+      child: Center(
+        child: canOpenOriginal
+            ? TextButton.icon(
+                icon: const Icon(AppIcons.image),
+                label: Text(context.l10n.chatImageTapToView),
+                onPressed: onTap,
+              )
+            : Icon(AppIcons.image, size: 24, color: dsh.textTertiary),
+      ),
     );
     final provider = image;
     final dpr = MediaQuery.devicePixelRatioOf(context);

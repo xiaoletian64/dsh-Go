@@ -378,6 +378,24 @@ test('unknown price needs exact approval and request exposes no fake estimate', 
   assert.equal(f.wires.length, 0);
   assert.equal((await createBudgetLedger(join(f.context.hostStateDir, 'budget')).snapshot()).requests.length, 0);
 });
+test('fee confirmation identifies the quantity and selected or default generation settings', async t => {
+  for (const [profile, params, terms] of [
+    ['openai-gpt-image', { n: 4, size: '1024x1024', quality: 'high' }, ['4 张', '1024x1024', 'high']],
+    ['ark-video', { seconds: 10, aspect: '16:9' }, ['1 段', '10 秒', '720p', '16:9']],
+    ['ali-video', {}, ['1 段', '5 秒', '720p']],
+    ['silicon-video', {}, ['1 段', modelFor('silicon-video').defaultSize]],
+  ]) {
+    const f = await fixture(t, profile);
+    const req = request(profile, params);
+    let reason;
+    f.context.approve = async text => { reason = text; return 'rejected'; };
+    await assert.rejects(admitGeneration(req, f.context), { code: 'approval_required' });
+    for (const term of [req.model.id, ...terms]) assert.ok(reason.includes(term), `${profile}: ${term}`);
+    assert.ok(!reason.includes(req.prompt));
+    assert.ok(!reason.includes('undefined'));
+    assert.equal(f.wires.length, 0);
+  }
+});
 test('daily reservations reject a second request without exceeding configured local budget', async t => {
   const f = await fixture(t, 'ark-image'); const req = request('ark-image');
   await admitGeneration(req, f.context);

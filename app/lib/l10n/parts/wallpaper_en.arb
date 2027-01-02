@@ -20,10 +20,10 @@
   "wallpaperPreviewPaused": "Preview · Motion paused",
   "wallpaperPreviewReducedMotion": "Preview · First frame (reduced motion)",
   "wallpaperPreviewLightweight": "Preview · First frame (Lightweight mode)",
-  "wallpaperFooter": "Shown on home, in chats and in the drawer. Lighten applies in light mode, Dim in dark mode. PNG, JPEG, WebP or GIF, up to 15 MB.",
-  "wallpaperFooterMedia": "Shown on home, in chats and in the drawer. Lighten applies in light mode, Dim in dark mode. Pictures (PNG, JPEG, WebP or GIF) up to 15 MB, MP4 videos up to 30 MB; a video loops, with its sound off unless you turn it up.",
+  "wallpaperFooter": "For home, chats and the drawer. Pictures up to 25 MB.",
+  "wallpaperFooterMedia": "For home, chats and the drawer. Pictures up to 25 MB, MP4 videos up to 30 MB.",
   "wallpaperChanged": "Wallpaper changed",
-  "wallpaperTooLarge": "The picture is over 15 MB",
+  "wallpaperTooLarge": "The picture is over 25 MB",
   "wallpaperOverLimit": "The file is over 30 MB",
   "wallpaperUnsupported": "Use a PNG, JPEG, WebP or GIF",
   "wallpaperUnsupportedMedia": "Use a PNG, JPEG, WebP, GIF or MP4",
@@ -38,5 +38,5 @@
   "wallpaperSampleAnswer": "Yes. Saturday afternoon is sunny with a light breeze and waves under half a metre, the best day this week.",
   "wallpaperSampleNote": "It cools down fast in the evening, so bring a light jacket.",
   "wallpaperSampleTool": "Checked 3 weather sources",
-  "searchKwWallpaper": "background,background image,chat background,custom background,backdrop,blur,photo,animated,gif,live wallpaper,video wallpaper,mp4,wallpaper sound"
+  "searchKwWallpaper": "background,background image,chat background,custom background,backdrop,blur,photo,animated,gif,live wallpaper,video wallpaper,mp4,wallpaper sound,background brightness,wallpaper brightness,overlay opacity,dim,lighten,keep text readable"
 }

@@ -1,7 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.diagnostics
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Application
 import android.os.Bundle
 import android.os.Handler
@@ -10,6 +9,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.github.ccch1mneyyy.dsh_app.R
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
 import io.github.ccch1mneyyy.dsh_app.phone.background.BackgroundControl
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptDialog
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -21,7 +21,7 @@ internal class SystemImePrompt : Application.ActivityLifecycleCallbacks {
     private val running = AtomicBoolean(false)
     private class Pending(val result: MethodChannel.Result) {
         val consent = SystemImeConsent()
-        var dialog: AlertDialog? = null
+        var dialog: PromptDialog? = null
         var timeout: Runnable? = null
     }
     private var pending: Pending? = null
@@ -57,10 +57,8 @@ internal class SystemImePrompt : Application.ActivityLifecycleCallbacks {
                 activity, android.os.SystemClock.elapsedRealtime() + 600,
             ) { pending === call && resumed && host === activity &&
                 activity.window.decorView.display?.displayId == android.view.Display.DEFAULT_DISPLAY }.apply {
-                text = AppStrings.get(activity, R.string.ime_diagnostics_consent_collect)
-                val padding = (24 * resources.displayMetrics.density).toInt()
-                setPadding(padding, padding, padding, padding)
                 setOnClickListener {
+                    call.dialog?.answered = true
                     if (pending !== call || host !== activity || !resumed || !call.consent.approveAndConsume()) {
                         finish(call, SystemImeEvidence.result("cancelled"))
                     } else {
@@ -69,15 +67,16 @@ internal class SystemImePrompt : Application.ActivityLifecycleCallbacks {
                     }
                 }
             }
-            call.dialog = AlertDialog.Builder(activity)
-                .setTitle(AppStrings.get(activity, R.string.ime_diagnostics_consent_title))
-                .setMessage(AppStrings.get(activity, R.string.ime_diagnostics_consent_body))
-                .setNegativeButton(AppStrings.get(activity, R.string.ime_diagnostics_consent_cancel)) { _, _ ->
-                    finish(call, SystemImeEvidence.result("denied"))
-                }
-                .setView(collect)
-                .setOnCancelListener { finish(call, SystemImeEvidence.result("denied")) }
-                .create().also { it.setCanceledOnTouchOutside(false); it.show() }
+            val dialog = PromptDialog(activity)
+            call.dialog = dialog
+            dialog.setOnCancelListener { finish(call, SystemImeEvidence.result("denied")) }
+            dialog.ask(
+                title = AppStrings.get(activity, R.string.ime_diagnostics_consent_title),
+                body = AppStrings.get(activity, R.string.ime_diagnostics_consent_body),
+                confirm = collect,
+                confirmLabel = AppStrings.get(activity, R.string.ime_diagnostics_consent_collect),
+                cancelLabel = AppStrings.get(activity, R.string.ime_diagnostics_consent_cancel),
+            )
         } catch (_: Exception) { finish(call, SystemImeEvidence.result("cancelled")) }
     }
 

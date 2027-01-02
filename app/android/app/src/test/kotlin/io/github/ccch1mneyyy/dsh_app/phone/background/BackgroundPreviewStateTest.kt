@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
+import java.nio.ByteBuffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -212,6 +213,107 @@ class BackgroundPreviewStateTest {
         assertSame(bytes, retry.candidate)
         state.consumed(retry); state.finish(retry)
         assertNull(state.begin(400)!!.candidate)
+    }
+
+    @Test fun detailKeepsOrientationAndAspectWithoutUpscalingOrChangingTheDefault() {
+        assertEquals(PreviewSize(360, 800), PreviewSize.fit(720, 1600))
+        assertEquals(PreviewSize(540, 1200), PreviewSize.fit(720, 1600, hd = true))
+        assertEquals(PreviewSize(1200, 540), PreviewSize.fit(1600, 720, hd = true))
+        assertEquals(PreviewSize(540, 960), PreviewSize.fit(1080, 1920, hd = true))
+        assertEquals(PreviewSize(400, 1200), PreviewSize.fit(720, 2160, hd = true))
+        assertEquals(PreviewSize(220, 320), PreviewSize.fit(220, 320, hd = true))
+    }
+
+    @Test fun aPackedRgbaPlaneIsBorrowedUntilTheBitmapCopyAndPaddedRowsStayExact() {
+        val plane = ByteBuffer.allocateDirect(20)
+        for (n in 0 until 20) plane.put(n, n.toByte())
+        plane.position(4)
+        val packed = previewRgba(plane, 8, 2, 2)
+        assertTrue(packed.isDirect)
+        assertEquals(16, packed.remaining())
+        plane.put(0, 77)
+        assertEquals(77.toByte(), packed.get(0))
+        val cropped = previewRgba(plane, 12, 2, 2)
+        assertEquals(16, cropped.remaining())
+        assertEquals(77.toByte(), cropped.get(0))
+        assertEquals(7.toByte(), cropped.get(7))
+        assertEquals(12.toByte(), cropped.get(8))
+        assertEquals(19.toByte(), cropped.get(15))
+        assertEquals(4, plane.position())
+        assertEquals(20, plane.limit())
+    }
+
+    @Test fun oversizedHdUsesStandardJpegAndKeepsAnExactHdDeduplicationBaseline() {
+        val state = BackgroundPreviewState(); state.configure(true)
+        val first = state.begin(0, hd = true)!!
+        assertTrue(first.hd)
+        val sampled = PreviewSize(3, 1)
+        val standard = PreviewSize(2, 1)
+        val pixels = intArrayOf(1, 2, 3)
+        val tried = mutableListOf<Pair<PreviewSize, Int>>()
+        val frame = previewFrame(sampled, standard, pixels) { size ->
+            previewJpeg(hd = size != standard) { quality, output ->
+                tried.add(size to quality)
+                if (size == sampled) output.write(ByteArray(BackgroundPreviewState.MAX_BYTES))
+                output.write(quality)
+            }
+        }!!
+        assertEquals(listOf(sampled to 80, sampled to 65, standard to 80), tried)
+        assertEquals(2, frame.width)
+        assertArrayEquals(byteArrayOf(80), frame.jpeg)
+        state.publish(first, frame, 0); state.finish(first)
+        assertNull(state.begin(199, hd = true))
+        val next = state.begin(200, hd = true)!!
+        assertFalse(state.changed(next, pixels.copyOf(), 3, 1))
+        assertTrue(state.changed(next, intArrayOf(1, 2, 8), 3, 1))
+        assertTrue(state.changed(next, intArrayOf(1, 2), 2, 1))
+    }
+
+    @Test fun aSmallHdFrameNeedsOneEncodeAndOrdinaryFailuresDoNotRetryTheSameSize() {
+        val standard = PreviewSize(1, 1)
+        val hd = PreviewSize(2, 1)
+        val attempted = mutableListOf<PreviewSize>()
+        val frame = previewFrame(hd, standard, intArrayOf(4, 6)) { attempted.add(it); byteArrayOf(5) }!!
+        assertEquals(2, frame.width)
+        assertEquals(listOf(hd), attempted)
+        attempted.clear()
+        assertNull(previewFrame(standard, standard, intArrayOf(1)) { attempted.add(it); null })
+        assertEquals(listOf(standard), attempted)
+    }
+
+    @Test fun textScreensUseScreenshotQualityAndBusyScreensStayWithinTheIpcBudget() {
+        val tried = mutableListOf<Int>()
+        fun encode(fitsAt: Int) = previewJpeg { quality, bytes ->
+            tried.add(quality)
+            if (quality > fitsAt) bytes.write(ByteArray(BackgroundPreviewState.MAX_BYTES))
+            bytes.write(quality)
+        }
+        assertArrayEquals(byteArrayOf(80), encode(80))
+        assertEquals(listOf(80), tried)
+        tried.clear()
+        assertArrayEquals(byteArrayOf(65), encode(65))
+        assertEquals(listOf(80, 65), tried)
+        assertArrayEquals(byteArrayOf(45), encode(45))
+        assertNull(encode(0))
+    }
+
+    @Test fun steadyEncodingDoesNotLoseEveryOtherPoll() {
+        val state = BackgroundPreviewState()
+        state.configure(true)
+        var poll = 0L
+        var delivered = 0
+        // Each poll reads the last published frame and starts at most one capture.
+        // A 25 ms capture should fit four deliveries per second at this budget.
+        while (poll <= 2_000) {
+            val ticket = state.begin(poll)
+            val next = poll + state.snapshot().pollIntervalMs
+            if (ticket != null) {
+                state.publish(ticket, frame(++delivered), poll + 25)
+                state.finish(ticket)
+            }
+            poll = next
+        }
+        assertTrue("Only $delivered captures in two seconds", delivered >= 8)
     }
 
     @Test fun slowEncodeCannotCauseCloselySpacedPublishedFrames() {

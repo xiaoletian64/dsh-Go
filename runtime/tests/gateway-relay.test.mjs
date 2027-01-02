@@ -12,6 +12,7 @@ import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { relayShutdown } from './fixtures/relay-server.mjs';
 import { dialGateway, fingerprint, parseLink } from '../agent-host/lib/gateway/gateway.js';
 import { dh, generateKey } from '../agent-host/lib/gateway/noise.js';
 import { computeRelayProof, dialRelay, normalizeRelayUrl, relayKeyHash } from '../agent-host/lib/gateway/relay.js';
@@ -198,6 +199,7 @@ async function startTestRelay(undo, { token = null, basePath = '', heartbeatMs =
     res.end();
   });
 
+  const stop = relayShutdown(server);
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
@@ -342,12 +344,7 @@ async function startTestRelay(undo, { token = null, basePath = '', heartbeatMs =
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const url = `http://127.0.0.1:${port}${basePath}`;
-  undo(async () => {
-    for (const hostWs of [...hosts.values()]) hostWs.destroy();
-    for (const pair of [...activePairs]) { pair.a.destroy(); pair.b.destroy(); }
-    for (const entry of [...pending.values()]) { clearTimeout(entry.timer); entry.dialerWs.destroy(); }
-    await new Promise(resolve => server.close(resolve));
-  });
+  undo(stop);
   return {
     url,
     port,

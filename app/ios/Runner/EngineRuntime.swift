@@ -17,7 +17,7 @@ struct RuntimeFile: Codable, Equatable {
   let sha256: String
 }
 
-struct RuntimeManifest: Codable {
+struct RuntimeManifest: Codable, Equatable {
   let schema: Int
   let runtimeVersion: String
   let dshVersion: String

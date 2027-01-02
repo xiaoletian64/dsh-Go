@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/app_info.dart';
 import '../../state/artifacts.dart' show saveWindowDismissed;
 import '../../share_code/share_code_state.dart';
 import '../../share_code/share_codec.dart';
@@ -19,11 +20,15 @@ import '../../share_code/share_link.dart';
 import '../../share_code/share_models.dart';
 import '../../share_code/share_net.dart';
 import '../../usage/usage_stats.dart';
+import '../chat/widgets/image_actions.dart' show saveImageToGallery, shareImageFile;
 import '../common/app_sheet.dart';
 import '../common/discard_guard.dart';
 import '../common/expand_reveal.dart';
 import '../common/sheet_navigator.dart';
 import '../share/qr_code.dart';
+import '../share/share_export.dart';
+import '../share/share_image_page.dart';
+import '../shell/brand_mark.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'share_code_widgets.dart';
@@ -433,10 +438,13 @@ class _GistLinkState extends ConsumerState<_GistLink> {
 
 /// The QR code of a share link, large, on a white card (scans in both themes).
 class ShareQrPage extends StatelessWidget {
-  const ShareQrPage({super.key, required this.link, required this.title});
+  const ShareQrPage({super.key, required this.link, required this.title, this.expiry});
 
   final String link;
   final String title;
+
+  /// Hosted conversation links carry an expiry caption, including permanent links.
+  final String? expiry;
 
   /// Side of the code; the card adds [padding] around it.
   static const size = 248.0;
@@ -446,7 +454,16 @@ class ShareQrPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final ecc = link.length > 600 ? QrEcc.low : QrEcc.medium;
+    final code = QrCodeView(
+      data: link,
+      size: size,
+      ecc: link.length > 600 ? QrEcc.low : QrEcc.medium,
+      quietZone: 2,
+      // The encoder only clears a logo plate on short, high-correction codes.
+      logo: expiry != null,
+      semanticLabel: l10n.pluginsShareQrCode,
+    );
+    if (expiry case final caption?) return _ConversationQr(title: title, expiry: caption, code: code);
     return SafeArea(
       top: false,
       child: Column(
@@ -472,16 +489,7 @@ class ShareQrPage extends StatelessWidget {
                   ),
                 ],
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(padding),
-                child: QrCodeView(
-                  data: link,
-                  size: size,
-                  ecc: ecc,
-                  quietZone: 2,
-                  semanticLabel: l10n.pluginsShareQrCode,
-                ),
-              ),
+              child: Padding(padding: const EdgeInsets.all(padding), child: code),
             ),
           ),
           const SizedBox(height: 16),
@@ -497,6 +505,107 @@ class ShareQrPage extends StatelessWidget {
           ),
           const SizedBox(height: 28),
         ],
+      ),
+    );
+  }
+}
+
+/// Only the white card is captured. The link is carried by the code, never
+/// repeated in a file name, share caption or status message.
+class _ConversationQr extends StatefulWidget {
+  const _ConversationQr({required this.title, required this.expiry, required this.code});
+
+  final String title;
+  final String expiry;
+  final QrCodeView code;
+
+  @override
+  State<_ConversationQr> createState() => _ConversationQrState();
+}
+
+class _ConversationQrState extends State<_ConversationQr> {
+  final _card = GlobalKey(debugLabel: 'conversation QR');
+  ShareActionBusy? _busy;
+
+  Future<void> _export(ShareActionBusy action) async {
+    setState(() => _busy = action);
+    try {
+      Future<Uint8List> capture() => captureShareCard(_card);
+      if (action == ShareActionBusy.saving) {
+        await saveImageToGallery(context, capture);
+      } else {
+        await shareImageFile(context, capture);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final text = Theme.of(context).textTheme;
+    const ink = Color(0xff192230);
+    const muted = Color(0xff59677b);
+    final card = ShareCaptureBoundary(
+      key: _card,
+      child: Container(
+        key: const ValueKey('share-qr-card'),
+        width: ShareQrPage.size + ShareQrPage.padding * 2,
+        padding: const EdgeInsets.all(ShareQrPage.padding),
+        color: Colors.white,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              widget.title,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: text.titleMedium?.copyWith(color: ink),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.expiry,
+              textAlign: TextAlign.center,
+              style: text.bodySmall?.copyWith(color: muted),
+            ),
+            const SizedBox(height: 12),
+            widget.code,
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const BrandMark(size: 22, tile: true),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    '${AppInfo.name} · ${l10n.viewShareScanToOpen}',
+                    textAlign: TextAlign.center,
+                    style: text.labelLarge?.copyWith(color: ink),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    return SharePageLayout(
+      title: l10n.viewQrCode,
+      preview: Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppShape.lg),
+          child: FittedBox(fit: BoxFit.scaleDown, child: card),
+        ),
+      ),
+      bottom: ShareActionBar(
+        saveKey: const ValueKey('share-qr-save'),
+        shareKey: const ValueKey('share-qr-share'),
+        saveLabel: l10n.chatSaveToPhotos,
+        busy: _busy,
+        onSave: () => _export(ShareActionBusy.saving),
+        onShare: () => _export(ShareActionBusy.sharing),
       ),
     );
   }

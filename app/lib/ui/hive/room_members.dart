@@ -1,5 +1,5 @@
 // Who is in a room and what each is at: at its side, and in a sheet of its own from the key
-// with everybody on it. What a member is set up with is one tap further, under its row.
+// with everybody on it. The current model stays visible when the controls are folded.
 //
 // ```
 //  ⬡ Codex                        ↩  ⌄
@@ -10,7 +10,7 @@
 
 import 'dart:async';
 
-import 'package:dsh_client/dsh_client.dart' show RoomTaskState;
+import 'package:dsh_client/dsh_client.dart' show RoomMemberSpec, RoomTaskState;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,11 +18,12 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agent_settings_state.dart' show agentModeIsBypass;
 import '../../state/hive_state.dart';
-import '../chat/model_sheet.dart' show effortLabel;
+import '../../state/hosts_state.dart' show activeHostProvider;
 import '../common/app_sheet.dart';
 import '../common/expand_reveal.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'existing_sessions_sheet.dart';
 import 'hive_bits.dart';
 import 'hive_comb.dart';
 import 'hive_doing.dart';
@@ -30,6 +31,7 @@ import 'hive_member_config_sheet.dart';
 import 'hive_mode_badge.dart';
 import 'hive_page.dart' show hiveClockProvider;
 import 'room_actions.dart';
+import 'room_composer.dart' show remoteRoomWriter;
 
 /// Whether somebody may still be asked into [room] from here.
 bool roomTakesMembers(HiveModel model, HiveRoom room) =>
@@ -38,7 +40,7 @@ bool roomTakesMembers(HiveModel model, HiveRoom room) =>
     hiveAddableDevices(model, room).isNotEmpty;
 
 /// The members of [room], a row each.
-class RoomMembers extends StatelessWidget {
+class RoomMembers extends ConsumerWidget {
   const RoomMembers({
     super.key,
     required this.room,
@@ -61,16 +63,15 @@ class RoomMembers extends StatelessWidget {
   final ValueChanged<String>? onSeatRemoved;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final view = room.view, watch = room.source.watch;
+    final canSay = watch != null || remoteRoomWriter(ref, model, room) != null;
     void add() => unawaited(showAddHiveMemberSheet(context, room: room, model: model));
-    if (view.seats.isEmpty) {
-      final adds = roomTakesMembers(model, room);
-      return RoomMembersEmpty(canAdd: adds, onAdd: adds ? add : null);
-    }
+    final adds = roomTakesMembers(model, room);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (view.seats.isEmpty) RoomMembersEmpty(canAdd: adds, onAdd: adds ? add : null),
         for (final seat in view.seats.values)
           if (model.who(room.cells[seat.id]) case final cell?)
             RoomMemberRow(
@@ -90,12 +91,13 @@ class RoomMembers extends StatelessWidget {
               done: view.tasks.values.where((task) => task.who == seat.id && task.state == RoomTaskState.done).length,
               said: view.records.where((record) => record.by == seat.id && record.say != null).length,
               onTap: cell.device < 0 ? null : () => onEnter(cell),
-              onSayTo: watch == null ? null : () => onSayTo(seat.id),
+              onSayTo: canSay ? () => onSayTo(seat.id) : null,
               onModeTap: watch == null || cell.device < 0 || cell.isYou
                   ? null
                   : () => unawaited(
                       showHiveSeatModeSheet(
                         context,
+                        phone: model.devices[cell.device].mobile,
                         agentId: seat.agent,
                         name: hiveSeatName(seat),
                         currentMode: hiveSeatEffectiveMode(room, seat, cell),
@@ -128,7 +130,49 @@ class RoomMembers extends StatelessWidget {
                       if (removed) onSeatRemoved?.call(seat.id);
                     },
             ),
+        if (adds && room.source.direct && room.source.view.agents.any((agent) => agent.id == 'dsh'))
+          _InviteSessions(room),
       ],
+    );
+  }
+}
+
+/// A live room can take several existing conversations in one operation.
+/// Only the host that owns these native DSH sessions can bind them.
+class _InviteSessions extends ConsumerWidget {
+  const _InviteSessions(this.room);
+
+  final HiveRoom room;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (room.source.host != ref.watch(activeHostProvider)) return const SizedBox.shrink();
+    final l10n = context.l10n;
+    return TextButton(
+      key: const ValueKey('room-invite-existing'),
+      onPressed: () async {
+        final chosen = await showExistingDshSheet(
+          context,
+          source: room.source,
+          taken: const {},
+          remaining: hiveMaxRoomSeats - room.view.seats.length,
+          replaceDefaults: false,
+          submitLabel: l10n.roomAddMemberAction,
+        );
+        if (chosen == null || !context.mounted) return;
+        final live = ref.read(hiveProvider).room(room.id);
+        if (live == null ||
+            live.source.host != ref.read(activeHostProvider) ||
+            !sameDshSessionSource(live.source, room.source)) {
+          return;
+        }
+        await hiveTry(context, () async {
+          await addHiveSeat(live, [
+            for (final row in chosen) RoomMemberSpec(agent: 'dsh', session: 'dsh/${row.sessionId}'),
+          ]);
+        });
+      },
+      child: Text(l10n.hivePickExistingDsh),
     );
   }
 }
@@ -196,11 +240,8 @@ class _RoomMemberRowState extends State<RoomMemberRow> {
   Widget build(BuildContext context) {
     final l10n = context.l10n, theme = Theme.of(context), scheme = theme.colorScheme, colors = DshColors.of(context);
     final cell = widget.cell, you = cell.isYou, label = widget.name ?? cell.name, mode = widget.mode ?? cell.mode;
-    final effort = widget.effort ?? cell.effort ?? '', cwd = widget.cwd ?? cell.cwd ?? '';
-    final setUp = [
-      if (hiveShortModelLabel(widget.model ?? cell.model) case final model when model.isNotEmpty) model,
-      if (effort.isNotEmpty) effortLabel(effort),
-    ].join(' · ');
+    final cwd = widget.cwd ?? cell.cwd ?? '';
+    final setUp = hiveModelAndEffortLabel(widget.model ?? cell.model, widget.effort ?? cell.effort);
     final brought = [
       if (widget.done > 0) '${l10n.roomSideTasks} ${widget.done}',
       if (widget.said > 0) '${l10n.roomSideSaid} ${widget.said}',
@@ -239,7 +280,6 @@ class _RoomMemberRowState extends State<RoomMemberRow> {
                                 style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                               ),
                             ),
-                            // The one thing it is set up with that must be seen without asking.
                             if (!you && !_open && agentModeIsBypass(mode))
                               Icon(
                                 AppIcons.permissionRisky,
@@ -249,6 +289,13 @@ class _RoomMemberRowState extends State<RoomMemberRow> {
                               ),
                           ],
                         ),
+                        if (!you && !_open && setUp.isNotEmpty)
+                          Text(
+                            setUp,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
                         if (at.isNotEmpty)
                           Text(
                             at,
@@ -430,7 +477,7 @@ class RoomAddMemberButton extends StatelessWidget {
 }
 
 /// What was picked in the sheet: whose conversation to enter, or whom the next words are for.
-typedef RoomMemberPick = ({HiveCell? enter, String? sayTo, bool deleted});
+typedef RoomMemberPick = ({({HiveModel model, HiveCell cell})? enter, String? sayTo, bool deleted});
 
 /// The members of the room in a sheet; [onSeatRemoved] is told as one leaves while it is up.
 Future<RoomMemberPick?> showRoomMembers(
@@ -460,7 +507,8 @@ Future<RoomMemberPick?> showRoomMembers(
                     room: live,
                     model: model,
                     now: now,
-                    onEnter: (cell) => Navigator.of(context).pop((enter: cell, sayTo: null, deleted: false)),
+                    onEnter: (cell) =>
+                        Navigator.of(context).pop((enter: (model: model, cell: cell), sayTo: null, deleted: false)),
                     onSayTo: (seat) => Navigator.of(context).pop((enter: null, sayTo: seat, deleted: false)),
                     onSeatRemoved: onSeatRemoved,
                   ),

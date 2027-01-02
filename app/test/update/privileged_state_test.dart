@@ -167,9 +167,26 @@ void main() {
       installer.inspection = ApkInspection(valid: true, versionName: '1.2.0', versionCode: 2, signatureMatches: signature);
       await controller.install(route: UpdateInstallRoute.shizuku);
       expect(privileged.requests, isEmpty);
-      expect(container.read(appUpdateProvider).problem, UpdateProblem.signature);
+      expect(
+        container.read(appUpdateProvider).problem,
+        signature == null ? UpdateProblem.signatureUnavailable : UpdateProblem.signature,
+      );
     });
   }
+
+  test('a missing signer during the native recheck stays distinct from a mismatch', () async {
+    privileged.result = const PrivilegedInstallResult(
+      status: PrivilegedInstallOutcome.failed,
+      errorCode: 'signatureUnavailable',
+      outcomeUnknown: false,
+    );
+    await controller.install(route: UpdateInstallRoute.shizuku);
+    final state = container.read(appUpdateProvider);
+    expect(state.problem, UpdateProblem.signatureUnavailable);
+    expect(state.task, UpdateTaskPhase.failed);
+    expect(state.apkHere, isTrue);
+    expect(installer.installed, isEmpty);
+  });
 
   test('normal installation still lets native decide a missing signature result', () async {
     installer.inspection = const ApkInspection(valid: true);

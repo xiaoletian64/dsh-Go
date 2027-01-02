@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:dsh_app/ui/chat/widgets/stream_motion.dart';
 import 'package:dsh_app/ui/common/app_dialog.dart';
@@ -112,6 +113,19 @@ void main() {
       clock.adjust(raw);
       raw += const Duration(milliseconds: 200);
       expect(clock.adjust(raw), clock.maxStep);
+    });
+
+    test('sustained slow rendering does not stretch a transition over many seconds', () {
+      final clock = FrameClock()..enabled = true;
+      clock.adjust(Duration.zero);
+      final start = clock.adjust(const Duration(milliseconds: 200));
+      final end = clock.adjust(const Duration(milliseconds: 500));
+      expect(start, clock.maxStep);
+      expect(end - start, const Duration(milliseconds: 300));
+
+      final recovered = clock.adjust(const Duration(milliseconds: 500) + frame);
+      expect(recovered - end, frame);
+      expect(clock.adjust(const Duration(seconds: 3)) - recovered, clock.maxStep);
     });
 
     test('steady frames pass through untouched, at any refresh rate down to 30', () {
@@ -262,14 +276,19 @@ void main() {
       expect(widths.last, closeTo(rest, 0.01));
     });
 
-    testWidgets('stays a plain dialog on the standard tier', (tester) async {
+    testWidgets('grows without passing its size on the standard tier', (tester) async {
       await tester.pumpWidget(shell(opener(), fluid: false));
       await tester.tap(find.text('open'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 40));
-      final early = widthOfBody(tester);
+      final widths = <double>[];
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        widths.add(widthOfBody(tester));
+      }
       await tester.pumpAndSettle();
-      expect(early, widthOfBody(tester));
+      final rest = widthOfBody(tester);
+      expect(widths.first, lessThan(rest));
+      expect(widths.reduce(math.max), lessThanOrEqualTo(rest + 0.01));
     });
 
     testWidgets('barrierDismissible reaches the dialog on both tiers', (tester) async {
@@ -889,6 +908,10 @@ void main() {
   });
 
   group('the page underneath', () {
+    // Run this group with --dart-define=DSH_OHOS_BUILD=true on the Skia test engine too.
+    const hap = bool.fromEnvironment('DSH_OHOS_BUILD');
+    final useSnapshots = !hap || ui.ImageFilter.isShaderFilterSupported;
+
     Widget home() => Builder(
       builder: (context) => Scaffold(
         key: const Key('below'),
@@ -912,15 +935,34 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
-      expect(snapshotting(tester), isTrue);
+      expect(snapshotting(tester), useSnapshots);
       await tester.pumpAndSettle();
       expect(snapshotting(tester), isFalse, reason: 'a covered page holds no full-screen image');
       tester.state<NavigatorState>(find.byType(Navigator)).pop();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
-      expect(snapshotting(tester), isTrue);
+      expect(snapshotting(tester), useSnapshots);
       await tester.pumpAndSettle();
       expect(snapshotting(tester), isFalse);
+    });
+
+    testWidgets('a delegated transition respects snapshot permission changes while moving', (tester) async {
+      final motion = AnimationController(vsync: tester, duration: const Duration(seconds: 1));
+      addTearDown(motion.dispose);
+      final transition = const AppPageTransitionsBuilder.fluid().delegatedTransition!;
+      Widget page(bool allow) => shell(
+        Builder(builder: (context) => transition(context, kAlwaysCompleteAnimation, motion, allow, const SizedBox())!),
+        fluid: true,
+      );
+      await tester.pumpWidget(page(false));
+      motion.forward();
+      await tester.pump();
+      expect(snapshotting(tester), isFalse);
+      await tester.pumpWidget(page(true));
+      expect(snapshotting(tester), useSnapshots);
+      await tester.pumpWidget(page(false));
+      expect(snapshotting(tester), isFalse);
+      await tester.pumpAndSettle();
     });
 
     testWidgets('is always live on the standard tier', (tester) async {
@@ -1090,6 +1132,28 @@ void main() {
         }
       });
     }
+
+    testWidgets('a second touch while the theme rebuilds does not move the running reveal', (tester) async {
+      await tester.pumpWidget(lateApp(late: 1));
+      final start = tester.getCenter(find.text('switch'));
+      await tester.tap(find.text('switch'));
+      await pumpUntil(tester, () => ThemeRevealHost.active);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final before = hole(tester);
+      expect(before, greaterThan(0));
+      await tester.tapAt(const Offset(42, 45));
+      tester.element(find.byType(ThemeRevealHost)).markNeedsBuild();
+      await tester.pump(const Duration(milliseconds: 16));
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(of: overlay().last, matching: find.byType(CustomPaint)).first,
+      );
+      expect((paint.painter! as dynamic).center, start);
+      expect(hole(tester), greaterThan(before));
+      await tester.pumpAndSettle();
+      expect(ThemeRevealHost.active, isFalse);
+    });
 
     testWidgets('switching again mid-reveal takes over and ends clean', (tester) async {
       await tester.pumpWidget(lateApp(late: 1));

@@ -455,7 +455,10 @@ final class IOSAudioSessionCoordinator: NSObject, @unchecked Sendable {
   private func changed() {
     if observeSystem && group?.members.isEmpty == false {
       if timer == nil {
-        let value = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.poll() }
+        // Route changes, interruptions and resets notify us directly. Keep a
+        // low-rate check for other audio clients silently taking the session.
+        let value = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.poll() }
+        value.tolerance = 0.1
         timer = value
         RunLoop.main.add(value, forMode: .common)
       }

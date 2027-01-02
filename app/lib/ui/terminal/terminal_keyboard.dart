@@ -17,6 +17,7 @@ class TerminalKeyboard extends StatefulWidget {
   const TerminalKeyboard({
     super.key,
     required this.focusNode,
+    required this.inputOwner,
     required this.enabled,
     required this.deferAfterAndroidInsetLoss,
     required this.onText,
@@ -27,6 +28,7 @@ class TerminalKeyboard extends StatefulWidget {
   });
 
   final FocusNode focusNode;
+  final Object inputOwner;
   final bool enabled;
   final bool deferAfterAndroidInsetLoss;
 
@@ -93,7 +95,11 @@ class TerminalKeyboardState extends State<TerminalKeyboard> with TextInputClient
       oldWidget.focusNode.removeListener(_sync);
       widget.focusNode.addListener(_sync);
     }
-    if (oldWidget.enabled != widget.enabled) _sync();
+    // Two live tabs can share focus. Retire the composing client so a
+    // delayed IME edit cannot finish in the newly selected terminal.
+    final discard = oldWidget.inputOwner != widget.inputOwner && composing;
+    if (discard) _close();
+    if (discard || oldWidget.enabled != widget.enabled) _sync();
   }
 
   @override
@@ -126,10 +132,8 @@ class TerminalKeyboardState extends State<TerminalKeyboard> with TextInputClient
   /// composition, so a key from the key row lands after it (`git ch` + Tab).
   void flushComposing() {
     if (!composing) return;
-    final text = _value.composing.textInside(_value.text);
-    widget.onComposing(null);
-    if (text.isNotEmpty) _emit(text);
-    _reset();
+    // A single IME edit may also contain an already converted prefix.
+    updateEditingValue(_value.copyWith(composing: TextRange.empty));
   }
 
   void _sync() {
@@ -222,7 +226,10 @@ class TerminalKeyboardState extends State<TerminalKeyboard> with TextInputClient
   }
 
   @override
-  void performAction(TextInputAction action) => widget.onEnter();
+  void performAction(TextInputAction action) {
+    flushComposing();
+    widget.onEnter();
+  }
 
   @override
   void connectionClosed() {

@@ -17,6 +17,7 @@ internal class PrivilegedTreeAccess(private val context: Context) {
     private val transactions = TreeTransactions<TreeConnection> { connection ->
         tracePhase("dsh.bg.treeClose") { connection.close() }
     }
+    fun preview() = transactions.preview()
     fun isIdle(): Boolean = transactions.isIdle()
     fun ready(): Boolean = transactions.ready()
     fun closeOwned(scope: Any): Boolean = transactions.closeOwned(scope)
@@ -41,8 +42,10 @@ internal class PrivilegedTreeAccess(private val context: Context) {
                 Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
                     .invoke(null, Context.ACCESSIBILITY_SERVICE))
         private val token = Binder()
-        private val registration = TreeRegistration<Any> { original ->
-            managerType.getMethod("unregisterUiTestAutomationService", clientType).invoke(manager, original)
+        private val registration = try {
+            TreeRegistration.forManager(managerType, manager ?: throw Failure("treeUnavailable"), clientType)
+        } catch (_: NoSuchMethodException) {
+            throw Failure("treeUnavailable")
         }
         private var automation: UiAutomation? = null
 

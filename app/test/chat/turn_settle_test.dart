@@ -1,4 +1,5 @@
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
 import 'package:dsh_app/ui/chat/widgets/tool_row.dart';
@@ -47,11 +48,18 @@ ChatState state({
   ],
 );
 
-Future<ChatHarness> mount(WidgetTester tester, {bool reduced = false, int steps = 15, bool longHistory = false}) async {
+Future<ChatHarness> mount(
+  WidgetTester tester, {
+  bool reduced = false,
+  int steps = 15,
+  bool longHistory = false,
+  int liveProcessCount = AppSettings.defaultLiveProcessCount,
+}) async {
   usePhoneView(tester);
   final harness = ChatHarness(
     session: 's1',
     states: {'s1': state(steps: steps, longHistory: longHistory)},
+    settings: AppSettings(loaded: true, apiKey: testKey, liveProcessCount: liveProcessCount),
   );
   await tester.pumpWidget(
     testApp(
@@ -191,11 +199,13 @@ void main() {
     expect(tester.getSize(find.byType(TurnProcess)).height, 32);
     expect(find.byType(ToolRow), findsNothing);
   });
-  for (final steps in [2, 15]) {
-    testWidgets('completion keeps the top fixed once short, with continuous reply motion ($steps steps)', (
+  // Exercise the short and tall layouts plus the new already-folded live tail.
+  for (final (steps, count) in [(2, 7), (15, 30), (15, 7)]) {
+    testWidgets('completion keeps the top fixed once short, with continuous reply motion ($steps steps, $count kept)', (
       tester,
     ) async {
-      final harness = await mount(tester, steps: steps);
+      final harness = await mount(tester, steps: steps, liveProcessCount: count);
+      expect(find.byType(TurnProcess), steps * 2 > count ? findsOneWidget : findsNothing);
       final reply = find.byWidgetPredicate((w) => w is AssistantMessage && w.item.text == '最终回答');
       final anchoredBottom = tester.getBottomRight(reply).dy;
       final expectedTop = tester.getTopLeft(find.byType(ChatList)).dy + AppSpace.sm;
@@ -244,12 +254,25 @@ void main() {
       }
       debugPrint('P1b settle $steps: frame,height,replyBottom,short\n${trace.join('\n')}');
       expect(shortFrames, greaterThan(2));
-      if (steps == 15) expect(longFrames, greaterThan(0));
-      if (steps == 2) expect(longFrames, 0);
+      if (count == 30) expect(longFrames, greaterThan(0));
+      if (count == 7) expect(longFrames, 0);
       expect(previousHeight, 32);
       expect(find.byType(ToolRow), findsNothing);
     });
   }
+  testWidgets('an expanded live summary stays open and never duplicates its visible tools', (tester) async {
+    final harness = await mount(tester, steps: 5);
+    await tester.tap(find.byType(TurnProcess));
+    await pumpFrames(tester, 25);
+    for (final running in [true, false]) {
+      harness.controllers['s1']!.emit(state(steps: 5, running: running));
+      await pumpFrames(tester, 25);
+      for (var i = 0; i < 5; i++) {
+        expect(find.byWidgetPredicate((w) => w is ToolRow && w.item.callId == 't$i'), findsOneWidget);
+      }
+    }
+  });
+
   testWidgets('a turn folds as soon as it ends, even while the list is scrolled up', (tester) async {
     final harness = await mount(tester);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, 450));

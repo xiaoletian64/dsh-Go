@@ -71,6 +71,7 @@ Future<List<Uri>> _importLink(
   await tester.tap(find.byKey(const ValueKey('tavern-import-link')));
   await tester.pumpAndSettle();
   await tester.enterText(find.byKey(const ValueKey('tavern-link-field')), link);
+  await tester.pump();
   await tester.tap(find.byKey(const ValueKey('tavern-link-go')));
   await tester.pumpAndSettle();
   return asked;
@@ -110,7 +111,7 @@ void main() {
       (_) => http.Response('<html></html>', 200, headers: {'content-type': 'text/html; charset=utf-8'}),
     );
     expect(tavern.imported, isEmpty);
-    expect(find.textContaining('这是网页不是卡文件'), findsOneWidget);
+    expect(find.textContaining('这是网页，不是卡文件'), findsOneWidget);
   });
 
   testWidgets('a failed download says the status', (tester) async {

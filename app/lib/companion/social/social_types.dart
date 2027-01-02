@@ -284,6 +284,7 @@ class CompanionSocialState {
 
 /// Why an action could not be done; the pages turn each into a sentence.
 enum SocialFailure {
+  mailPaused,
   offline,
   inviteInvalid,
   inviteExpired,
@@ -297,6 +298,7 @@ enum SocialFailure {
   outingUnderway,
   neighborGone,
   noModel,
+  modelRequestFailed,
   rateLimited,
 
   /// The model answered, but not with a visit that could be told.

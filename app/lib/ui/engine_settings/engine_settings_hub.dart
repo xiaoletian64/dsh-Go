@@ -81,7 +81,7 @@ class EngineSettingsHubPage extends ConsumerWidget {
         else if (settings == null && async.isLoading)
           const FeatureLoading()
         else if (settings == null)
-          const FeatureOffline()
+          const DshFeatureOffline()
         else ...[
           sw.SettingsSection(
             title: l10n.engineSettingsRun,

@@ -173,11 +173,14 @@ dsh() {
       }
 
       final without = await launch();
-      expect(without, isNot(contains('--patch')));
+      expect(without, ['web', '--host', '127.0.0.1', '--port', '0', '--no-open']);
       File('${home.path}/.dsh-go/agents/dsh/hive.yml').createSync(recursive: true);
       final withPatch = await launch();
-      expect(withPatch.take(without.length), without);
-      expect(withPatch.skip(without.length), ['--patch', endsWith('/.dsh-go/agents/dsh/hive.yml')]);
+      expect(withPatch, ['web', '--patch', endsWith('/.dsh-go/agents/dsh/hive.yml'), ...without.skip(1)]);
+      expect(
+        RemoteDshBootstrap(_WindowsShell(), joinHive: true).startScript(),
+        contains(r'"$DSHAPP_BIN" web "$@" --host 127.0.0.1 --port 0 --no-open'),
+      );
       expect(RemoteDshBootstrap(shell).startScript(), isNot(contains('hive.yml')));
       expect(
         RemoteDshBootstrap(shell, joinHive: true, launchCommand: 'custom').startScript(),
@@ -279,6 +282,31 @@ dsh() {
       expect(File('${home.path}/dsh-args.txt').readAsLinesSync(), hasLength(1));
     });
 
+    test('explicit stop checks the managed PID and command again after confirmation', () async {
+      final b = bootstrap();
+      final started = await b.ensureRunning();
+      expect(started.managed, isTrue);
+      final current = await b.ensureRunning();
+      expect(current.managed, isTrue);
+      expect(await b.stopManaged(current.pid! + 1), isFalse);
+      expect((await b.ensureRunning()).pid, current.pid);
+      final command = File('${home.path}/.dsh-app-remote/web.cmd');
+      final original = command.readAsStringSync();
+      command.writeAsStringSync('other command');
+      expect(await b.stopManaged(current.pid!), isFalse);
+      command.writeAsStringSync(original);
+      expect((await b.ensureRunning()).pid, current.pid);
+      final stamp = File('${home.path}/.dsh-app-remote/web.st');
+      final originalStamp = stamp.readAsStringSync();
+      stamp.writeAsStringSync('changed');
+      expect(await b.stopManaged(current.pid!), isFalse);
+      stamp.writeAsStringSync(originalStamp);
+      expect((await b.probe()).pid, current.pid, reason: 'a refused stop must not erase the current PID record');
+      expect(await b.stopManaged(current.pid!), isTrue);
+      expect((await b.probe()).pid, isNull);
+      expect(await b.stopManaged(current.pid!), isFalse);
+    });
+
     test('a changed launch command needs explicit consent before restarting', () async {
       // Only initial empty-state setup is fast. The replacement still delays
       // its URL, so returning a stale old log entry remains observable.
@@ -302,7 +330,14 @@ dsh() {
       final b = bootstrap(extra: {'FAKE_DSH_MODE': 'fast'});
       final first = await b.ensureRunning();
       File('${home.path}/.dsh-app-remote/web.log').deleteSync();
-      await expectLater(b.ensureRunning(), throwsA(isA<HostLinkError>()));
+      await expectLater(
+        b.ensureRunning(),
+        throwsA(
+          isA<HostLinkError>()
+              .having((e) => e.kind, 'kind', HostLinkErrorKind.dshTimeout)
+              .having((e) => e.retryable, 'retryable', isTrue),
+        ),
+      );
       expect(Process.runSync('kill', ['-0', '${first.pid}']).exitCode, 0);
       expect(File('${home.path}/dsh-args.txt').readAsLinesSync(), hasLength(1));
     });
@@ -420,6 +455,21 @@ dsh() {
       Process.runSync('chmod', ['+x', cygpath.path]);
       expect((await windows.probe()).home, 'C:/Users/me');
     });
+
+    for (final shim in ['dsh.cmd', 'dsh.exe']) {
+      test('Windows default finds a $shim-only install and reuses the original launch command', () async {
+        final dir = shim == 'dsh.cmd' ? Directory('${home.path}/AppData/Roaming/npm') : bin;
+        dir.createSync(recursive: true);
+        File('${bin.path}/dsh').renameSync('${dir.path}/$shim');
+        final windows = RemoteDshBootstrap(_WindowsShell(environment: {...env, 'FAKE_DSH_MODE': 'fast'}));
+        final first = await windows.ensureRunning();
+        expect(first.port, 41234);
+        expect(first.dshPath, '${dir.path}/$shim');
+        expect(File('${home.path}/.dsh-app-remote/web.cmd').readAsStringSync(), 'dsh web');
+        expect((await windows.ensureRunning()).reused, isTrue);
+        expect(File('${home.path}/dsh-args.txt').readAsLinesSync(), ['web --host 127.0.0.1 --port 0 --no-open']);
+      });
+    }
 
     test('a Windows host still reuses its instance after the launcher execs node', () async {
       RemoteDshBootstrap windows() => RemoteDshBootstrap(

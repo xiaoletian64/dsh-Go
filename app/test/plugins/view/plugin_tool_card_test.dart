@@ -12,6 +12,7 @@ import 'package:dsh_app/ui/plugins/view/plugin_view.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fixtures.dart';
@@ -60,15 +61,11 @@ Future<void> expand(WidgetTester tester, String id) async {
 Finder inRow(String id, Finder f) => find.descendant(of: find.byKey(ValueKey(id)), matching: f);
 
 /// The events DSH writes for one plugin tool call.
-List<SessionLogEvent> events(Object? meta) => [
+List<SessionLogEvent> events(Object? meta, {String name = 'weather_forecast', Map<String, Object?> args = _args}) => [
   for (final (seq, type, data) in [
     (1, 'turn/start', {'turn': 1}),
     (2, 'step/start', {'turn': 1, 'step': 1}),
-    (
-      3,
-      'tool/call',
-      {'turn': 1, 'step': 1, 'callId': 'call-1', 'name': 'weather_forecast', 'arguments': jsonEncode(_args)},
-    ),
+    (3, 'tool/call', {'turn': 1, 'step': 1, 'callId': 'call-1', 'name': name, 'arguments': jsonEncode(args)}),
     (
       4,
       'tool/result',
@@ -99,10 +96,10 @@ List<SessionLogEvent> events(Object? meta) => [
     SessionLogEvent.fromJson({'seq': seq, 'time': 1792700000000 + seq, 'type': type, 'data': data}),
 ];
 
-ToolChatItem replayed(Object? meta) {
+ToolChatItem replayed(Object? meta, {String name = 'weather_forecast', Map<String, Object?> args = _args}) {
   final transcript = ChatTranscript();
   // Round-trip through JSON: what a reload of the session log hands the app.
-  for (final e in events(meta)) {
+  for (final e in events(meta, name: name, args: args)) {
     transcript.apply(
       SessionLogEvent.fromJson(
         jsonDecode(jsonEncode({'seq': e.seq, 'time': e.time.millisecondsSinceEpoch, 'type': e.type, 'data': e.data})),
@@ -114,6 +111,281 @@ ToolChatItem replayed(Object? meta) {
 
 void main() {
   setUpAll(loadTestFonts);
+
+  group('Intelligent UI static tool cards', () {
+    const card = {
+      'title': 'Weather snapshot',
+      'root': 'box',
+      'components': [
+        {
+          'id': 'temp',
+          'type': 'Stat',
+          'props': {'label': 'High', 'value': '22°C'},
+        },
+        {
+          'id': 'box',
+          'type': 'Card',
+          'children': ['temp', 'note'],
+        },
+        {
+          'id': 'note',
+          'type': 'Text',
+          'props': {'text': 'Sunny'},
+        },
+      ],
+    };
+    const ok = {'ok': true, 'policy': {}};
+
+    testWidgets('replays a successful ui_render call in the native row with its raw detail', (tester) async {
+      final item = replayed(ok, name: 'ui_render', args: card);
+      expect(ToolView.of(item).pluginTitle, 'Weather snapshot');
+      expect(toolCardParse(item), same(toolCardParse(item)));
+      await pumpRows(tester, [item]);
+      expect(find.byType(PluginToolCard), findsOneWidget);
+      expect(find.text('High'), findsOneWidget);
+      expect(find.text('22°C'), findsOneWidget);
+      await tester.tap(find.text('详情'));
+      await pumpFrames(tester, 12);
+      expect(find.byType(ToolDetail), findsOneWidget);
+    });
+
+    test('prefers native view, then the host-normalized tree, and accepts a saved ui definition', () {
+      for (final key in ['normalized', 'ui']) {
+        final item = tool('i', 'ui_render', const {}, meta: {...ok, key: card});
+        expect(ToolView.of(item).pluginTitle, 'Weather snapshot');
+      }
+      final item = tool('i', 'ui_render', card, meta: {...ok, 'dsh-go/view': weatherCard});
+      expect(ToolView.of(item).pluginTitle, '东京 · 未来 3 天');
+      expect(hasToolCard(tool('i', 'ui_render', card, meta: {'ok': false})), isFalse);
+      expect(hasToolCard(tool('i', 'ui_render', card, meta: ok, status: ToolStatus.failed)), isFalse);
+      expect(hasToolCard(tool('i', 'other', card, meta: {...ok, 'ui': card})), isFalse);
+    });
+
+    testWidgets('static compositions preserve prose and catalog cards but never execute widget HTML', (tester) async {
+      final blocks = [
+        {'id': 'intro', 'type': 'markdown', 'text': 'Forecast'},
+        {'id': 'summary', 'type': 'catalog', ...card},
+      ];
+      await pumpRows(tester, [tool('i', 'ui_compose', {'blocks': blocks}, meta: ok)]);
+      for (final label in ['Forecast', 'Weather snapshot', '22°C']) {
+        expect(find.textContaining(label, findRichText: true), findsOneWidget);
+      }
+      blocks.add({'id': 'widget', 'type': 'widget', 'html': '<button>Send</button>'});
+      expect(hasToolCard(tool('i', 'ui_compose', {'blocks': blocks}, meta: ok)), isFalse);
+      expect(hasToolCard(tool('i', 'ui_render_widget', card, meta: ok)), isFalse);
+    });
+
+    testWidgets('shows the saved values in layout, progress, ordered list and table components', (tester) async {
+      final item = replayed(ok, name: 'ui_render', args: {
+        'root': 'page',
+        'components': [
+          {'id': 'page', 'type': 'Stack', 'children': ['grid', 'divider', 'tasks', 'counts', 'note']},
+          {
+            'id': 'grid',
+            'type': 'Grid',
+            'props': {'columns': 2},
+            'children': ['status', 'progress'],
+          },
+          {
+            'id': 'status',
+            'type': 'Badge',
+            'props': {'text': 'Ready'},
+          },
+          {
+            'id': 'progress',
+            'type': 'Progress',
+            'props': {'value': 3, 'max': 4},
+          },
+          {'id': 'divider', 'type': 'Divider'},
+          {
+            'id': 'tasks',
+            'type': 'List',
+            'props': {
+              'ordered': true,
+              'items': ['Check'],
+            },
+          },
+          {
+            'id': 'counts',
+            'type': 'Table',
+            'props': {
+              'columns': ['City', 'Value'],
+              'rows': [
+                ['Berlin', 23],
+              ],
+            },
+          },
+          {
+            'id': 'note',
+            'type': 'Alert',
+            'props': {'text': 'Pending review', 'tone': 'warning'},
+          },
+        ],
+      });
+      await pumpRows(tester, [item]);
+      expect(find.byType(PluginToolCard), findsOneWidget);
+      for (final label in ['Ready', '75%', '1. Check', 'Berlin', '23', 'Pending review']) {
+        expect(find.textContaining(label, findRichText: true), findsOneWidget, reason: label);
+      }
+    });
+
+    for (final placement in [ToolCardPlacement.inline, ToolCardPlacement.cardOnly]) {
+      testWidgets('static snapshot text can be selected and copied in ${placement.name}', (tester) async {
+        final copied = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+          return null;
+        });
+        final item = replayed(ok, name: 'ui_render', args: card);
+        await pumpRows(tester, [item], card: placement);
+        final word = find.text('Sunny');
+        await tester.longPressAt(tester.getTopLeft(word) + const Offset(10, 10));
+        await pumpFrames(tester, 18);
+        await tester.tap(find.widgetWithText(TextSelectionToolbarTextButton, '复制'));
+        await pumpFrames(tester, 12);
+        expect(copied, ['Sunny']);
+        if (placement == ToolCardPlacement.inline) {
+          await tester.tap(find.text('详情'));
+          await pumpFrames(tester, 12);
+          expect(find.byType(ToolDetail), findsOneWidget);
+        }
+      });
+    }
+
+    testWidgets('static snapshot measurements and numeric identifiers retain their saved precision', (tester) async {
+      final item = replayed(
+        ok,
+        name: 'ui_render',
+        args: {
+          'root': 'page',
+          'components': [
+            {
+              'id': 'page',
+              'type': 'Card',
+              'children': ['amount', 'table'],
+            },
+            {
+              'id': 'amount',
+              'type': 'Stat',
+              'props': {'label': 'Measurement', 'value': 0.00125},
+            },
+            {
+              'id': 'table',
+              'type': 'Table',
+              'props': {
+                'columns': ['Record', 'Delta'],
+                'rows': [
+                  [9007199254740993, -0.0007],
+                ],
+              },
+            },
+          ],
+        },
+      );
+      await pumpRows(tester, [item]);
+      for (final literal in ['0.00125', '9007199254740993', '-0.0007']) {
+        expect(find.textContaining(literal, findRichText: true), findsOneWidget, reason: literal);
+      }
+    });
+
+    test('static snapshot cannot replace the result with a partial table or placeholder', () {
+      for (final components in [
+        [
+          {
+            'id': 'box',
+            'type': 'Table',
+            'props': {
+              'columns': ['Task'],
+              'rows': [
+                ['Backup', 'Failed'],
+              ],
+            },
+          },
+        ],
+        [
+          for (var i = 0; i < 7; i++)
+            {
+              'id': i == 0 ? 'box' : 'level$i',
+              'type': 'Stack',
+              'children': ['level${i + 1}'],
+            },
+          {
+            'id': 'level7',
+            'type': 'Text',
+            'props': {'text': 'Failed'},
+          },
+        ],
+      ]) {
+        final item = tool('i', 'ui_render', {...card, 'components': components}, meta: ok);
+        expect(hasToolCard(item), isFalse);
+      }
+    });
+
+    test('invalid references, active content, and oversized trees preserve the ordinary tool row', () {
+      for (final components in [
+        [
+          {
+            'id': 'box',
+            'type': 'Stack',
+            'children': ['box'],
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Stack',
+            'children': ['missing'],
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Text',
+            'props': {'text': 'a'},
+          },
+          {
+            'id': 'box',
+            'type': 'Text',
+            'props': {'text': 'b'},
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Text',
+            'props': {'text': 'x' * 9000},
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Button',
+            'props': {'label': 'Send'},
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Progress',
+            'props': {
+              'value': {r'$computed': 'expr'},
+            },
+          },
+        ],
+        [
+          {
+            'id': 'box',
+            'type': 'Text',
+            'props': {'text': 'OK'},
+            'children': ['missing'],
+          },
+        ],
+      ]) {
+        final item = tool('i', 'ui_render', {...card, 'components': components}, meta: ok);
+        expect(toolCardParse(item), isNull);
+      }
+    });
+  });
 
   group('ToolView', () {
     test('reads meta["dsh-go/view"] on a successful call only', () {
@@ -309,6 +581,31 @@ void main() {
         matching: find.byType(InkWell),
       );
       expect(card.evaluate().where((e) => (e.widget as InkWell).onTap != null), isEmpty);
+    });
+
+    testWidgets('static snapshot selection leaves links inert and code copy usable', (tester) async {
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      final item = weather('a', meta: {
+        'dsh-go/view': {
+          'v': 2,
+          'type': 'stack',
+          'children': [
+            {'type': 'text', 'text': '[Status](https://example.test)'},
+            {'type': 'codeBlock', 'language': 'text', 'code': 'Saved output'},
+          ],
+        },
+      });
+      await pumpRows(tester, [item]);
+      await tester.tap(find.text('Status'));
+      expect(copied, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('plugin-code-copy:view.children[1]')));
+      await pumpFrames(tester, 12);
+      expect(copied, ['Saved output']);
+      await tester.pump(const Duration(seconds: 3));
     });
 
     testWidgets('a session log written by DSH 0.2.1-rc.2', (tester) async {

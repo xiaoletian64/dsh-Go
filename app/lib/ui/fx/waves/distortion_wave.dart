@@ -165,6 +165,7 @@ class _DistortionWaveState extends State<DistortionWave> with SingleTickerProvid
 class DistortionWaveRoute<T> extends PageRoute<T> {
   DistortionWaveRoute({
     required this.builder,
+    this.openingColor,
     this.style = DistortionWaveStyle.vertical,
     this.source,
     this.focus,
@@ -175,6 +176,10 @@ class DistortionWaveRoute<T> extends PageRoute<T> {
   }
 
   final WidgetBuilder builder;
+
+  /// Start on a solid backdrop instead of photographing the page below.
+  /// On the way back the actual previous page is revealed as usual.
+  final Color? openingColor;
   final DistortionWaveStyle style;
 
   /// 波从哪个框出发,用导航器的坐标(通常就是全屏坐标);null 用类型默认的。
@@ -237,7 +242,12 @@ class DistortionWaveRoute<T> extends PageRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => _WaveRouteTransition(route: this, animation: animation, child: child);
+  ) {
+    final wave = _WaveRouteTransition(route: this, animation: animation, child: child);
+    final color = openingColor;
+    if (color == null) return wave;
+    return ColoredBox(color: animation.isForwardOrCompleted ? color : Colors.transparent, child: wave);
+  }
 }
 
 class _WaveRouteTransition extends StatefulWidget {
@@ -274,7 +284,7 @@ class _WaveRouteTransitionState extends State<_WaveRouteTransition> {
   }
 
   void _onStatus(AnimationStatus status) {
-    if (widget.route._plain) return;
+    if (widget.route._plain || (status == AnimationStatus.forward && widget.route.openingColor != null)) return;
     switch (status) {
       // The page underneath is drawn again from the next frame on (the route is
       // no longer opaque): it is taken once that frame is out.

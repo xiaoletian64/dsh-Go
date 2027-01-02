@@ -1,10 +1,10 @@
 // Runs app/test/ios_tour/tour_main.dart on the Simulator, twice: once for a screenshot at each stop
-// the app asks for, then once in real time for a video, which would slow the screenshots down. A stop
-// that fails is reported and the tour goes on.
+// the app asks for, then once in real time for a video, which would slow the screenshots down.
+// Both passes must acknowledge startup and finish without Flutter errors.
 //
 //   node ui-tour.mjs --simulator <udid> --app <Runner.app> --out <new dir> --video <new dir>
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -28,8 +28,6 @@ const tmp = join(simctl(['get_app_container', values.simulator, bundleId, 'data'
 mkdirSync(tmp, { recursive: true });
 const log = join(tmp, 'dsh-ui-tour.log');
 
-let errors = 0;
-
 async function pass(mode, minutes) {
   rmSync(log, { force: true });
   // A stale answer would let the app run on without waiting for its screenshot.
@@ -37,37 +35,50 @@ async function pass(mode, minutes) {
   writeFileSync(join(tmp, 'dsh-ui-tour-mode'), mode);
   simctl(['launch', '--terminate-running-process', values.simulator, bundleId]);
   let seen = 0;
+  let ready = false;
   let finished = false;
+  let failure;
   const deadline = Date.now() + minutes * 60 * 1000;
-  while (Date.now() < deadline && !finished) {
+  while (Date.now() < deadline && !finished && !failure) {
     const lines = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
     for (const line of lines.slice(seen)) {
       seen++;
       const [kind, ...rest] = line.split(' ');
-      if (kind === 'SHOT') {
+      if (kind === 'READY') {
+        ready = true;
+      } else if (kind === 'SHOT' && ready) {
         const [number, name] = rest;
         const started = Date.now();
         simctl(['io', values.simulator, 'screenshot', join(out, `${number.padStart(2, '0')}-${name}.png`)]);
         writeFileSync(join(tmp, `dsh-ui-tour-ack-${number}`), '');
         console.log(`shot ${number} ${name} in ${Date.now() - started} ms`);
-      } else if (kind === 'DONE') {
+      } else if (kind === 'DONE' && ready) {
         finished = true;
-      } else if (errors++ < 8) {
-        notice('warning', 'ui tour', line);
+      } else {
+        failure = ready || kind === 'ERROR' ? line : 'Missing native startup acknowledgement';
+        break;
       }
     }
     await delay(100);
   }
   simctl(['terminate', values.simulator, bundleId]);
-  notice(finished ? 'notice' : 'error', `ui tour (${mode})`, `${seen} lines, ${errors} errors so far${finished ? '' : ', did not finish'}`);
-  return finished;
+  const passed = finished && !failure;
+  notice(passed ? 'notice' : 'error', `ui tour (${mode})`, failure || (finished ? `${seen} lines` : 'Did not finish'));
+  return passed;
 }
 
 const shots = await pass('shots', 25);
-const video = spawn('xcrun', ['simctl', 'io', values.simulator, 'recordVideo', '--codec=h264', '--force', join(videoDirectory, 'tour.mp4')], { stdio: 'ignore' });
+const movie = join(videoDirectory, 'tour.mp4');
+const video = spawn('xcrun', ['simctl', 'io', values.simulator, 'recordVideo', '--codec=h264', '--force', movie], { stdio: 'ignore' });
+const stopped = new Promise(done => video.once('close', done));
 await delay(1500);
-await pass('video', 5);
+const recorded = await pass('video', 5);
 await delay(500);
-video.kill('SIGINT');
-await new Promise(done => video.once('close', done));
-process.exitCode = shots ? 0 : 1;
+const captured = video.kill('SIGINT');
+await stopped;
+if (!captured || !statSync(movie, { throwIfNoEntry: false })?.size) {
+  notice('error', 'ui tour (video)', 'The recorder stopped early or produced no video');
+  process.exitCode = 1;
+} else {
+  process.exitCode = shots && recorded ? 0 : 1;
+}

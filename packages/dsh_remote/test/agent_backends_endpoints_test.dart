@@ -84,8 +84,11 @@ void main() {
         {'instanceId': _instance, 'turnToken': 7});
     final ended = f.channel.pushes.where((push) => push is AgentEventsPush).first;
     f.host.activeTurn = null;
+    f.host.lastTurnToken = 8;
     await f.channel.submit(_key, 'idle', clientMessageId: 'input-idle');
-    expect((await ended as AgentEventsPush).turn, isNull);
+    final idle = await ended as AgentEventsPush;
+    expect(idle.turn, isNull);
+    expect(idle.endedTurn, (instanceId: _instance, turnToken: 8));
   });
 
   test('explicit close removes the requesting attachment before notifying other observers', () async {
@@ -367,6 +370,7 @@ class _Host {
   var submissions = 0;
   var closes = 0;
   int? activeTurn;
+  int? lastTurnToken;
   var imageReads = 0;
   String imagePayload = 'AQMFBw==';
   void Function()? afterOpen;
@@ -476,6 +480,7 @@ class _Rpc implements RemoteRpcClient {
         host.log.add(event);
         for (final id in watches.keys.toList()) {
           item(id, {'op': 'events', 'key': _key, 'events': [event], 'instanceId': _instance,
+            if (host.lastTurnToken != null) 'lastTurnToken': host.lastTurnToken,
             'activeTurn': host.activeTurn == null ? null : {'turnToken': host.activeTurn}});
         }
         result = {'accepted': true};

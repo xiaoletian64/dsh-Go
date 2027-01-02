@@ -143,7 +143,7 @@ abstract final class NativeLimits {
   static const panelsPerPlugin = 4;
 
   /// The status line's text.
-  static const stripTextMax = 24;
+  static const stripTextMax = 60;
 
   /// A toast.
   static const toastMax = 40;
@@ -318,8 +318,17 @@ class NativeAction {
       listEquals(other.effects.map((e) => '$e').toList(), effects.map((e) => '$e').toList());
 
   @override
-  int get hashCode =>
-      Object.hash(package, surface, id, label, icon, subtitle, panel, Object.hashAll(backends), Object.hashAll(extensions));
+  int get hashCode => Object.hash(
+    package,
+    surface,
+    id,
+    label,
+    icon,
+    subtitle,
+    panel,
+    Object.hashAll(backends),
+    Object.hashAll(extensions),
+  );
 }
 
 /// A status line a plugin keeps above the composer.
@@ -330,7 +339,10 @@ class NativeStrip {
     required this.id,
     this.icon,
     this.text,
+    this.segments = const [],
     this.panel,
+    this.ringProgress,
+    this.tone,
     this.tappable = false,
     this.live = false,
     this.backends = dshGoDefaultBackends,
@@ -344,6 +356,9 @@ class NativeStrip {
 
   /// Shown until the plugin pushes data.
   final String? text;
+  final double? ringProgress;
+  final String? tone;
+  final List<DshGoStripSegment> segments;
 
   /// The plugin's panel a tap opens.
   final String? panel;
@@ -364,13 +379,28 @@ class NativeStrip {
       other.id == id &&
       other.icon == icon &&
       other.text == text &&
+      listEquals(other.segments, segments) &&
       other.panel == panel &&
+      other.ringProgress == ringProgress &&
+      other.tone == tone &&
       other.tappable == tappable &&
       other.live == live &&
       listEquals(other.backends, backends);
 
   @override
-  int get hashCode => Object.hash(package, id, icon, text, panel, tappable, live, Object.hashAll(backends));
+  int get hashCode => Object.hash(
+    package,
+    id,
+    icon,
+    text,
+    ringProgress,
+    tone,
+    Object.hashAll(segments),
+    panel,
+    tappable,
+    live,
+    Object.hashAll(backends),
+  );
 }
 
 /// A native panel and where it may appear.
@@ -424,18 +454,23 @@ class NativePanel {
       setEquals(other.placement, placement);
 
   @override
-  int get hashCode =>
-      Object.hash(package, id, title, icon, live, micro, sheet, Object.hashAll(backends), Object.hashAllUnordered(placement));
+  int get hashCode => Object.hash(
+    package,
+    id,
+    title,
+    icon,
+    live,
+    micro,
+    sheet,
+    Object.hashAll(backends),
+    Object.hashAllUnordered(placement),
+  );
 }
 
 /// One per-turn footnote feed declared on `turn.note` with backend filter.
 @immutable
 class NativeTurnNoteFeed {
-  const NativeTurnNoteFeed({
-    required this.package,
-    required this.id,
-    this.backends = dshGoDefaultBackends,
-  });
+  const NativeTurnNoteFeed({required this.package, required this.id, this.backends = dshGoDefaultBackends});
 
   final String package;
   final String id;
@@ -445,10 +480,7 @@ class NativeTurnNoteFeed {
 
   @override
   bool operator ==(Object other) =>
-      other is NativeTurnNoteFeed &&
-      other.package == package &&
-      other.id == id &&
-      listEquals(other.backends, backends);
+      other is NativeTurnNoteFeed && other.package == package && other.id == id && listEquals(other.backends, backends);
 
   @override
   int get hashCode => Object.hash(package, id, Object.hashAll(backends));
@@ -1188,7 +1220,10 @@ NativePlugin _plugin(DshGoPlugin p, Set<String> features) {
         id: s.id,
         icon: s.icon,
         text: s.text,
+        segments: s.segments,
         panel: s.panel,
+        ringProgress: s.ringProgress,
+        tone: s.tone,
         tappable: s.tappable || s.panel != null,
         live: s.live,
         backends: s.backends,
@@ -1408,9 +1443,7 @@ NativePlugin _plugin(DshGoPlugin p, Set<String> features) {
           for (final n in p.turnNoteItems.where((x) => x.ready).take(1))
             NativeTurnNoteFeed(package: p.pkg, id: n.id, backends: n.backends),
         ]
-      : [
-          for (final id in p.turnNotes.take(1)) NativeTurnNoteFeed(package: p.pkg, id: id),
-        ];
+      : [for (final id in p.turnNotes.take(1)) NativeTurnNoteFeed(package: p.pkg, id: id)];
   final turnNotes = [for (final n in turnNoteFeeds) n.id];
   return NativePlugin(
     package: p.pkg,

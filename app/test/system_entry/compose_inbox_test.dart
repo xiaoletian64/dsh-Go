@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/links/share_intake.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
@@ -81,7 +82,7 @@ void main() {
     });
 
     test('says what each skip means', () {
-      expect(skippedText(const SkippedShare(ShareSkipReason.tooMany)), '每条消息最多 9 个附件');
+      expect(skippedText(const SkippedShare(ShareSkipReason.tooMany)), appL10n.stateShareAttachmentLimit(maxAttachments));
       expect(skippedText(const SkippedShare(ShareSkipReason.tooLarge)), '有文件太大，未添加');
       expect(skippedText(const SkippedShare(ShareSkipReason.unreadable, 'a.doc')), '没能读取「a.doc」');
       expect(skippedText(const SkippedShare(ShareSkipReason.unreadable)), '有文件没能读取');
@@ -137,13 +138,13 @@ void main() {
     test('stops at the attachment limit and says so', () {
       final merged = mergeIntoDraft(
         text: '',
-        attachments: [for (var i = 0; i < 7; i++) _image('$i.png')],
+        attachments: [for (var i = 0; i < maxAttachments - 2; i++) _image('$i.png')],
         request: ComposeRequest(attachments: [_image('a.png'), _image('b.png'), _image('c.png')]),
         filesAllowed: true,
       );
       expect(merged.attachments, hasLength(maxAttachments));
       expect(merged.attachments.last.name, 'b.png');
-      expect(merged.problem, '每条消息最多 9 个附件');
+      expect(merged.problem, appL10n.stateShareAttachmentLimit(maxAttachments));
     });
 
     test('a host that takes only images keeps the images', () {
@@ -188,6 +189,33 @@ void main() {
       );
       expect(cut.text.length, maxComposerShareChars);
       expect(cut.problem, '文字太长，只保留了前 $maxComposerShareChars 字');
+    });
+
+    test('#186 keep a selection instruction editable when the text becomes an attachment', () {
+      final selected = '字' * (maxComposerShareChars + 1);
+      final request = ComposeRequest(text: selected).forDraft('chat', instruction: '翻译');
+      final draft = mergeIntoDraft(text: '已有草稿', attachments: const [], request: request, filesAllowed: true);
+      expect(draft.text, '已有草稿\n\n翻译');
+      expect(utf8.decode(draft.attachments.single.bytes), selected);
+      expect(draft.problem, isNull);
+      expect(request.targetDraftKey, 'chat');
+
+      final noFiles = mergeIntoDraft(text: '', attachments: const [], request: request, filesAllowed: false);
+      expect(noFiles.text, '翻译\n\n${'字' * maxComposerShareChars}');
+      expect(noFiles.attachments, isEmpty);
+      expect(noFiles.problem, isNotNull);
+    });
+
+    test('#186 a prompt does not turn an otherwise inline selection into a file', () {
+      final selected = 'x' * maxComposerShareChars;
+      final draft = mergeIntoDraft(
+        text: '',
+        attachments: const [],
+        request: ComposeRequest(text: selected).forDraft(null, instruction: '搜索'),
+        filesAllowed: true,
+      );
+      expect(draft.text, '搜索\n\n$selected');
+      expect(draft.attachments, isEmpty);
     });
 
     test('never cuts an emoji in half', () {

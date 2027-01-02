@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaRecorder
 import org.webrtc.ContextUtils
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.audio.AudioDeviceModule
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 import java.util.concurrent.locks.LockSupport
@@ -16,7 +17,7 @@ import java.util.concurrent.locks.LockSupport
  *   RECORD_AUDIO permission, never touches Bluetooth SCO or audio focus), or
  * - a full-duplex 48kHz voice AudioDeviceModule (live voice control: VOICE_COMMUNICATION input
  *   with hardware AEC/NS when available, and USAGE_MEDIA + CONTENT_TYPE_SPEECH output so remote
- *   audio routes cleanly to loudspeaker/Bluetooth media without MODIFY_AUDIO_SETTINGS).
+ *   audio follows the media route without changing call mode).
  */
 object SilentAudioDeviceFactory {
     private const val SAMPLE_RATE_HZ = 48_000
@@ -59,8 +60,7 @@ object SilentAudioDeviceFactory {
         voicePlayback: Boolean = true,
         onAudioError: (code: String, message: String) -> Unit = { _, _ -> },
     ): JavaAudioDeviceModule {
-        // Manifest removes MODIFY_AUDIO_SETTINGS, so USAGE_MEDIA + CONTENT_TYPE_SPEECH ensures
-        // remote model speech plays out of loudspeaker / Bluetooth media rather than earpiece.
+        // This session plays speech over media and leaves call routing to SpeechPlugin.
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -118,10 +118,21 @@ object SilentAudioDeviceFactory {
             .setAudioTrackErrorCallback(trackErrorCallback)
             .createAudioDeviceModule()
 
-        // Keep real AudioRecord active so mic input flows (and mute still sends 20ms silence keepalive).
-        adm.setMicrophoneMute(startMuted)
-        adm.setSpeakerMute(!voicePlayback)
+        configureVoiceDevice(adm, startMuted, voicePlayback)
         return adm
+    }
+
+    // Restore mute before negotiation, including on reconnect. Muting keeps
+    // AudioRecord active for the required 20ms silence packets.
+    internal fun configureVoiceDevice(adm: AudioDeviceModule, startMuted: Boolean, voicePlayback: Boolean) {
+        try {
+            adm.setMicrophoneMute(startMuted)
+            adm.setSpeakerMute(!voicePlayback)
+        } catch (failure: Throwable) {
+            // The session does not own the device until this factory returns.
+            adm.release()
+            throw failure
+        }
     }
 
     private class SilentPacingAudioBufferCallback : JavaAudioDeviceModule.AudioBufferCallback {

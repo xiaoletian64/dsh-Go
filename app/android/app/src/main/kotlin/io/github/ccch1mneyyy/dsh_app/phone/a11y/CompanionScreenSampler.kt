@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
+import io.github.ccch1mneyyy.dsh_app.media.companionJpeg
+import io.github.ccch1mneyyy.dsh_app.phone.CompanionImageLimits
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneControl
 import io.github.ccch1mneyyy.dsh_app.phone.SafetyRules
 import io.github.ccch1mneyyy.dsh_app.phone.ScreenSnapshot
@@ -25,7 +27,8 @@ internal class CompanionScreenSampler(private val service: PhoneA11yService, ove
     fun close() { closed = true; pending = null; shooter.close() }
 
     fun sample(control: PhoneControl, excluded: Set<String>, current: () -> Boolean,
-               sampleId: String, image: Boolean = false): Map<String, Any?> {
+               sampleId: String, limits: CompanionImageLimits?): Map<String, Any?> {
+        val image = limits != null
         pending = null
         fun live() = !closed && current() && PhoneA11yService.instance === service && !control.isLocked()
         if (!live()) return skipped("inactive")
@@ -50,8 +53,9 @@ internal class CompanionScreenSampler(private val service: PhoneA11yService, ove
             // Export pixels only for the same fresh, complete single-app window.
             // A good text tree alone does not qualify arbitrary display pixels.
             val imageQualified = image && fresh && ocrQualified(cap)
+            val side = limits?.maxSide ?: 512
             val shot = shooter.shoot(cap.windows.singleOrNull(), cap.screen, emptyList(), emptyList(), 3500,
-                image = imageQualified, maxImageSide = if (imageQualified) 512 else 1300,
+                image = imageQualified, maxImageSide = if (imageQualified) side else 1300,
                 readLocalText = (readLocal || imageQualified) && epoch != null,
                 localTextPrivacyAllowed = readLocal || imageQualified,
                 localTextCancelled = { !live() || ocr.enabledEpoch() != epoch },
@@ -66,8 +70,9 @@ internal class CompanionScreenSampler(private val service: PhoneA11yService, ove
             val checkFresh = Build.VERSION.SDK_INT in 34..37 && runCatching { service.clearCache() }.getOrDefault(false)
             val check = TreeCapture.capture(service, screenBox(), service.packageName, 900)
             try {
-                if (!live() || !permitted(check, control, excluded) || check.packageName != pkg ||
-                    check.windows.map { it.id } != cap.windows.map { it.id }) return skipped("changed")
+                if (!live() || !permitted(check, control, excluded) || !check.sameCompanionLayout(cap)) {
+                    return skipped("changed")
+                }
                 if (formatted.poorTree && (!readLocal || !checkFresh || !ocrQualified(check))) return blocked("ocr_unavailable")
                 if (imageQualified && (!checkFresh || !ocrQualified(check) ||
                     shot.capturedWindowId != cap.windows.single().id)) return skipped("changed")
@@ -90,18 +95,19 @@ internal class CompanionScreenSampler(private val service: PhoneA11yService, ove
             val elementTexts = if (method == "tree") formatted.companionElementTexts else null
             val geometry = shot.geometry
             val imageBytes = companionScreenImage(shot.bytes?.takeIf { imageQualified && it.isNotEmpty() &&
-                it.size <= 512 * 512 * 4 && shot.mime == "image/jpeg" &&
-                geometry != null && geometry.width in 1..512 && geometry.height in 1..512 },
+                shot.mime == "image/jpeg" &&
+                geometry != null && geometry.width in 1..side && geometry.height in 1..side },
                 pkg, shot.localText, epoch, ocr.enabledEpoch())
             val filtered = control.core.safety.filterScreen(ScreenSnapshot(id, text, null, pkg,
                 image = imageBytes, imageMime = if (imageBytes == null) null else shot.mime,
                 readPackages = cap.windows.mapNotNull { it.packageName }.toSet(),
                 imageReadPackages = if (imageBytes == null) emptySet() else setOf(pkg)))
             if (!live() || filtered.text != text) return blocked("protected")
+            // Resize only the already redacted, OCR-qualified frame. Never recapture the screen.
             val picture = if (imageBytes != null && filtered.image === imageBytes && geometry != null &&
-                ocr.enabledEpoch() == epoch)
-                mapOf("mime_type" to "image/jpeg", "width" to geometry.width, "height" to geometry.height,
-                    "bytes" to imageBytes) else null
+                limits != null && ocr.enabledEpoch() == epoch)
+                companionJpeg(imageBytes, geometry.width, geometry.height, limits.maxBytes)
+                    ?.takeIf { live() && ocr.enabledEpoch() == epoch } else null
             pending = Pending(sampleId, pkg, formatted.text, shot.luminanceGrid)
             return mapOf("status" to "observed", "observed_at_ms" to System.currentTimeMillis(),
                 "package_name" to pkg, "app_label" to appLabel, "window_title" to ScreenMask.mask(title),
@@ -174,6 +180,16 @@ internal class CompanionScreenSampler(private val service: PhoneA11yService, ove
 
     private fun skipped(reason: String): Map<String, Any?> = mapOf("status" to reason)
 }
+
+/** The IME can resize the app inside the same window ID, even after its own window is gone.
+ * Leave a moving frame uncommitted for the next normal sample. Never change the user's focus. */
+internal fun Capture.sameCompanionLayout(previous: Capture): Boolean =
+    packageName == previous.packageName && screen == previous.screen && keyboardShown == previous.keyboardShown &&
+        windows.size == previous.windows.size && windows.indices.all { index ->
+            val before = previous.windows[index]
+            val after = windows[index]
+            after.id == before.id && after.bounds == before.bounds && after.root?.bounds == before.root?.bounds
+        }
 
 /** Only this frame's enabled OCR can qualify its pixels; tree text stays independent. */
 internal fun companionScreenImage(bytes: ByteArray?, packageName: String, localText: LocalOcrResult,

@@ -290,7 +290,10 @@ Uri? phoneOperatorEndpoint(ProviderApi api, String baseUrl) {
     ProviderApi.anthropicMessages => '/v1/messages',
     ProviderApi.openaiCompletions => '/chat/completions',
     ProviderApi.openaiResponses => '/responses',
+    ProviderApi.googleVertex => null,
   };
+  // Vertex is a Host adapter. The on-device operator has no Google transport.
+  if (suffix == null) return null;
   var path = base.path.replaceFirst(RegExp(r'/+$'), '');
   if (!path.endsWith(suffix)) {
     path += api == ProviderApi.anthropicMessages && path.endsWith('/v1') ? '/messages' : suffix;

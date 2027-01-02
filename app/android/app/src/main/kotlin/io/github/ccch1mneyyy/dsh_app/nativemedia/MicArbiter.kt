@@ -19,6 +19,9 @@ object MicArbiter {
     var dictating = false
         private set
 
+    /** A diagnostic must never displace a call, recognition session or plugin. */
+    val inUse: Boolean get() = dictating || plugin != null
+
     /** Dictation starts; returns its token for [endDictation]. A listening plugin stops first. */
     fun beginDictation(): Int {
         val holder = plugin

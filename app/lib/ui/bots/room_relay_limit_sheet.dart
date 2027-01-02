@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/bots_state.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/theme.dart';
 import 'bot_action_scope.dart';
@@ -15,7 +16,6 @@ Future<void> showRoomRelayLimitSheet(BuildContext context, DsBotRoom room, {BotA
   if (scope != null && (ref == null || !scope.connected(context, ref))) return Future.value();
   return showAppSheet<void>(
     context,
-    dismissal: SheetDismissal.button,
     isScrollControlled: true,
     builder: (_) => RoomRelayLimitSheet(room: room, scope: scope),
   );
@@ -87,61 +87,69 @@ class _RoomRelayLimitSheetState extends ConsumerState<RoomRelayLimitSheet> {
     final current = _current;
     final writable = current && status.readOnly == null && status.team?.room(widget.room.id) != null;
     final enabled = writable && !_saving;
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetTitleBar(l10n.botsRelayLimit),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(l10n.botsRelayLimitHint),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const ValueKey('relay-limit-input'),
-                      controller: _input,
-                      enabled: enabled,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setState(() => _error = null),
-                      decoration: InputDecoration(
-                        labelText: l10n.botsRelayLimit,
-                        hintText: widget.room.relayLimitDefault?.toString(),
-                        errorText: _valid ? null : l10n.botsRelayLimitInvalid,
-                        helperText: widget.room.relayLimitDefault == null
-                            ? null
-                            : l10n.botsRelayLimitDefault(widget.room.relayLimitDefault!),
-                      ),
-                    ),
-                    if (!current || _error != null) ...[
-                      const SizedBox(height: 12),
+    return DiscardGuard(
+      listenable: _input,
+      isDirty: () => _input.text.trim() != (widget.room.relayLimit?.toString() ?? ''),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetTitleBar(l10n.botsRelayLimit),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       Text(
-                        current ? _error! : l10n.botsRelayLimitConnectionChanged,
-                        style: TextStyle(color: DshColors.of(context).danger),
+                        l10n.botsRelayLimitHint,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: DshColors.of(context).textTertiary),
                       ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const ValueKey('relay-limit-input'),
+                        controller: _input,
+                        enabled: enabled,
+                        keyboardType: TextInputType.number,
+                        onChanged: (_) => setState(() => _error = null),
+                        decoration: InputDecoration(
+                          labelText: l10n.botsRelayLimit,
+                          hintText: widget.room.relayLimitDefault?.toString(),
+                          errorText: _valid ? null : l10n.botsRelayLimitInvalid,
+                          helperText: widget.room.relayLimitDefault == null
+                              ? null
+                              : l10n.botsRelayLimitDefault(widget.room.relayLimitDefault!),
+                        ),
+                      ),
+                      if (!current || _error != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          current ? _error! : l10n.botsRelayLimitConnectionChanged,
+                          style: TextStyle(color: DshColors.of(context).danger),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        key: const ValueKey('relay-limit-save'),
+                        onPressed: enabled && _valid ? () => _save(int.tryParse(_input.text.trim())) : null,
+                        child: Text(l10n.commonSave),
+                      ),
+                      TextButton(
+                        key: const ValueKey('relay-limit-default'),
+                        onPressed: enabled && widget.room.relayLimit != null ? () => _save(null) : null,
+                        child: Text(l10n.botsRelayLimitRestore),
+                      ),
+                      const SizedBox(height: 12),
                     ],
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      key: const ValueKey('relay-limit-save'),
-                      onPressed: enabled && _valid ? () => _save(int.tryParse(_input.text.trim())) : null,
-                      child: Text(l10n.commonSave),
-                    ),
-                    TextButton(
-                      key: const ValueKey('relay-limit-default'),
-                      onPressed: enabled && widget.room.relayLimit != null ? () => _save(null) : null,
-                      child: Text(l10n.botsRelayLimitRestore),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

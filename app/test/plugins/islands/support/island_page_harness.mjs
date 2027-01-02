@@ -146,6 +146,7 @@ class El {
   }
   get children() { return this.kids.slice(); }
   get firstElementChild() { return this.kids[0] || null; }
+  get lastElementChild() { return this.kids.at(-1) || null; }
   get nextElementSibling() {
     const p = this.parentElement;
     return p ? p.kids[p.kids.indexOf(this) + 1] || null : null;
@@ -475,6 +476,12 @@ if (target === 'panel') {
 }
 
 if (target === 'settings') {
+  if (s.pluginManagerSection) {
+    // PluginManagerPage also renders settings.section.view behind the modal.
+    const other = outlet('settings.section');
+    draw(other, s.pluginManagerSection);
+    body.append(other);
+  }
   const sections = s.sections || [];
   let activeId = null;
   let dialog = null;
@@ -488,6 +495,11 @@ if (target === 'settings') {
     const id = sections.find((x) => x.id === activeId)?.id ?? sections[0]?.id;
     if (slot.firstElementChild?.model === id) return;
     const box = draw(slot, id);
+    if (s.innerNav) {
+      const inner = new El('nav');
+      inner.append(button({}, s.innerNav, 'in section:' + s.innerNav, () => {}));
+      box.append(inner);
+    }
     // Controls inside the section drawn (a general item's own buttons).
     for (const text of s.sectionButtons || []) box.append(button({}, text, 'in section:' + text, () => {}));
   }
@@ -507,6 +519,7 @@ if (target === 'settings') {
           activeId = x.id;
           later(render);
         }, true);
+        if (x.icon) b.firstElementChild.textContent = x.icon;
         b.sectionId = x.id;
         navButtons.push(b);
         list.append(b);

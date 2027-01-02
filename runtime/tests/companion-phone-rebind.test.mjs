@@ -341,6 +341,48 @@ test('ifOwned carries a phone its own room forward but never takes back another 
   );
 });
 
+test('successive diary edits keep the same full conversation across turns and a bridge restart', async t => {
+  const session = makeSession('diary');
+  const ownership = makeOwnershipStore();
+  const options = { sessions: { diary: session }, ownership };
+  let f = await httpFixture(t, options);
+  const original = { archiveId: 'phone-a', controlRevision: 1, historyAfterSeq: 0 };
+  const sessionId = session.id;
+  assert.equal((await f.request('phone-memory/bind', { body: { sessionId, ...original } })).status, 200);
+
+  for (const controlRevision of [1, 2, 5, 8]) {
+    if (controlRevision === 5) f = await httpFixture(t, options);
+    const phone = { ...original, controlRevision };
+    const requestId = 'turn-' + controlRevision;
+    if (controlRevision !== 1) {
+      const rebound = await f.request('phone-memory/rebind', { body: { sessionId, ...phone, ifOwned: true } });
+      assert.deepEqual(rebound, { status: 200, body: { sessionId, ...phone } });
+    }
+    const prepared = await f.request('prompt-context', {
+      body: { v: 1, sessionId, requestId, instanceId: 'rebind-boot', events: [],
+        phoneMemory: { ...phone, block: emptyBlock } },
+    });
+    assert.equal(prepared.status, 200);
+    assert.equal(prepared.body.memoryMode, 'phone');
+    const message = { source: { kind: 'user', rpcId: requestId } };
+    f.service.claim(f.agents.get(sessionId), message, controlRevision);
+    session.append({ type: 'user/message', data: message });
+    f.service.commit(session, message);
+    f.service.end(session);
+    assert.deepEqual(ownership.read(session), phone);
+  }
+  assert.deepEqual(session.log.map(event => event.data.source.rpcId), ['turn-1', 'turn-2', 'turn-5', 'turn-8']);
+
+  // A delayed context from before the edits must not override the latest revision.
+  const late = await f.request('prompt-context', {
+    body: { v: 1, sessionId, requestId: 'old', instanceId: 'rebind-boot', events: [],
+      phoneMemory: { ...original, block: emptyBlock } },
+  });
+  assert.equal(late.status, 409);
+  assert.equal(late.body.error.code, 'companion/memory-context-stale');
+  assert.equal(ownership.read(session).controlRevision, 8);
+});
+
 test('rebindPhone requires persisted ownership support and rejects a revision superseded during flush', async t => {
   const session = makeSession('durable-room', {
     events: [

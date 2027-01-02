@@ -1,11 +1,13 @@
 // Safe mode UI: the failure card's buttons, the banner, the repair draft, notices,
 // and goldens of the engine page in both states.
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/safe_mode_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/engine/engine_screen.dart';
+import 'package:dsh_app/ui/engine/engine_status.dart' show humanizeRuntimeError;
 import 'package:dsh_app/ui/engine/log_view.dart';
 import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/safe_mode/recovery_actions.dart';
@@ -208,6 +210,33 @@ void main() {
     runtime.emit(runtime.state.copyWith(notice: const RuntimeNotice(1, 'DSH 连续两次启动失败，已用安全模式启动。你的对话都在。')));
     await tester.pump();
     expect(find.text('DSH 连续两次启动失败，已用安全模式启动。你的对话都在。'), findsOneWidget);
+  });
+
+  testWidgets('the lifecycle retry notice follows the app language, preserving the native diagnostic', (tester) async {
+    const raw = '前后台状态尚未同步，本机任务可能仍在暂停或运行；正在重试。';
+    const expected = 'Checking the tasks on this device…';
+    final previous = AppLocale.current;
+    addTearDown(() => AppLocale.use(previous));
+    AppLocale.use(const Locale('en'));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: overrides(safeStatus()),
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          home: page(const SafeModeNoticeListener(child: SizedBox.expand())),
+        ),
+      ),
+    );
+    runtime.emit(runtime.state.copyWith(notice: const RuntimeNotice(1, raw)));
+    await tester.pump();
+    expect(find.text(expected), findsOneWidget);
+    expect(find.text(raw), findsNothing);
+    expect(humanizeRuntimeError(raw), expected);
+    expect(runtime.state.notice!.text, raw);
+    AppLocale.use(const Locale('zh'));
+    expect(humanizeRuntimeError(raw), '正在确认本机任务的状态…');
   });
 
   testWidgets('settings tiles switch automatic safe mode natively', (tester) async {

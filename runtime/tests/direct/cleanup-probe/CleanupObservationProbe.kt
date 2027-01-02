@@ -20,6 +20,9 @@ fun main(args: Array<String>) {
         val pid = child.pid().toInt()
         File(root, "tmp").mkdir()
         File(root, "tmp/dsh-web.pid").writeText("$pid\n")
+        // Model the Android app UID with this one child. Other desktop
+        // processes can share our Linux UID but deny access to /proc.
+        Os.beforeStat = { observed -> if (observed != null && observed != pid) Os.foreignUid += observed }
         Os.permittedSignalPids += pid
         Os.deniedReads = 0; Os.sentSignals = 0; Os.signalledPids.clear()
         when (scenario) {
@@ -60,6 +63,8 @@ fun main(args: Array<String>) {
             Os.denyStatPids -= pid; Os.denyOnce -= pid; Os.denyAfterSignal -= pid; Os.ignoreSignals -= pid; Os.foreignUid -= pid
             if (child.isAlive) child.destroyForcibly()
             child.waitFor()
+            Os.beforeStat = null
+            Os.foreignUid.clear()
             Os.permittedSignalPids -= pid
             root.deleteRecursively()
             if (childRoot != root) childRoot.deleteRecursively()

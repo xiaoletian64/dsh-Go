@@ -20,7 +20,7 @@ import '../../state/workshop_catalog_state.dart';
 import '../../state/workshop_install_state.dart';
 import '../../workshop/workshop_models.dart';
 import '../../workshop/workshop_repository.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
 import '../common/list_page_row.dart';
@@ -107,23 +107,19 @@ class _WorkshopItemSheetState extends ConsumerState<WorkshopItemSheet> {
     _asking = request;
     final l10n = context.l10n;
     final title = workshopTitleOf(request.entry.metadata, Localizations.localeOf(context).languageCode);
-    final replace = await showAppDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.workshopReplaceTitle),
-        content: Text(l10n.workshopReplaceMessage(title)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: Text(l10n.workshopReplaceConfirm)),
-        ],
-      ),
+    final replace = await showConfirm(
+      context,
+      title: l10n.workshopReplaceTitle,
+      body: l10n.workshopReplaceMessage(title),
+      action: l10n.workshopReplaceConfirm,
+      danger: true,
     );
     if (!mounted) return;
     // The page may have moved on while the dialog was up: only the request
     // still on offer can be answered.
     final controller = ref.read(workshopInstallProvider.notifier);
     if (!identical(ref.read(workshopInstallProvider).replacement, request)) return;
-    if (replace != true) {
+    if (!replace) {
       controller.declineReplacement(request);
       return;
     }

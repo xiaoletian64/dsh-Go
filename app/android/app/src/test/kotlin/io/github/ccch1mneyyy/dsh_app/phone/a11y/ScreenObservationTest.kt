@@ -14,6 +14,32 @@ class ScreenObservationTest {
         keyboard, unavailable, incomplete, elements,
     )
 
+    @Test fun anIncompleteTreeDoesNotClaimTheSwipeTargetChanged() {
+        val full = observation()
+        val partial = observation(incomplete = true)
+        for ((before, current) in listOf(full to partial, partial to full, partial to partial)) {
+            assertFalse(current.reusableCoordinates(before, 80, 300))
+            assertFalse(current.reusableCoordinates(before, 80, 300, 80, 100, secretFieldsUnlocked = true))
+            val message = coordinateChangeMessage(emptyList(), "own", 80, 300, before, current)
+            assertTrue(message.contains(if (current.incomplete) "本次读屏不完整" else "上次读屏不完整"))
+            assertTrue(message.contains("坐标手势"))
+            assertTrue(message.contains("screen(image:true)"))
+            assertFalse(message.contains("已变化"))
+        }
+        val switched = observation(pkg = "other", incomplete = true)
+        assertTrue(coordinateChangeMessage(emptyList(), "own", 80, 300, full, switched).contains("应用已切换"))
+        assertTrue(full.reusableCoordinates(full, 80, 300, 80, 100, secretFieldsUnlocked = false))
+    }
+
+    @Test fun theScreenNoteExplainsWhatLimitedTheReadAndHowToProceed() {
+        for ((limit, detail) in listOf(TreeLimit.NODES to "节点", TreeLimit.DEPTH to "层级",
+                TreeLimit.TIME to "时间", TreeLimit.WINDOWS to "窗口")) {
+            assertTrue(limit.note.contains(detail))
+            assertTrue(limit.note.startsWith("提示：读屏被截断"))
+            assertTrue(limit.note.contains("暂不能按坐标点击或滑动"))
+        }
+    }
+
     @Test fun coordinateAppComesFromTheHitWindowRatherThanTheForeground() {
         val windows = listOf(
             UiWindow(1, WindowKind.APP, "front.app", null, Box(0, 0, 200, 800), null),

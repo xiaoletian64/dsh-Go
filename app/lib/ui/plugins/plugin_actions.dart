@@ -11,6 +11,8 @@ import '../../state/hosts_state.dart';
 import '../../state/plugins_state.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
+import '../remote/managed_ssh_restart.dart';
 import '../theme/theme.dart';
 import 'market_widgets.dart';
 import 'plugin_widgets.dart';
@@ -21,6 +23,34 @@ import '../common/undo_notice_window.dart';
 /// capture the [ProviderContainer], messenger and root navigator up front so
 /// the outcome is still reported after the sheet that started them closed.
 
+RemoteDshRestart? _remoteRestart(BuildContext context, PluginHost? host) =>
+    host == null || host.isLocal ? null : RemoteDshRestart.capture(context, host.client);
+
+SnackBar _restartNotice(
+  String text, {
+  required RemoteDshRestart? remote,
+  ProviderContainer? local,
+  bool Function()? available,
+  Duration duration = const Duration(seconds: 4),
+}) => SnackBar(
+  content: Text(text),
+  duration: duration,
+  persist: false,
+  action: local == null && remote == null
+      ? null
+      : SnackBarAction(
+          label: remote?.label ?? appL10n.pluginsRestartNow,
+          onPressed: () {
+            if (available != null && !available()) return;
+            if (remote != null) {
+              unawaited(remote.run());
+            } else {
+              unawaited(EngineControl.restart(local!));
+            }
+          },
+        ),
+);
+
 /// Queues [request] on the active host and reports the outcome: a toast for
 /// 「已安装」, a restart offer for `restart-required` or an update, the reason
 /// otherwise.
@@ -30,6 +60,7 @@ Future<PluginInstallJob> runPluginInstall(BuildContext context, PluginInstallReq
   final messenger = ScaffoldMessenger.maybeOf(context);
   final navigator = Navigator.of(context, rootNavigator: true);
   final host = container.read(pluginHostProvider);
+  final remote = _remoteRestart(context, host);
   final job = await container.read(pluginInstallsProvider.notifier).install(request);
   final name = request.title ?? request.name;
   // The bar you watched filled: installed. Felt once for the job, however many waited on it.
@@ -42,9 +73,10 @@ Future<PluginInstallJob> runPluginInstall(BuildContext context, PluginInstallReq
         }
       } else {
         messenger?.showSnackBar(
-          SnackBar(
+          _restartNotice(
+            l10n.pluginsInstalledRemoteRestart(name, host?.label ?? l10n.commonRemoteHost),
+            remote: remote,
             duration: const Duration(seconds: 6),
-            content: Text(l10n.pluginsInstalledRemoteRestart(name, host?.label ?? l10n.commonRemoteHost)),
           ),
         );
       }
@@ -100,7 +132,6 @@ Future<bool> confirmMarketRisk(BuildContext context, MarketEntry entry) async {
   final listing = entry.listing;
   if (listing == null || !listing.needsConfirm) return true;
   final l10n = context.l10n;
-  final colors = DshColors.of(context);
   final container = ProviderScope.containerOf(context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final host = container.read(pluginHostProvider);
@@ -115,60 +146,13 @@ Future<bool> confirmMarketRisk(BuildContext context, MarketEntry entry) async {
     if (!identical(next, host)) current = false;
   });
   final ok =
-      await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) {
-          final theme = Theme.of(dialog);
-          return AlertDialog(
-            title: Text(l10n.marketRiskConfirmTitle(entry.title(Localizations.localeOf(context).languageCode))),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final flag in listing.flags) ...[
-                    Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(
-                            text: '● ',
-                            style: TextStyle(color: marketFlagColor(dialog, flag)),
-                          ),
-                          TextSpan(
-                            text: marketFlagText(l10n, flag).$1,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 16, top: 2, bottom: 10),
-                      child: Text(
-                        marketFlagText(l10n, flag).$2,
-                        style: theme.textTheme.bodySmall?.copyWith(height: 1.55),
-                      ),
-                    ),
-                  ],
-                  Text(
-                    l10n.marketChecksNote,
-                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.55),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-              FilledButton(
-                style: listing.risk == MarketRisk.high
-                    ? FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger)
-                    : null,
-                onPressed: () => Navigator.pop(dialog, true),
-                child: Text(l10n.marketRiskConfirmAction),
-              ),
-            ],
-          );
-        },
+      await showAppSheet<bool>(
+        context,
+        isScrollControlled: true,
+        builder: (_) => _MarketRiskSheet(
+          title: l10n.marketRiskConfirmTitle(entry.title(Localizations.localeOf(context).languageCode)),
+          listing: listing,
+        ),
       ).whenComplete(() {
         selection.close();
         connection.close();
@@ -184,31 +168,83 @@ Future<bool> confirmMarketRisk(BuildContext context, MarketEntry entry) async {
   return true;
 }
 
+/// 安装前确认: what the checks found, then the install itself. Closing it is a no.
+class _MarketRiskSheet extends StatelessWidget {
+  const _MarketRiskSheet({required this.title, required this.listing});
+
+  final String title;
+  final DshGoListing listing;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final colors = DshColors.of(context);
+    return SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(title, maxLines: null),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SheetGroup(children: [for (final flag in listing.flags) MarketFlagRow(flag)]),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(kSheetGutter + 16, 4, kSheetGutter + 16, 0),
+                    child: Text(
+                      l10n.marketChecksNote,
+                      style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                backgroundColor: listing.risk == MarketRisk.high ? colors.danger : null,
+                foregroundColor: listing.risk == MarketRisk.high ? colors.onDanger : null,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l10n.marketRiskConfirmAction),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Restart dialog for the on-device engine after `restart-required`.
 Future<void> offerEngineRestart(BuildContext context, ProviderContainer container, String name) async {
   final l10n = context.l10n;
-  final restart = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.pluginsRestartRequired),
-      content: Text(l10n.pluginsRestartExplanation(name)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonLater)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.pluginsRestartEngine)),
-      ],
-    ),
+  final restart = await showConfirm(
+    context,
+    title: l10n.pluginsRestartRequired,
+    body: l10n.pluginsRestartExplanation(name),
+    action: l10n.pluginsRestartEngine,
+    cancel: l10n.commonLater,
   );
-  if (restart != true) return;
+  if (!restart) return;
   try {
     if (await EngineControl.restart(container)) return;
   } on Object {
     // Native start/stop errors need the same visible failure as a stop timeout.
   }
   if (!context.mounted) return;
+  // Said over whatever sheet started the restart; a notice would sit under it.
   await showAppDialog<void>(
     context: context,
     builder: (dialog) => AlertDialog(
-      content: Text(l10n.pluginsReloadFailed),
+      content: Text(l10n.pluginsReloadFailed, textAlign: TextAlign.center),
+      actionsAlignment: MainAxisAlignment.center,
       actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonClose))],
     ),
   );
@@ -247,35 +283,12 @@ Future<void> approveBuildsAndRetry(BuildContext context, PluginInstallJob job) a
   final ok =
       await showAppDialog<bool>(
         context: context,
-        builder: (dialog) {
-          final theme = Theme.of(dialog);
-          return AlertDialog(
-            title: Text(l10n.pluginsAllowBuildScripts),
-            scrollable: true,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(l10n.pluginsBuildScriptPackages),
-                const SizedBox(height: 8),
-                for (final name in builds)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text('• $name', style: AppType.monoLabel(color: theme.colorScheme.onSurface)),
-                  ),
-                const SizedBox(height: 8),
-                Text(
-                  l10n.pluginsBuildScriptWarning(host?.label ?? l10n.pluginsThisDevice),
-                  style: theme.textTheme.bodySmall?.copyWith(height: 1.6),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-              FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.pluginsAllowRetry)),
-            ],
-          );
-        },
+        builder: (dialog) => ConfirmDialog(
+          title: l10n.pluginsAllowBuildScripts,
+          body: l10n.pluginsBuildScriptWarning(host?.label ?? l10n.pluginsThisDevice),
+          content: CodeWell(builds.join('\n')),
+          action: l10n.pluginsAllowRetry,
+        ),
       ).whenComplete(() {
         selection.close();
         connection.close();
@@ -336,18 +349,11 @@ Future<bool> confirmPluginUpdate(
   }
 
   final ok =
-      await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.pluginsUpdateNamed(name)),
-          content: Text(
-            from == null ? l10n.pluginsUpdateCurrentWarning(to) : l10n.pluginsUpdateVersionWarning(from, to),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.commonUpdate)),
-          ],
-        ),
+      await showConfirm(
+        context,
+        title: l10n.pluginsUpdateNamed(name),
+        body: from == null ? l10n.pluginsUpdateCurrentWarning(to) : l10n.pluginsUpdateVersionWarning(from, to),
+        action: l10n.commonUpdate,
       ).whenComplete(() {
         selection.close();
         connection.close();
@@ -375,29 +381,21 @@ Future<bool> removePluginBundle(BuildContext context, PluginBundle bundle, {Rout
   final messenger = ScaffoldMessenger.maybeOf(context);
   final selectedHost = container.read(activeHostProvider);
   final host = container.read(pluginHostProvider);
+  final remote = _remoteRestart(context, host);
   final generation = host?.client.mux.generation;
   final readyGeneration = host?.client.mux.lastReadyGenerationNumber;
-  final title = bundle.title();
-  final colors = DshColors.of(context);
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.pluginsUninstallNamed(title)),
-      content: Text(l10n.pluginsUninstallExplanation(host?.label ?? l10n.pluginsThisHost)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: colors.danger, foregroundColor: colors.onDanger),
-          onPressed: () => Navigator.pop(dialog, true),
-          child: Text(l10n.pluginsUninstall),
-        ),
-      ],
-    ),
+  final title = bundle.title(l10n.localeName);
+  final ok = await showConfirm(
+    context,
+    title: l10n.pluginsUninstallNamed(title),
+    body: l10n.pluginsUninstallExplanation(host?.label ?? l10n.pluginsThisHost),
+    action: l10n.pluginsUninstall,
+    danger: true,
   );
   // The confirmation names the connection that opened it. A retained sheet
   // must not acquire the newer controller destination after switching hosts
   // or reconnecting, including a return to the same client object.
-  if (ok != true || !context.mounted || host == null) return false;
+  if (!ok || !context.mounted || host == null) return false;
   if (!identical(container.read(pluginHostProvider), host) ||
       !identical(host.client.mux.generation, generation) ||
       host.client.mux.lastReadyGenerationNumber != readyGeneration) {
@@ -518,21 +516,11 @@ Future<bool> removePluginBundle(BuildContext context, PluginBundle bundle, {Rout
     if (result.succeeded) {
       final local = host.isLocal;
       await publishResult(
-        SnackBar(
-          content: Text(
-            local
-                ? l10n.pluginsUninstalledRestartLocal(title)
-                : l10n.pluginsUninstalledRestartRemote(title, host.label),
-          ),
-          persist: false,
-          action: local
-              ? SnackBarAction(
-                  label: l10n.pluginsRestartNow,
-                  onPressed: () {
-                    if (owned()) unawaited(EngineControl.restart(container));
-                  },
-                )
-              : null,
+        _restartNotice(
+          local ? l10n.pluginsUninstalledRestartLocal(title) : l10n.pluginsUninstalledRestartRemote(title, host.label),
+          remote: remote,
+          local: local ? container : null,
+          available: owned,
         ),
       );
       return true;
@@ -552,6 +540,7 @@ Future<void> togglePluginBundle(BuildContext context, PluginBundle bundle, bool 
   final container = ProviderScope.containerOf(context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final host = container.read(pluginHostProvider);
+  final remote = _remoteRestart(context, host);
   try {
     final result = await container.read(installedPluginsProvider.notifier).setEnabled(bundle, enabled);
     if (!result.succeeded) {
@@ -564,21 +553,14 @@ Future<void> togglePluginBundle(BuildContext context, PluginBundle bundle, bool 
       messenger
         ?..hideCurrentSnackBar()
         ..showSnackBar(
-          SnackBar(
-            content: Text(
-              local
-                  ? (enabled ? l10n.pluginsEnabledRestartLocal : l10n.pluginsDisabledRestartLocal)
-                  : (enabled
-                        ? l10n.pluginsEnabledRestartRemote(host!.label)
-                        : l10n.pluginsDisabledRestartRemote(host!.label)),
-            ),
-            persist: false,
-            action: local
-                ? SnackBarAction(
-                    label: l10n.pluginsRestartNow,
-                    onPressed: () => unawaited(EngineControl.restart(container)),
-                  )
-                : null,
+          _restartNotice(
+            local
+                ? (enabled ? l10n.pluginsEnabledRestartLocal : l10n.pluginsDisabledRestartLocal)
+                : (enabled
+                      ? l10n.pluginsEnabledRestartRemote(host!.label)
+                      : l10n.pluginsDisabledRestartRemote(host!.label)),
+            remote: remote,
+            local: local ? container : null,
           ),
         );
     }

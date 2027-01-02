@@ -2,7 +2,7 @@
   "tavernPacks": "Gameplay packs",
   "tavernPacksSubtitle": "A pack takes effect once added globally, to a character or to a chat.",
   "tavernPacksEmpty": "No gameplay packs yet",
-  "tavernPacksEmptyNote": "Import a .dshpack file. Importing only saves it—nothing activates or creates characters automatically.",
+  "tavernPacksEmptyNote": "Import a .dshpack, then turn it on when you need it",
   "tavernPackImport": "Import pack",
   "tavernPackInstalled": "Imported {title} {version}",
   "@tavernPackInstalled": {
@@ -49,7 +49,7 @@
   "tavernPackScopeChat": "This chat's packs",
   "tavernPackForCardSubtitle": "Used by every chat with this card",
   "tavernPackBindingsSubtitle": "Changes take effect when saved; preview to see what they compose into",
-  "tavernPackOrderNote": "Applied top to bottom—preview shows which pack wins conflicts. Tap a row to switch versions, reorder, or bind.",
+  "tavernPackOrderNote": "Applied top to bottom; the preview shows who wins. Tap a row to change version, order or character.",
   "tavernPackAdd": "Add a pack",
   "tavernPackUnsaved": "Not saved",
   "tavernPackResetPending": "Once-only state resets on save",
@@ -92,7 +92,7 @@
       }
     }
   },
-  "tavernPackCastImportNote": "Creates a new character in your library; switching pack versions later won’t overwrite it.",
+  "tavernPackCastImportNote": "Adds a new character to the library. Changing pack versions later leaves it alone.",
   "tavernPackCastImported": "Imported {name}",
   "@tavernPackCastImported": {
     "placeholders": {
@@ -102,7 +102,7 @@
     }
   },
   "tavernPackCastNotAdopted": "No character was made this time",
-  "tavernPackCastUnknown": "Not confirmed yet ({state}); check the library in a moment",
+  "tavernPackCastUnknown": "Not confirmed yet ({state}). Check the library in a moment",
   "@tavernPackCastUnknown": {
     "placeholders": {
       "state": {
@@ -122,7 +122,7 @@
     }
   },
   "tavernPackDeclaration": "Declaration check",
-  "tavernPackDeclarationNote": "Import check: installed blocks may not all run; conditional and opaque parts depend on runtime context.",
+  "tavernPackDeclarationNote": "Parts marked conditional or opaque only run in some situations.",
   "tavernPackNothingNoted": "Nothing to note",
   "tavernPackExportOriginal": "Export the original file",
   "tavernPackWithdraw": "Withdraw this version",
@@ -134,7 +134,7 @@
       }
     }
   },
-  "tavernPackWithdrawNote": "Blocks new picks of this version without breaking existing bindings; files and history stay exportable.",
+  "tavernPackWithdrawNote": "This version can't be picked again. Chats already using it keep working.",
   "tavernPackPreview": "Preview",
   "tavernPackPreviewSubtitle": "Composed with the current changes; nothing is saved or run",
   "tavernPackPreviewSources": "Sources",
@@ -142,18 +142,17 @@
   "tavernPackPreviewConflicts": "Conflicts",
   "tavernPackPreviewFields": "Field sources",
   "tavernPackPreviewState": "Current value",
-  "tavernPackPreviewNote": "Read only: no binding is saved, no variable set up, no model asked.",
+  "tavernPackPreviewNote": "Just a look: nothing is saved and no model is called",
   "tavernPackStateUnavailable": "This chat has no state to check yet",
   "tavernPackStateNotValidated": "The current value wasn't validated this time; see the definitions and conflicts",
   "tavernPackStateValid": "The current value fits the composed definition",
   "tavernPackStateInvalid": "The current value doesn't fit the composed definition",
   "tavernPackStateMissing": "This chat has no such value",
   "tavernPackCardExport": "Export with packs",
-  "tavernPackCardExportMenuSubtitle": "Fold chosen pack resources into the card",
   "tavernPackCardExportSubtitle": "Preview first; export once nothing blocks it",
   "tavernPackExportFormat": "Format",
   "tavernPackExportCopyMedia": "Include the card's images",
-  "tavernPackExportFlattenNote": "Flattening into one card may slightly change scope, order, budget, and timing.",
+  "tavernPackExportFlattenNote": "In a single card, order, budget and timing may differ slightly.",
   "tavernPackExportNoResources": "The packs on for this card have no resources a card can carry",
   "tavernPackExportFindings": "Preview",
   "tavernPackExportMappings": "{ids} identities and {resources} resources rewritten",
@@ -171,7 +170,7 @@
   "tavernPackExportPreviewFirst": "Preview first",
   "tavernPackExportBlocked": "Something blocks the export",
   "tavernPackDraftExport": "Export as pack",
-  "tavernPackDraftExportSubtitle": "A new .dshpack from this draft's character definition and all {n} changes",
+  "tavernPackDraftExportSubtitle": "A new .dshpack from this draft's character and {n} changes",
   "@tavernPackDraftExportSubtitle": {
     "placeholders": {
       "n": {
@@ -184,12 +183,12 @@
   "tavernPackDraftRootsHint": "e.g. /hp /items; empty for all of it",
   "tavernPackInstallMade": "Install here",
   "tavernPackCommitted": "The change took effect, but a later notice failed",
-  "tavernPackVersionConflict": "This pack ID and version already exist with different content; use a new version name",
+  "tavernPackVersionConflict": "That version name already holds different content. Use another.",
   "tavernPackRevisionConflict": "Changed elsewhere. Refreshed: please make this change again",
   "tavernPackOperationConflict": "This operation's ID was already used; please do it again",
   "tavernPackVersionNotFound": "Version not found",
   "tavernPackVersionRemoved": "This version is withdrawn and can't be chosen anew",
-  "tavernPackTimerConflict": "Upgrade changed sticky/cooldown settings: reset once-only state or add a new instance.",
+  "tavernPackTimerConflict": "Sticky or cooldown changed. Reset the one-time state or add an instance.",
   "tavernPackTargetGone": "The character, chat or binding is gone",
   "tavernPackAuthorityConflict": "The character's source changed; refresh and confirm again",
   "tavernPackCastUnproven": "Can't confirm this character was imported from this pack",

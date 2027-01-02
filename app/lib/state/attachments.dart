@@ -6,14 +6,20 @@ import 'dart:typed_data';
 import 'package:dsh_client/dsh_client.dart' show ImageAttachment;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show ImageConfiguration, MemoryImage, ResizeImage, ResizeImagePolicy, imageCache;
+import 'package:flutter/painting.dart'
+    show ImageConfiguration, ImageProvider, MemoryImage, ResizeImage, ResizeImagePolicy, imageCache;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image/image.dart' as image;
 import 'package:image_picker/image_picker.dart';
+import 'package:image_picker_android/image_picker_android.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart' show ImagePickerPlatform;
 
+import '../app_platform.dart';
 import '../l10n/l10n.dart';
 import 'attachment_files_ohos.dart';
 import 'connection_state.dart';
+import 'draft_store.dart' show ChatDraftOwner, chatDraftOwnerProvider;
 
 /// Something picked in the composer and not sent yet.
 ///
@@ -72,14 +78,14 @@ class PickedAttachments {
 const maxImageBytes = 20 * 1024 * 1024;
 
 /// Files stream to the engine (`/api/session/uploadFileBinary`), so the
-/// transfer holds about one copy of the file; the picker still keeps the
-/// staged bytes (about two while assembling), so one message also has
+/// transfer holds about one copy of the file. The picker keeps the staged
+/// bytes (and may need a second copy for unknown lengths), so one message has
 /// [maxMessageBytes]. On a host without that route the client falls back to
 /// base64 and refuses what one RPC frame can't hold.
 const maxFileBytes = 200 * 1024 * 1024;
 
 /// At most this many attachments per message (DSH allows 20 images).
-const maxAttachments = 9;
+const maxAttachments = 20;
 
 /// Bytes one message's attachments may hold. The picker and the tray keep
 /// every file in memory until the message is sent, so the ceiling is the
@@ -170,18 +176,18 @@ String? attachmentBudgetProblem(int heldBytes, DraftAttachment a, {int limit = m
   return (ok: ok, problem: problem);
 }
 
-/// An image from the keyboard (screenshot, sticker) as a draft; null when it
-/// brought no bytes.
-DraftAttachment? keyboardPicture(KeyboardInsertedContent content) {
-  final data = content.data;
-  if (data == null || data.isEmpty) return null;
-  final extension = switch (content.mimeType) {
+/// A keyboard or clipboard image. Use the bytes to name the draft, not a provider's MIME hint.
+DraftAttachment? pastedPicture(Uint8List? data) {
+  if (data == null) return null;
+  final type = inlineImageType(data);
+  if (type == null) return null;
+  final extension = switch (type) {
     'image/jpeg' => 'jpg',
     'image/gif' => 'gif',
     'image/webp' => 'webp',
     _ => 'png',
   };
-  return DraftAttachment.sniff('${appL10n.fileImageName}.$extension', data);
+  return DraftAttachment(name: '${appL10n.fileImageName}.$extension', bytes: data, mediaType: type);
 }
 
 /// The system pickers behind the composer's ＋ menu. Tests swap in a fake.
@@ -197,38 +203,46 @@ abstract class AttachmentPicker {
   Future<String?> pickTextFile({int maxBytes = 64 * 1024});
 }
 
+/// Before Android 16 image_picker defaults to a generic document picker.
+void configureAndroidPhotoPicker() {
+  final picker = ImagePickerPlatform.instance;
+  if (picker is ImagePickerAndroid) picker.useAndroidPhotoPicker = true;
+}
+
 class DeviceAttachmentPicker implements AttachmentPicker {
   const DeviceAttachmentPicker();
 
   // Phone photos are 12–50 MP; the model gains nothing past ~2.5k on the long
   // side and the upload shrinks tenfold. Re-encoding also turns HEIC into JPEG.
-  static const _maxSide = 2560.0;
+  static const maxSide = 2560.0;
   static const _quality = 88;
+
+  DraftAttachment _pickedPhoto(XFile file, Uint8List bytes) => DraftAttachment.sniff(file.name, bytes);
 
   @override
   Future<List<DraftAttachment>> pickImages({required int limit}) async {
     final picked = await ImagePicker().pickMultiImage(
-      maxWidth: _maxSide,
-      maxHeight: _maxSide,
+      maxWidth: maxSide,
+      maxHeight: maxSide,
       imageQuality: _quality,
       limit: limit,
       // No location/EXIF access needed: skips the media-location permission.
       requestFullMetadata: false,
     );
-    return [for (final x in picked.take(limit)) DraftAttachment.sniff(x.name, await x.readAsBytes())];
+    return [for (final x in picked.take(limit)) _pickedPhoto(x, await x.readAsBytes())];
   }
 
   @override
   Future<DraftAttachment?> takePhoto() async {
     final x = await ImagePicker().pickImage(
       source: ImageSource.camera,
-      maxWidth: _maxSide,
-      maxHeight: _maxSide,
+      maxWidth: maxSide,
+      maxHeight: maxSide,
       imageQuality: _quality,
       requestFullMetadata: false,
     );
     if (x == null) return null;
-    return DraftAttachment.sniff(x.name, await x.readAsBytes());
+    return _pickedPhoto(x, await x.readAsBytes());
   }
 
   @override
@@ -248,8 +262,10 @@ class DeviceAttachmentPicker implements AttachmentPicker {
 // Both backends use the same bounded Dart reader. Android's FilePicker source
 // and its metadata/stream behavior remain unchanged.
 class _AttachmentFileInput {
-  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream);
-  _AttachmentFileInput.platform(PlatformFile file) : this(file.name, file.lengthSync, file.readAsByteStream);
+  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream, {this.localPath});
+  factory _AttachmentFileInput.platform(PlatformFile file) =>
+      _AttachmentFileInput(file.name, file.lengthSync, file.readAsByteStream, localPath: file.path);
+  final String? localPath;
   final String name;
   final int? Function() lengthSync;
   final Stream<Uint8List> Function() readAsByteStream;
@@ -294,7 +310,9 @@ Future<PickedAttachments> _readAttachmentFiles(
       problem ??= totalLimitMessage ?? appL10n.stateAttachmentTotalLimit;
       continue;
     }
-    final bytes = BytesBuilder(copy: false);
+    final parts = BytesBuilder(copy: false);
+    Uint8List? buffer;
+    var read = 0;
     final prefix = Uint8List(12);
     var prefixLength = 0;
     String? mediaType;
@@ -314,16 +332,33 @@ Future<PickedAttachments> _readAttachmentFiles(
           break; // Cancels the stream before buffering a non-image file.
         }
         final budget = mediaType == null ? maxFile : maxImage;
-        if ((length != null && length > budget) || chunk.length > budget - bytes.length) {
+        if ((length != null && length > budget) || chunk.length > budget - read) {
           tooLarge = true;
           break; // Cancels the stream without retaining the excess chunk.
         }
-        if (chunk.length > maxTotal - usedBytes - bytes.length) {
+        if (chunk.length > maxTotal - usedBytes - read) {
           tooLarge = true;
           overMessageBudget = true;
           break;
         }
-        bytes.add(chunk);
+        // Android picks are local cache files. Verify the size on disk after
+        // sniffing and checking the budgets, then fill the final buffer as
+        // chunks arrive instead of copying a whole video on the UI isolate.
+        if (read == 0 && length != null && length > chunk.length && chunk.length >= prefix.length) {
+          final path = file.localPath;
+          if (path != null && (await FileStat.stat(path)).size == length) buffer = Uint8List(length);
+        }
+        final end = read + chunk.length;
+        if (buffer != null && end > buffer.length) {
+          parts.add(Uint8List.sublistView(buffer, 0, read));
+          buffer = null;
+        }
+        if (buffer != null) {
+          buffer.setRange(read, end, chunk);
+        } else {
+          parts.add(chunk);
+        }
+        read = end;
       }
     } on Exception {
       // Partial bytes are not an attachment and have not consumed usedBytes.
@@ -342,7 +377,8 @@ Future<PickedAttachments> _readAttachmentFiles(
                 : (imageLimitMessage ?? appL10n.stateAttachmentImageLimit(file.name)));
       continue;
     }
-    final attachment = DraftAttachment(name: file.name, bytes: bytes.takeBytes(), mediaType: mediaType);
+    if (buffer != null && read != buffer.length) buffer = buffer.sublist(0, read);
+    final attachment = DraftAttachment(name: file.name, bytes: buffer ?? parts.takeBytes(), mediaType: mediaType);
     String? issue;
     if (attachment.size == 0) {
       issue = appL10n.stateAttachmentEmpty(attachment.name);
@@ -414,17 +450,13 @@ Future<PickedAttachments> readAttachmentFilePaths(
     }
     final file = File(rawPath);
     inputs.add(
-      _AttachmentFileInput(
-        name,
-        () {
-          try {
-            return file.lengthSync();
-          } on FileSystemException {
-            return null;
-          }
-        },
-        () => file.openRead().map(Uint8List.fromList),
-      ),
+      _AttachmentFileInput(name, () {
+        try {
+          return file.lengthSync();
+        } on FileSystemException {
+          return null;
+        }
+      }, () => file.openRead().map(Uint8List.fromList)),
     );
   }
   return _readAttachmentFiles(
@@ -467,6 +499,49 @@ Future<String> _readAttachmentText(_AttachmentFileInput f, {required int maxByte
 class OhosAttachmentPicker extends DeviceAttachmentPicker {
   const OhosAttachmentPicker();
   static const _files = OhosAttachmentFiles();
+
+  @override
+  DraftAttachment _pickedPhoto(XFile file, Uint8List bytes) {
+    // The OH picker always packs its scaled cache copy as JPEG, retaining
+    // the old suffix and sometimes writing zero for a missing orientation.
+    final name = file.name;
+    final scaled = name.startsWith('cachescaled_') || file.path.contains('/cache/scaled_');
+    if (!scaled || inlineImageType(bytes) != 'image/jpeg') return super._pickedPhoto(file, bytes);
+    final exif = image.decodeJpgExif(bytes);
+    if (exif != null && exif.imageIfd.orientation == 0) {
+      exif.imageIfd.orientation = null;
+      bytes = image.injectJpgExif(bytes, exif) ?? bytes;
+    }
+    final suffix = name.lastIndexOf('.');
+    final jpegName = RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(name)
+        ? name
+        : '${suffix < 0 ? name : name.substring(0, suffix)}.jpg';
+    return DraftAttachment.sniff(jpegName, bytes);
+  }
+
+  static Future<void> useBackup(Future<void> Function(String path) use) => _files.consumeArchive((entries) async {
+    if (entries.isEmpty) return;
+    final entry = entries.single;
+    if (entry.problem != null) throw FormatException(_nativeAttachmentProblem(entry));
+    await use(entry.path!);
+  });
+
+  /// Open document copies for import, without inline chat image processing.
+  /// The caller finishes reading before the native owner releases the batch.
+  static Future<T> useDocuments<T>(Future<T> Function(List<OhosAttachmentFile>) use, {int limit = maxAttachments}) =>
+      _files.consume(
+        limit: limit,
+        maxFileBytes: maxFileBytes,
+        maxTotalBytes: maxMessageBytes,
+        maxImageBytes: 0,
+        allowEmpty: false,
+        use: (entries) {
+          for (final entry in entries) {
+            if (entry.problem != null) throw FormatException(_nativeAttachmentProblem(entry));
+          }
+          return use(entries);
+        },
+      );
 
   @override
   Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) async {
@@ -539,33 +614,53 @@ String _nativeAttachmentProblem(OhosAttachmentFile file) => switch (file.problem
 };
 
 AttachmentPicker createAttachmentPicker({String? operatingSystem}) =>
-    (operatingSystem ?? (kIsWeb ? 'web' : Platform.operatingSystem)) == 'ohos'
+    (operatingSystem ?? (kIsWeb ? 'web' : appOperatingSystem)) == 'ohos'
     ? const OhosAttachmentPicker()
     : const DeviceAttachmentPicker();
 
 final attachmentPickerProvider = Provider<AttachmentPicker>((ref) => createAttachmentPicker());
 
-// Widths each sent image's thumbnail was decoded at. A refetch returns a new
-// array and [MemoryImage] matches bytes by identity, so once these bytes are
-// dropped their cache entries can never be hit again: evict them.
-final _thumbnailWidths = Expando<Set<int>>();
+// A refetch returns new bytes and MemoryImage keys them by identity. Keep
+// the exact resize providers for a session's bytes until they can be evicted.
+final _sessionThumbnails = Expando<Set<ResizeImage>>();
 
-MemoryImage sessionThumbnail(Uint8List bytes, int width) {
-  (_thumbnailWidths[bytes] ??= {}).add(width);
-  return MemoryImage(bytes);
+/// Largest side of a single photo in a message, in logical pixels.
+const attachmentPreviewSize = 208.0;
+
+/// Limit the height as well as the width. A narrow, tall screenshot can
+/// otherwise decode thousands of rows for a small square preview.
+ResizeImage chatImageThumbnail(ImageProvider image, {required double width, required double dpr}) =>
+    attachmentThumbnail(image, width: (width * dpr).round(), height: (attachmentPreviewSize * dpr).round());
+
+ResizeImage attachmentThumbnail(ImageProvider image, {required int width, required int height}) {
+  final resized = ResizeImage(image, width: width, height: height, policy: ResizeImagePolicy.fit);
+  if (image is MemoryImage) _sessionThumbnails[image.bytes]?.add(resized);
+  return resized;
 }
 
 void _evictSessionThumbnails(Uint8List bytes) {
-  for (final width in _thumbnailWidths[bytes] ?? const <int>{}) {
-    final image = ResizeImage(MemoryImage(bytes), width: width, policy: ResizeImagePolicy.fit);
+  for (final image in _sessionThumbnails[bytes] ?? const <ResizeImage>{}) {
     unawaited(image.obtainKey(ImageConfiguration.empty).then((key) => imageCache.evict(key, includeLive: false)));
   }
+  _sessionThumbnails[bytes] = null;
 }
 
 /// Bytes of an image a session's log refers to (`session/attachment`), for
 /// thumbnails of sent messages. Dropped once no bubble shows it.
-final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (String, ImageAttachment)>((ref, key) async {
-  final (sessionId, attachment) = key;
+final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (String, ImageAttachment)>(
+  (ref, key) => _sessionImage(ref, key.$1, key.$2),
+);
+
+/// The image viewer may outlive the room that opened it. Session and
+/// attachment IDs can both recur on a different host or a retargeted SSH entry.
+final ownedSessionImageProvider = FutureProvider.autoDispose
+    .family<Uint8List, (ChatDraftOwner, String, ImageAttachment)>((ref, key) {
+      final (owner, sessionId, image) = key;
+      if (ref.watch(chatDraftOwnerProvider) != owner) throw StateError(appL10n.pluginsOperationHostChanged);
+      return _sessionImage(ref, sessionId, image);
+    });
+
+Future<Uint8List> _sessionImage(Ref ref, String sessionId, ImageAttachment attachment) async {
   final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
   if (client == null) throw StateError(appL10n.commonNotConnected);
   // Scrolling a bubble out and back shouldn't refetch; let it go a bit later.
@@ -575,6 +670,9 @@ final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (Strin
   ref.onResume(() => release?.cancel());
   ref.onDispose(() => release?.cancel());
   final bytes = (await client.attachment(sessionId, attachment)).bytes;
-  if (ref.mounted) ref.onDispose(() => _evictSessionThumbnails(bytes));
+  if (ref.mounted) {
+    _sessionThumbnails[bytes] = {};
+    ref.onDispose(() => _evictSessionThumbnails(bytes));
+  }
   return bytes;
-});
+}

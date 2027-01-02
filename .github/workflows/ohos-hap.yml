@@ -18,6 +18,18 @@ on:
         required: false
         type: string
         default: ''
+      native_hap_version:
+        description: Optional trusted release version (without v) supplying native libraries
+        type: string
+        default: ''
+      native_hap_sha256:
+        description: Required SHA-256 of the unsigned HAP when selecting a release version
+        type: string
+        default: ''
+      include_linux:
+        description: Include Linux from that release (requires a complete Linux HAP)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,10 +45,11 @@ env:
   # Official Node 24.22.1 source archive (headers for CMake N-API gate).
   NODE_SRC_VERSION: '24.22.1'
   NODE_SRC_SHA256: 4f5379796280cdaeb0c2f358fd04b6a16cc4fb7dfa83b5a8c91a9d963b435231
-  # Verified public v1.7.0 unsigned HAP supplying prebuilt arm64-v8a OHOS native libs.
-  NATIVE_BOOTSTRAP_TAG: v1.7.0
-  NATIVE_BOOTSTRAP_ASSET: dsh-go-1.7.0-ohos-unsigned.hap
-  NATIVE_BOOTSTRAP_SHA256: 7bd2a5d29d195532e909d75538d337011c49fe59cfbdbf06417964076648bc03
+  # The default v1.7.0 HAP supplies native libraries only.
+  INCLUDE_LINUX: ${{ inputs.include_linux }}
+  NATIVE_BOOTSTRAP_TAG: v${{ inputs.native_hap_version || '1.7.0' }}
+  NATIVE_BOOTSTRAP_ASSET: dsh-go-${{ inputs.native_hap_version || '1.7.0' }}-ohos-unsigned.hap
+  NATIVE_BOOTSTRAP_SHA256: ${{ inputs.native_hap_sha256 || '7bd2a5d29d195532e909d75538d337011c49fe59cfbdbf06417964076648bc03' }}
 
 jobs:
   resolve:
@@ -50,7 +63,15 @@ jobs:
         env:
           INPUT_SHA: ${{ inputs.source_sha }}
           DEFAULT_SHA: ${{ github.sha }}
+          NATIVE_VERSION: ${{ inputs.native_hap_version }}
+          NATIVE_SHA: ${{ inputs.native_hap_sha256 }}
         run: |
+          if [[ "$INCLUDE_LINUX" == true || -n "$NATIVE_VERSION" || -n "$NATIVE_SHA" ]]; then
+            if [[ ! "$NATIVE_VERSION" =~ ^[0-9][0-9a-zA-Z.+_-]*$ || ! "$NATIVE_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Select a release version without v and its lowercase HAP SHA-256" >&2
+              exit 1
+            fi
+          fi
           sha="${INPUT_SHA:-$DEFAULT_SHA}"
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "source_sha must be a full 40-char lowercase commit SHA: $sha" >&2
@@ -65,10 +86,17 @@ jobs:
     with:
       source_sha: ${{ needs.resolve.outputs.sha }}
 
-  package:
+  # After the compile, so the slot is not held while that runs.
+  box:
     needs: [resolve, compile]
     if: ${{ always() && needs.resolve.result == 'success' && (needs.compile.result == 'success' || needs.compile.result == 'skipped') }}
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/linux-box.yml
+    secrets: inherit
+
+  package:
+    needs: [resolve, compile, box]
+    if: ${{ always() && needs.resolve.result == 'success' && (needs.compile.result == 'success' || needs.compile.result == 'skipped') }}
+    runs-on: ${{ needs.box.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -76,12 +104,15 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
+      # The Linux box has this JDK, Python, SDK and the default native libraries in its image.
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
         with:
           python-version: '3.12'
 
@@ -97,13 +128,14 @@ jobs:
 
       - name: Restore OpenHarmony API 26 Linux SDK cache
         id: sdk-cache
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/dsh-ohos-sdk-api26
           key: ohos-sdk-api26-${{ env.OHOS_SDK_SHA256 }}
 
       - name: Download and verify OpenHarmony API 26 Linux SDK
-        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        if: steps.sdk-cache.outputs.cache-hit != 'true' && !startsWith(runner.name, 'dshgo-')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -138,15 +170,16 @@ jobs:
 
       - name: Restore Node headers and OHOS native libs cache
         id: deps-cache
+        if: ${{ !startsWith(runner.name, 'dshgo-') || inputs.include_linux || inputs.native_hap_version != '' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/dsh-ohos-node-headers
             ~/.cache/dsh-ohos-native-libs
-          key: ohos-deps-${{ env.NODE_SRC_SHA256 }}-${{ env.NATIVE_BOOTSTRAP_SHA256 }}
+          key: ohos-deps-${{ env.NODE_SRC_SHA256 }}-${{ inputs.include_linux && 'linux-' || '' }}${{ env.NATIVE_BOOTSTRAP_SHA256 }}
 
       - name: Prepare Node headers and prebuilt OHOS native libs
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.deps-cache.outputs.cache-hit != 'true' && (!startsWith(runner.name, 'dshgo-') || inputs.include_linux || inputs.native_hap_version != '')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -187,6 +220,10 @@ jobs:
                   (out / name).write_bytes(data)
                   print(f"extracted {name}: {len(data)} bytes")
           PY
+          if [[ "$INCLUDE_LINUX" == true ]]; then
+            python3 -I -B runtime/ohos/package/linux-assets.py \
+              --bootstrap-hap "${work}/${NATIVE_BOOTSTRAP_ASSET}" --native-directory "$native_dest"
+          fi
           rm -rf "$work"
 
       - name: Download ohos-aot from compile job
@@ -218,6 +255,9 @@ jobs:
           set -euo pipefail
           export OHOS_SDK="$HOME/.cache/dsh-ohos-sdk-api26"
           export DSH_OHOS_NATIVE_LIBS="$HOME/.cache/dsh-ohos-native-libs"
+          if [[ "$INCLUDE_LINUX" == true ]]; then
+            export DSH_OHOS_LINUX_ASSETS="$DSH_OHOS_NATIVE_LIBS/linux-assets"
+          fi
           export DSH_NODE_HEADERS="$HOME/.cache/dsh-ohos-node-headers"
           hap="${RUNNER_TEMP}/dsh-go-ohos-${TARGET_SHA}-unsigned-nopack.hap"
           offline_bin="$(mktemp -d "${RUNNER_TEMP}/dsh-go-offline.XXXXXXXX")"

@@ -8,6 +8,7 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/phone_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/common/overview_card.dart';
 import 'package:dsh_app/ui/phone/action_log_page.dart';
@@ -161,7 +162,7 @@ void main() {
       await tester.tap(find.text('同意并开启'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('phone-background-guide')), findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, '知道了'));
+      await tester.tap(find.widgetWithText(FilledButton, '知道了'));
       await tester.pumpAndSettle();
       expect(h.native!.callsOf('setEnabled').single.arguments, {'enabled': true});
       expect(masterSwitch(tester).value, isTrue);
@@ -265,7 +266,8 @@ void main() {
 
       // Came back without turning it on.
       await leaveAndResume(tester);
-      expect(find.text('看起来没开成。侧载的 App 要先「允许受限制的设置」'), findsOneWidget);
+      expect(find.textContaining('系统安全通知'), findsOneWidget);
+      expect(find.textContaining('开关变灰'), findsOneWidget);
 
       await tester.tap(inTile('无障碍服务', find.text('去开启')));
       await tester.pump();
@@ -274,6 +276,52 @@ void main() {
       expect(find.text('无障碍服务'), findsNothing);
       expect(find.text('无障碍开关点不动？'), findsNothing);
       expect(find.text('可以操作手机'), findsOneWidget);
+    });
+
+    for (final device in [
+      {'sdkInt': 31, 'sideloaded': true},
+      {'sdkInt': 36, 'sideloaded': false},
+      {'sdkInt': 36, 'sideloaded': true, 'restricted': 'clear'},
+    ]) {
+      testWidgets('accessibility settings return respects restriction eligibility $device', (tester) async {
+        final native = FakePhoneNative(status: phoneStatus(device: device));
+        await pumpPhone(tester, const PhoneControlScreen(), native: native);
+        await tester.tap(inTile('无障碍服务', find.text('去开启')));
+        await tester.pump();
+        await leaveAndResume(tester);
+        expect(find.text('无障碍开关点不动？'), findsNothing);
+        expect(find.textContaining('受限制的设置'), findsNothing);
+      });
+    }
+
+    testWidgets('accessibility settings return with no snapshot cannot diagnose a failed attempt', (tester) async {
+      final native = FakePhoneNative();
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await tester.tap(inTile('无障碍服务', find.text('去开启')));
+      await tester.pump();
+      native.onStatus = () async => throw PlatformException(code: 'offline');
+      await leaveAndResume(tester);
+      expect(phoneOf(tester).status.ready, isFalse);
+      native.onStatus = null;
+      await containerOf(tester).read(phoneProvider.notifier).refreshStatus();
+      await settlePhone(tester);
+      expect(find.textContaining('系统安全通知'), findsNothing);
+      expect(find.text('无障碍开关点不动？'), findsOneWidget);
+    });
+
+    testWidgets('#889 losing an enabled accessibility switch points to system notices', (tester) async {
+      const device = {'manufacturer': 'Xiaomi', 'sdkInt': 36, 'sideloaded': false};
+      final native = FakePhoneNative(status: phoneStatus(device: device, a11y: true));
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      expect(find.textContaining('系统安全通知'), findsNothing);
+      native.push(phoneStatus(device: device, a11y: false));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('系统安全通知'), findsOneWidget);
+      expect(find.textContaining('受限制的设置'), findsNothing);
+      expect(native.callsOf('openAccessibilitySettings'), isEmpty);
+      native.push(phoneStatus(device: device, a11y: true));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('系统安全通知'), findsNothing);
     });
 
     testWidgets('restricted-settings row leads to the guide for this ROM', (tester) async {
@@ -296,24 +344,64 @@ void main() {
       expect(find.text('无障碍开关点不动？'), findsNothing);
     });
 
-    testWidgets('a connected-but-dead service asks to toggle it again', (tester) async {
-      await pumpPhone(
+    testWidgets('a missed service reconnect can be checked without reading the screen or opening settings', (
+      tester,
+    ) async {
+      final native = FakePhoneNative(status: phoneStatus(a11y: true, serviceConnected: false, notifications: false));
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      native.calls.clear();
+      native.status = phoneStatus(a11y: true, notifications: false);
+      final refresh = find.byTooltip(appL10n.phoneSelfCheckRefresh);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(refresh, findsNothing);
+      expect(native.methods, ['status']);
+      expect(find.text(appL10n.phoneControlCheckNotifications), findsOneWidget);
+      expect(find.text(appL10n.phoneControlNotifications), findsOneWidget);
+      expect(find.text(appL10n.phoneControlReady), findsNothing);
+    });
+
+    testWidgets('an enabled but disconnected service stays unready until it reconnects', (tester) async {
+      final h = await pumpPhone(
         tester,
         const PhoneControlScreen(),
         native: FakePhoneNative(status: phoneStatus(a11y: true, serviceConnected: false)),
       );
-      expect(find.text('服务没连上，关掉再打开一次'), findsOneWidget);
+      expect(find.text('可以操作手机'), findsNothing);
+      expect(find.text(appL10n.skydiveAccessDisconnected), findsOneWidget);
+      expect(find.text(appL10n.phoneControlAccessibilityReconnect), findsOneWidget);
       expect(inTile('无障碍服务', find.text('去设置')), findsOneWidget);
+
+      h.native!.push(phoneStatus(a11y: true, serviceConnected: true));
+      await tester.pumpAndSettle();
+      expect(find.text('可以操作手机'), findsOneWidget);
+      expect(find.text(appL10n.phoneControlAccessibilityReconnect), findsNothing);
     });
 
-    testWidgets('notifications open App info; background opens the keep-alive guide', (tester) async {
+    testWidgets('a connected accessibility service alone does not make engine tools available', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus(a11y: true, bridgeListening: false));
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      expect(find.text(appL10n.phoneControlBridgeUnavailable), findsOneWidget);
+      expect(find.text(appL10n.phoneControlReady), findsNothing);
+
+      native.push(phoneStatus(a11y: true));
+      await settlePhone(tester);
+      expect(find.text(appL10n.phoneControlBridgeUnavailable), findsNothing);
+      expect(find.text(appL10n.phoneControlReady), findsOneWidget);
+    });
+
+    testWidgets('notification settings fall back to App info and background opens its guide', (tester) async {
+      const notify = MethodChannel('dsh/notify');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(notify, (call) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(notify, null));
       final h = await pumpPhone(
         tester,
         const PhoneControlScreen(),
         native: FakePhoneNative(status: phoneStatus(a11y: true, notifications: false)),
       );
       await tester.tap(inTile('通知', find.text('去开启')));
-      await tester.pump();
+      await settlePhone(tester);
       expect(h.native!.callsOf('openAppDetails'), hasLength(1));
 
       h.native!.status = phoneStatus(a11y: true, notifications: true);
@@ -342,8 +430,51 @@ void main() {
       expect(find.text('当前屏幕'), findsOneWidget);
       final text = tester.widget<SelectableText>(find.byType(SelectableText));
       expect(text.data, sampleScreenText);
+      expect(find.text(appL10n.phoneScreenNoControlsHint), findsNothing);
       expect(text.style?.fontFamily, AppType.monoFamily);
       expect(find.textContaining('没有发给模型'), findsOneWidget);
+    });
+
+    testWidgets('a verified empty accessibility tree gets a separate troubleshooting hint', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus(a11y: true))
+        ..screen = {'ok': true, 'text': 'Example\n[1] OCR', 'noNativeControls': true};
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await tester.tap(find.text('读一下当前屏幕'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(appL10n.phoneScreenNoControlsHint), findsOneWidget);
+      expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Example\n[1] OCR');
+      expect(native.callsOf('testScreen'), hasLength(1));
+    });
+
+    testWidgets('a screen check picks up a reconnection even if its status event was missed', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus(a11y: true, serviceConnected: false));
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      expect(find.text(appL10n.phoneControlAccessibilityReconnect), findsOneWidget);
+
+      native.status = phoneStatus(a11y: true);
+      await tester.tap(find.text('读一下当前屏幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前屏幕'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(find.text(appL10n.phoneControlAccessibilityReconnect), findsNothing);
+      expect(find.text('可以操作手机'), findsOneWidget);
+    });
+
+    testWidgets('an unavailable service stays disconnected after an unsuccessful check', (tester) async {
+      final native = FakePhoneNative(status: phoneStatus(a11y: true, serviceConnected: false))
+        ..screen = {'ok': false, 'reason': '服务仍在连接'};
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await tester.tap(find.text('读一下当前屏幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('服务仍在连接'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(find.text(appL10n.phoneControlAccessibilityReconnect), findsOneWidget);
+      expect(find.text('可以操作手机'), findsNothing);
     });
 
     testWidgets('a failed read shows the reason', (tester) async {
@@ -539,6 +670,37 @@ void main() {
     expect(find.byKey(const ValueKey('phone-resume-83')), findsOneWidget);
   });
 
+  testWidgets('stopped cards explain a known interruption without changing task permissions', (tester) async {
+    final native = FakePhoneNative(
+      status: {
+        ...phoneStatus(a11y: true),
+        'taskProtocol': 1,
+        'tasks': [
+          {'id': 10, 'sessionId': 'A', 'stopped': true, 'stopSource': 'SCREEN_OFF'},
+          {'id': 11, 'sessionId': 'B', 'stopped': true, 'stopSource': 'ENVIRONMENT'},
+          {'id': 12, 'sessionId': 'C', 'stopped': true, 'stopSource': 'USER'},
+          {'id': 13, 'sessionId': 'D', 'stopped': true, 'stopSource': 'UNKNOWN'},
+          {'id': 14, 'sessionId': 'E', 'stopped': true, 'stopSource': 'SCREEN_OFF', 'cleanupFailed': true},
+          {'id': 15, 'sessionId': 'F', 'stopped': true, 'stopSource': 'ACCESSIBILITY'},
+        ],
+      },
+    );
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    Finder note(int id, String text) => find.descendant(
+      of: find.ancestor(of: find.byKey(ValueKey('phone-resume-$id')), matching: find.byType(ListPageRow)),
+      matching: find.textContaining(text),
+    );
+    expect(note(10, appL10n.phoneTaskStoppedScreenOff), findsOneWidget);
+    expect(note(11, appL10n.phoneTaskStoppedEnvironment), findsOneWidget);
+    expect(note(12, appL10n.phoneResumeTaskHint), findsOneWidget);
+    expect(note(13, appL10n.phoneTaskStoppedEnvironment), findsNothing);
+    expect(note(14, appL10n.phoneTaskCleanupFailedHint), findsOneWidget);
+    expect(note(15, appL10n.phoneTaskStoppedAccessibility), findsOneWidget);
+    expect(find.textContaining(appL10n.phoneTaskStoppedScreenOff), findsOneWidget);
+    expect(native.callsOf('resumeTask'), isEmpty);
+    expect(native.callsOf('retryTaskCleanup'), isEmpty);
+  });
+
   testWidgets('inactive modern sessions have an explicit exact resume action', (tester) async {
     final status = {
       ...phoneStatus(a11y: true),
@@ -560,6 +722,38 @@ void main() {
     expect(call.arguments, {'taskId': 11});
     expect(h.native!.callsOf('stopTask'), isEmpty);
     expect(find.byKey(const ValueKey('phone-resume-12')), findsOneWidget);
+  });
+
+  testWidgets('rapid resume taps wait only for that task and an old page cannot retry', (tester) async {
+    final response = Completer<bool>();
+    final native = FakePhoneNative(
+      status: {
+        ...phoneStatus(a11y: true),
+        'taskProtocol': 1,
+        'tasks': [
+          for (final id in [11, 12]) {'id': id, 'sessionId': 's$id', 'stopped': true},
+        ],
+      },
+    )..onResumeTask = (id) async => id == 11 ? await response.future : true;
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    FixButton button(int id) => tester.widget<FixButton>(find.byKey(ValueKey('phone-resume-$id')));
+    final resume = button(11).onPressed!;
+    resume();
+    resume();
+    await tester.pump();
+    expect(native.callsOf('resumeTask').single.arguments, {'taskId': 11});
+    expect(button(11).onPressed, isNull);
+    button(12).onPressed!();
+    await tester.pump();
+    expect(native.callsOf('resumeTask').last.arguments, {'taskId': 12});
+    response.complete(false);
+    await settlePhone(tester);
+    expect(button(11).onPressed, isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    resume();
+    await tester.pump();
+    expect(native.callsOf('resumeTask'), hasLength(2));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('retiring or draining tasks cannot be resumed before physical cleanup', (tester) async {
@@ -660,6 +854,30 @@ void main() {
     expect(h.native!.callsOf('resumeTask'), isEmpty);
   });
 
+  testWidgets('each failed task keeps a separate cleanup action within the same session', (tester) async {
+    final native = FakePhoneNative(
+      status: {
+        ...phoneStatus(a11y: true),
+        'taskProtocol': 1,
+        'tasks': [
+          for (final id in [24, 25])
+            {'id': id, 'sessionId': 'A', 'runId': 'r$id', 'cleanupFailed': true, 'finishing': true},
+          {'id': 26, 'sessionId': 'A', 'stopped': true},
+        ],
+      },
+    );
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    final first = find.byKey(const ValueKey('phone-resume-24'));
+    expect(first, findsOneWidget);
+    expect(find.byKey(const ValueKey('phone-resume-25')), findsOneWidget);
+    expect(find.byKey(const ValueKey('phone-resume-26')), findsNothing);
+    await tester.ensureVisible(first);
+    await tester.tap(first);
+    await settlePhone(tester);
+    expect(native.callsOf('retryTaskCleanup').single.arguments, {'taskId': 24});
+    expect(native.callsOf('resumeTask'), isEmpty);
+  });
+
   testWidgets('a newer stopped run cannot hide an older cleanup failure in its session', (tester) async {
     final h = await pumpPhone(
       tester,
@@ -682,6 +900,49 @@ void main() {
     await tester.pump();
     expect(h.native!.callsOf('retryTaskCleanup').single.arguments, {'taskId': 11});
     expect(h.native!.callsOf('resumeTask'), isEmpty);
+  });
+
+  testWidgets('closing a retained screen needs confirmation and only targets its original physical id', (tester) async {
+    final common = {...phoneStatus(a11y: true, taskActive: true, taskId: 9), 'taskProtocol': 1};
+    final idle = {'taskId': 12, 'cleanupFailed': false, 'releasing': false};
+    final native = FakePhoneNative(
+      status: {
+        ...common,
+        'parkedBackgroundDisplays': [
+          idle,
+          {...idle, 'taskId': 13, 'releasing': true},
+          {...idle, 'taskId': 14, 'cleanupFailed': true},
+        ],
+      },
+    );
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    expect(phoneOf(tester).status.idleBackgroundDisplays, {12});
+    final close = find.byKey(const ValueKey('phone-close-parked-12'));
+    Future<void> choose(String action, {bool expired = false}) async {
+      await tester.ensureVisible(close);
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(find.text(appL10n.phoneParkedDisplayCloseHint), findsOneWidget);
+      if (expired) {
+        native.push({...common, 'parkedBackgroundDisplays': []});
+        await settlePhone(tester);
+      }
+      await tester.tap(find.descendant(of: find.byType(ConfirmDialog), matching: find.text(action)));
+      await tester.pumpAndSettle();
+    }
+
+    await choose(appL10n.commonCancel);
+    await choose(appL10n.commonClose, expired: true);
+    expect(native.callsOf('stopTask'), isEmpty);
+    native.push({
+      ...common,
+      'parkedBackgroundDisplays': [idle],
+    });
+    await settlePhone(tester);
+    await choose(appL10n.commonClose);
+    expect(native.callsOf('stopTask').single.arguments, {'taskId': 12});
+    expect(native.callsOf('resumeTask'), isEmpty);
+    expect(native.callsOf('retryTaskCleanup'), isEmpty);
   });
 
   testWidgets('parked cleanup retries use physical ids independently of session recovery', (tester) async {
@@ -801,6 +1062,36 @@ void main() {
       expect(find.byType(ActionLogRow), findsNWidgets(4));
       expect(find.text('看屏幕'), findsOneWidget);
       expect(h.native!.callsOf('actionLog').last.arguments, {'limit': PhoneActionLogPage.limit});
+    });
+
+    testWidgets('a failed recent log offers a fresh read without claiming there were no actions', (tester) async {
+      final native = FakePhoneNative()..onActionLog = () async => throw PlatformException(code: 'offline');
+      await pumpPhone(tester, const PhoneControlScreen(), native: native);
+      await openPhoneFold(tester, 'phone-more-options');
+      expect(find.text(appL10n.phoneActionLogEmpty), findsNothing);
+      final retry = find.text(appL10n.phoneActionLogUnavailable);
+      await tester.ensureVisible(retry);
+      native.onActionLog = null;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(retry, findsNothing);
+      expect(find.byType(ActionLogRow), findsNWidgets(3));
+    });
+
+    testWidgets('only a successful empty reply shows an empty log', (tester) async {
+      final delayed = Completer<List<Map<String, Object?>>?>();
+      final native = FakePhoneNative(log: [])..onActionLog = () => delayed.future;
+      await pumpPhone(tester, const PhoneActionLogPage(), native: native);
+      expect(find.text(appL10n.phoneActionLogEmpty), findsNothing);
+      delayed.complete(null);
+      await settlePhone(tester);
+      expect(find.text(appL10n.phoneActionLogEmpty), findsNothing);
+      expect(find.text(appL10n.phoneActionLogUnavailable), findsOneWidget);
+      native.onActionLog = null;
+      await tester.tap(find.byTooltip(appL10n.phoneActionLogRefresh));
+      await tester.pumpAndSettle();
+      expect(find.text(appL10n.phoneActionLogUnavailable), findsNothing);
+      expect(find.text(appL10n.phoneActionLogEmpty), findsOneWidget);
     });
 
     testWidgets('an empty log says what will appear there', (tester) async {

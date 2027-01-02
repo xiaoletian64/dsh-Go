@@ -28,6 +28,22 @@ class PhoneOcrReadOnlyIndexTest {
         return RuntimeFrame(snapshot, numbered.appendTo(native, snapshot.text), emptyList(), complete = true)
     }
 
+    @Test fun screenTestDistinguishesOcrOnlyFromNativeControlsAndUnknownOrProtectedContent() {
+        val frame = nativeMatchedFrame()
+        val snap = frame.snapshot
+        val regions = frame.formatted.elements.filter { it.coordinate != null }
+        assertEquals(1, regions.size)
+        val ocrOnly = FormattedScreen(snap.text, regions, 0, true, emptySet(), 0)
+        val result = screenTestResult(snap, ocrOnly)
+        assertEquals(true, result["noNativeControls"])
+        assertEquals(snap.text, result["text"])
+        assertEquals(false, screenTestResult(snap, frame.formatted)["noNativeControls"])
+        assertEquals(false, screenTestResult(snap, null)["noNativeControls"])
+        assertEquals(false, screenTestResult(snap.copy(hidden = true), ocrOnly)["noNativeControls"])
+        val clipped = FormattedScreen(snap.text, regions, 0, true, emptySet(), 1)
+        assertEquals(false, screenTestResult(snap, clipped)["noNativeControls"])
+    }
+
     @Test fun readOnlyDowngradeIndexesOcrTextThatMatchedANativeControl() {
         val original = nativeMatchedFrame()
         val publication = checkNotNull(original.snapshot.ocrPublication)

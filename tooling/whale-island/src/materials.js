@@ -22,6 +22,19 @@ export function makeCanvas(w, h) {
   return c;
 }
 
+// Older WebViews can render WebGL2 but lack CanvasRenderingContext2D.roundRect.
+function fillRoundedRect(ctx, x, y, w, h, radius) {
+  const r = Math.min(radius, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
 export function makeTex(canvas, { srgb = true, repeat = [1, 1], anisotropy = 4 } = {}) {
   const t = new THREE.CanvasTexture(canvas);
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
@@ -1519,9 +1532,7 @@ export function createChatScreen({ serialNo = 42, handle = 'stargazer', daysToge
       const isUser = m.from === 'user';
       ctx.fillStyle = isUser ? '#264373' : '#182a47';
       const x = isUser ? 58 : 18;
-      ctx.beginPath();
-      ctx.roundRect(x, y, 308, 52, 12);
-      ctx.fill();
+      fillRoundedRect(ctx, x, y, 308, 52, 12);
       ctx.fillStyle = isUser ? '#e8f1ff' : '#c9e0ff';
       ctx.font = '500 19px "Microsoft YaHei", sans-serif';
       ctx.fillText(m.text, x + 14, y + 33, 280);
@@ -1815,9 +1826,7 @@ export function createWindowGoboMaterial(windowStyle = 'arched_french') {
       const pad = i * 5;
       const a = 0.14 + (layers - i) * 0.11;
       ctx.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.roundRect(x - pad, y - pad, w + pad * 2, h + pad * 2, 10 + pad * 0.6);
-      ctx.fill();
+      fillRoundedRect(ctx, x - pad, y - pad, w + pad * 2, h + pad * 2, 10 + pad * 0.6);
     }
   }
 

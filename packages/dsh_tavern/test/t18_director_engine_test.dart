@@ -130,6 +130,49 @@ void main() {
     });
   }
 
+  test('disabling the automatic director retires its beat but retains the published suggestions', () async {
+    final h = await _Harness.open();
+    await h.engine.setSettings({
+      'director': {'enabled': true, 'every': 1},
+    }, chatId: h.chatId);
+    await h.reply('At the cafe');
+    final helper = await h.model.next(helper: true);
+    await helper.listening.future;
+    final published = _idle(h);
+    await helper.direct(_output('DISTANT'));
+    final previous = (await published).latestSuccess!;
+    expect(previous.automatic, isTrue);
+    await h.engine.setSettings({
+      'director': {'enabled': false},
+    }, chatId: h.chatId);
+    final reply = await h.reply('Still here', input: 'Stay at the cafe');
+    expect(_text(h.model.mains.last), isNot(contains('DISTANT next beat')));
+    final saved = (await h.engine.inspectTurn(h.chatId, nodeId: reply.nodeId))!;
+    expect(saved.director['beat'], {'offered': false, 'finalSourceObserved': false});
+    expect((await h.engine.readDirector(h.chatId)).latestSuccess!.suggestions, previous.suggestions);
+    expect(h.model.helpers, hasLength(1));
+  });
+
+  test('a chat can use manual suggestions without inserting the beat, then opt back in', () async {
+    final h = await _Harness.open();
+    await h.direct('MANUAL');
+    await h.engine.setSettings({
+      'director': {'injectBeat': false},
+    }, chatId: h.chatId);
+    await h.reopen();
+    final snapshot = await h.engine.readDirector(h.chatId);
+    expect(snapshot.injectBeat, isFalse);
+    expect(snapshot.latestSuccess!.suggestions, hasLength(3));
+    await h.reply('first');
+    expect(_text(h.model.mains.last), isNot(contains('MANUAL next beat')));
+    await h.engine.setSettings({
+      'director': {'injectBeat': true},
+    }, chatId: h.chatId);
+    await h.reply('second');
+    expect(_text(h.model.mains.last), contains('MANUAL next beat'));
+    expect(h.model.helpers, hasLength(1), reason: 'only the original manual request');
+  });
+
   test('A helper can finish after B main completes and only C uses the newly published result', () async {
     final h = await _Harness.open();
     await h.engine.setSettings({

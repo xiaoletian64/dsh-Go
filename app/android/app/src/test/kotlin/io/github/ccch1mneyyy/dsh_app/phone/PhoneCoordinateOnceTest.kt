@@ -158,6 +158,69 @@ class PhoneCoordinateOnceTest {
         }
     }
 
+    @Test fun unlockedPasswordFieldStillCannotBorrowAnOrdinaryAppTapGrant() {
+        for (which in PhoneScreen.entries) Fixture(which).use { f ->
+            f.policy = f.policy.copy(unlocks = PhoneUnlocks(secretFields = true))
+            f.answer = Decision.ALLOW_APP_FOR_TASK
+            f.read(); assertFalse(f.tap().isError)
+            assertTrue(f.tasks.isApproved("example.app"))
+
+            // The ordinary label stays unchanged. Only the native password flag changes.
+            f.secret = true
+            f.answer = Decision.ALLOW_ONCE
+            repeat(2) {
+                f.read(); assertFalse(f.tap().isError)
+            }
+            assertEquals(3, f.actions)
+            assertEquals(3, f.asks.size)
+            assertTrue(f.asks.drop(1).all { !it.allowRound && it.visualScope == null })
+        }
+    }
+
+    @Test fun coordinateRoundChoiceOnlyAppearsWhereItCanBeUsedAgain() {
+        for (which in PhoneScreen.entries) {
+            for (gesture in listOf("long", "swipe")) Fixture(which).use { f ->
+                f.answer = Decision.ALLOW_APP_FOR_TASK
+                f.read()
+                assertTrue(f.tap(gesture).isError)
+                assertFalse(f.asks.single().allowRound)
+                assertEquals(0, f.actions)
+                f.noGrants()
+                f.answer = Decision.ALLOW_ONCE
+                repeat(2) {
+                    f.read()
+                    assertFalse(f.tap(gesture).isError)
+                }
+                assertEquals(3, f.asks.size)
+                assertTrue(f.asks.none { it.allowRound })
+                assertEquals(2, f.actions)
+                f.noGrants()
+            }
+            Fixture(which).use { f ->
+                f.policy = f.policy.copy(confirmMode = ConfirmMode.TASK)
+                f.answer = Decision.ALLOW_APP_FOR_TASK
+                repeat(2) {
+                    f.read()
+                    assertFalse(f.tap("swipe").isError)
+                }
+                assertTrue(f.asks.single().allowRound)
+                assertTrue(f.tasks.isWaived)
+                assertEquals(2, f.actions)
+            }
+            Fixture(which).use { f ->
+                f.scope = null // Ordinary taps in a known app can still use a round grant.
+                f.answer = Decision.ALLOW_APP_FOR_TASK
+                repeat(2) {
+                    f.read()
+                    assertFalse(f.tap().isError)
+                }
+                assertTrue(f.asks.single().allowRound)
+                assertTrue(f.tasks.isApproved("example.app"))
+                assertEquals(2, f.actions)
+            }
+        }
+    }
+
     @Test fun secretFieldsRemainRefusedWithoutConfirmation() {
         for (which in PhoneScreen.entries) Fixture(which).use { f ->
             f.secret = true; f.read()

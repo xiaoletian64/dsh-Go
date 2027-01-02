@@ -128,9 +128,21 @@ internal class EdgeBeam(private val context: Context, private val wm: WindowMana
         schedule()
     }
 
-    /** Not drawn at all (a screenshot or an injected gesture is under way). */
-    fun setHidden(hidden: Boolean) {
+    /** The cursor shares the rim's non-touchable window, below the control and its cards. */
+    fun cursor(stroke: ActionCursor?) {
+        if (!attached || (stroke == null && view.cursor == null)) return
+        view.cursor = stroke
+        view.downAt = SystemClock.uptimeMillis()
+        view.invalidate()
+    }
+
+    fun setHidden(hidden: Boolean, passing: Boolean = false) {
         if (!attached) return
+        if (view.passing != passing) {
+            view.passing = passing
+            view.invalidate()
+        }
+        if (hidden) cursor(null)
         val v = if (hidden) View.INVISIBLE else View.VISIBLE
         if (view.visibility == v) return
         view.visibility = v
@@ -140,6 +152,7 @@ internal class EdgeBeam(private val context: Context, private val wm: WindowMana
     /** Goes: faded out first when [animated], the window removed once it is. */
     fun detach(animated: Boolean) {
         if (!attached) return
+        cursor(null)
         if (!animated) { remove(); return }
         clock.show(false, SystemClock.uptimeMillis())
         removeWhenGone = true
@@ -149,6 +162,7 @@ internal class EdgeBeam(private val context: Context, private val wm: WindowMana
     /** A rotation or a new display size. */
     fun relayout() {
         if (!attached) return
+        cursor(null)
         fitScreen()
         try { wm.updateViewLayout(view, params) } catch (e: Exception) { Log.w(TAG, "edge rim update failed", e) }
     }
@@ -319,8 +333,40 @@ internal class EdgeBeam(private val context: Context, private val wm: WindowMana
             }
         }
 
+        var passing = false
+        var cursor: ActionCursor? = null
+        var downAt = 0L
+        private val pointer = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        private fun drawCursor(canvas: Canvas, stroke: ActionCursor) {
+            val elapsed = SystemClock.uptimeMillis() - downAt
+            val fadeOut = stroke.fade(elapsed)
+            if (fadeOut <= 0f) { cursor = null; return }
+            val progress = stroke.progress(elapsed)
+            val x = stroke.x + (stroke.endX - stroke.x) * progress
+            val y = stroke.y + (stroke.endY - stroke.y) * progress
+            val density = resources.displayMetrics.density
+            val ripple = if (travels) (elapsed / 280f).coerceAtMost(1f) else 1f
+            val radius = (6f + if (travels) 2f * (1f - elapsed / 80f).coerceAtLeast(0f) else 0f) * density
+            pointer.style = Paint.Style.FILL
+            pointer.color = seed
+            pointer.alpha = (215 * fadeOut).roundToInt()
+            canvas.drawCircle(x, y, radius, pointer)
+            pointer.style = Paint.Style.STROKE
+            pointer.strokeWidth = 1.5f * density
+            pointer.color = android.graphics.Color.WHITE
+            pointer.alpha = (235 * fadeOut).roundToInt()
+            canvas.drawCircle(x, y, radius, pointer)
+            if (ripple < 1f) {
+                pointer.alpha = (195 * (1f - ripple) * fadeOut).roundToInt()
+                canvas.drawCircle(x, y, (9f + 14f * ripple) * density, pointer)
+            }
+            postInvalidateOnAnimation()
+        }
+
         override fun onDraw(canvas: Canvas) {
-            if (fade <= 0f || width == 0) return
+            cursor?.let { drawCursor(canvas, it) }
+            if (passing || fade <= 0f || width == 0) return
             val p = EdgeBeamSpec.preset(dark)
             if (rim != null) {
                 // The shader has the opacities and blends the rim into the still line itself (uniform `still`).

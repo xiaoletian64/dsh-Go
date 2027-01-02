@@ -21,12 +21,30 @@ class RuntimeLogs(
     },
 ) {
     data class Entry(val seq: Long, val line: String, val stream: String, internal val warning: Boolean = false) {
-        internal val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+        // Keep one copy of the text in the live history, including after the writer drains.
+        internal val byteCount = if (line.length >= QUEUE_BYTES) QUEUE_BYTES + 1 else line.toByteArray(Charsets.UTF_8).size + 1L
         fun toMap(): Map<String, Any?> = mapOf("seq" to seq, "line" to line, "stream" to stream)
     }
 
     data class Snapshot(val entries: List<Entry>, val throughSeq: Long) {
         fun toMap(): Map<String, Any?> = mapOf("entries" to entries.map { it.toMap() }, "throughSeq" to throughSeq)
+    }
+
+    /** Keep the newest whole lines under both the usual row count and the queue's memory budget. */
+    internal class Tail<T>(private val maxLines: Int, private val size: (T) -> Long) {
+        private val entries = ArrayDeque<T>()
+        private var bytes = 0L
+
+        fun add(entry: T) {
+            val weight = size(entry)
+            if (weight > QUEUE_BYTES) return
+            entries.addLast(entry)
+            bytes += weight
+            while (bytes > QUEUE_BYTES || entries.size > maxLines) bytes -= size(entries.removeFirst())
+        }
+
+        fun takeLast(lines: Int = maxLines): List<T> = entries.takeLast(lines)
+        fun clear() { entries.clear(); bytes = 0 }
     }
 
     private class Pending {
@@ -36,7 +54,7 @@ class RuntimeLogs(
         var totalDropped = 0L
 
         fun add(entry: Entry) {
-            val size = entry.bytes.size
+            val size = entry.byteCount
             // A warning may itself be lost, but must not evict data and generate another warning.
             if (entry.warning && (size + bytes > QUEUE_BYTES || entries.size >= QUEUE_LINES)) return
             if (size > QUEUE_BYTES) {
@@ -51,12 +69,12 @@ class RuntimeLogs(
             bytes += size
         }
 
-        fun removeFirst(): Entry = entries.removeFirst().also { bytes -= it.bytes.size }
+        fun removeFirst(): Entry = entries.removeFirst().also { bytes -= it.byteCount }
         fun takeAll(): List<Entry> = entries.toList().also { entries.clear(); bytes = 0 }
     }
 
     private val guard = Object()
-    private val ring = ArrayDeque<Entry>()
+    private val ring = Tail(RING_LINES, Entry::byteCount)
     private val disk = Pending()
     private val delivery = Pending()
     private var sequence = 0L
@@ -81,10 +99,17 @@ class RuntimeLogs(
     private fun add(line: String, stream: String, warning: Boolean = false, diskLine: String = line) {
         val stamp = if (stream == "system") "[mono=${monotonicMillis()}ms] " else ""
         val entry = Entry(++sequence, stamp + line, stream, warning)
-        ring.addLast(entry)
-        while (ring.size > RING_LINES) ring.removeFirst()
-        disk.add(if (diskLine == line) entry else Entry(entry.seq, stamp + diskLine, stream, warning))
+        val stored = if (diskLine == line) entry else Entry(entry.seq, stamp + diskLine, stream, warning)
+        disk.add(stored)
         delivery.add(entry)
+        // The live queue reports a dropped oversized line. Keep its masked disk preview
+        // under the original sequence so opening the log still explains the failure.
+        if (entry.byteCount > QUEUE_BYTES && stored.byteCount <= QUEUE_BYTES) {
+            delivery.add(stored)
+            ring.add(stored)
+        } else {
+            ring.add(entry)
+        }
     }
 
     fun snapshot(lines: Int): Snapshot = synchronized(guard) { Snapshot(ring.takeLast(lines), sequence) }
@@ -173,8 +198,9 @@ class RuntimeLogs(
                     length = 0
                 }
                 if (output == null) output = FileOutputStream(file, true).buffered()
-                output.write(entry.bytes)
-                length += entry.bytes.size
+                output.write(entry.line.toByteArray(Charsets.UTF_8))
+                output.write('\n'.code)
+                length += entry.byteCount
             }
         } finally { output?.close() }
     }
@@ -209,7 +235,7 @@ class RuntimeLogs(
         private const val BATCH_MS = 100L
         private const val RING_LINES = 2000
         private const val QUEUE_LINES = 20_000
-        private const val QUEUE_BYTES = 8L * 1024 * 1024
+        internal const val QUEUE_BYTES = 8L * 1024 * 1024
         private const val FILE_BYTES = 2L * 1024 * 1024
     }
 }

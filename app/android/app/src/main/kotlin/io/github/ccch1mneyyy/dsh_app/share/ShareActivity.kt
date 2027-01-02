@@ -7,7 +7,7 @@ import android.os.Bundle
 import io.github.ccch1mneyyy.dsh_app.MainActivity
 
 /**
- * The system share sheet's target (ACTION_SEND / ACTION_SEND_MULTIPLE, any type): hands what
+ * The system share sheet and document open-with target: hands what
  * was shared to the app's own task as [SharePlugin.ACTION_SHARE], where [SharePlugin] reads it.
  *
  * Same trampoline as links/LinkTrampolineActivity: apps start share targets inside their own
@@ -21,7 +21,18 @@ import io.github.ccch1mneyyy.dsh_app.MainActivity
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val received = intent
+        val received = if (intent.action == Intent.ACTION_PROCESS_TEXT) {
+            // A draft does not replace the caller's selection or inherit ClipData grants.
+            setResult(RESULT_CANCELED)
+            val selected = plainShareText(intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)) ?: return finish()
+            Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").putExtra(Intent.EXTRA_TEXT, selected)
+        } else if (intent.action == Intent.ACTION_VIEW) {
+            // Open only the chosen document. Ignore unrelated share extras and
+            // ClipData; Android can infer the type from the URI.
+            val uri = intent.data ?: return finish()
+            if (!openedDocumentSource(intent.type, uri.scheme, uri.authority, packageName)) return finish()
+            Intent(Intent.ACTION_VIEW).setType(intent.type).putExtra(Intent.EXTRA_STREAM, uri)
+        } else intent
         val forward = Intent(received).apply {
             setClass(this@ShareActivity, MainActivity::class.java)
             action = SharePlugin.ACTION_SHARE
@@ -60,3 +71,17 @@ class ShareActivity : Activity() {
         overridePendingTransition(0, 0)
     }
 }
+
+private val documentTypes = setOf(
+    "application/pdf",
+    "application/msword",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+)
+
+// Some senders rely on the provider to supply a type, leaving Intent.type null.
+internal fun openedDocumentSource(type: String?, scheme: String?, authority: String?, own: String): Boolean =
+    (type == null || type.lowercase() in documentTypes) && externalShareSource(scheme, authority, own)

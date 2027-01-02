@@ -1,7 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../app_platform.dart';
 
 /// True for the failures trying again can't fix: the saved credentials don't
 /// decrypt, the system key they need is gone, or no credentials are left and the
@@ -13,11 +13,13 @@ bool credentialsUnreadable(Object? error) =>
 
 /// Secret-storage operations and explicit OH credential recovery.
 ///
-/// OH uses the app's HUKS channel. Other platforms and explicit test injections
-/// keep the original flutter_secure_storage implementation and options, except
-/// that on iOS an item stays on this device instead of following a backup to the
-/// next one, and a Mac uses the login keychain ([macKeychain]).
+/// OH uses the app's HUKS channel. On iOS items stay on this device, and
+/// on macOS they use the login keychain ([macKeychain]).
 class AppSecureStorage {
+  /// All consumers share the same Android store. An error opening it must
+  /// not erase the SSH credentials or any unrelated account on this device.
+  static const androidOptions = AndroidOptions(resetOnError: false);
+
   /// The login keychain. The plugin's default, the data protection keychain, only takes items from an
   /// app signed with a provisioning profile and refuses every write (-34018) from one that is not.
   static const macKeychain = MacOsOptions(usesDataProtectionKeychain: false);
@@ -30,10 +32,11 @@ class AppSecureStorage {
   final String? _platform;
   static const _channel = MethodChannel('dsh/secrets');
 
-  bool get _ohos => _injected == null && (_platform ?? Platform.operatingSystem) == 'ohos';
+  bool get _ohos => _injected == null && (_platform ?? appOperatingSystem) == 'ohos';
   FlutterSecureStorage get _fallback =>
       _injected ??
       const FlutterSecureStorage(
+        aOptions: androidOptions,
         iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
         mOptions: macKeychain,
       );

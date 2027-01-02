@@ -9,6 +9,7 @@ import 'package:dsh_remote/src/util/bytes.dart';
 import 'package:test/test.dart';
 
 import 'support/gateway_peer.dart';
+import 'support/fake_rtc.dart' show pairStats;
 
 /// Deterministic in-memory peer connection for testing [WebRtcGatewayChannel] and
 /// [upgradeGatewayToP2p] without native libwebrtc.
@@ -54,7 +55,13 @@ class _FakePeerConnection implements RemotePeerConnection {
   }
 
   @override
-  Future<List<JsonMap>> stats() async => const [];
+  Future<List<JsonMap>> stats() async {
+    statReads++;
+    return sample;
+  }
+
+  int statReads = 0;
+  List<JsonMap> sample = const [];
 
   @override
   Future<void> close() async {
@@ -486,6 +493,7 @@ void main() {
             },
             onSend: (frame) async => hostRtcChannel.receiveFromClient(frame),
           );
+          clientPeer.sample = pairStats('host', '192.168.1.101', 'relay', '203.0.113.5');
           return clientPeer;
         },
       );
@@ -493,6 +501,10 @@ void main() {
       expect(p2pSession, isNotNull);
       addTearDown(p2pSession!.close);
       await signalEnded.future.timeout(const Duration(seconds: 2));
+      expect(p2pSession.initialPath, GatewayPath.p2p);
+      expect(await p2pSession.icePath, RemoteTransportMode.turn);
+      expect(await p2pSession.icePath, RemoteTransportMode.turn);
+      expect(clientPeer.statReads, 1);
 
       // DataChannel label must be `dsh-gw`.
       expect(clientPeer.channelLabel, gatewayDataChannelLabel);
@@ -796,6 +808,7 @@ void main() {
       addTearDown(p2pSession!.close);
       expect(p2pSession.initialPath, GatewayPath.p2p);
 
+      expect(await p2pSession.icePath, isNull);
       final stream = p2pSession.open('agents');
       await stream.write(utf8.encode('after-host-end'));
       expect(utf8.decode((await p2pHost.next(1, stream: stream.id)).content), 'after-host-end');

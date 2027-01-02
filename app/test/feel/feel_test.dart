@@ -215,6 +215,37 @@ void main() {
     expect(native, ['haptic launch', 'play launch', 'haptic launch']);
   });
 
+  test('muting launch haptics leaves launch sound and ordinary taps intact across restarts', () async {
+    SharedPreferences.setMockInitialValues({});
+    Feel.debugReset(native: true);
+    await Feel.set(const FeelPrefs(launchHaptics: false));
+    await Feel.launch();
+    Feel.tap();
+    await pumpEventQueue();
+    expect(native, ['play launch', 'haptic tap']);
+
+    Feel.debugReset();
+    await Feel.load();
+    expect(Feel.prefs.value.launchHaptics, isFalse);
+    expect(Feel.prefs.value.launchSound, isTrue);
+    native.clear();
+    await Feel.launch();
+    Feel.tap();
+    await pumpEventQueue();
+    expect(native, ['haptic tap']);
+  });
+
+  test('a late preference read cannot start the default vibration', () async {
+    SharedPreferences.setMockInitialValues({});
+    Feel.debugReset();
+    final loading = Feel.load();
+    await Feel.launch(wait: Duration.zero);
+    await loading;
+    await pumpEventQueue();
+    expect(flutter, isEmpty);
+    expect(native, isNot(contains('haptic launch')));
+  });
+
   test('a skipped launch: its sound stops, and one not started yet never starts', () async {
     Feel.debugReset(native: true);
     final waiting = Feel.launch();
@@ -428,6 +459,41 @@ void main() {
       expect(native, [if (fine) ...['haptic stream', 'haptic detent'], 'haptic tap', 'haptic threshold']);
     });
   }
+
+  test('a coarse motor remembers opting in to reply beats without enabling slider steps', () async {
+    // Older builds persisted true alongside unrelated preferences while the switch was unavailable.
+    SharedPreferences.setMockInitialValues({'feel.stream_haptics': true, 'feel.sounds': false});
+    var motor = 'basic';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'haptic') native.add(call.arguments as String);
+      return call.method == 'probe' ? {'haptics': true, 'sounds': false, 'motor': motor} : null;
+    });
+    Future<void> reload() async {
+      Feel.debugReset();
+      await Feel.load();
+    }
+
+    await reload();
+    Feel.stream();
+    await pumpEventQueue();
+    expect(native, isEmpty);
+    await Feel.set(Feel.prefs.value.copyWith(coarseStreamHaptics: true));
+    await reload();
+    Feel.stream();
+    Feel.detent();
+    await pumpEventQueue();
+    expect(native, ['stream']);
+    await Feel.set(Feel.prefs.value.copyWith(coarseStreamHaptics: false));
+    await reload();
+    Feel.stream();
+    await pumpEventQueue();
+    expect(native, ['stream']);
+    motor = 'composed';
+    await reload();
+    Feel.stream();
+    await pumpEventQueue();
+    expect(native, ['stream', 'stream']);
+  });
 
   group('a streaming reply, piece by piece', () {
     /// The beat of each piece as it arrives.

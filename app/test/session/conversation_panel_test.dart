@@ -3,9 +3,15 @@
 
 import 'package:dsh_app/plugins/native/native_model.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
+import 'package:dsh_app/state/account_state.dart' show AccountBrowser, accountBrowserProvider;
 import 'package:dsh_app/state/agents_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
-import 'package:dsh_app/state/features_state.dart' show jobsProvider;
+import 'package:dsh_app/state/connection_state.dart' show hostNameProvider;
+import 'package:dsh_app/state/features_state.dart' show agentPresetsProvider, jobsProvider;
+import 'package:dsh_app/state/new_chat_modes.dart';
+import 'package:dsh_app/state/session_modes.dart';
+import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/quick_panel_state.dart';
 import 'package:dsh_app/state/session_detail_state.dart';
 import 'package:dsh_app/ui/chat/chat_header.dart';
@@ -34,6 +40,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../chat/support/composer_fakes.dart';
 import '../chat/support/harness.dart';
 import '../chat/support/sample_chat.dart';
+import '../phone/support.dart' show FixedActiveHost;
 
 ChatState _chat() => ChatState(
   items: <ChatItem>[
@@ -43,6 +50,16 @@ ChatState _chat() => ChatState(
   title: '修复登录重复提交的问题并补上回归测试',
   loading: false,
 );
+
+class _Browser implements AccountBrowser {
+  final opened = <Uri>[];
+
+  @override
+  Future<bool> open(Uri url) async {
+    opened.add(url);
+    return true;
+  }
+}
 
 /// Fixed goal, plan and to-dos instead of the Host's projections.
 class _Panels extends SessionPanelsController {
@@ -698,11 +715,77 @@ void main() {
       return opened;
     }
 
+    testWidgets('#4423 opens an explicit web address from the sidebar without sending it', (tester) async {
+      final browser = _Browser();
+      final harness = _harness(extra: [accountBrowserProvider.overrideWithValue(browser)]);
+      await panel(tester, harness: harness);
+      await tester.tap(find.byTooltip('浏览器'));
+      await pumpFrames(tester);
+      await tester.enterText(find.byType(TextField), 'file:///private/file');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await pumpFrames(tester);
+      expect(browser.opened, isEmpty);
+      await tester.enterText(find.byType(TextField), 'https://example.org/docs?q=one');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await pumpFrames(tester);
+      expect(browser.opened.single, Uri.parse('https://example.org/docs?q=one'));
+      expect(harness.controllers.values.every((c) => c.sent.isEmpty), isTrue);
+    });
+
     testWidgets('opens on 信息, with the whole title', (tester) async {
       await panel(tester);
       expect(find.byType(ConversationOverview), findsOneWidget);
       expect(find.text('修复登录重复提交的问题并补上回归测试'), findsOneWidget);
       expect(find.byKey(const ValueKey('overview-model')), findsOneWidget);
+    });
+
+    testWidgets('a preset in the overview starts a new chat only after an explicit choice', (tester) async {
+      await panel(
+        tester,
+        harness: ChatHarness(
+          session: 's1',
+          states: {'s1': _chat()},
+          newChatCatalogs: true,
+          extra: [
+            sessionPanelsProvider.overrideWith2((id) => _Panels(id, SessionPanels.empty)),
+            sessionModesProvider.overrideWith((ref, id) => const SessionModes(agentPreset: 'standard')),
+            agentPresetsProvider.overrideWith(
+              (ref) async => const [AgentPresetInfo(id: 'standard', isDefault: true), AgentPresetInfo(id: 'minimal')],
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      final row = find.byKey(const ValueKey('overview-preset'));
+      final scope = ProviderScope.containerOf(tester.element(row), listen: false);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await pumpFrames(tester);
+      expect(find.text('选择预设，开始新对话'), findsOneWidget);
+      expect(scope.read(currentSessionProvider), 's1');
+      await tester.tap(find.text('极简模式'));
+      await pumpFrames(tester);
+      expect(scope.read(currentSessionProvider), isNull);
+      expect(scope.read(pendingNewChatModesProvider).preset, 'minimal');
+      expect(scope.read(sessionModesProvider('s1')).agentPreset, 'standard');
+    });
+
+    testWidgets('a disconnected SSH overview still names the selected host', (tester) async {
+      const host = HostRef.ssh('work');
+      await panel(
+        tester,
+        harness: ChatHarness(
+          connected: false,
+          session: 's1',
+          states: {'s1': _chat()},
+          extra: [
+            activeHostProvider.overrideWith(() => FixedActiveHost(host)),
+            hostNameProvider(host).overrideWithValue('Office'),
+          ],
+        ),
+      );
+      expect(find.text('Office · SSH'), findsOneWidget);
+      expect(find.byKey(const ValueKey('overview-version')), findsNothing);
     });
 
     testWidgets('before the conversation has loaded, 信息 shows the title the list knows', (tester) async {
@@ -853,7 +936,13 @@ void main() {
               child: ConversationPanel(sessionId: 's1', onOpen: (_) {}),
             ),
           ),
-          overrides: [..._harness().overrides, nativePanelsProvider.overrideWithValue(panels)],
+          overrides: [
+            ..._harness().overrides,
+            // Only panel placement is under test. The chat fixture has no
+            // bridge serving the live plugin catalog.
+            nativeBridgeProvider.overrideWithValue(null),
+            nativePanelsProvider.overrideWithValue(panels),
+          ],
         ),
       );
       await tester.pump();
@@ -881,27 +970,43 @@ void main() {
       expect(find.text('这段对话还没有插件面板'), findsNothing);
     });
 
-    testWidgets('every shortcut ticked on a narrow phone still fits', (tester) async {
-      SharedPreferences.setMockInitialValues({
-        QuickPanelController.itemsKey: [for (final d in DrawerDestination.values) d.name],
-      });
-      usePhoneView(tester);
-      mockClipboard(tester);
-      await tester.pumpWidget(
-        testApp(
-          Scaffold(
-            body: SizedBox(
-              width: 264,
-              child: ConversationPanel(sessionId: 's1', onOpen: (_) {}),
+    for (final width in [264.0, 360.0]) {
+      testWidgets('all shortcuts balance across rows and keep their touch targets at $width', (tester) async {
+        SharedPreferences.setMockInitialValues({
+          QuickPanelController.itemsKey: [for (final d in DrawerDestination.values) d.name],
+        });
+        usePhoneView(tester);
+        if (width == 360) tester.view.physicalSize = const Size(1688, 780);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        mockClipboard(tester);
+        final opened = <DrawerDestination>[];
+        await tester.pumpWidget(
+          testApp(
+            Scaffold(
+              body: SizedBox(
+                width: width,
+                child: ConversationPanel(sessionId: 's1', onOpen: opened.add),
+              ),
             ),
+            overrides: _harness().overrides,
           ),
-          overrides: _harness().overrides,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.takeException(), isNull);
-    });
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final counts = <double, int>{};
+        for (final item in DrawerDestination.values) {
+          final key = find.byKey(ValueKey('quick-panel-${item.name}'));
+          final rect = tester.getRect(key);
+          expect(tester.getSize(key), const Size.square(40));
+          counts.update(rect.top, (n) => n + 1, ifAbsent: () => 1);
+        }
+        expect(counts.values, width == 264 ? [5, 4, 4] : [7, 6]);
+        await tester.tap(find.byKey(const ValueKey('quick-panel-pluginSettings')));
+        expect(opened, [DrawerDestination.pluginSettings]);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('信息 leads with the basics, and has a card only for what the conversation has', (tester) async {
       await panel(tester);

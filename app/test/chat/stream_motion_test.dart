@@ -82,6 +82,24 @@ void main() {
     chatClock = () => DateTime(2026, 10, 23, 9);
   });
 
+  testWidgets('only a completed reply made of stray DSML closing markers shows a notice', (tester) async {
+    const fragment = '</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+    Future<String> render(String text, {bool streaming = false}) async {
+      final message = assistant(2, text, streaming: streaming);
+      await tester.pumpWidget(_reply(message));
+      await pumpFrames(tester);
+      expect(message.text, text);
+      return tester.widget<MarkdownBody>(find.byType(MarkdownBody)).text;
+    }
+
+    expect(await render(fragment, streaming: true), fragment);
+    expect(await render(fragment), contains('工具调用不完整'));
+    const prose = '以下是错误示例：\n$fragment';
+    expect(await render(prose), prose);
+    const fenced = '```xml\n$fragment\n```';
+    expect(await render(fenced), fenced);
+  });
+
   testWidgets('a new reply fades in once; the history does not', (tester) async {
     final first = [user(1, '第一个问题'), assistant(2, '第一个回答')];
     final harness = ChatHarness(session: 's1', states: {'s1': _state(first)});

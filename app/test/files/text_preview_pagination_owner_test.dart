@@ -104,6 +104,7 @@ void main() {
     final current = workspace.pages.last;
     obsolete.fail();
     await tester.pump();
+    expect(find.text('重试'), findsNothing);
     await _nearEnd(tester);
     expect(workspace.pages, hasLength(2), reason: 'the current page is still pending');
     await current.succeed();
@@ -135,6 +136,28 @@ void main() {
     await workspace.pages.last.succeed();
     await tester.pump();
     expect(find.textContaining('new line 1000', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('a failed next page keeps readable text and offers a visible retry', (tester) async {
+    final workspace = await _open(tester);
+    await _nearEnd(tester);
+    workspace.pages.single.fail();
+    await pumpFrames(tester, 4);
+    expect(find.textContaining('old line 500', findRichText: true), findsWidgets);
+    expect(find.text('没能连上引擎'), findsOneWidget);
+    final retry = find.text('重试');
+    expect(retry, findsOneWidget);
+    await tester.ensureVisible(retry);
+    await tester.pump();
+    expect(workspace.pages, hasLength(1));
+    await tester.tap(retry);
+    await tester.pump();
+    expect(workspace.pages, hasLength(2));
+    await workspace.pages.last.succeed();
+    await tester.pump();
+    expect(find.textContaining('old line 1000', findRichText: true), findsWidgets);
+    expect(retry, findsNothing);
+    expect(find.text('没能连上引擎'), findsNothing);
   });
 
   testWidgets('a current page failure remains retryable', (tester) async {

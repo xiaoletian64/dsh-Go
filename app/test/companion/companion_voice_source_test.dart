@@ -7,10 +7,13 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/companion/companion_voice_source.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
+import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_client/dsh_client.dart' show DshClient, DshConnection, DshHttpAbort, DshHttpCarrier;
@@ -177,6 +180,20 @@ void main() {
       expect(audio.ext, 'wav');
     });
 
+    test('OpenAI-compatible MP3 survives reload without changing built-in presets', () async {
+      final legacy = CompanionVoiceSettings.fromPlain({'source': 'openai'});
+      expect(legacy.openaiFormat, SpeechAudioFormat.wav);
+      final saved = legacy.copyWith(openaiFormat: SpeechAudioFormat.mp3);
+      final settings = CompanionVoiceSettings.fromPlain(saved.plain());
+      final client = MockClient((request) async {
+        expect(jsonDecode(request.body)['response_format'], 'mp3');
+        return http.Response.bytes([0xFF, 0xFB, 0x90, 0x00], 200);
+      });
+      expect((await fetchCompanionVoice(settings, '你好', client)).ext, 'mp3');
+      final preset = settings.copyWith(source: CompanionVoiceSource.preset, preset: 'openai');
+      expect(preset.resolved().openaiFormat, SpeechAudioFormat.wav);
+    });
+
     test('custom POST: headers per line, the text escaped inside the template', () async {
       late http.Request sent;
       final client = MockClient((request) async {
@@ -285,6 +302,29 @@ void main() {
       );
       return sent;
     }
+
+    test('preset defaults follow each app language while custom voices and styles stay fixed', () {
+      final original = AppLocale.current;
+      addTearDown(() => AppLocale.use(original));
+      const mimo = CompanionVoiceSettings(source: CompanionVoiceSource.preset);
+      final openai = mimo.copyWith(preset: 'openai');
+      final custom = mimo.copyWith(presetStyle: 'Calm and quiet', presetVoices: {'mimo': '茉莉'});
+      final localized = <String>{};
+      for (final locale in AppLocale.all) {
+        AppLocale.use(locale);
+        final style = appL10n.companionVoiceStyleDefault;
+        localized.add(style);
+        final body = jsonDecode(mimo.resolved().customBody);
+        expect(body['messages'][0]['content'], style);
+        expect(openai.resolved().openaiInstructions, style);
+        if (locale == AppLocale.en) expect(body['audio']['voice'], 'Mia');
+        if (locale == AppLocale.zhCN) expect(body['audio']['voice'], '冰糖');
+        final chosen = jsonDecode(custom.resolved().customBody);
+        expect(chosen['messages'][0]['content'], 'Calm and quiet');
+        expect(chosen['audio']['voice'], '茉莉');
+      }
+      expect(localized, hasLength(AppLocale.all.length));
+    });
 
     test('MiMo: chat completions, the line as the assistant, the style as the user, base64 WAV back', () async {
       const settings = CompanionVoiceSettings(
@@ -505,6 +545,20 @@ void main() {
       }
     });
 
+    test('phone speech follows the current app language unless explicitly overridden', () async {
+      final original = AppLocale.current;
+      addTearDown(() => AppLocale.use(original));
+      final voice = CompanionVoice(channel);
+      addTearDown(voice.dispose);
+      for (final locale in AppLocale.all) {
+        AppLocale.use(locale);
+        expect(await voice.ready(), isTrue);
+        expect(calls.last.arguments, {'language': locale.toLanguageTag()});
+      }
+      expect(await voice.ready(language: 'en-GB'), isTrue);
+      expect(calls.last.arguments, {'language': 'en-GB'});
+    });
+
     Future<void> native(String type, String id, {int? start, int? end}) =>
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
           channel.name,
@@ -526,6 +580,35 @@ void main() {
       expect(done(), isTrue);
     }
 
+    test('only call lines mark the phone voice, fetched clips and fallback speech as call audio', () async {
+      final client = MockClient((request) async {
+        final text = (jsonDecode(request.body) as Map)['input'];
+        if (text == '坏的。') return http.Response('nope', 500);
+        return http.Response.bytes(_wav(), 200);
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      Future<void> say(String text, String method, {required bool call}) async {
+        calls.clear();
+        final out = SpeakerOut(speaker, call: call);
+        final done = out.events.firstWhere((event) => event is SpeechOutDone);
+        out..add(text)..finish();
+        await until(() => calls.any((c) => c.method == method));
+        final args = calls.singleWhere((c) => c.method == method).arguments as Map;
+        expect(args['call'], call ? isTrue : isNull);
+        await native('done', args['id'] as String);
+        await done;
+      }
+
+      await speaker.ready(const CompanionVoiceSettings(on: true));
+      await say('通话。', 'speak', call: true);
+      await say('朗读。', 'speak', call: false);
+      await speaker.ready(const CompanionVoiceSettings(on: true, source: CompanionVoiceSource.openai));
+      await say('外部声音。', 'play', call: true);
+      await say('坏的。', 'speak', call: true);
+      await say('朗读。', 'play', call: false);
+    });
+
     test('a fetched right-channel voice carries its levels when native playback starts', () async {
       final bytes = _wav(quiet: 80, loud: 80, gains: [0, 1]);
       final speaker = CompanionSpeaker(CompanionVoice(), () => MockClient((_) async => http.Response.bytes(bytes, 200)),
@@ -543,6 +626,396 @@ void main() {
       expect(levels, hasLength(4));
       expect(levels.take(2), everyElement(0));
       expect(levels.skip(2), everyElement(greaterThan(0.6)));
+    });
+
+    const custom = CompanionVoiceSettings(
+      on: true,
+      source: CompanionVoiceSource.custom,
+      customUrl: 'https://tts.example/speech?text={text}',
+      customPost: false,
+    );
+
+    test('replacing an unfetched call line closes its output without stopping the next line', () async {
+      final request = Completer<http.Response>();
+      var count = 0;
+      final client = MockClient((_) => ++count == 1 ? request.future : Future.value(http.Response.bytes(_wav(), 200)));
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      await speaker.ready(custom);
+      final playing = <bool>[];
+      final out = SpeakerOut(speaker, call: true, onPlaying: playing.add);
+      final events = out.events.toList();
+      out
+        ..add('上一句。')
+        ..finish();
+      await until(() => count == 1);
+      speaker.speak('new', '下一句。', flush: true);
+      expect(out.ended, isTrue);
+      request.complete(http.Response.bytes(_wav(), 200));
+      await until(() => calls.any((call) => call.method == 'play'));
+      expect((calls.singleWhere((call) => call.method == 'play').arguments as Map)['id'], 'new');
+      await native('done', 'new');
+      expect(await events, [isA<SpeechOutDone>()]);
+      expect(playing, [false]);
+      expect(out.heard, isEmpty);
+    });
+
+    test('phone range reports only words played before the current one, even on an external stop', () async {
+      final speaker = CompanionSpeaker(CompanionVoice(), () => throw StateError('unexpected HTTP'), () async => folder);
+      addTearDown(speaker.dispose);
+      await speaker.ready(const CompanionVoiceSettings());
+      final playing = <bool>[];
+      final out = SpeakerOut(speaker, system: true, call: true, onPlaying: playing.add);
+      final events = out.events.toList();
+      out
+        ..add('现在开始检查错误日志。')
+        ..finish();
+      await until(() => calls.any((call) => call.method == 'speak'));
+      final id = (calls.singleWhere((call) => call.method == 'speak').arguments as Map)['id'] as String;
+      await native('start', id);
+      await native('range', id, start: 0, end: 2);
+      await pumpEventQueue();
+      expect(out.heard, isEmpty);
+      await native('range', id, start: 8, end: 10);
+      await pumpEventQueue();
+      expect(out.heard, '现在开始检查错误');
+      speaker.stop();
+      out.stop();
+      await native('done', id);
+      expect((await events).whereType<SpeechOutDone>(), hasLength(1));
+      expect(out.heard, '现在开始检查错误');
+      expect(playing, [true, false]);
+    });
+
+    test('pausing a reply finishes only the current system line and stopping discards the rest', () async {
+      final speaker = CompanionSpeaker(CompanionVoice(), () => throw StateError('unexpected HTTP'), () async => folder);
+      addTearDown(speaker.dispose);
+      await speaker.ready(const CompanionVoiceSettings(source: CompanionVoiceSource.system));
+      final parts = [for (var i = 1; i <= 4; i++) '第$i段${'甲' * 60}。'];
+      final pause = ReadingPause();
+      final out = SpeakerOut(speaker, system: true, pause: pause)
+        ..add(parts.join())
+        ..finish();
+      addTearDown(out.stop);
+      final spoken = calls.where((call) => call.method == 'speak').map((call) => call.arguments as Map);
+      for (var i = 0; i < 2; i++) {
+        await until(() => spoken.length > i);
+        final id = spoken.elementAt(i)['id'] as String;
+        await native('start', id);
+        pause.pause();
+        await native('done', id);
+        await pumpEventQueue();
+        expect(spoken.map((m) => m['text']), parts.take(i + 1));
+        expect(out.ended, isFalse);
+        if (i == 0) pause.resume();
+      }
+      out.stop();
+      pause.resume();
+      await pumpEventQueue();
+      expect(out.ended, isTrue);
+      expect(spoken.map((m) => m['text']), parts.take(2));
+    });
+
+    for (final fallback in [false, true]) {
+      test('HTTP pause keeps the prefetched queue without duplicate requests, fallback=$fallback', () async {
+        final parts = [for (var i = 1; i <= 4; i++) '第$i段${'甲' * 60}。'];
+        final requests = <String>[];
+        final client = MockClient((request) async {
+          final text = request.url.queryParameters['text']!;
+          requests.add(text);
+          if (fallback && text == parts[1]) return http.Response('busy', 429);
+          return http.Response.bytes(_wav(quiet: 0, loud: 40), 200);
+        });
+        final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+        addTearDown(speaker.dispose);
+        await speaker.ready(custom);
+        final pause = ReadingPause();
+        final out = SpeakerOut(speaker, pause: pause)
+          ..add(parts.join())
+          ..finish();
+        addTearDown(out.stop);
+        final playback = calls.where((call) => call.method == 'play' || call.method == 'speak');
+        await until(() => playback.isNotEmpty && requests.length >= 3);
+        for (var i = 0; i < parts.length; i++) {
+          await until(() => playback.length > i);
+          final id = (playback.elementAt(i).arguments as Map)['id'] as String;
+          await native('start', id);
+          if (i == 0) pause.pause();
+          await native('done', id);
+          if (i == 0) {
+            await pumpEventQueue();
+            expect(playback, hasLength(1));
+            expect(requests, parts.take(3));
+            pause.resume();
+          }
+        }
+        await until(() => out.ended);
+        expect(requests, parts);
+        expect(playback.map((call) => call.method), ['play', if (fallback) 'speak' else 'play', 'play', 'play']);
+        expect(out.heard, parts.join());
+      });
+    }
+
+    test('HTTP failures keep only a code for the same service until a successful preview', () async {
+      var status = 403;
+      final client = MockClient(
+        (_) async => status == 200 ? http.Response.bytes(_wav(), 200) : http.Response('private response body', status),
+      );
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      expect(await speaker.preview(custom, 'first'), 'HTTP 403');
+      expect(speaker.lastCustomStatusFor(custom), 403);
+      speaker.stop();
+      expect(speaker.lastCustomStatusFor(custom), 403);
+      status = 200;
+      expect(await speaker.preview(custom, 'second'), isNull);
+      expect(speaker.lastCustomStatusFor(custom), isNull);
+    });
+
+    test('an audio link can signal a retry delay without disclosing its address', () async {
+      final client = MockClient((request) async {
+        if (request.url.host == 'tts.example') {
+          return http.Response('{"url":"https://clip.example/secret"}', 200);
+        }
+        return http.Response('private response body', 429, headers: {'retry-after': '3'});
+      });
+      await expectLater(
+        fetchCompanionVoice(custom.copyWith(customField: 'url'), 'first', client),
+        throwsA(
+          isA<CompanionVoiceError>()
+              .having((e) => e.reason, 'reason', 'HTTP 429 for the audio link')
+              .having((e) => e.httpStatus, 'status', 429)
+              .having((e) => e.retryAfter, 'delay', const Duration(seconds: 3)),
+        ),
+      );
+    });
+
+    CompanionSpeaker limited(List<String> requests, String retryAfter, {bool recovers = false}) {
+      final client = MockClient((request) async {
+        requests.add(request.url.queryParameters['text']!);
+        if (recovers && requests.length > 1) return http.Response.bytes(_wav(), 200);
+        return http.Response('busy', 429, headers: {if (requests.length == 1) 'retry-after': retryAfter});
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder)..settings = custom;
+      addTearDown(speaker.dispose);
+      return speaker
+        ..speak('1', 'first')
+        ..speak('2', 'second')
+        ..speak('3', 'third');
+    }
+
+    for (final date in [false, true]) {
+      testWidgets('custom Retry-After delays only new sentences, never resubmits (date=$date)', (tester) async {
+        final requests = <String>[];
+        final retryAt = tester.binding.clock.now().add(const Duration(seconds: 2));
+        final speaker = withClock(
+          tester.binding.clock,
+          () => limited(requests, date ? HttpDate.format(retryAt) : '2', recovers: true),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1999));
+        expect(requests, ['first']);
+        expect(calls.singleWhere((call) => call.method == 'speak').arguments, containsPair('text', 'first'));
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(requests, ['first', 'second', 'third']);
+        expect(speaker.lastError, isNull);
+        expect(speaker.lastCustomStatusFor(custom), 429);
+        expect(speaker.lastCustomStatusFor(custom.copyWith(customField: 'voice.url')), isNull);
+        expect(speaker.lastCustomStatusFor(custom.copyWith(customHeaders: 'X-Speaker: other')), isNull);
+        speaker.settings = const CompanionVoiceSettings();
+        expect(speaker.lastCustomStatusFor(custom), isNull);
+        speaker.stop();
+        await tester.pump();
+      });
+    }
+
+    for (final changeVoice in [false, true]) {
+      testWidgets('custom Retry-After is cancelled on stop or changing voices (change=$changeVoice)', (tester) async {
+        final requests = <String>[];
+        final speaker = limited(requests, '10');
+        await tester.pump();
+        if (changeVoice) {
+          speaker.settings = custom.copyWith(customUrl: 'https://tts.example/other?text={text}');
+        } else {
+          speaker.stop();
+        }
+        speaker.speak('4', 'new');
+        await tester.pump();
+        expect(requests, ['first', 'new']);
+        await tester.pump(const Duration(seconds: 11));
+        expect(requests, ['first', 'new']);
+        speaker.stop();
+        await tester.pump();
+      });
+    }
+
+    testWidgets('long custom Retry-After lets the phone continue without sending more requests', (tester) async {
+      final requests = <String>[];
+      final speaker = limited(requests, '3600');
+      await tester.pump();
+      await native('done', '1');
+      await tester.pump();
+      expect(requests, ['first']);
+      expect(calls.where((c) => c.method == 'speak').map((c) => (c.arguments as Map)['text']), ['first', 'second']);
+      speaker.stop();
+      await tester.pump();
+    });
+
+    test('custom HTTP reading prefetches without overlapping or changing voices on a long reply', () async {
+      final requests = <String>[];
+      var busy = false;
+      final client = MockClient((request) async {
+        requests.add(request.url.queryParameters['text']!);
+        if (busy) return http.Response('busy', 429);
+        busy = true;
+        await Future<void>.delayed(Duration.zero);
+        busy = false;
+        return http.Response.bytes(_wav(quiet: 0, loud: 40), 200);
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      await speaker.ready(custom);
+      final parts = [for (var i = 1; i <= 5; i++) '第$i段${'甲' * 60}。'];
+      final out = SpeakerOut(speaker)
+        ..add(parts.join())
+        ..finish();
+      addTearDown(out.stop);
+      final playback = calls.where((call) => call.method == 'play' || call.method == 'speak');
+      await until(() => playback.isNotEmpty && requests.length >= 2);
+      for (var i = 0; i < parts.length; i++) {
+        await until(() => playback.length > i);
+        final id = (playback.elementAt(i).arguments as Map)['id'] as String;
+        await native('start', id);
+        await native('done', id);
+      }
+      await until(() => out.ended);
+      expect(requests, parts);
+      expect(playback.map((call) => call.method), everyElement('play'));
+      expect(out.heard, parts.join());
+    });
+
+    testWidgets('#4081 a missing playback receipt releases the line once without repeating synthesis', (tester) async {
+      var requests = 0;
+      final client = MockClient((_) async {
+        requests++;
+        return http.Response('no audio', 500);
+      });
+      final voice = CompanionVoice(channel);
+      final speaker = CompanionSpeaker(voice, () => client, () async => folder);
+      addTearDown(voice.dispose);
+      addTearDown(speaker.dispose);
+      await speaker.ready(custom);
+      final lines = <CompanionVoiceEvent>[];
+      final receipts = speaker.events.listen(lines.add);
+      addTearDown(receipts.cancel);
+      final output = SpeakerOut(speaker);
+      final ends = <SpeechOutEvent>[];
+      final events = output.events.listen(ends.add);
+      addTearDown(events.cancel);
+      addTearDown(output.stop);
+      output
+        ..add('This reply has no completion event.')
+        ..finish();
+      await tester.pump();
+      final first = calls.singleWhere((call) => call.method == 'speak');
+      final id = (first.arguments as Map)['id'] as String;
+      await native('start', id);
+      await tester.pump(const Duration(seconds: 59));
+      expect(output.ended, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+      expect(output.ended, isTrue);
+      expect(lines.where((event) => event.type == CompanionVoiceEventType.error).map((event) => event.id), [id]);
+      await native('done', id);
+      await tester.pump();
+      expect(ends.whereType<SpeechOutFailed>(), hasLength(1));
+      expect(ends.whereType<SpeechOutDone>(), isEmpty);
+      expect(requests, 1);
+      expect(calls.where((call) => call.method == 'speak'), hasLength(1));
+    });
+
+    test('custom HTTP falls back only for a broken audio link and continues the queue', () async {
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        final text = request.url.queryParameters['text']!;
+        requests.add(text);
+        final audio = text == 'broken' ? 'https://[bad' : base64.encode(_wav(quiet: 0, loud: 40));
+        return http.Response(jsonEncode({'audio': audio}), 200);
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      await speaker.ready(custom.copyWith(customField: 'audio'));
+      speaker
+        ..speak('a', 'broken')
+        ..speak('b', 'valid');
+      await until(() => calls.any((call) => call.method == 'speak'));
+      expect((calls.last.arguments as Map)['id'], 'a');
+      await native('done', 'a');
+      await until(() => calls.any((call) => call.method == 'play'));
+      expect((calls.last.arguments as Map)['id'], 'b');
+      await native('done', 'b');
+      expect(requests, ['broken', 'valid']);
+    });
+
+    test('custom HTTP stop drops waiting requests and a fresh line can play immediately', () async {
+      final requests = <String>[];
+      final first = Completer<void>();
+      final client = MockClient((request) async {
+        final text = request.url.queryParameters['text']!;
+        requests.add(text);
+        if (text == 'old') await first.future;
+        return http.Response.bytes(_wav(quiet: 0, loud: 40), 200);
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(() {
+        if (!first.isCompleted) first.complete();
+        speaker.dispose();
+      });
+      await speaker.ready(custom);
+      speaker
+        ..speak('a', 'old')
+        ..speak('b', 'queued');
+      await until(() => requests.isNotEmpty);
+      speaker.speak('c', 'fresh', flush: true);
+      await until(() => calls.any((call) => call.method == 'play'));
+      first.complete();
+      await native('done', 'c');
+      await until(() => folder.listSync().isEmpty);
+      expect(requests, ['old', 'fresh']);
+      expect(calls.where((call) => call.method == 'play').map((call) => (call.arguments as Map)['id']), ['c']);
+    });
+
+    test('turning off phone fallback skips the failed line without retrying or stalling the next', () async {
+      const original = CompanionVoiceSettings(on: true, source: CompanionVoiceSource.openai);
+      final old = CompanionVoiceSettings.fromPlain({'source': 'openai'}, on: true);
+      expect(old.systemFallback, isTrue);
+      final saved = original.copyWith(systemFallback: false).plain();
+      final quiet = CompanionVoiceSettings.fromPlain(saved, on: true);
+      expect(quiet.systemFallback, isFalse);
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        final text = (jsonDecode(request.body) as Map)['input'] as String;
+        requests.add(text);
+        if (text == 'bad') return http.Response('busy', 429);
+        return http.Response.bytes(_wav(quiet: 0, loud: 80), 200);
+      });
+      final speaker = CompanionSpeaker(CompanionVoice(), () => client, () async => folder);
+      addTearDown(speaker.dispose);
+      final events = <CompanionVoiceEvent>[];
+      speaker.events.listen(events.add);
+      expect(await speaker.ready(quiet), isTrue);
+      expect(calls.where((call) => call.method == 'ready'), isEmpty);
+      // A previously warmed system voice must not override the new preference.
+      expect(await speaker.warmPhone(), isTrue);
+      speaker
+        ..speak('a', 'bad')
+        ..speak('b', 'next');
+      await until(() => calls.any((call) => call.method == 'play'));
+      expect(requests, ['bad', 'next']);
+      expect(calls.where((call) => call.method == 'speak'), isEmpty);
+      expect(events.map((event) => (event.type, event.id)), [(CompanionVoiceEventType.error, 'a')]);
+      expect((calls.last.arguments as Map)['id'], 'b');
+      await native('done', 'b');
+      await until(() => folder.listSync().isEmpty);
     });
 
     test('fetched sentences play in order, each after the one before; a failed one is read by the phone', () async {
@@ -614,6 +1087,49 @@ void main() {
         await native('done', 'new');
         await until(() => events.any((e) => e.id == 'new' && e.type == CompanionVoiceEventType.done));
         expect(events.where((e) => e.id == 'old' && e.type == CompanionVoiceEventType.error), isEmpty);
+      });
+    }
+
+    for (final preview in [false, true]) {
+      test('a slow native clip open cannot stall reading after stop (preview: $preview)', () async {
+        const source = CompanionVoiceSettings(on: true, source: CompanionVoiceSource.openai);
+        final first = Completer<bool>();
+        final speaker = CompanionSpeaker(
+          CompanionVoice(),
+          () => MockClient((_) async => http.Response.bytes(_wav(), 200)),
+          () async => folder,
+        );
+        addTearDown(() {
+          if (!first.isCompleted) first.complete(false);
+          speaker.dispose();
+        });
+        final events = <CompanionVoiceEvent>[];
+        speaker.events.listen(events.add);
+        final clips = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'play') {
+            final args = call.arguments as Map;
+            clips.add(args['id'] as String);
+            if (clips.length == 1) return first.future;
+            return true;
+          }
+          return call.method == 'ready';
+        });
+        await speaker.ready(source);
+        final old = preview ? speaker.preview(source, '旧试听。') : null;
+        if (old == null) speaker.speak('old', '旧句。');
+        await until(() => clips.isNotEmpty);
+        speaker.speak('new', '新句。', flush: true);
+        await until(() => clips.length == 2);
+        if (old != null) expect(await old.timeout(const Duration(seconds: 1)), 'cancelled');
+        expect(clips.last, 'new');
+        first.complete(false);
+        await native('done', 'new');
+        await until(() => folder.listSync().isEmpty);
+        expect(calls.where((call) => call.method == 'speak'), isEmpty);
+        expect(events.where((event) => event.id == clips.first), isEmpty);
+        expect(events.where((event) => event.id == 'new').single.type, CompanionVoiceEventType.done);
       });
     }
 

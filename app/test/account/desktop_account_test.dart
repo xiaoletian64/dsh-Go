@@ -10,6 +10,7 @@
 import 'dart:async';
 
 import 'package:dsh_app/desktop/dsh_presence.dart';
+import 'package:dsh_app/remote/computer/computer_link.dart';
 import 'package:dsh_app/remote/link_status.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/account_state.dart';
@@ -149,6 +150,21 @@ class _FixedRemoteConnection extends RemoteConnectionController {
 
   @override
   Future<HostConnection?> build() async => _connection;
+
+  void publish(HostConnection? connection) => state = AsyncData(connection);
+}
+
+class _StartingComputer extends Fake implements ComputerLink {
+  @override
+  HostLinkStatus status = const HostLinkStatus(HostLinkPhase.connecting);
+
+  @override
+  bool get hasDsh => false;
+
+  final requests = <bool>[];
+
+  @override
+  Future<void> useDsh({bool install = false}) async => requests.add(install);
 }
 
 class _StaticPresence extends DshPresenceController {
@@ -307,6 +323,67 @@ void main() {
       expect(container.read(accountProvider).phase, AccountPhase.signedIn);
       expect(container.read(accountProvider).profile?.name, '桌面用户');
     });
+
+    for (final cancelEarly in [false, true]) {
+      test('#3988 desktop sign-in waits for the local agent host (cancel early: $cancelEarly)', () async {
+        final carrier = _LoopbackDshCarrier(47123);
+        final client = DshClient.withCarrier(carrier, muxOptions: const MuxOptions(retryCaps: [Duration.zero]));
+        addTearDown(client.close);
+        const host = HostRef.thisComputer;
+        final link = _StartingComputer();
+        final remote = _FixedRemoteConnection(host, null);
+        final container = ProviderContainer(
+          overrides: [
+            defaultHostProvider.overrideWithValue(host),
+            localConnectionProvider.overrideWith(NoConnection.new),
+            hostLinkProvider(host).overrideWithValue(link),
+            remoteConnectionProvider(host).overrideWith(() => remote),
+            accountBrowserProvider.overrideWithValue(FakeBrowser()),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(accountProvider, (_, _) {});
+        await _flush();
+        final account = container.read(accountProvider.notifier);
+        final login = account.signIn();
+        await _flush();
+        expect(link.requests, isEmpty);
+        if (cancelEarly) await account.cancel();
+
+        HostConnection connection({bool hasDsh = false, String? id}) => HostConnection(
+          client: client,
+          isLocal: false,
+          kind: HostKind.computer,
+          hostId: id ?? host.id,
+          hasDsh: hasDsh,
+        );
+        link.status = const HostLinkStatus(HostLinkPhase.connected);
+        remote.publish(connection(id: 'paired-computer'));
+        await _flush();
+        expect(link.requests, isEmpty);
+        remote.publish(connection());
+        remote.publish(connection());
+        await _flush();
+        expect(link.requests, cancelEarly ? isEmpty : [false]);
+        expect(carrier.rpcCalls, isEmpty);
+        if (!cancelEarly) {
+          // A dropped local connection may have lost the first start.
+          remote.publish(null);
+          remote.publish(connection());
+          await _flush();
+          expect(link.requests, [false, false]);
+          remote.publish(connection(hasDsh: true));
+          await _flush();
+          expect(carrier.rpcCalls.where((call) => call.$1 == 'account/startSignIn'), hasLength(1));
+          await account.cancel();
+        }
+        expect(await login, SignInResult.cancelled);
+        remote.publish(null);
+        remote.publish(connection());
+        await _flush();
+        expect(link.requests, cancelEarly ? isEmpty : [false, false]);
+      });
+    }
 
     test('agents-only computer (hasDsh=false) does not expose accountApi and uninstalled DSH fails fast', () async {
       final carrier = _LoopbackDshCarrier(47345, initialSignedIn: true);

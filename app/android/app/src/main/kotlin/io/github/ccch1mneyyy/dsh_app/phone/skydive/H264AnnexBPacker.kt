@@ -118,29 +118,63 @@ class H264AnnexBPacker {
         return packed
     }
 
-    private inline fun forEachNalu(data: ByteArray, visit: (Int, Int) -> Unit) {
-        var start = -1
-        var i = 0
-        while (i + 2 < data.size) {
-            if (data[i] == ZERO && data[i + 1] == ZERO) {
-                val length = when {
-                    data[i + 2] == ONE -> 3
-                    data[i + 2] == ZERO && i + 3 < data.size && data[i + 3] == ONE -> 4
-                    else -> 0
-                }
-                if (length > 0) {
-                    if (start >= 0 && start < i) visit(start, i)
-                    i += length
-                    start = i
-                    continue
-                }
+    /** Only SPS/PPS, never picture data, may survive a pause or a change of peer. */
+    internal class CodecConfig {
+        private var width = 0
+        private var height = 0
+        private var sps = byteArrayOf()
+        private var pps = byteArrayOf()
+
+        @Synchronized fun update(data: ByteArray, width: Int, height: Int): ByteArray? {
+            if (this.width != width || this.height != height) {
+                this.width = width
+                this.height = height
+                sps = byteArrayOf()
+                pps = byteArrayOf()
             }
-            i++
+            var found = false
+            forEachNalu(data) { start, end ->
+                when (data[start].toInt() and 0x1f) {
+                    NAL_SPS -> sps = START_CODE + data.copyOfRange(start, end)
+                    NAL_PPS -> pps = START_CODE + data.copyOfRange(start, end)
+                    else -> return@forEachNalu
+                }
+                found = true
+            }
+            return if (found) sps + pps else null
         }
-        if (start >= 0 && start < data.size) visit(start, data.size)
+
+        // A one-off rotation packet must either seed the new peer here or arrive after it is active.
+        @Synchronized fun <T> publish(seed: (ByteArray, Int, Int) -> Unit, activate: () -> T): T {
+            if (sps.isNotEmpty() || pps.isNotEmpty()) seed(sps + pps, width, height)
+            return activate()
+        }
     }
 
-    private companion object {
+    companion object {
+        private inline fun forEachNalu(data: ByteArray, visit: (Int, Int) -> Unit) {
+            var start = -1
+            var i = 0
+            while (i + 2 < data.size) {
+                if (data[i] == ZERO && data[i + 1] == ZERO) {
+                    val length = when {
+                        data[i + 2] == ONE -> 3
+                        data[i + 2] == ZERO && i + 3 < data.size && data[i + 3] == ONE -> 4
+                        else -> 0
+                    }
+                    if (length > 0) {
+                        if (start >= 0 && start < i) visit(start, i)
+                        i += length
+                        start = i
+                        continue
+                    }
+                }
+                i++
+            }
+            if (start >= 0 && start < data.size) visit(start, data.size)
+        }
+
+        private val START_CODE = byteArrayOf(0, 0, 0, 1)
         private const val ZERO: Byte = 0
         private const val ONE: Byte = 1
 

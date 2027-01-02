@@ -342,7 +342,11 @@ class RootHostBridgeTest {
                 assertEquals("busy", (busy["error"] as Map<*, *>)["code"])
 
                 // root.cancel still succeeds while all worker slots are occupied.
-                val cancelReply = rpc(w, r, mapOf("id" to 1000, "method" to "root.cancel", "params" to mapOf("id" to 1)))
+                // The cancelled exec answers on its own thread, so its reply may come first.
+                var cancelReply = rpc(w, r, mapOf("id" to 1000, "method" to "root.cancel", "params" to mapOf("id" to 1)))
+                if ((cancelReply["error"] as? Map<*, *>)?.get("code") == "cancelled") {
+                    cancelReply = Json.parse(r.readLine()!!) as Map<*, *>
+                }
                 assertEquals(true, (cancelReply["result"] as Map<*, *>)["ok"])
             }
         } finally {

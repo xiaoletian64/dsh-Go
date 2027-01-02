@@ -196,6 +196,63 @@ void main() {
   });
 
   group('routing', () {
+    test('a child opened directly selects a model without writing the ordinary default', () async {
+      host.onOpen = (socket, id, endpoint, _) => socket.item(id, _childSnapshot());
+      host.handlers['subagents/selectModelByUser'] = (args) => ok({
+        'selected': {'provider': 'p', 'model': 'selected', 'reasoningEffort': 'high'},
+      });
+      final client = await connect();
+      await client.watch(_child).firstWhere((e) => e is SessionSnapshotEvent);
+      final result = await client.setModelResult(_child, provider: 'p', model: 'm', reasoningEffort: 'high');
+      expect(result.selected.model, 'selected');
+      expect(result.selected.reasoningEffort, 'high');
+      expect(result.defaultSave, isNull);
+      expect(host.rpcCalls.where((c) => c['method'] == 'session/selectModel'), isEmpty);
+      final call = host.rpcCalls.singleWhere((c) => c['method'] == 'subagents/selectModelByUser');
+      expect((call['payload'] as Map)['args'], {
+        'request': {'childSessionId': _child, 'provider': 'p', 'model': 'm', 'reasoningEffort': 'high'},
+      });
+    });
+
+    test('one-shot and older Host children never retry a model change on the parent', () async {
+      final client = await connect();
+      for (final mode in [SubagentMode.oneShot, SubagentMode.continuable]) {
+        client.routeSubagent(SubagentAddress(parentSessionId: _parent, childSessionId: _child, mode: mode));
+        await expectLater(
+          client.setModel(_child, provider: 'p', model: 'm'),
+          throwsA(isA<SubagentReadOnlyException>()),
+        );
+      }
+      expect(host.rpcCalls.where((c) => c['method'] == 'session/selectModel'), isEmpty);
+      expect(host.rpcCalls.where((c) => c['method'] == 'subagents/selectModelByUser'), hasLength(1));
+    });
+
+    for (final code in [
+      'subagent/unauthorized',
+      'subagent/model-selection-unconfirmed',
+      'subagent/model-unavailable',
+    ]) {
+      test('a child model change preserves $code without replay', () async {
+        host.handlers['subagents/selectModelByUser'] = (_) => {
+          'ok': false,
+          'error': {
+            'code': code,
+            'message': 'refused',
+            'details': {'childSessionId': _child},
+          },
+        };
+        final client = await connect();
+        client.routeSubagent(
+          const SubagentAddress(parentSessionId: _parent, childSessionId: _child, mode: SubagentMode.continuable),
+        );
+        await expectLater(
+          client.setModel(_child, provider: 'p', model: 'm'),
+          throwsA(isA<DshRemoteException>().having((error) => error.code, 'code', code)),
+        );
+        expect(host.rpcCalls.map((call) => call['method']), ['subagents/selectModelByUser']);
+      });
+    }
+
     test('a routed child follows, pages, prompts and stops through its parent', () async {
       final requests = <Map<String, Object?>>[];
       host.onOpen = (socket, streamId, endpoint, payload) {

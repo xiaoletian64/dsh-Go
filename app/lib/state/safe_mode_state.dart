@@ -60,6 +60,7 @@ final repairDraftProvider = NotifierProvider<RepairDraftController, String?>(Rep
 
 /// One short Chinese clause for a failure, e.g. "启动失败，可疑插件：foo".
 String failureOneLiner(RuntimeFailure f) {
+  if (f.unconfirmedProcessExit) return appL10n.engineExitUnconfirmed;
   final what = switch (f.kind) {
     FailureKind.launchFailed => appL10n.phoneFailureLaunch,
     FailureKind.startupFailed => appL10n.stateSafeStartupFailed,

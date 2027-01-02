@@ -68,6 +68,7 @@ test('an app without a newer placement gets the panel where it can draw it', () 
 test('ready flags and runtime issues follow registrations', () => {
   const host = createTestHost({ pkg: pkg(manifest), dir: '/nonexistent' })
   let row = host.contributions()
+  assert.equal(row.contributes['composer.strip'][0].tappable, false)
   assert.deepEqual(row.issues.map((i) => [i.path, i.code]), [
     ['/dshGo/contributes/composer.actions/1', 'no-handler'],
     ['/dshGo/contributes/panels/0', 'no-handler'],
@@ -78,6 +79,8 @@ test('ready flags and runtime issues follow registrations', () => {
     ctx.dshGo.on('nope', () => {})
   })
   row = host.contributions()
+  assert.equal(row.contributes['composer.strip'][0].panel, 'main')
+  assert.equal(row.contributes['composer.strip'][0].tappable, true)
   assert.deepEqual(row.issues.map((i) => [i.path, i.code]), [['/runtime/nope', 'undeclared']])
   assert.equal(row.contributes['composer.actions'][1].ready, true)
 })
@@ -101,13 +104,31 @@ test('a throwing handler is a 500 plugin-error and a violation', async () => {
   assert.equal(host.violations.length, 1)
 })
 
+test('subscribe: segmented strips keep the right label, the text budget and old-client fallback', () => {
+  const host = createTestHost({ pkg: pkg(manifest), dir: '/nonexistent' })
+  let push
+  host.ctx.inject(['dshGo'], (ctx) => ctx.dshGo.strip('line', (_s, emit) => {
+    push = emit
+    emit({ text: 'Short', segments: [{ text: '🐳'.repeat(60) }, { text: ' Next\nstep ', tone: 'info' }] })
+  }))
+  const feed = host.subscribe('line')
+  assert.deepEqual(feed.data, {
+    text: 'Short',
+    segments: [{ text: '🐳'.repeat(51) }, { text: 'Next step', tone: 'info' }],
+  })
+  push({ segments: [{ text: 'Used' }, { text: '10 / 12' }] })
+  assert.equal(feed.data.text, 'Used · 10 / 12')
+  push({ text: 'Restored', segments: [{ text: 'Left' }, { text: ' ' }] })
+  assert.deepEqual(feed.data, { text: 'Restored' })
+})
+
 test('subscribe: strip values are cleaned like the bridge does', () => {
   const host = createTestHost({ pkg: pkg(manifest), dir: '/nonexistent' })
   host.ctx.inject(['dshGo'], (ctx) => ctx.dshGo.strip('line', (_s, emit) => {
-    emit({ text: '一二三四五六七八九十一二三四五六七八九十一二三四五六', tone: 'loud', icon: 'BAD' })
+    emit({ text: '🐳'.repeat(61), tone: 'loud', icon: 'BAD' })
   }))
   const feed = host.subscribe('line')
-  assert.deepEqual(feed.data, { text: '一二三四五六七八九十一二三四五六七八九十一二三四' })
+  assert.deepEqual(feed.data, { text: '🐳'.repeat(60) })
 })
 
 test('view: static object or function, with stats', async () => {
@@ -280,4 +301,24 @@ test('ctx.on listeners follow manual unregister and host disposal', () => {
   host.dispose()
   host.emitEvent('session/event', session, event)
   assert.equal(seen.length, 3, 'repeated disposal leaves listeners unregistered')
+})
+
+test('draft replacement uses the original gesture context through deferred work', async () => {
+  const host = createTestHost({
+    pkg: pkg({ ...manifest, wants: ['draft'] }),
+    dir: '/nonexistent',
+    caps: { features: ['draft.replace'] },
+  })
+  host.ctx.inject(['dshGo'], (ctx) => ctx.dshGo.on('dyn', (scope) => {
+    const next = (scope.draft ?? 'absent') + '!'
+    scope.draft = 'changed by handler'
+    return { pending: { label: 'Rewriting' }, result: async () => ({ replace: next }) }
+  }))
+  const rewrite = async (request) => (await (await host.invoke('dyn', request)).settled).effects
+  assert.deepEqual(await rewrite({ userGesture: true, context: { draft: 'original' } }), [
+    { type: 'replace', text: 'original!' },
+  ])
+  assert.deepEqual(await rewrite({ context: { draft: 'original' } }), [])
+  assert.deepEqual(await rewrite({ userGesture: true, scope: { draft: 'wrong field' } }), [])
+  assert.deepEqual(await rewrite({ userGesture: true }), [])
 })

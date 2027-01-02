@@ -171,11 +171,13 @@ void main() {
       onProgress: (received, _) => progress.add(received),
     );
     await entered.future;
+    expect(client.pendingFileTransfers, isNotNull);
     final readsWhileHeld = carrier.reads;
     final progressWhileHeld = List<int>.of(progress);
     release.complete();
     final total = await reading;
     await consumed.future;
+    expect(client.pendingFileTransfers, isNull);
     expect(readsWhileHeld, 1);
     expect(progressWhileHeld, [0]);
     expect(total, 4);

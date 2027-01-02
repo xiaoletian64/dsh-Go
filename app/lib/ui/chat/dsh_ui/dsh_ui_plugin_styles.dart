@@ -387,16 +387,21 @@ class _StyledLayout extends StatelessWidget {
           final maxColumns = style.columns.isEmpty
               ? math.min(children.length, 3)
               : math.min(children.length, style.columns.length);
+          // Allow compact figures in native plugins. Model replies in a
+          // different dialect keep their original card layout.
+          final view = DshUiPluginStyles.viewOf(context);
+          final minWidth = view?.dialect == null && children.every((child) => child is DshUiMetric)
+              ? dshUiPluginPaddedMinWidth(context)
+              : dshUiPluginContentMinWidth(context);
           var count = maxColumns;
           while (count > 1) {
             final weights = style.columns.isEmpty ? List.filled(count, 1) : style.columns.take(count).toList();
             final sum = weights.fold(0, (a, b) => a + b);
             final available = box.maxWidth - style.gap * (count - 1);
-            if (weights.every((w) => available * w / sum >= dshUiPluginContentMinWidth(context))) break;
+            if (weights.every((w) => available * w / sum >= minWidth)) break;
             count--;
           }
           final weights = style.columns.isEmpty ? List.filled(count, 1) : style.columns.take(count).toList();
-          final view = DshUiPluginStyles.viewOf(context);
           // A visible container (card, tint or own background) is drawn at the
           // row's full height; other cells keep the row's vertical alignment.
           bool card(DshUiNode n) {

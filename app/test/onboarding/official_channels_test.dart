@@ -26,7 +26,7 @@ import 'parallel_setup_support.dart';
 const _expectedLinks = [
   ('official-channel-github', 'https://github.com/ccch1mneyyy/dsh-go'),
   ('official-channel-website', 'https://go.chimneys.ai'),
-  ('official-channel-bilibili', 'https://b23.tv/9WBns6Y'),
+  ('official-channel-bilibili', 'https://space.bilibili.com/39041753'),
   ('official-channel-x', 'https://x.com/cccch1mneyyyy'),
   ('official-channel-author-github', 'https://github.com/ccch1mneyyy'),
 ];
@@ -258,7 +258,9 @@ void main() {
       await pumpPage(tester, onContinue: () => continued++);
 
       expect(find.text('认准官方下载渠道'), findsOneWidget);
-      expect(find.textContaining('盗版网站'), findsOneWidget);
+      expect(find.textContaining('建议从下面的官方渠道下载'), findsOneWidget);
+      expect(find.textContaining('按 AGPL-3.0 再分发'), findsOneWidget);
+      expect(find.textContaining('冒名网站'), findsOneWidget);
       expect(find.text('github.com/ccch1mneyyy/dsh-go'), findsOneWidget);
       expect(find.text('go.chimneys.ai'), findsOneWidget);
       expect(find.text('ccchimneyyy'), findsOneWidget);
@@ -314,6 +316,7 @@ void main() {
           tester,
         ) async {
           await pumpPage(tester, locale: locale, brightness: brightness, size: const Size(320, 568), scale: 1.5);
+          expect(find.textContaining('AGPL-3.0'), findsOneWidget);
           expect(tester.takeException(), isNull);
           final button = find.byKey(const ValueKey('official-channels-continue'));
           await tester.ensureVisible(button);

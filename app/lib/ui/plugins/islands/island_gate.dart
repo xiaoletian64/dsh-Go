@@ -42,7 +42,7 @@ bool islandHostAllowed(
   RouteGuard probed = RouteGuard.unknown,
   bool override = false,
 }) => switch (kind) {
-  HostKind.relay || HostKind.computer => false,
+  HostKind.relay || HostKind.computer || HostKind.direct => false,
   HostKind.ssh => true,
   HostKind.local => override || (reported == true && probed == RouteGuard.present),
 };
@@ -63,7 +63,7 @@ Future<RouteGuard> probeRouteGuard(
     final request = await http.getUrl(url).timeout(timeout);
     request.followRedirects = false;
     final response = await request.close().timeout(timeout);
-    await response.drain<void>().catchError((_) {});
+    await response.drain<void>().timeout(timeout);
     return switch (response.statusCode) {
       401 || 403 => RouteGuard.present,
       >= 200 && < 300 => RouteGuard.absent,
@@ -95,6 +95,7 @@ final localRouteGuardProbeProvider = FutureProvider<RouteGuard>((ref) async {
   final uri = Uri.tryParse(base);
   if (uri == null) return RouteGuard.unknown;
   final result = await probeRouteGuard(uri);
+  if (!ref.mounted) return RouteGuard.unknown;
   final process = '$base|${status.token}';
   if (result == RouteGuard.unknown) {
     final attempt = (_probeAttempts[process] ?? 0) + 1;
@@ -142,7 +143,7 @@ final islandHostUrlProvider = Provider.autoDispose.family<Uri?, HostRef>((ref, h
       final token = link is SshHostLink ? link.endpoint?.token : null;
       if (port == null || token == null) return null;
       return islandLaunchUri('http://127.0.0.1:$port', token);
-    case HostKind.relay || HostKind.computer:
+    case HostKind.relay || HostKind.computer || HostKind.direct:
       return null;
   }
 });

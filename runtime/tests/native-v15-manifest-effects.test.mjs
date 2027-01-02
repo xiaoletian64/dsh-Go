@@ -225,6 +225,15 @@ test("effects v1.5: open params anti-injection, canvas fallback, attach and prom
   assert.equal(okSess.violation, false);
   assert.deepEqual(okSess.effects[0].params, { sessionId: "s1", messageId: "m1" });
 
+  const turn = normalizeEffects({ open: { page: "session", params: { sessionId: "s1", turn: 3 } } }, { panels, capabilities: fullCaps });
+  assert.equal(turn.violation, false);
+  assert.deepEqual(turn.effects[0].params, { sessionId: "s1", turn: 3 });
+  for (const params of [{ turn: 0 }, { turn: 1.5 }, { turn: "3" }, { turn: 3, messageId: "m1" }]) {
+    const result = normalizeEffects({ type: "open", page: "session", params: { sessionId: "s1", ...params } }, { panels, capabilities: fullCaps });
+    assert.equal(result.violation, true);
+    assert.equal(result.effects.length, 0);
+  }
+
   // Terminal anti-injection: reject \n, \r, Ctrl-C (\x03), Ctrl-D (\x04), ESC (\x1b)
   for (const bad of ["ls\n", "ls\r", "ls\x03", "ls\x04", "\x1b[31mhi"]) {
     const r = normalizeEffects({ type: "open", page: "terminal", params: { initialInput: bad } }, { panels });
@@ -390,4 +399,24 @@ test("canvas fallbackPanel readiness without WebView, app features in requires, 
   assert.equal(reserved.items["settings.items"].length, 0);
   assert.equal(reserved.items.canvases.length, 0);
   assert.equal(reserved.issues.filter((i) => i.code === "invalid-field" && i.message.includes("reserved")).length, 4);
+});
+
+test("draft.replace is negotiated, gesture-bound and limited to the draft given to a handler", () => {
+  const opts = { panels: new Set(), capabilities: { features: ["draft.replace"] }, draftGesture: true };
+  const effect = { type: "replace", text: "  revised\ntext  " };
+  assert.ok(FEATURES.includes("draft.replace"));
+  for (const deferred of [false, true]) {
+    assert.deepEqual(normalizeEffects({ replace: effect.text }, { ...opts, deferred }).effects, [effect]);
+    const older = normalizeEffects(effect, { ...opts, capabilities: { features: [] }, deferred });
+    assert.deepEqual(older.effects, []);
+    assert.equal(older.issues[0].code, "unknown-effect");
+    assert.equal(older.violation, false);
+    assert.deepEqual(normalizeEffects(effect, { ...opts, deferred, draftGesture: false }).effects, []);
+  }
+  assert.deepEqual(normalizeEffects(effect, { ...opts, static: true }).effects, []);
+  assert.deepEqual(normalizeEffects(effect, { ...opts, fileResult: true }).effects, []);
+  for (const text of ["", "   ", "x".repeat(2001)]) {
+    assert.equal(normalizeEffects({ replace: text }, opts).violation, true);
+  }
+  assert.equal(normalizeEffects({ replace: "界".repeat(2000) }, opts).effects[0].text.length, 2000);
 });

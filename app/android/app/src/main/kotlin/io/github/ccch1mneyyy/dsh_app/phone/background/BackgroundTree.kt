@@ -232,6 +232,8 @@ object BackgroundTree {
                 totalOverflow > 0 -> "另有 $totalOverflow 项已读元素未列出"
                 else -> "已读元素全列出"
             }
+            if (!detailed && (omittedByHost > 0 || (overflow ?: 0) > 0))
+                lines.add("（可用 screen(background:true, detail:true) 尝试读取更多元素，仍可能截断；请使用新屏幕的编号）")
             lines.add("（$scan；$omitted）")
         }
         if (totalOverflow != null && totalOverflow > 0) {

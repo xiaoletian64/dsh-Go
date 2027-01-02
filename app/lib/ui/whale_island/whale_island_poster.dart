@@ -28,6 +28,7 @@ import '../share/qr_code.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../../whale_island/whale_island_dna.dart';
+import '../common/app_messenger.dart';
 
 /// Where the card's stamp points.
 const whaleIslandRepoUrl = 'https://github.com/ccch1mneyyy/dsh-go';
@@ -486,7 +487,7 @@ class _WhaleIslandPosterSheetState extends ConsumerState<WhaleIslandPosterSheet>
     return SizedBox(
       key: const ValueKey('whale-island-poster-sheet'),
       height: sheetHeight,
-      child: ScaffoldMessenger(
+      child: AppMessenger(
         key: _messengerKey,
         child: Scaffold(
           backgroundColor: Colors.transparent,

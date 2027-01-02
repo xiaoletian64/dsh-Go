@@ -79,6 +79,7 @@ Future<_Actions> _pump(
   SystemActionsState state = const SystemActionsState(loaded: true),
   HostRef host = HostRef.local,
   String? reminders,
+  bool animations = false,
 }) async {
   tester.view.devicePixelRatio = 2;
   tester.view.physicalSize = const Size(390 * 2, 2000 * 2);
@@ -87,6 +88,7 @@ Future<_Actions> _pump(
   await tester.pumpWidget(
     goldenApp(
       home: home,
+      animations: animations,
       brightness: Brightness.light,
       overrides: [
         operatingSystemProvider.overrideWithValue('ohos'),
@@ -120,6 +122,17 @@ DshPhoneRequest _handoff([String id = '11111111-1111-4111-8111-111111111111']) =
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('rapid status changes settle after system actions reconnect', (tester) async {
+    final actions = await _pump(tester, const SystemActionsPage(), animations: true);
+    for (var i = 0; i < 6; i++) {
+      await actions.setEnabled(i.isEven);
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<Switch>(find.byKey(const ValueKey('system-actions-switch'))).value, isFalse);
+  });
 
   testWidgets('says what it can do, what it can\'t, and that it needs the screen', (tester) async {
     await _pump(tester, const SystemActionsPage());

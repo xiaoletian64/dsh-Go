@@ -4,15 +4,15 @@
 //   share sheet        a lone `.dshgo` file or a share link → the share-code
 //                      importer (as if opened); a hosted conversation link →
 //                      its replay; a lone character card → 酒馆; anything
-//                      else → 新对话 with the text and attachments in the
-//                      composer, not sent
+//                      else → a draft (新对话 by default, or choose a chat)
+//   Android drop       add files to the visible chat draft captured at drop time
 //   launcher shortcut  新对话 / 语音输入 → 新对话 (listening) · a recent
 //                      conversation → that conversation, on its host
 //   Quick Settings     新对话
 //   pet screenshot     新对话 with the image attached, focused and unsent
 //   companion phone    back to her room when the task was asked for there;
 //   task               otherwise the app as it was
-//   a file opened with the app that no feature claims → 新对话 with it attached
+//   a file opened with the app that no feature claims → the same draft choice
 //
 // and keeps the launcher's recent conversations current. Bridges:
 // lib/links/share_intake.dart, lib/links/launcher_entries.dart; the composer
@@ -34,22 +34,31 @@ import '../../l10n/l10n.dart';
 import '../../links/app_links.dart';
 import '../../links/launcher_entries.dart';
 import '../../links/share_intake.dart';
+import '../../pets/pet_prefs.dart';
+import '../../state/agent_activity_state.dart' show agentTarget;
+import '../../state/agent_backend_state.dart' show activeAgentBackendProvider;
 import '../../state/android_features.dart';
 import '../../state/attachments.dart';
 import '../../state/compose_inbox.dart';
 import '../../state/draft_store.dart';
 import '../../state/hosts_state.dart';
+import '../../state/notify_state.dart' show chatAlertsProvider, voiceCallOpenProvider;
 import '../../state/phone_skill_draft_target.dart';
 import '../../state/sessions_state.dart';
+import '../../state/settings_state.dart';
 import '../common/discard_guard.dart';
 import '../companion/companion_page.dart';
 import '../companion/companion_tasks_page.dart';
 import '../tavern/tavern_deepseek_import.dart';
 import '../tavern/tavern_intake.dart';
+import 'share_chat_sheet.dart';
 
 /// Draws nothing. Put it once in the home shell's stack, next to [LinkHost].
 class SystemEntryHost extends ConsumerStatefulWidget {
-  const SystemEntryHost({super.key, this.onReveal});
+  const SystemEntryHost({super.key, this.onReveal, this.chatVisible});
+
+  /// The sessions drawer or quick panel can hide a still-selected chat.
+  final bool Function()? chatVisible;
 
   /// Brings the chat out from under the sessions drawer (false: at once).
   final ValueChanged<bool>? onReveal;
@@ -59,18 +68,23 @@ class SystemEntryHost extends ConsumerStatefulWidget {
 }
 
 class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
+  late final ShareIntake _intake;
   StreamSubscription<IncomingShare>? _shares;
   StreamSubscription<LauncherEntry>? _entries;
   VoidCallback? _offFiles;
+  VoidCallback? _offAsk;
   int _entryGeneration = 0;
   int _lastDraftEntry = 0;
 
   @override
   void initState() {
     super.initState();
-    _shares = ref.read(shareIntakeProvider).shares.listen((share) => unawaited(_onShare(share)));
+    _intake = ref.read(shareIntakeProvider)..dropTarget = _dropTarget;
+    _shares = _intake.shares.listen((share) => unawaited(_onShare(share)));
     _entries = ref.read(launcherBridgeProvider).entries.listen((entry) => unawaited(_onEntry(entry)));
-    _offFiles = ref.read(linkRouterProvider).registerFileFallback(_onFile);
+    final router = ref.read(linkRouterProvider);
+    _offFiles = router.registerFileFallback(_onFile);
+    _offAsk = router.registerLinkHandler('ask', _onAsk);
     ref.listenManual(recentShortcutsProvider, (_, recents) {
       if (recents != null) {
         unawaited(ref.read(launcherBridgeProvider).setRecent(recents));
@@ -80,10 +94,30 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
 
   @override
   void dispose() {
+    if (_intake.dropTarget == _dropTarget) _intake.dropTarget = null;
     unawaited(_shares?.cancel());
     unawaited(_entries?.cancel());
     _offFiles?.call();
+    _offAsk?.call();
     super.dispose();
+  }
+
+  String? _dropTarget() {
+    if (widget.chatVisible?.call() == false || ModalRoute.isCurrentOf(context) == false) return null;
+    final session = ref.read(currentSessionProvider);
+    if (session == null || ref.read(activeAgentBackendProvider) != null) return null;
+    return ref.read(chatDraftOwnerProvider).keyFor(session);
+  }
+
+  // External dictation supplies draft text only. The app owns the destination.
+  Future<bool> _onAsk(Uri uri) async {
+    if (uri.scheme != appLinkScheme || (uri.path.isNotEmpty && uri.path != '/')) return false;
+    final text = uri.queryParameters['q'];
+    if (text == null || text.trim().isEmpty) return false;
+    if (!await _showChat() || !mounted) return true;
+    final key = ref.read(chatDraftOwnerProvider).keyFor(ref.read(currentSessionProvider));
+    ref.read(composeInboxProvider.notifier).push(ComposeRequest(text: text, targetDraftKey: key));
+    return true;
   }
 
   Future<void> _onShare(IncomingShare share) async {
@@ -100,6 +134,7 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
       ref.read(appLinksProvider).add(link.appLink);
       return;
     }
+    final agent = share.dropTarget == null ? ref.read(agentShareTargetProvider) : null;
     // A lone character card goes to 酒馆.
     if (share.files case [final file]
         when share.skipped.isEmpty && await isTavernCardFile(File(file.path), file.name)) {
@@ -122,8 +157,35 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
     // Android's native side keeps only a few unread shares, dropping the oldest
     // as the next arrives, with no way to say one is still wanted: read it now.
     final os = ref.read(operatingSystemProvider);
-    if (os != 'ohos' && os != 'ios') {
-      final request = await ComposeRequest.fromShare(share, heldBytes: _heldDraftBytes);
+    final deferred = os == 'ohos' || os == 'ios';
+    if (agent != null) {
+      return _placeAgentShare(
+        agent,
+        (held) => ComposeRequest.fromShare(share, heldBytes: held),
+        discard: deferred ? () => ComposeRequest.discardShare(share) : null,
+      );
+    }
+    if (share.dropTarget == null && _chooseShareChat) {
+      // Android's short-lived cache must be read even while a previous
+      // destination picker is up. The actual draft budget is checked at merge.
+      final eager = deferred ? null : ComposeRequest.fromShare(share);
+      return _placeShare(
+        (held) => eager ?? ComposeRequest.fromShare(share, heldBytes: held),
+        sessionHint: share.sessionHint,
+        selection: os == 'android' && share.selection,
+        discard: deferred ? () => ComposeRequest.discardShare(share) : null,
+      );
+    }
+    if (!deferred) {
+      // Only a real Android drop can name a draft. A slow copy must not
+      // attach to a different chat selected while the provider was reading.
+      final target = share.dropTarget != null && share.dropTarget == _dropTarget() ? share.dropTarget : null;
+      final draft = ref.read(draftStoreProvider).drafts[target ?? 'new'];
+      final request = await ComposeRequest.fromShare(
+        share,
+        targetDraftKey: target,
+        heldBytes: totalAttachmentBytes(draft?.attachments ?? const []),
+      );
       if (mounted) await _compose(request);
       return;
     }
@@ -136,25 +198,87 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
     if (mounted) ref.read(composeInboxProvider.notifier).push(request);
   }
 
-  /// Bytes the draft this arrival lands in already holds; share loading checks
-  /// the message's whole budget before buffering anything.
-  int get _heldDraftBytes {
-    // iOS shares always merge into the new-chat draft, even when another
-    // conversation is selected. Its attachments own the pre-read budget.
-    final key = ref.read(operatingSystemProvider) == 'ios' ? 'new' : ref.read(currentSessionProvider) ?? 'new';
-    final draft = ref.read(draftStoreProvider).drafts[key];
-    return totalAttachmentBytes(draft?.attachments ?? const []);
+  /// Android's short-lived cache must be read before asking about edits.
+  /// Deferred inboxes can wait for the answer before bringing files into memory.
+  Future<void> _placeAgentShare(
+    AgentShareTarget target,
+    Future<ComposeRequest> Function(int held) read, {
+    VoidCallback? discard,
+  }) async {
+    bool current() => ref.read(agentShareTargetProvider) == target;
+    if (discard != null) await _showChat(current: current);
+    if (!mounted) return discard?.call();
+    final draft = ref.read(draftStoreProvider).drafts[target.draftKey];
+    final request = await read(totalAttachmentBytes(draft?.attachments ?? const []));
+    if (!mounted) return;
+    if (discard == null && current()) await _showChat(current: current);
+    if (mounted) ref.read(agentShareInboxProvider(target).notifier).push(request);
   }
 
+  bool get _chooseShareChat =>
+      ref.read(settingsProvider).chooseShareChat && ref.read(activeAgentBackendProvider) == null;
+
+  // Destination sheets take turns: opening a second one would dismiss the
+  // first via _showChat, losing the first share.
+  Future<void>? _lastChoice;
+
+  Future<void> _placeShare(
+    Future<ComposeRequest> Function(int held) read, {
+    String? sessionHint,
+    bool selection = false,
+    VoidCallback? discard,
+  }) async {
+    final previous = _lastChoice;
+    final done = Completer<void>();
+    _lastChoice = done.future;
+    try {
+      if (previous != null) await previous;
+      final revealed = await _showChat();
+      if (!mounted) return discard?.call();
+      final choice = revealed
+          ? await chooseShareChat(context, sessionHint: sessionHint, selection: selection)
+          : (owner: ref.read(chatDraftOwnerProvider), session: null, instruction: null);
+      if (!mounted || choice == null) return discard?.call();
+
+      final key = choice.owner.keyFor(choice.session);
+      final draft = ref.read(draftStoreProvider).drafts[key];
+      final request = await read(totalAttachmentBytes(draft?.attachments ?? const []));
+      if (!mounted) return;
+      final session = choice.session;
+      String? target;
+      if (session != null &&
+          choice.owner == ref.read(chatDraftOwnerProvider) &&
+          ref.read(activeAgentBackendProvider) == null &&
+          (request.text.isNotEmpty || request.attachments.isNotEmpty)) {
+        if (session != ref.read(currentSessionProvider)) ref.read(currentSessionProvider.notifier).select(session);
+        target = key;
+      }
+      ref.read(composeInboxProvider.notifier).push(request.forDraft(target, instruction: choice.instruction));
+    } finally {
+      done.complete();
+    }
+  }
+
+  // Without a choice, the new draft's existing attachments count against intake.
+  int get _heldDraftBytes =>
+      totalAttachmentBytes(ref.read(draftStoreProvider).drafts['new']?.attachments ?? const []);
+
   Future<void> _onEntry(LauncherEntry entry) async {
+    // A call can start after Android has launched a return but before the intent is delivered.
+    bool keepCall() => entry.phoneReturn && ref.read(voiceCallOpenProvider);
+    if (keepCall()) return;
     final generation = ++_entryGeneration;
     var selection = entry is OpenChatEntry && entry.draftId != null
         ? ref.read(currentSessionProvider.notifier).selectionRevision
         : null;
     if (selection != null) _lastDraftEntry = generation;
-    bool current() => mounted && generation >= _lastDraftEntry &&
+    bool current() =>
+        mounted &&
+        !keepCall() &&
+        generation >= _lastDraftEntry &&
         (selection == null ||
-            (generation == _entryGeneration && ref.read(currentSessionProvider.notifier).selectionRevision == selection));
+            (generation == _entryGeneration &&
+                ref.read(currentSessionProvider.notifier).selectionRevision == selection));
     if (entry is OpenChatEntry) {
       // A cold start may still be reading her saved sessions.
       await ref.read(companionSessionsProvider.notifier).ready;
@@ -168,13 +292,30 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
         if (voice) await _untilResumed();
         if (mounted) await _compose(ComposeRequest(text: text, voice: voice));
       case ScreenshotEntry(:final path):
-        final draft = ref.read(draftStoreProvider).drafts['new'];
+        final session = ref.read(currentSessionProvider);
+        final owner = ref.read(chatDraftOwnerProvider);
+        final share = IncomingShare(files: [SharedFile(path: path, name: path.split('/').last)]);
+        if (ref.read(agentShareTargetProvider) case final agent?) {
+          // A screenshot is an editable draft, just like a shared image. Pin
+          // the host and engine before reading the short-lived capture.
+          return _placeAgentShare(agent, (held) async {
+            final request = await ComposeRequest.fromShare(share, heldBytes: held);
+            if (mounted) await _untilResumed();
+            return request;
+          });
+        }
+        await ref.read(petPrefsProvider.notifier).ready;
+        if (!mounted) return ComposeRequest.discardShare(share);
+        // A screenshot shortcut explicitly asks to open a draft, even when
+        // the cached file is gone. A regular share has no such destination.
+        final here = ref.read(petPrefsProvider).screenshotHere && ref.read(activeAgentBackendProvider) == null;
+        final target = owner.keyFor(here ? session : null);
+        final draft = ref.read(draftStoreProvider).drafts[target];
         // Reuse share intake's validation and cache cleanup; unlike an opened
         // file, this copy belongs only to this pending attachment.
         final request = await ComposeRequest.fromShare(
-          IncomingShare(
-            files: [SharedFile(path: path, name: path.split('/').last)],
-          ),
+          share,
+          targetDraftKey: target,
           heldBytes: totalAttachmentBytes(draft?.attachments ?? const []),
         );
         await _untilResumed();
@@ -192,6 +333,10 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
             ref.read(composeInboxProvider.notifier).push(ComposeRequest(problems: [problem]));
             return;
           }
+        }
+        if (draftId == null && agentTarget(host, sessionId) != null) {
+          ref.read(chatAlertsProvider.notifier).open(host, sessionId);
+          return;
         }
         // Always select the host: it also stops a pending restore of the last
         // one from switching away on a cold start (as notification taps do).
@@ -221,7 +366,7 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
         if (mounted) await openCompanionAssistant(context, ref, entry);
       case OpenCompanionEntry(:final room):
         // Never _showChat: closing the room would end her turn, and she is no chat.
-        if (room && mounted) await showCompanionRoom(context, ref);
+        if (room && mounted && !keepCall()) await showCompanionRoom(context, ref);
     }
   }
 
@@ -244,15 +389,21 @@ class _SystemEntryHostState extends ConsumerState<SystemEntryHost> {
   /// A file opened with the app that no feature registered for.
   Future<bool> _onFile(Uri uri) async {
     if (uri.scheme != 'file') return false;
+    if (ref.read(agentShareTargetProvider) case final target?) {
+      await _placeAgentShare(target, (held) => ComposeRequest.fromFile(uri.toFilePath(), heldBytes: held));
+      return true;
+    }
+    if (_chooseShareChat) {
+      await _placeShare((held) => ComposeRequest.fromFile(uri.toFilePath(), heldBytes: held));
+      return true;
+    }
     final request = await ComposeRequest.fromFile(uri.toFilePath(), heldBytes: _heldDraftBytes);
     if (!mounted) return false;
     await _compose(request);
     return true;
   }
 
-  /// Queues [request] for the new-chat composer. If the person keeps a page
-  /// with unsaved edits open, it still lands there, ready for when they're
-  /// back.
+  /// A request can wait for the composer if a page with unsaved edits stays open.
   Future<void> _compose(ComposeRequest request) async {
     final revealed = await _showChat();
     if (!mounted) return;

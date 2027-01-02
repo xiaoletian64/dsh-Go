@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dsh_app/tavern/deferred_tavern.dart';
+import 'package:dsh_app/tavern/tavern_archive.dart';
+import 'package:dsh_app/tavern/tavern_live2d.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/tavern/tavern_character_page.dart';
@@ -18,6 +21,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/test_fonts.dart';
+
+class _BrokenShelf extends PreviewTavern {
+  final deleted = <String>[];
+  bool missingSource = false;
+
+  @override
+  Stream<List<TavernCharacter>> watchCharacters() => Stream.error(const FormatException('broken card'));
+
+  @override
+  Future<List<TavernCardStorage>> characterStorage() async => [
+    if (deleted.isEmpty) (character: const TavernCharacter(id: 'damaged', name: 'bad-card.png'), bytes: 24 * 1024 * 1024),
+    (character: const TavernCharacter(id: 'healthy', name: 'good'), bytes: 8192),
+  ];
+
+  @override
+  Future<void> deleteCharacter(String characterId) async {
+    if (missingSource) throw const FileSystemException('missing', '/test/card.json');
+    deleted.add(characterId);
+  }
+}
 
 Widget _app() => ProviderScope(
   overrides: [tavernProvider.overrideWith((ref) => PreviewTavern(tick: const Duration(milliseconds: 1)))],
@@ -200,6 +223,61 @@ void main() {
       find.descendant(of: find.byKey(const ValueKey('tavern-continue')), matching: find.text('刚刚')),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a failed shelf still offers storage and confirms the chosen card before deletion', (tester) async {
+    final broken = _BrokenShelf();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          tavernProvider.overrideWithValue(broken),
+          tavernBackupPickerProvider.overrideWithValue((use) => use('/test/backup.zip')),
+          tavernLive2dRootProvider.overrideWithValue(() async => throw UnsupportedError('no Live2D folder')),
+        ],
+        child: MaterialApp(
+          theme: withTestFonts(buildLightTheme()),
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: const TavernHomePage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('管理角色卡存储'));
+    await tester.pumpAndSettle();
+    expect(find.text('24 MB'), findsOneWidget);
+    final trash = find.byKey(const ValueKey('tavern-remove-card-damaged'));
+    await tester.tap(trash);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('bad-card.png'), findsWidgets);
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
+    await tester.pumpAndSettle();
+    expect(broken.deleted, isEmpty);
+
+    broken.missingSource = true;
+    await tester.tap(trash);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('文件损坏就从备份恢复'), findsOneWidget);
+    expect(broken.deleted, isEmpty);
+    expect(trash, findsOneWidget);
+    expect(find.text('备份整个酒馆'), findsOneWidget);
+    await tester.tap(find.text('从备份恢复'));
+    await tester.pumpAndSettle();
+    expect(find.text('用这份备份替换现在的酒馆？'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
+    await tester.pumpAndSettle();
+
+    broken.missingSource = false;
+    await tester.tap(trash);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(broken.deleted, ['damaged']);
+    expect(trash, findsNothing);
+    expect(find.text('good'), findsOneWidget);
   });
 
   testWidgets('a tavern that could not open says so, and retry opens it again', (tester) async {

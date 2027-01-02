@@ -20,12 +20,14 @@ import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_navigator.dart';
 import '../engine_settings/engine_settings_page.dart';
+import '../remote/managed_ssh_restart.dart';
 import '../share_code/plugin_share_sheet.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'config/plugin_config_entries.dart';
 import 'connector_accounts.dart';
 import 'engagement_widgets.dart';
+import 'market_bookmark_button.dart';
 import 'market_disclaimer.dart';
 import 'market_widgets.dart';
 import 'official_connectors.dart' show isOfficialConnectorPackage;
@@ -33,6 +35,7 @@ import 'plugin_reload_action.dart';
 import 'native/native_plugin_section.dart';
 import 'plugin_actions.dart';
 import 'plugin_load_status.dart';
+import 'plugin_description.dart';
 import 'plugin_widgets.dart';
 import 'seats/plugin_seam_controls.dart';
 import 'seats/plugin_web_places.dart';
@@ -74,9 +77,13 @@ Future<void> _openLink(BuildContext context, String url) async {
   }
 }
 
+/// Clock used to decide whether a publish date falls in the current year.
+/// Tests pin this so golden dates do not drift across year boundaries.
+DateTime Function() pluginDetailClock = DateTime.now;
+
 String _date(DateTime t) {
   final local = t.toLocal();
-  return local.year == DateTime.now().year
+  return local.year == pluginDetailClock().year
       ? appL10n.monthDay(local)
       : appL10n.hubPluginYearMonth(local.year, '${local.month}');
 }
@@ -151,6 +158,7 @@ class MarketPluginSheet extends ConsumerWidget {
         SheetHeader(
           l10n.hubPluginDetails,
           actions: [
+            MarketBookmarkButton(package: plugin.name),
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: EngagementLikeButton(target: target, stats: itemStats, compact: true),
@@ -181,6 +189,8 @@ class MarketPluginSheet extends ConsumerWidget {
                   ...marketEntryBadges(context, entry),
                   if (status == MarketInstallStatus.updateAvailable)
                     PluginBadge(l10n.marketUpdateAvailable, tone: PluginBadgeTone.official),
+                  if (status == MarketInstallStatus.installed && job?.phase == PluginInstallPhase.succeeded)
+                    PluginBadge(job!.phaseLabel),
                   if (entry.featured) PluginBadge(l10n.hubPluginFeatured, tone: PluginBadgeTone.featured),
                   if (entry.webOnly) PluginBadge(l10n.hubPluginWebOnly),
                   if (entry.isGitSource) PluginBadge(l10n.marketGitBadge),
@@ -211,10 +221,7 @@ class MarketPluginSheet extends ConsumerWidget {
                 const SizedBox(height: 20),
                 MarketScreenshots(urls: listing.screenshots),
               ],
-              if (description != null) ...[
-                const SizedBox(height: 16),
-                SelectableText(description, style: theme.textTheme.bodyMedium?.copyWith(height: 1.7)),
-              ],
+              if (description != null) ...[const SizedBox(height: 16), PluginDescription(description)],
               if (features.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 MarketMetaChips(title: l10n.marketFeaturesTitle, labels: features, tone: PluginBadgeTone.official),
@@ -449,34 +456,18 @@ class BundleSheet extends ConsumerWidget {
     final bundle = bundles?.where((b) => b.name == name).firstOrNull ?? initial;
     final gone = bundles != null && !bundles.any((b) => b.name == name && bundleGroup(b) != BundleGroup.hidden);
     final job = ref.watch(pluginInstallsProvider.select((jobs) => jobs[name]));
-    final summary = bundle.summary(ref.watch(nativeLocaleProvider));
+    final restart =
+        !gone && host != null && !host.isLocal && job?.phase == PluginInstallPhase.succeeded && job!.needsRestart
+        ? RemoteDshRestart.capture(context, host.client)
+        : null;
+    final locale = ref.watch(nativeLocaleProvider);
+    final summary = bundle.summary(locale);
     final error = bundleErrorText(bundle);
     final canSwitch = bundle.readOnlyReason == null && (bundle.installed || bundle.optional) && !gone;
     final configSource = ref.watch(pluginConfigProvider);
     final config = configSource.value;
     final configurable = bundleSettingsRows(bundle, config);
-    // Native forms cover their own rows, not a sibling's custom config page.
-    final configuredRows = {for (final row in configurable) row.rowId};
-    final configSeat = PluginSeat(slot: Slots.bundleConfig, placement: SeatPlacement.row, package: bundle.name);
-    final configSeats = <PluginSeat>[];
-    if (!bundle.official && !gone && bundle.enabled) {
-      if (configurable.isEmpty && !ref.watch(seatPlanProvider(configSeat.request)).isEmpty) {
-        configSeats.add(configSeat);
-      } else {
-        for (final row in bundle.rows) {
-          if (configuredRows.contains(row.rowId)) continue;
-          final seat = PluginSeat(
-            slot: Slots.rowConfig,
-            placement: SeatPlacement.row,
-            package: bundle.name,
-            cell: '${bundle.name}#${row.rowId}',
-          );
-          if (ref.watch(seatPlanProvider(seat.request)).visible.any((item) => !item.occupant.inferred)) {
-            configSeats.add(seat);
-          }
-        }
-      }
-    }
+    final configSeats = gone ? const <PluginSeat>[] : bundleConfigSeats(ref, bundle, configurable);
 
     // Local installs can't be shared; a market entry adds the picture card.
     final shareable = !gone && sharedPluginFromBundle(bundle) != null;
@@ -520,10 +511,7 @@ class BundleSheet extends ConsumerWidget {
                 // 卸载 is this sheet's own button.
                 MarketBlockedBox(version: bundle.version!),
               ],
-              if (summary != null) ...[
-                const SizedBox(height: 16),
-                SelectableText(summary, style: theme.textTheme.bodyMedium?.copyWith(height: 1.7)),
-              ],
+              if (summary != null) ...[const SizedBox(height: 16), PluginDescription(summary)],
               if (error.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 PluginFailureBox(
@@ -567,6 +555,17 @@ class BundleSheet extends ConsumerWidget {
               ListPageCard(
                 margin: EdgeInsets.zero,
                 children: [
+                  if (restart != null)
+                    ListPageRow(
+                      icon: AppIcons.restart,
+                      title: l10n.pluginsRestartPending,
+                      value: restart.label,
+                      chevron: true,
+                      onTap: () {
+                        Navigator.pop(context);
+                        unawaited(restart.run());
+                      },
+                    ),
                   if (bundle.version case final version?) ListPageRow(title: l10n.commonVersion, value: version),
                   if (update != null)
                     ListPageRow(
@@ -587,7 +586,7 @@ class BundleSheet extends ConsumerWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                   child: Text(
-                    [for (final row in bundle.rows) row.meta?.title?.resolve() ?? row.moduleName]
+                    [for (final row in bundle.rows) row.meta?.title?.resolve(locale) ?? row.moduleName]
                         .join(l10n.hubPluginComponentSeparator),
                     style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.6),
                   ),
@@ -639,13 +638,13 @@ class BundleSheet extends ConsumerWidget {
                           icon: AppIcons.configure,
                           title: configurable.length == 1
                               ? l10n.commonSettings
-                              : row.meta?.title?.resolve() ?? row.rowId,
+                              : row.meta?.title?.resolve(locale) ?? row.rowId,
                           chevron: true,
                           onTap: () => unawaited(
                             openSettingsPage(
                               context,
                               row.rowId,
-                              title: configurable.length == 1 ? bundle.title() : row.meta?.title?.resolve(),
+                              title: configurable.length == 1 ? bundle.title(locale) : row.meta?.title?.resolve(locale),
                             ),
                           ),
                         ),
@@ -724,7 +723,10 @@ class BundleSheet extends ConsumerWidget {
         onPressed: job?.isActive ?? false
             ? null
             : () => unawaited(
-                runPluginInstall(context, PluginInstallRequest(name: bundle.name, spec: spec, title: bundle.title())),
+                runPluginInstall(
+                  context,
+                  PluginInstallRequest(name: bundle.name, spec: spec, title: bundle.title(l10n.localeName)),
+                ),
               ),
         child: Text(job?.isActive ?? false ? l10n.hubPluginInstalling : l10n.commonInstall),
       );
@@ -770,6 +772,32 @@ class BundleSheet extends ConsumerWidget {
       onPressed: () => unawaited(removePluginBundle(context, bundle, ownerRoute: ownerRoute)),
     );
   }
+}
+
+/// Custom settings destinations shared by plugin detail and the shortcuts page.
+List<PluginSeat> bundleConfigSeats(WidgetRef ref, PluginBundle bundle, List<PluginBundleRow> configurable) {
+  if (bundle.official || !bundle.enabled) return const [];
+  // Native forms cover their own rows, not a sibling's custom config page.
+  final configuredRows = {for (final row in configurable) row.rowId};
+  final configSeat = PluginSeat(slot: Slots.bundleConfig, placement: SeatPlacement.row, package: bundle.name);
+  final configSeats = <PluginSeat>[];
+  if (configurable.isEmpty && !ref.watch(seatPlanProvider(configSeat.request)).isEmpty) {
+    configSeats.add(configSeat);
+  } else {
+    for (final row in bundle.rows) {
+      if (configuredRows.contains(row.rowId)) continue;
+      final seat = PluginSeat(
+        slot: Slots.rowConfig,
+        placement: SeatPlacement.row,
+        package: bundle.name,
+        cell: '${bundle.name}#${row.rowId}',
+      );
+      if (ref.watch(seatPlanProvider(seat.request)).visible.any((item) => !item.occupant.inferred)) {
+        configSeats.add(seat);
+      }
+    }
+  }
+  return configSeats;
 }
 
 /// Rows of [bundle] with a settings page (a row id is its settings

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -29,8 +30,8 @@ NoticeChatItem notice({String kind = 'error', String code = 'TIMEOUT', String me
       failure: LlmFailure(code: code, message: message),
     );
 
-TurnTrace turn() =>
-    TurnTrace(turn: 1, startSeq: 0, start: DateTime(2026), endSeq: 10, end: DateTime(2026), spans: const []);
+TurnTrace turn({List<TraceSpan> spans = const []}) =>
+    TurnTrace(turn: 1, startSeq: 0, start: DateTime(2026), endSeq: 10, end: DateTime(2026), spans: spans);
 
 Future<ChatHarness> mount(WidgetTester tester, ChatState state, {ModelCatalog? catalog}) async {
   usePhoneView(tester);
@@ -42,6 +43,45 @@ Future<ChatHarness> mount(WidgetTester tester, ChatState state, {ModelCatalog? c
 
 void main() {
   setUpAll(loadTestFonts);
+  testWidgets('a completed reasoning-only turn explains the empty answer without a retry', (tester) async {
+    final start = DateTime(2026);
+    final trace = TurnTrace(
+      turn: 1,
+      startSeq: 1,
+      start: start,
+      endSeq: 4,
+      end: start,
+      endReason: const TurnEndReason('completed'),
+      spans: [TraceSpan(kind: TraceKind.model, step: 1, seq: 3, start: start, end: start, hasReasoning: true)],
+    );
+    final reply = assistant(3, '', reasoning: 'hidden thoughts');
+    await mount(tester, ChatState(loading: false, items: [user(2, 'q'), reply], turns: [trace]));
+    expect(find.text('模型只返回了思考内容，没有正文。'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+    expect(reply.text, isEmpty);
+  });
+  testWidgets('status 413 on INVALID_REQUEST explains the size limit without exposing the response', (tester) async {
+    const message = 'private provider response';
+    await mount(
+      tester,
+      ChatState(
+        loading: false,
+        items: [
+          user(1, 'retained original'),
+          const NoticeChatItem(
+            seq: 10,
+            kind: 'error',
+            text: message,
+            failure: LlmFailure(code: 'INVALID_REQUEST', status: 413, message: message),
+          ),
+        ],
+        turns: [turn()],
+      ),
+    );
+    expect(find.text('请求太大，请缩短内容或减少附件后重试'), findsOneWidget);
+    expect(find.textContaining(message), findsNothing);
+  });
+
   testWidgets('a text-only failed turn retries the original prompt', (tester) async {
     final harness = await mount(tester, ChatState(loading: false, items: [user(1, '原文'), notice()], turns: [turn()]));
     expect(find.text('重试'), findsOneWidget);
@@ -80,6 +120,26 @@ void main() {
       expect(harness.controllers['s1']!.sent, isEmpty);
     });
   }
+  testWidgets('discarding a failed copy while running keeps the new draft and never withdraws', (tester) async {
+    final failed = PendingPrompt(requestId: 'lost', text: 'unsent', time: DateTime(2026), failureSeq: 7);
+    final harness = await mount(tester, ChatState(loading: false, running: true, items: [notice()], pending: [failed]));
+    await tester.enterText(find.byType(TextField), 'new draft');
+    await tester.pump();
+    await tester.tap(find.text('丢弃'));
+    await pumpFrames(tester, 4);
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
+    await pumpFrames(tester, 4);
+    expect(find.text('unsent'), findsOneWidget);
+    await tester.tap(find.text('丢弃'));
+    await pumpFrames(tester, 4);
+    await tester.tap(find.widgetWithText(FilledButton, '丢弃'));
+    await pumpFrames(tester, 8);
+    expect(find.text('未送达 · 已保留'), findsNothing);
+    expect(harness.controllers['s1']!.withdrawn, isEmpty);
+    expect(harness.controllers['s1']!.sent, isEmpty);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'new draft');
+  });
+
   testWidgets('a failed submission stays editable with attachments without overwriting a newer draft', (tester) async {
     final image = DraftAttachment.sniff('saved.png', tinyPng);
     final failed = PendingPrompt(
@@ -96,18 +156,29 @@ void main() {
     expect(find.text('发送中'), findsNothing);
     await tester.tap(find.text('编辑后重发'));
     await pumpFrames(tester, 4);
-    expect(find.byType(AlertDialog), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField), 'edited original');
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    final field = find.byWidgetPredicate((w) => w is TextField && w.controller?.text == 'retained original');
+    await tester.enterText(field, 'edited original');
+    await pumpFrames(tester, 2);
+    // A tap beside the sheet asks before dropping what was typed.
+    await tester.tapAt(const Offset(200, 20));
     await pumpFrames(tester, 4);
+    expect(find.text(appL10n.botsDiscardTitle), findsOneWidget);
+    await tester.tap(find.text(appL10n.botsKeepEditing));
+    await pumpFrames(tester, 4);
+    expect(find.text('edited original'), findsOneWidget);
+    await tester.tapAt(const Offset(200, 20));
+    await pumpFrames(tester, 4);
+    await tester.tap(find.text(appL10n.botsDiscard));
+    await pumpFrames(tester, 8);
     expect(find.text('retained original'), findsOneWidget);
     expect(harness.controllers['s1']!.sent, isEmpty);
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'newer draft');
     await tester.tap(find.text('编辑后重发'));
     await pumpFrames(tester, 4);
-    await tester.enterText(find.byType(TextFormField), 'edited original');
-    await tester.tap(find.widgetWithText(TextButton, '发送'));
-    await pumpFrames(tester, 4);
+    await tester.enterText(field, 'edited original');
+    await pumpFrames(tester, 2);
+    await tester.tap(find.widgetWithText(FilledButton, '发送'));
+    await pumpFrames(tester, 8);
     expect(harness.controllers['s1']!.sent, ['edited original']);
     expect(harness.controllers['s1']!.sentAttachments.single, [image]);
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'newer draft');
@@ -148,7 +219,7 @@ void main() {
         pending: [PendingPrompt(requestId: 'failed', text: 'retained', time: DateTime(2026), failureSeq: 10)],
       ),
     );
-    expect(find.text('当前模型不支持此推理档位，请调整档位或换模型'), findsOneWidget);
+    expect(find.text('当前模型不支持这个思考深度，请换一档或换模型'), findsOneWidget);
     expect(find.widgetWithText(TextButton, '重试'), findsNothing);
     expect(harness.controllers['s1']!.models, isEmpty);
     await tester.tap(find.widgetWithText(TextButton, '换模型'));
@@ -175,6 +246,54 @@ void main() {
       expect(harness.controllers['s1']!.sent, ['继续']);
     });
   }
+  for (final (code, message, continuation) in [
+    ('ATTACHMENT_NOT_FOUND', 'missing', 10),
+    ('ATTACHMENT_CORRUPT', 'bad image', null),
+    ('UNKNOWN', 'Attachment object is missing.', null),
+  ]) {
+    testWidgets('$code explains how to restore attachments instead of blindly sending again', (tester) async {
+      final harness = await mount(
+        tester,
+        ChatState(
+          loading: false,
+          conversationContinuation: continuation,
+          items: [
+            user(1, '再看之前的图'),
+            notice(code: code, message: message),
+          ],
+          turns: [turn()],
+        ),
+      );
+      expect(find.text('原附件已失效，请重新添加'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, '重试'), findsNothing);
+      expect(find.widgetWithText(TextButton, '继续'), findsNothing);
+      await tester.tap(find.text('原附件已失效，请重新添加'));
+      await pumpFrames(tester);
+      expect(find.textContaining(message), findsOneWidget);
+      expect(harness.controllers['s1']!.sent, isEmpty);
+    });
+  }
+
+  testWidgets('a throttled bridge reply offers retry and keeps the original error behind the summary', (tester) async {
+    const message = 'Rate limit exceeded for provider, try again in 30s';
+    await mount(
+      tester,
+      ChatState(
+        loading: false,
+        items: [
+          user(1, '原文'),
+          notice(code: 'QUOTA', message: message),
+        ],
+        turns: [turn()],
+      ),
+    );
+    expect(find.textContaining(message), findsNothing);
+    expect(find.widgetWithText(TextButton, '重试'), findsOneWidget);
+    await tester.tap(find.text('请求太频繁，稍后再试'));
+    await pumpFrames(tester);
+    expect(find.textContaining(message), findsOneWidget);
+  });
+
   testWidgets('a turn with attachments continues without resending attachments', (tester) async {
     final prompt = UserChatItem(
       seq: 1,
@@ -247,6 +366,16 @@ void main() {
       await pumpFrames(tester, 3);
       return harness;
     }
+
+    testWidgets('a session refusing an old custom model offers a fresh selection', (tester) async {
+      final harness = await refused(tester, 'UNKNOWN', 'custom-route/example is not allowed for this Session');
+      expect(find.widgetWithText(TextButton, '重试'), findsNothing);
+      final before = harness.catalogReads;
+      await tester.tap(find.widgetWithText(TextButton, '换模型'));
+      await pumpFrames(tester, 4);
+      expect(harness.catalogReads, before + 1);
+      expect(find.text('选择模型'), findsOneWidget);
+    });
 
     testWidgets('an unsupported model offers 换模型: a fresh catalog, then the sheet', (tester) async {
       final harness = await refused(tester, 'MODEL_UNSUPPORTED', unsupported);
@@ -386,15 +515,16 @@ void main() {
     );
     const onAccount = ModelSelection(provider: deepSeekAccountRoute, model: 'deepseek-v4-pro', reasoningEffort: 'low');
 
-    ChatState missingKeyChat({ModelSelection? model, String message = 'missing'}) => ChatState(
-      loading: false,
-      model: model,
-      items: [
-        user(1, '原文'),
-        notice(code: 'MISSING_CREDENTIAL', message: message),
-      ],
-      turns: [turn()],
-    );
+    ChatState missingKeyChat({ModelSelection? model, String message = 'missing', List<TraceSpan> spans = const []}) =>
+        ChatState(
+          loading: false,
+          model: model,
+          items: [
+            user(1, '原文'),
+            notice(code: 'MISSING_CREDENTIAL', message: message),
+          ],
+          turns: [turn(spans: spans)],
+        );
 
     test('deepSeekKeyMissing distinguishes DeepSeek key, pi-ai routes, lapsed subscriptions, and null failure', () {
       expect(deepSeekKeyMissing(notice(code: 'MISSING_CREDENTIAL', message: 'missing')), isTrue);
@@ -418,6 +548,12 @@ void main() {
       expect(kept?.provider, deepSeekAccountRoute);
       expect(kept?.model, 'deepseek-v4-pro');
       expect(kept?.reasoningEffort, 'low');
+
+      final unpinned = accountRouteFor(
+        testAccountCatalog,
+        const ModelSelection(provider: 'deepseek-official', model: 'deepseek-v4-pro'),
+      );
+      expect(unpinned!.reasoningEffort, isNull);
 
       final fallback = accountRouteFor(testAccountCatalog, officialMax);
       expect(fallback?.provider, deepSeekAccountRoute);
@@ -498,6 +634,27 @@ void main() {
       expect(find.text('这段对话还在走 API Key 渠道'), findsNothing);
     });
 
+    testWidgets('a missing key on a custom route goes to channels even without the pi-ai prefix', (tester) async {
+      const custom = ModelSelection(provider: 'trae', model: 'deepseek-v4-pro');
+      await mount(tester, missingKeyChat(model: custom), catalog: testAccountCatalog);
+      expect(find.text('该渠道还没填 API Key'), findsOneWidget);
+      await tester.tap(find.text('去设置'));
+      await pumpFrames(tester, 5);
+      expect(find.byType(ProvidersPage), findsOneWidget);
+    });
+
+    testWidgets('a recorded third-party error stays on its channel after choosing DeepSeek', (tester) async {
+      final failed = missingKeyChat(
+        model: officialLow,
+        spans: [
+          TraceSpan(kind: TraceKind.model, step: 1, seq: 3, start: DateTime(2026), provider: 'trae', model: 'v4'),
+        ],
+      );
+      await mount(tester, failed, catalog: testAccountCatalog);
+      expect(find.text('该渠道还没填 API Key'), findsOneWidget);
+      expect(find.text('改用 DeepSeek 账号'), findsNothing);
+    });
+
     testWidgets('double-tapping Use DeepSeek account while switching sends the turn only once', (tester) async {
       final harness = await mount(tester, missingKeyChat(model: officialLow), catalog: testAccountCatalog);
       final chat = harness.controllers['s1']!;
@@ -550,6 +707,87 @@ void main() {
       expect(find.text('这段对话还在走 API Key 渠道'), findsOneWidget);
     });
   });
+  testWidgets('#4626 the Codex auth hint shows a local command and keeps the response folded', (tester) async {
+    final transcript = AgentTranscript()
+      ..reset([
+        {'type': 'turn.start', 'turn': 1},
+        {
+          'type': 'turn.end',
+          'turn': 1,
+          'reason': {'kind': 'error', 'category': 'unauthorized', 'message': 'provider response body'},
+        },
+        {'type': 'notice', 'key': 'codex-hint:auth', 'level': 'error', 'text': 'untrusted hint body'},
+      ]);
+    final items = transcript.items.whereType<NoticeChatItem>();
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: Column(children: [for (final item in items) NoticeRow(item: item, fromAgent: true)]),
+        ),
+      ),
+    );
+    expect(find.text('登录已失效，请重新登录'), findsOneWidget);
+    expect(find.text('在主机上运行 codex login'), findsOneWidget);
+    expect(find.text('本轮出错了'), findsNothing);
+    expect(find.textContaining('provider response body'), findsNothing);
+    expect(find.textContaining('untrusted hint body'), findsNothing);
+    await tester.tap(find.text('详情'));
+    await pumpFrames(tester, 4);
+    expect(find.text('unauthorized\nprovider response body'), findsOneWidget);
+    expect(find.textContaining('untrusted hint body'), findsNothing);
+  });
+
+  testWidgets('#4626 a replaced agent error folds its new details', (tester) async {
+    final transcript = AgentTranscript();
+    Future<void> show(String text) async {
+      transcript.apply([
+        {'type': 'notice', 'key': 'request', 'level': 'error', 'text': text},
+      ]);
+      final item = transcript.items.whereType<NoticeChatItem>().single;
+      await tester.pumpWidget(testApp(Scaffold(body: NoticeRow(item: item, fromAgent: true))));
+      await pumpFrames(tester, 4);
+    }
+
+    await show('first error');
+    await tester.tap(find.text('详情'));
+    await pumpFrames(tester, 4);
+    expect(find.text('first error'), findsOneWidget);
+    await show('another response body');
+    expect(find.textContaining('another response body'), findsNothing);
+    expect(find.text('详情'), findsOneWidget);
+  });
+
+  testWidgets('#4626 Codex errors retain their category and disclose the failed turn on request', (tester) async {
+    final transcript = AgentTranscript()
+      ..reset([
+        {'type': 'turn.start', 'turn': 1},
+        {
+          'type': 'turn.end',
+          'turn': 1,
+          'reason': {'kind': 'error', 'category': 'usage-limit-exceeded', 'message': 'raw limit explanation'},
+        },
+      ]);
+    final item = transcript.items.whereType<NoticeChatItem>().single;
+    await tester.pumpWidget(testApp(Scaffold(body: NoticeRow(item: item, fromAgent: true))));
+    expect(find.text('账号额度已用完'), findsOneWidget);
+    expect(find.textContaining('raw limit explanation'), findsNothing);
+    await tester.tap(find.text('详情'));
+    await pumpFrames(tester, 4);
+    expect(find.text('usage-limit-exceeded\nraw limit explanation'), findsOneWidget);
+    await tester.tap(find.text('收起'));
+    await pumpFrames(tester, 4);
+    expect(find.textContaining('raw limit explanation'), findsNothing);
+  });
+
+  testWidgets('#4626 unstructured agent errors have an accessible disclosure too', (tester) async {
+    const item = NoticeChatItem(seq: 1, kind: 'error', text: 'Unexpected backend response');
+    await tester.pumpWidget(testApp(const Scaffold(body: NoticeRow(item: item, fromAgent: true))));
+    expect(find.text(item.text), findsNothing);
+    await tester.tap(find.text('详情'));
+    await pumpFrames(tester, 4);
+    expect(find.text(item.text), findsOneWidget);
+  });
+
   testWidgets('raw failure details are disclosed only on request', (tester) async {
     await tester.pumpWidget(testApp(Scaffold(body: NoticeRow(item: notice()))));
     expect(find.textContaining('raw English error'), findsNothing);

@@ -512,6 +512,18 @@ final class IOSPhoneScreenTests: XCTestCase {
     XCTAssertFalse(IOSPhoneScreen.keyboardHint([]))
   }
 
+  func testInputInspectionKeepsFullResolutionOCRAndSensitiveHintsWithoutAReadbackPreview() async throws {
+    let input = try reply(picture(width: 721, height: 1511))
+    let secret = text("Password")
+    let screen = IOSPhoneScreen(recognize: { image in
+      XCTAssertEqual(image.width, 721)
+      XCTAssertEqual(image.height, 1511)
+      return [secret]
+    }, annotationWillRender: { XCTFail("Input inspection must not produce a preview") })
+    let evidence = try await screen.inspectInput(reply: input, binding: binding, current: { true })
+    XCTAssertTrue(evidence.sensitive)
+  }
+
   func testInputInspectionReturnsLocalHintsWithoutInventingAFieldType() async throws {
     let keyboard = [text("QWERTYUIOP", x: 0.05, y: 0.30, width: 0.9, height: 0.04),
       text("ASDFGHJKL", x: 0.05, y: 0.22, width: 0.9, height: 0.04), text("Synthetic typed sentence")]

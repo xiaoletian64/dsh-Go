@@ -2,6 +2,7 @@
 // tokens, shapes, typography, and each chat component that reads them.
 
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_header.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
@@ -182,6 +183,49 @@ void main() {
     expect(plain.codeTextStyle(AppType.mono()), AppType.mono());
   });
 
+  test('#1702 zero width omits the border even for outlined variants', () {
+    for (final corner in ThemeCornerStyle.values) {
+      final style = DshThemeStyle(
+        pack: ThemePack(
+          id: 'plain',
+          name: 'Plain',
+          shapes: ThemeShapeSpec(cornerStyle: corner, borderWidth: 0),
+        ),
+      );
+      expect((style.cardShape(Colors.black) as OutlinedBorder).side.style, BorderStyle.none);
+      expect((style.bubbleShape(Colors.black, 0.8) as OutlinedBorder).side.style, BorderStyle.none);
+      expect(style.shapeFor(BorderRadius.zero, const BorderSide()).side.style, BorderStyle.none);
+    }
+    expect(AppShape.outlined(Colors.black, width: 0).side.style, BorderStyle.none);
+    expect(AppShape.outlined(Colors.black, width: 0.5).side.style, BorderStyle.solid);
+  });
+
+  test('#1702 glass uses its own edge width independently of the highlight', () {
+    int strokes(double width, Color rim) {
+      final style = GlassStyle(
+        fill: Colors.white,
+        fallbackFill: Colors.white,
+        hairline: Colors.black,
+        hairlineWidth: width,
+        rim: rim,
+      );
+      final GlassFinish finish = (
+        shape: const RoundedRectangleBorder(),
+        style: style,
+        direction: TextDirection.ltr,
+        fill: Colors.white,
+        filter: null,
+      );
+      final canvas = TestRecordingCanvas();
+      finish.edge.paint(canvas, const Size(96, 48));
+      return canvas.invocations.length;
+    }
+
+    expect(strokes(0, Colors.transparent), 0);
+    expect(strokes(0.5, Colors.transparent), 1);
+    expect(strokes(0, Colors.white), 1);
+  });
+
   test('shapes: one corner style, absolute radii, an uneven bubble', () {
     final style = _theme(_pack).extension<DshThemeStyle>()!;
     final card = style.cardShape() as BeveledRectangleBorder;
@@ -239,8 +283,35 @@ void main() {
     expect(find.descendant(of: find.byType(UserBubble), matching: find.byType(Row)), findsNothing);
   });
 
+  testWidgets('the default theme offers framed replies and keeps the message menu', (tester) async {
+    await _pump(
+      tester,
+      null,
+      AssistantMessage(item: assistant(2, '好。'), showActions: true),
+      overrides: [
+        settingsProvider.overrideWith(
+          () => TestSettings(const AppSettings(loaded: true, assistantStyle: ThemeAssistantStyle.leftRule)),
+        ),
+      ],
+    );
+    final decoration = _decorationOf<BoxDecoration>(tester, find.byType(AssistantMessage));
+    expect((decoration.border! as Border).left.width, 2.5);
+    expect(find.byTooltip('复制'), findsOneWidget);
+    final reply = tester.widget<Semantics>(find.byKey(const ValueKey('reply')));
+    expect(reply.properties.onLongPress, isNotNull);
+  });
+
   testWidgets('assistant quote: full-width tinted card, rule token, label', (tester) async {
-    await _pump(tester, _pack, AssistantMessage(item: assistant(2, '好。')));
+    await _pump(
+      tester,
+      _pack,
+      AssistantMessage(item: assistant(2, '好。')),
+      overrides: [
+        settingsProvider.overrideWith(
+          () => TestSettings(const AppSettings(loaded: true, assistantStyle: ThemeAssistantStyle.card)),
+        ),
+      ],
+    );
     expect(find.text('向导'), findsOneWidget);
     final theme = Theme.of(tester.element(find.byType(AssistantMessage)));
     final quote = _decorationOf<BoxDecoration>(tester, find.byType(AssistantMessage));

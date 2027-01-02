@@ -89,6 +89,12 @@ abstract final class AppMotion {
     bounce: 0.2,
   );
 
+  /// 液态弹出([LiquidPop])的高度:比宽度慢半拍、多晃一下。
+  static final liquidSpring = SpringDescription.withDurationAndBounce(
+    duration: const Duration(milliseconds: 420),
+    bounce: 0.38,
+  );
+
   /// 分段控件的滑块落位。
   static final thumbSpring = SpringDescription.withDurationAndBounce(
     duration: const Duration(milliseconds: 320),
@@ -105,6 +111,7 @@ abstract final class AppMotion {
   ///
   /// [popCurve] 只驱动一段 10% 的缩放,差 1% 已经看不出来,路由不用等尾巴。
   static final popCurve = SpringCurve(popSpring, within: 0.01);
+  static final liquidCurve = SpringCurve(liquidSpring, within: 0.02);
   static final thumbCurve = SpringCurve(thumbSpring);
   static final riseCurve = SpringCurve(riseSpring);
 

@@ -47,6 +47,7 @@ import 'package:dsh_app/ui/chat/widgets/attachments.dart' show AttachButton;
 import 'package:dsh_app/ui/chat/widgets/live_clock.dart';
 import 'package:dsh_app/ui/chat/widgets/whale_tail.dart';
 import 'package:dsh_app/ui/common/side_insets.dart';
+import 'package:dsh_app/ui/providers/provider_form_page.dart' show ModelPickerSheet;
 import 'package:dsh_app/ui/remote/agent_api_key_form_page.dart';
 import 'package:dsh_app/ui/remote/agent_api_keys_page.dart';
 import 'package:dsh_app/ui/remote/agent_settings_page.dart';
@@ -64,6 +65,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/composer_fakes.dart' show FakeRpcCarrier;
 import '../chat/support/harness.dart';
@@ -374,8 +376,16 @@ class _FakeSocket extends Stream<dynamic> implements WebSocket {
 
   @override
   Future<dynamic> close([int? code, String? reason]) async {
+    closeCode = code;
+    closeReason = reason;
     if (!_out.isClosed) unawaited(_out.close());
   }
+
+  @override
+  int? closeCode;
+
+  @override
+  String? closeReason;
 
   @override
   Duration? pingInterval;
@@ -384,9 +394,28 @@ class _FakeSocket extends Stream<dynamic> implements WebSocket {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// A connection whose agent channel is [_FakeSocket]; nothing else is asked.
+/// The drawer reads saved sessions over HTTP, separate from the agent channel.
 class _FakeAgentHost extends DshConnection {
   _FakeAgentHost() : super(Uri.parse('http://127.0.0.1:9'));
+
+  @override
+  Future<DshHttpResponse> get(
+    String path, {
+    Map<String, String>? query,
+    Map<String, String>? headers,
+    Duration? timeout,
+    bool followRedirects = true,
+    int? maxResponseBytes,
+  }) async {
+    if (path != '$agentBackendsPath/sessions') throw StateError('unexpected GET $path');
+    final history = {
+      'sessions': [
+        {'id': 'login', 'title': '修复登录重复提交', 'cwd': '/work/dsh.go'},
+        {'id': 'tests', 'title': '补齐离线状态测试', 'cwd': '/work/dsh.go'},
+      ],
+    };
+    return DshHttpResponse(200, 'application/json', utf8.encode(jsonEncode(history)));
+  }
 
   @override
   Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) async => _FakeSocket();
@@ -1024,7 +1053,7 @@ class _FixedChoice extends AgentBackendChoiceController {
   String? build() => choice;
 
   @override
-  Future<void> select(String? backendId) async => state = backendId;
+  Future<void> select(String? backendId, {bool temporary = false}) async => state = backendId;
 }
 
 /// New-chat defaults as kept on the phone: Claude and agy have had a session
@@ -1079,7 +1108,11 @@ List<Override> _overrides({
   AppSettings settings = const AppSettings(loaded: true, apiKey: testKey),
 }) => [
   accountWalletBalanceProvider.overrideWithValue(null),
-  activeConnectionProvider.overrideWithValue(AsyncData<HostConnection?>(_connection())),
+  activeConnectionProvider.overrideWith((ref) {
+    final connection = _connection();
+    ref.onDispose(connection.client.close);
+    return AsyncData<HostConnection?>(connection);
+  }),
   localConnectionProvider.overrideWith(NoLocalEngine.new),
   localRuntimeProvider.overrideWith(StaticRuntime.new),
   modelCatalogProvider.overrideWith((ref) async => testCatalog),
@@ -1263,6 +1296,8 @@ BuildContext _chatContext(WidgetTester tester) => tester.element(find.byType(Age
 
 void main() {
   group('agent gallery', skip: _outDir == null ? 'set DSH_AGENT_GALLERY_OUT=<folder> to render the PNGs' : false, () {
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
     setUpAll(() async {
       await loadTestFonts();
       await WhaleSprites.load();
@@ -1435,7 +1470,14 @@ void main() {
         '6-channel-models',
         overrides: _overrides,
         route: customChannel,
-        act: (tester) => tester.tap(find.text('选择')),
+        act: (tester) async {
+          final choose = find.text('选择');
+          await tester.ensureVisible(choose);
+          await tester.pump();
+          await tester.tap(choose);
+          await tester.pump();
+          expect(find.byType(ModelPickerSheet), findsOneWidget);
+        },
       );
 
       // 5. A new chat
@@ -1599,6 +1641,7 @@ void main() {
       shot(
         '11-drawer',
         overrides: () => [..._overrides(), knownAgentsProvider.overrideWith(_Known.new)],
+        act: (tester) async => expect(find.text('修复登录重复提交'), findsOneWidget),
         home: Scaffold(
           body: Align(
             alignment: Alignment.centerLeft,

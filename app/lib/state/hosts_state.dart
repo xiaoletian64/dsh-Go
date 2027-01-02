@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../desktop/platform.dart';
 import '../l10n/l10n.dart';
+import '../links/system_browser.dart';
 import '../remote/link_status.dart';
 import '../remote/relay/dsh_remote_backend.dart';
 import 'android_features.dart';
@@ -17,17 +16,20 @@ import '../remote/relay/webrtc_peer.dart';
 import '../remote/secret_store.dart';
 import '../remote/ssh/ssh_host_config.dart';
 import '../remote/ssh/ssh_transport.dart';
+import 'draft_store.dart' show draftStoreProvider, sshDraftTarget;
+import 'new_chat_modes.dart' show owedSetupsProvider;
 import 'sessions_state.dart';
 import 'read_list_epoch.dart';
+import 'remote_transport.dart';
 
 export '../remote/link_status.dart' show HostLinkStatus, HostLinkPhase, HostLinkStep, HostLinkError, HostLinkErrorKind;
 export '../remote/ssh/ssh_transport.dart' show PresentedHostKey;
 export '../remote/relay/relay_backend.dart' show RelayHost, RelayTrust, RelayUser;
 export '../remote/ssh/ssh_host_config.dart';
 
-/// The kinds of host the app can talk to: this phone's engine, an SSH or relay (DSH Remote) computer, or
+/// The kinds of host the app can talk to: this phone's engine, an SSH or relay (DSH Remote) computer, a DSH Web server, or
 /// a computer with an agent host of its own, this one or one paired through its gateway.
-enum HostKind { local, ssh, relay, computer }
+enum HostKind { local, ssh, relay, computer, direct }
 
 /// Identifies a host: the on-device engine, a saved SSH host, a relay
 /// (ds-harness-remote) device, or a computer (`this`, or a paired one by its key hash). Equality is by kind + id; [name] is only a
@@ -38,6 +40,8 @@ class HostRef {
   static const local = HostRef._(HostKind.local, 'local');
 
   const HostRef.ssh(String id) : this._(HostKind.ssh, id);
+
+  const HostRef.direct(String id) : this._(HostKind.direct, id);
 
   const HostRef.relay(String id, {String? name}) : this._(HostKind.relay, id, name);
 
@@ -67,6 +71,7 @@ class HostRef {
       return switch (map['kind']) {
         'local' => local,
         'ssh' => HostRef.ssh(id),
+        'direct' => HostRef.direct(id),
         'relay' => HostRef.relay(id, name: name is String ? name : null),
         'computer' => HostRef.computer(id),
         _ => fallback,
@@ -90,6 +95,7 @@ class HostRef {
 String hostLabel(HostKind kind, String? name) => switch (kind) {
   HostKind.local => isDesktop ? appL10n.desktopThisComputer : appL10n.commonThisPhone,
   HostKind.ssh => '${_short(name ?? appL10n.stateSshHost)} · SSH',
+  HostKind.direct => '${_short(name ?? appL10n.commonRemoteHost)} · DSH Web',
   HostKind.relay => appL10n.stateHostRemoteLabel(_short(name ?? appL10n.commonRemoteHost)),
   HostKind.computer => _short(name ?? appL10n.commonRemoteHost),
 };
@@ -121,12 +127,55 @@ class HostsState {
   }
 }
 
+// Trust changes don't relocate a workspace, even on first connection.
+String? _viewTarget(SshHostConfig? config) =>
+    config == null ? null : sshDraftTarget(config.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null));
+
+/// Keep the original view at its existing key. Resolve a cold SSH selection
+/// before loading or replaying edits, without rebuilding on the initial read.
+Future<String> hostViewKey(Ref ref, String Function(HostRef) baseKey) async {
+  final host = ref.watch(activeHostProvider);
+  final key = baseKey(host);
+  if (host.kind != HostKind.ssh) return key;
+  final controller = ref.watch(hostsProvider.notifier);
+  ref.listen(hostsProvider, (before, after) {
+    if (before?.loaded != true && before?.readError == null) return;
+    if (_viewTarget(before?.sshById(host.id)) != _viewTarget(after.sshById(host.id))) ref.invalidateSelf();
+  });
+  if (!ref.read(hostsProvider).loaded) await controller.ready;
+  return controller._viewKey(host.id, key);
+}
+
+/// Synchronous cache keys for an open chat use the same saved SSH origin as
+/// its workspace. Returning to the original account still finds legacy files.
+final hostViewOwnerProvider = Provider<String>((ref) {
+  final host = ref.watch(activeHostProvider);
+  final key = '${host.kind.name}.${host.id}';
+  if (host.kind != HostKind.ssh) return key;
+  ref.watch(hostsProvider);
+  return ref.read(hostsProvider.notifier)._viewKey(host.id, key);
+});
+
 /// Saved SSH hosts: configs in SharedPreferences, secrets in [SecretStore].
 class HostsController extends Notifier<HostsState> {
   static const prefsKey = 'remote_ssh_hosts';
 
   SecretStore get _secrets => ref.read(secretStoreProvider);
   Future<void>? _loadAttempt;
+
+  // A retargeted host writes to the other key set. The route and the choice
+  // of credentials are committed together in the preferences record.
+  final _alternate = <String>{};
+  final _uncommitted = <String>{};
+  final _viewOrigins = <String, String>{};
+
+  String _viewKey(String id, String key) {
+    final original = _viewOrigins[id];
+    final current = _viewTarget(state.sshById(id));
+    return original == null || current == null || original == current ? key : '$key@$current';
+  }
+
+  static String _keySet(String id, bool alternate) => alternate ? '$id.alternate' : id;
 
   @override
   HostsState build() {
@@ -151,29 +200,76 @@ class HostsController extends Notifier<HostsState> {
       return;
     }
 
-    var hosts = const <SshHostConfig>[];
+    if (owner.mounted) {
+      state = HostsState(
+        ssh: decodeSaved(raw, alternate: _alternate, viewOrigins: _viewOrigins),
+        loaded: true,
+      );
+    }
+  }
+
+  static List<SshHostConfig> decodeSaved(String? raw, {Set<String>? alternate, Map<String, String>? viewOrigins}) {
     try {
       if (raw != null) {
         final list = jsonDecode(raw);
-        if (list is List) hosts = list.map(SshHostConfig.fromJson).whereType<SshHostConfig>().toList();
+        if (list is List) {
+          final hosts = <SshHostConfig>[];
+          for (final item in list) {
+            final config = SshHostConfig.fromJson(item);
+            if (config == null) continue;
+            if (item['alternateCredentials'] == true) alternate?.add(config.id);
+            if (item['viewOrigin'] case final String origin) viewOrigins?[config.id] = origin;
+            hosts.add(config);
+          }
+          return hosts;
+        }
       }
     } catch (_) {
       // Keep the existing fallback for corrupt JSON in a readable store.
     }
-    if (owner.mounted) state = HostsState(ssh: hosts, loaded: true);
+    return const [];
   }
 
-  Future<bool> _waitForSnapshot() async {
+  // A credential write or a legacy draft migration can yield. Apply the next
+  // edit to the resulting snapshot, even if the previous write failed.
+  Future<void> _edits = Future.value();
+
+  Future<bool> _edit(Future<bool> Function() apply) async {
     final owner = ref;
-    await ready;
-    return owner.mounted && state.loaded;
+    final previous = _edits;
+    final done = Completer<void>();
+    _edits = done.future;
+    try {
+      await previous;
+      if (!owner.mounted) return false;
+      await ready;
+      return owner.mounted && state.loaded && await apply();
+    } finally {
+      done.complete();
+    }
   }
 
   Future<bool> _persist(List<SshHostConfig> hosts) async {
     state = HostsState(ssh: List.unmodifiable(hosts), loaded: true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      return await prefs.setString(prefsKey, jsonEncode([for (final h in hosts) h.toJson()]));
+      final saved = await prefs.setString(
+        prefsKey,
+        jsonEncode([
+          for (final host in hosts)
+            {
+              ...host.toJson(),
+              if (_alternate.contains(host.id)) 'alternateCredentials': true,
+              'viewOrigin': ?_viewOrigins[host.id],
+            },
+        ]),
+      );
+      if (!saved) return false;
+      for (final id in _uncommitted) {
+        await _eraseSecrets(_keySet(id, !_alternate.contains(id)));
+      }
+      _uncommitted.clear();
+      return true;
     } catch (_) {
       return false;
     }
@@ -184,14 +280,58 @@ class HostsController extends Notifier<HostsState> {
   /// password next to its key.
   /// Returns the preferences write result. A false result does not undo the
   /// in-memory config or any completed secret operations.
-  Future<bool> saveSsh(SshHostConfig config, {SshSecrets? secrets}) async {
-    if (!await _waitForSnapshot()) return false;
-    return _saveLoaded(config, secrets: secrets);
-  }
+  Future<bool> saveSsh(SshHostConfig config, {SshSecrets? secrets}) =>
+      _edit(() => _saveLoaded(config, secrets: secrets));
+
+  /// Address-only imports have fresh ids. Keep the existing host and its
+  /// credentials when the same endpoint is imported again.
+  Future<bool> addSshAddresses(List<SshHostConfig> addresses) => _edit(() async {
+    final hosts = [...state.ssh];
+    final seen = {for (final h in hosts) _endpoint(h)};
+    for (final h in addresses) {
+      if (seen.add(_endpoint(h))) hosts.add(h);
+    }
+    // A previous write may have updated memory but failed on disk.
+    return _persist(hosts);
+  });
+
+  static (String, int, String, SshDshMode, (String, int)?) _endpoint(SshHostConfig h) => (
+    h.host.toLowerCase(),
+    h.port,
+    h.user,
+    h.dshMode,
+    h.dshMode == SshDshMode.attachOnly ? (h.remoteHost, h.remotePort) : null,
+  );
 
   Future<bool> _saveLoaded(SshHostConfig config, {SshSecrets? secrets}) async {
+    final previous = state.sshById(config.id);
+    if (previous != null && sshDraftTarget(previous) != sshDraftTarget(config)) {
+      // Stamp legacy drafts from the old saved address even if chat has not
+      // been opened yet in this process.
+      await ref.read(draftStoreProvider.notifier).flush();
+      await ref.read(owedSetupsProvider.notifier).ready;
+      // Commit the legacy view's owner with the new address, even if the
+      // drawer and workspaces have never been opened in this process.
+      final original = _viewTarget(previous)!;
+      if (original != _viewTarget(config)) _viewOrigins.putIfAbsent(config.id, () => original);
+    }
     ref.read(readListCredentialEpochProvider.notifier).advance();
-    if (secrets != null) await _writeSecrets(config, secrets);
+    if (secrets != null) {
+      final id = config.id;
+      // A refused save keeps the edited route usable. Further edits must
+      // keep using that slot until a retry commits the latest host list.
+      final switchKeys = previous != null && _endpoint(previous) != _endpoint(config) && !_uncommitted.contains(id);
+      final alternate = _alternate.contains(id) != switchKeys;
+      await _writeSecrets(_keySet(id, alternate), config, secrets);
+      if (switchKeys) {
+        _uncommitted.add(id);
+        if (alternate) {
+          _alternate.add(id);
+        } else {
+          _alternate.remove(id);
+        }
+      }
+    }
     final hosts = [...state.ssh];
     final index = hosts.indexWhere((h) => h.id == config.id);
     if (index >= 0) {
@@ -202,8 +342,7 @@ class HostsController extends Notifier<HostsState> {
     return _persist(hosts);
   }
 
-  Future<void> _writeSecrets(SshHostConfig config, SshSecrets secrets) async {
-    final id = config.id;
+  Future<void> _writeSecrets(String id, SshHostConfig config, SshSecrets secrets) async {
     Future<void> put(String key, String? value) async {
       if (value == null || value.isEmpty) {
         await _secrets.delete(key);
@@ -212,25 +351,46 @@ class HostsController extends Notifier<HostsState> {
       }
     }
 
-    if (config.auth == SshAuthMethod.password) {
-      await put(SshSecrets.passwordKey(id), secrets.password);
-      await _secrets.delete(SshSecrets.privateKeyKey(id));
-      await _secrets.delete(SshSecrets.passphraseKey(id));
-    } else {
+    if (config.auth == SshAuthMethod.privateKey) {
       await put(SshSecrets.privateKeyKey(id), secrets.privateKey?.trim());
       await put(SshSecrets.passphraseKey(id), secrets.passphrase);
       await _secrets.delete(SshSecrets.passwordKey(id));
+    } else {
+      await put(SshSecrets.passwordKey(id), config.auth == SshAuthMethod.password ? secrets.password : null);
+      await _secrets.delete(SshSecrets.privateKeyKey(id));
+      await _secrets.delete(SshSecrets.passphraseKey(id));
     }
     // A failure writing the credential the person just entered must be
     // reported as that failure, not hidden behind unrelated token cleanup.
     await put(
       SshSecrets.attachTokenKey(id),
-      config.dshMode == SshDshMode.attachOnly ? secrets.attachToken?.trim() : null,
+      config.dshMode == SshDshMode.attachOnly && config.attachTokenFile == null ? secrets.attachToken?.trim() : null,
     );
   }
 
+  /// Only read credentials used by this connection. A locked store is not
+  /// evidence of a missing key, and the raw platform error may contain secrets.
+  Future<SshSecrets> connectionSecrets(SshHostConfig host, {bool includeAttachToken = true}) async {
+    final id = _keySet(host.id, _alternate.contains(host.id));
+    final store = _secrets;
+    final key = host.auth == SshAuthMethod.privateKey;
+    final token = includeAttachToken && host.dshMode == SshDshMode.attachOnly && host.attachTokenFile == null;
+    try {
+      return SshSecrets(
+        password: host.auth == SshAuthMethod.password ? await store.read(SshSecrets.passwordKey(id)) : null,
+        privateKey: key ? await store.read(SshSecrets.privateKeyKey(id)) : null,
+        passphrase: key ? await store.read(SshSecrets.passphraseKey(id)) : null,
+        attachToken: token ? await store.read(SshSecrets.attachTokenKey(id)) : null,
+      );
+    } catch (_) {
+      throw HostLinkError(HostLinkErrorKind.unavailable, appL10n.remoteSshCredentialsReadFailed);
+    }
+  }
+
   /// Editors need a complete read before writing the loaded credentials back.
-  Future<SshSecrets> loadSecrets(String id, {bool throwOnReadError = false}) async {
+  Future<SshSecrets> loadSecrets(String hostId, {bool throwOnReadError = false}) async {
+    final id = _keySet(hostId, _alternate.contains(hostId));
+
     Future<String?> get(String key) async {
       try {
         return await _secrets.read(key);
@@ -250,9 +410,20 @@ class HostsController extends Notifier<HostsState> {
 
   /// Removes the host and its secrets; switches back to 本机 if it was active.
   /// Returns whether the host list was saved; credential cleanup remains best effort.
-  Future<bool> removeSsh(String id) async {
-    if (!await _waitForSnapshot()) return false;
+  Future<bool> removeSsh(String id) => _edit(() async {
+    await ref.read(draftStoreProvider.notifier).flush();
+    await ref.read(owedSetupsProvider.notifier).ready;
     final saved = await _persist([...state.ssh.where((h) => h.id != id)]);
+    _alternate.remove(id);
+    _uncommitted.remove(id);
+    _viewOrigins.remove(id);
+    await _eraseSecrets(id);
+    await _eraseSecrets(_keySet(id, true));
+    unawaited(ref.read(activeHostProvider.notifier).forget((h) => h == HostRef.ssh(id)));
+    return saved;
+  });
+
+  Future<void> _eraseSecrets(String id) async {
     for (final key in [
       SshSecrets.passwordKey(id),
       SshSecrets.privateKeyKey(id),
@@ -263,34 +434,37 @@ class HostsController extends Notifier<HostsState> {
         await _secrets.delete(key);
       } catch (_) {}
     }
-    unawaited(ref.read(activeHostProvider.notifier).forget((h) => h == HostRef.ssh(id)));
-    return saved;
   }
+
+  /// A refused write leaves the in-memory list up to date. Retrying must
+  /// save that list, without deleting credentials for a re-added host.
+  Future<bool> retrySshListSave() => _edit(() => _persist(state.ssh));
 
   /// Trust on first use: remembers the key the person accepted.
-  Future<void> pinHostKey(String id, PresentedHostKey key) async {
-    if (!await _waitForSnapshot()) return;
-    final host = state.sshById(id);
-    if (host == null) return;
-    await _saveLoaded(host.copyWith(hostKeyType: () => key.type, hostKeyFingerprint: () => key.fingerprint));
-  }
+  Future<bool> pinHostKey(SshHostConfig expected, PresentedHostKey key) => _setHostKey(expected, key);
 
   /// Forgets the pinned key (after the person confirmed the machine changed).
-  Future<void> resetHostKey(String id) async {
-    if (!await _waitForSnapshot()) return;
-    final host = state.sshById(id);
-    if (host == null) return;
-    await _saveLoaded(host.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null));
-  }
+  Future<bool> resetHostKey(SshHostConfig expected) => _setHostKey(expected, null);
+
+  Future<bool> _setHostKey(SshHostConfig expected, PresentedHostKey? key) => _edit(() async {
+    final host = state.sshById(expected.id);
+    // The confirmation was for the connection shown in the prompt, not
+    // whichever machine happens to use the same saved id when it returns.
+    if (host == null ||
+        host.connectionKey != expected.connectionKey ||
+        host.hostKeyFingerprint != expected.hostKeyFingerprint) {
+      return false;
+    }
+    return _saveLoaded(host.copyWith(hostKeyType: () => key?.type, hostKeyFingerprint: () => key?.fingerprint));
+  });
 
   /// Updates concurrent Hive membership in place without touching secrets or host key.
-  Future<bool> setSshJoinHive(String id, bool joinHive) async {
-    if (!await _waitForSnapshot()) return false;
+  Future<bool> setSshJoinHive(String id, bool joinHive) => _edit(() async {
     final host = state.sshById(id);
     if (host == null) return false;
     if (host.joinHive == joinHive) return true;
     return _saveLoaded(host.copyWith(joinHive: joinHive));
-  }
+  });
 }
 
 final hostsProvider = NotifierProvider<HostsController, HostsState>(HostsController.new);
@@ -556,6 +730,7 @@ final relayBackendProvider = Provider<RelayBackend>((ref) {
     // flutter_webrtc has no HarmonyOS implementation: straight to the relay,
     // not two handshakes that fail on the way there.
     peerConnector: ref.watch(webRtcAvailableProvider) ? flutterPeerConnector : null,
+    loadTransportPreference: () => ref.read(remoteTransportProvider.future),
     loadCompactHistory: () async {
       await history.ready;
       return ref.read(remoteCompactHistoryProvider);
@@ -578,23 +753,16 @@ final relayBackendProvider = Provider<RelayBackend>((ref) {
 /// WebViews), the browser elsewhere.
 typedef UrlOpener = Future<bool> Function(Uri url);
 
-final urlOpenerProvider = Provider<UrlOpener>(
-  (ref) => (url) async {
-    // HarmonyOS's url_launcher answers the in-app mode with a developer's toast.
-    if (Platform.operatingSystem == 'ohos') return launchUrl(url, mode: LaunchMode.externalApplication);
-    try {
-      return await launchUrl(url, mode: LaunchMode.inAppBrowserView);
-    } catch (_) {
-      return launchUrl(url, mode: LaunchMode.externalApplication);
-    }
-  },
-);
+final urlOpenerProvider = Provider<UrlOpener>((ref) => openBrowserLink);
+
+enum RelayLoginMethod { password, browser }
 
 class RelayAccountState {
   const RelayAccountState({
     this.available = false,
     this.server = '',
     this.user,
+    this.expiredLogin,
     this.hosts = const [],
     this.providers = const [],
     this.loggingIn = false,
@@ -608,6 +776,15 @@ class RelayAccountState {
   final String server;
   final RelayUser? user;
   final List<RelayHost> hosts;
+
+  /// Only the sign-in method survives a confirmed expiry, never the account
+  /// or its host directory. A server switch or explicit logout drops it.
+  final RelayLoginMethod? expiredLogin;
+  RelayLoginMethod? get loginMethod => switch (user) {
+    null => expiredLogin,
+    RelayUser(provider: 'password') => RelayLoginMethod.password,
+    _ => RelayLoginMethod.browser,
+  };
 
   /// Providers the Server offers for browser sign-in ([RelayAuthProvider.id]
   /// is what [RelayAccountController.login] takes).
@@ -634,6 +811,7 @@ class RelayAccountState {
 
   RelayAccountState copyWith({
     RelayUser? Function()? user,
+    RelayLoginMethod? Function()? expiredLogin,
     List<RelayHost>? hosts,
     List<RelayAuthProvider>? providers,
     bool? loggingIn,
@@ -645,6 +823,7 @@ class RelayAccountState {
     available: available,
     server: server,
     user: user != null ? user() : this.user,
+    expiredLogin: expiredLogin != null ? expiredLogin() : this.expiredLogin,
     hosts: hosts ?? this.hosts,
     providers: providers ?? this.providers,
     loggingIn: loggingIn ?? this.loggingIn,
@@ -658,7 +837,9 @@ class RelayAccountState {
 /// DSH Remote account: login via browser + polling, host list with presence.
 class RelayAccountController extends AsyncNotifier<RelayAccountState> {
   RelayLoginSession? _login;
+  int _browserAttempt = 0;
   int _epoch = 0;
+  int _hostRead = 0;
 
   RelayBackend get _backend => ref.read(relayBackendProvider);
 
@@ -695,9 +876,17 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     session?.cancel();
   }
 
-  Future<void> _signedOut(int epoch, RelayBackend backend) async {
+  Future<void> _signedOut(int epoch, RelayBackend backend, {bool expired = false}) async {
+    _hostRead++;
     state = AsyncData(
-      _now.copyWith(user: () => null, hosts: const [], loggingIn: false, loginUrl: () => null, refreshing: false),
+      _now.copyWith(
+        user: () => null,
+        expiredLogin: () => expired ? _now.loginMethod : null,
+        hosts: const [],
+        loggingIn: false,
+        loginUrl: () => null,
+        refreshing: false,
+      ),
     );
     final providers = await _loginProviders(backend);
     if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(providers: providers));
@@ -714,9 +903,9 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
   }
 
   /// Opens the sign-in page of [providerId] (default: the Server's first
-  /// provider) and waits for the account to authorize this device.
-  Future<void> login({String? providerId}) async {
-    if (_now.loggingIn) return;
+  /// provider). Only this attempt authorizing this device returns true.
+  Future<bool> login({String? providerId}) async {
+    if (_now.loggingIn) return false;
     final backend = _backend;
     final epoch = ++_epoch;
     ref.read(readListCredentialEpochProvider.notifier).advance();
@@ -728,28 +917,34 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
       session.completed.ignore();
       if (!_isCurrent(epoch, backend)) {
         session.cancel();
-        return;
+        return false;
       }
       _login = session;
       state = AsyncData(_now.copyWith(loginUrl: () => session.loginUrl));
-      final opened = await ref.read(urlOpenerProvider)(session.loginUrl);
-      if (!_isCurrent(epoch, backend)) return;
-      if (!opened) {
-        state = AsyncData(_now.copyWith(error: () => appL10n.stateHostBrowserFailed));
-      }
+      // The platform can keep the browser launch pending until the app resumes.
+      // Authorization (including a copied link) must still complete independently.
+      unawaited(openLoginBrowser());
       final user = await session.completed;
-      if (!_isCurrent(epoch, backend)) return;
+      if (!_isCurrent(epoch, backend)) return false;
       var failed = false;
       final hosts = await backend.listHosts(refresh: true).catchError((Object _) {
         failed = true;
         return const <RelayHost>[];
       });
-      if (!_isCurrent(epoch, backend)) return;
+      if (!_isCurrent(epoch, backend)) return false;
       state = AsyncData(
-        _now.copyWith(user: () => user, hosts: hosts, hostsFailed: failed, loggingIn: false, loginUrl: () => null),
+        _now.copyWith(
+          user: () => user,
+          expiredLogin: () => null,
+          hosts: hosts,
+          hostsFailed: failed,
+          loggingIn: false,
+          loginUrl: () => null,
+        ),
       );
+      return true;
     } catch (e) {
-      if (!_isCurrent(epoch, backend)) return;
+      if (!_isCurrent(epoch, backend)) return false;
       state = AsyncData(
         _now.copyWith(
           loggingIn: false,
@@ -757,8 +952,26 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
           error: () => e is HostLinkError ? e.message : appL10n.stateSignInFailed,
         ),
       );
+      return false;
     } finally {
       if (_isCurrent(epoch, backend)) _login = null;
+    }
+  }
+
+  /// Retry the same server session, without replacing its pending authorization.
+  Future<void> openLoginBrowser() async {
+    final session = _login;
+    if (session == null) return;
+    final attempt = ++_browserAttempt;
+    bool opened;
+    try {
+      opened = await ref.read(urlOpenerProvider)(session.loginUrl);
+    } catch (_) {
+      opened = false;
+    }
+    if (attempt != _browserAttempt || !identical(session, _login)) return;
+    if (!opened || _now.error != null) {
+      state = AsyncData(_now.copyWith(error: () => opened ? null : appL10n.stateHostBrowserFailed));
     }
   }
 
@@ -790,22 +1003,25 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     } catch (_) {
       return; // unreadable credentials don't prove a sign-out
     }
-    if (_isCurrent(epoch, backend) && user == null) await _signedOut(epoch, backend);
+    if (_isCurrent(epoch, backend) && user == null) await _signedOut(epoch, backend, expired: true);
   }
 
   Future<void> refresh() async {
     if (!_now.signedIn) return;
     final backend = _backend;
     final epoch = _epoch;
+    // A manual check or a removal can overtake an automatic presence read.
+    final read = ++_hostRead;
+    bool current() => read == _hostRead && _isCurrent(epoch, backend);
     state = AsyncData(_now.copyWith(refreshing: true));
     try {
       final hosts = await backend.listHosts(refresh: true);
-      if (!_isCurrent(epoch, backend)) return;
+      if (!current()) return;
       state = AsyncData(_now.copyWith(hosts: hosts, hostsFailed: false, refreshing: false, error: () => null));
     } catch (_) {
-      if (!_isCurrent(epoch, backend)) return;
+      if (!current()) return;
       await recheck();
-      if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(refreshing: false, hostsFailed: true));
+      if (current()) state = AsyncData(_now.copyWith(refreshing: false, hostsFailed: true));
     }
   }
 
@@ -820,7 +1036,14 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     await (backend as RelayHostRemovalBackend).removeHost(host);
     if (!_isCurrent(epoch, backend)) return;
     unawaited(ref.read(activeHostProvider.notifier).forget((h) => h == HostRef.relay(host.id)));
-    state = AsyncData(_now.copyWith(hosts: [for (final h in _now.hosts) if (h.id != host.id) h]));
+    state = AsyncData(
+      _now.copyWith(
+        hosts: [
+          for (final h in _now.hosts)
+            if (h.id != host.id) h,
+        ],
+      ),
+    );
     unawaited(refresh());
   }
 }

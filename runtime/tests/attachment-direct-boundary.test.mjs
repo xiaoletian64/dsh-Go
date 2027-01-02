@@ -1,21 +1,21 @@
-// Real directory permissions and the public file attachment API; no injected errno.
+// Real directory permissions and the public file and image attachment APIs; no injected errno.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPaths } from '../direct/paths.mjs';
 
 const direct = Symbol.for('dsh.go.direct');
+const prefix = process.env.DSH_TEST_PREFIX ?? process.env.DSH_PREFIX;
 const permissions = { skip: process.platform === 'win32' || process.getuid?.() === 0
   ? 'requires non-root POSIX DAC permissions' : false };
 const bytes = Buffer.from('attachment content after an installed-root barrier');
 let loaded;
 async function createStore(home, contexts) {
   if (!loaded) {
-    const prefix = process.env.DSH_TEST_PREFIX ?? process.env.DSH_PREFIX;
     if (!prefix) throw new Error('Set DSH_TEST_PREFIX or DSH_PREFIX to a patched runtime');
     const load = name => import(pathToFileURL(join(resolve(prefix), 'node_modules/@deepseek-ai', name, 'lib/index.js')));
     loaded = Promise.all([load('cordis'), load('dsh-attachment-local')]);
@@ -61,7 +61,7 @@ async function fixture(t, { mounted = false, enabled = true } = {}) {
     for await (const chunk of store.readFileStream(ref)) chunks.push(chunk);
     return Buffer.concat(chunks);
   };
-  return { rootfs, outside, home, restrict, save, read };
+  return { rootfs, outside, home, store, restrict, save, read };
 }
 
 function traceStorage(t) {
@@ -86,6 +86,18 @@ test('a first Direct attachment syncs new home ancestors through rootfs without 
   assert.deepEqual(trace.synced.slice(0, 3), [dirname(f.home), dirname(dirname(f.home)), f.rootfs]);
   assert.equal(trace.opened.includes(f.outside), false);
   assert.deepEqual(trace.failed, []);
+});
+
+test('a first Direct image survives a save and read without syncing the host root', permissions, async t => {
+  const f = await fixture(t);
+  const sharp = createRequire(resolve(prefix, 'package.json'))('sharp');
+  const data = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
+  const trace = traceStorage(t);
+  const ref = await f.store.saveImage({ data, mediaType: 'image/png', name: 'sample.png' });
+  assert.deepEqual(Buffer.from((await f.store.readImage(ref)).data), data);
+  assert.ok(trace.synced.includes(f.rootfs));
+  assert.equal(trace.opened.includes(f.outside), false);
+  assert.equal(trace.opened.includes(parse(f.home).root), false);
 });
 
 test('a failed Direct home barrier is not cached and a later attachment save can retry', permissions, async t => {

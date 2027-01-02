@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:path_provider/path_provider.dart';
 
 import '../channels.dart';
+import '../save_file.dart';
 
 /// What the Windows shell would run rather than show. Opening these would let a file an agent wrote
 /// start itself, so they are shown in their folder instead.
@@ -183,6 +184,12 @@ Future<Object?> handleFilesChannel(String method, Object? arguments) async {
       }
       return null;
     case 'saveToDownloads':
+      final name = (args['name'] as String).split(RegExp(r'[\\/]')).last;
+      if (args['chooseLocation'] == true) {
+        final target = await desktopSaveLocation(name);
+        if (target == null) return null;
+        return copyDesktopFile(File(args['path'] as String), target);
+      }
       final os = debugFilesOperatingSystem ?? Platform.operatingSystem;
       final downloads = await (debugDownloadsDirectory ?? getDownloadsDirectory)();
       final folder = resolveDesktopDownloadsFolder(
@@ -194,7 +201,6 @@ Future<Object?> handleFilesChannel(String method, Object? arguments) async {
         throw PlatformException(code: 'downloads_unavailable', message: 'Downloads directory is unavailable');
       }
       await folder.create(recursive: true);
-      final name = (args['name'] as String).split(RegExp(r'[\\/]')).last;
       return saveDownload(File(args['path'] as String), folder, name);
     case 'resolveGuest':
       return null;

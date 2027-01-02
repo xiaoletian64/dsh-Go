@@ -11,7 +11,7 @@ import '../../l10n/l10n.dart';
 import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/ios_guest_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../session/workspace_files.dart' show formatBytes;
 import '../settings/settings_widgets.dart';
 import '../theme/theme.dart';
@@ -37,25 +37,14 @@ class LinuxSection extends ConsumerWidget {
 
   Future<void> _confirmUninstall(BuildContext context, WidgetRef ref) async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.iosLinuxUninstall),
-        content: Text(l10n.iosLinuxUninstallBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.iosLinuxUninstallConfirm),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.iosLinuxUninstallTitle,
+      body: l10n.iosLinuxUninstallBody,
+      action: l10n.iosLinuxUninstallConfirm,
+      danger: true,
     );
-    if (ok != true) return;
+    if (!ok) return;
     Feel.thud();
     await ref.read(iosGuestProvider.notifier).uninstall();
   }

@@ -29,7 +29,7 @@ export class CapabilityRuntime {
   }
   currentLease(e) {
     return this.alive(e)
-      && (!e.media || this.core.registration(e.pkg, 'media', e.media)?.token === e.mediaToken);
+      && (!e.clips || e.clips.every(clip => this.core.registration(e.pkg, 'media', clip.id)?.token === clip.token));
   }
   sweep() {
     for (const e of [...this.leases.values()]) if (!this.currentLease(e)) this.revoke(e);
@@ -73,12 +73,12 @@ export class CapabilityRuntime {
       if (!prepared.has(effect.instance)) {
         prepared.add(effect.instance);
         const restart = e && effects.some(next => next.instance === effect.instance && isStart(next)
-          && (e.roles.has(next.type) || (next.type === 'audio' && e.media !== undefined)));
+          && (e.roles.has(next.type) || (next.type === 'audio' && e.clips !== undefined)));
         if (e && (restart || !deepEqual(e.scope, scope.scope))) { this.revoke(e); e = undefined; }
       }
       const roleKey = `${effect.instance}/${effect.type}`;
-      // One generation cannot represent two starts of the same role in a batch.
-      if (start && started.has(roleKey)) return reject();
+      // A batch can supply several ordered clips for one audio role.
+      if (start && started.has(roleKey) && (effect.type !== 'audio' || e.audioStopping)) return reject();
       const media = effect.type === 'audio' && start ? effect.src.slice(6) : undefined;
       const reg = media && this.core.registration(rec.pkg, 'media', media);
       if (media && !reg) return reject();
@@ -92,7 +92,7 @@ export class CapabilityRuntime {
       }
       if (!start && !e.roles.has(effect.type)) return reject();
       if (start) { e.roles.add(effect.type); started.add(roleKey); }
-      if (media) { e.media = media; e.mediaToken = reg.token; e.key = effect.key; }
+      if (media) (e.clips ??= []).push({ id: media, token: reg.token, key: effect.key });
       if (effect.type === 'audio' && effect.op === 'stop') { e.audioStopping = true; e.download?.abort(); }
       if (effect.type === 'overlay' && start) e.overlay = effect.id;
       if (effect.type === 'overlay' && effect.id !== e.overlay) return reject();
@@ -135,10 +135,10 @@ export class CapabilityRuntime {
     if ([...url.searchParams.keys()].some(k => k !== 'lease' && k !== 'key') || url.searchParams.getAll('lease').length !== 1 || url.searchParams.getAll('key').length > 1) fail(400, 'bad-request', 'invalid media query');
     const e = this.leases.get(url.searchParams.get('lease'));
     const key = url.searchParams.has('key') ? url.searchParams.get('key') : undefined;
-    if (!ID.test(id) || !e || e.pkg !== pkg || e.media !== id || e.key !== key || (key !== undefined && !KEY.test(key))
+    if (!ID.test(id) || !e || e.pkg !== pkg || !e.clips?.some(clip => clip.id === id && clip.key === key) || (key !== undefined && !KEY.test(key))
       || !e.roles.has('audio') || e.audioStopping || e.conn.ws.closed || !this.alive(e)) fail(404, 'not-found', 'no active media lease');
     const reg = this.core.registration(pkg, 'media', id);
-    if (!reg || reg.token !== e.mediaToken) { this.revoke(e); fail(404, 'not-found', 'media was unloaded'); }
+    if (!reg || !this.currentLease(e)) { this.revoke(e); fail(404, 'not-found', 'media was unloaded'); }
     if (req.aborted || res.destroyed) fail(410, 'cancelled', 'media cancelled');
     if (this.mediaBusy.size >= L.mediaConcurrent || this.mediaBusy.has(pkg)) fail(429, 'rate-limited', 'media busy');
     this.mediaBusy.add(pkg);
@@ -158,8 +158,7 @@ export class CapabilityRuntime {
     const transfer = async () => {
       const result = await call(reg.def, { ...e.scope }, { key, locale: e.locale, signal: controller.signal });
       // Registration changes precede the deferred sweep; their old bytes must not be published.
-      if (controller.signal.aborted || !this.alive(e) || !this.leases.has(e.lease)
-        || this.core.registration(pkg, 'media', id)?.token !== reg.token) fail(410, 'cancelled', 'media cancelled');
+      if (controller.signal.aborted || !this.currentLease(e) || !this.leases.has(e.lease)) fail(410, 'cancelled', 'media cancelled');
       if (!result || !(result.body instanceof Uint8Array) || !AUDIO_TYPES.has(result.contentType)) fail(502, 'invalid-media', 'expected bounded audio bytes and supported MIME');
       if (result.body.byteLength === 0 || result.body.byteLength > L.mediaBytes) fail(413, 'too-large', 'audio must be 1..16 MiB');
       // Keep the slot and cancellation live until Node has finished the response.

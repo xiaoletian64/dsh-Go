@@ -63,6 +63,7 @@ class RemoteNetworkDiagnostics {
     this.roundTripTime,
     this.fallbackReason,
     this.peerNetwork,
+    this.directTiming,
   });
 
   final RemoteTransportMode? transportMode;
@@ -71,7 +72,46 @@ class RemoteNetworkDiagnostics {
   final Duration? roundTripTime;
   final RemoteNetworkFallbackReason? fallbackReason;
   final RemotePeerNetworkInfo? peerNetwork;
+  final RemoteDirectTiming? directTiming;
   final DateTime observedAt;
+}
+
+/// Client-side timestamps for the initial LAN/P2P attempt, even if TURN or
+/// Relay won. Missing stages were not observed. No signaling data is retained.
+class RemoteDirectTiming {
+  const RemoteDirectTiming({
+    required this.requestAtEpochMs,
+    required this.acceptedAtEpochMs,
+    required this.iceLookupMs,
+    required this.budgetMs,
+    this.offerAtEpochMs,
+    this.answerAtEpochMs,
+    this.localHostCandidateAtEpochMs,
+    this.remoteHostCandidateAtEpochMs,
+  });
+
+  final int requestAtEpochMs;
+  final int acceptedAtEpochMs;
+  final int iceLookupMs;
+  final int budgetMs;
+  final int? offerAtEpochMs;
+  final int? answerAtEpochMs;
+
+  /// First host-type candidate seen in each direction. A host candidate
+  /// alone does not prove the peers share a subnet or can reach each other.
+  final int? localHostCandidateAtEpochMs;
+  final int? remoteHostCandidateAtEpochMs;
+
+  Map<String, int> toJson() => {
+    'requestAtEpochMs': requestAtEpochMs,
+    'acceptedAtEpochMs': acceptedAtEpochMs,
+    'iceLookupMs': iceLookupMs,
+    'budgetMs': budgetMs,
+    'offerAtEpochMs': ?offerAtEpochMs,
+    'answerAtEpochMs': ?answerAtEpochMs,
+    'localHostCandidateAtEpochMs': ?localHostCandidateAtEpochMs,
+    'remoteHostCandidateAtEpochMs': ?remoteHostCandidateAtEpochMs,
+  };
 }
 
 /// Identities bound into the Noise prologue.

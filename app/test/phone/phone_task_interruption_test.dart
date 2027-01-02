@@ -64,7 +64,7 @@ void main() {
     expect(find.byKey(const ValueKey('phone-task-interruption')), findsOneWidget);
     expect(find.text('上次手机任务中途中断'), findsOneWidget);
     expect(find.textContaining('android_shell · nohup sleep'), findsOneWidget);
-    expect(find.textContaining('手机操控照常可用'), findsOneWidget);
+    expect(find.textContaining('去对应应用看看结果'), findsOneWidget);
     await tester.tap(find.text('我已核对，继续使用')); await settlePhone(tester);
     expect(native.callsOf('acknowledgeTaskInterruption').single.arguments, {'batchToken': batch});
     expect(find.byKey(const ValueKey('phone-task-interruption')), findsNothing);

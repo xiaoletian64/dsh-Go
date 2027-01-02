@@ -358,9 +358,10 @@
         "before-send",
         "attach",
         "prompt",
-        "open-params"
+        "open-params",
+        "draft.replace"
       ],
-      "description": "App-negotiated feature names usable in `requires` and WS hello/welcome `features` (includes app-side features `prompt` and `open-params` that are not declared in `capabilities`)."
+      "description": "App-negotiated feature names usable in `requires` and WS hello/welcome `features` (includes app-side features `prompt`, `open-params` and `draft.replace` that are not declared in `capabilities`)."
     },
     "backends": {
       "type": "array",
@@ -461,9 +462,55 @@
         "icon": {
           "$ref": "#/$defs/iconName"
         },
+        "shape": {
+          "enum": ["pill", "ring"],
+          "description": "Use a compact progress ring instead of the default pill."
+        },
+        "tone": {
+          "enum": ["good", "warn", "bad", "info", "muted"]
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Completion for a ring strip, from 0 to 1."
+        },
         "text": {
           "$ref": "#/$defs/text",
-          "description": "Static fallback, <= 24 characters."
+          "description": "Static fallback, <= 60 characters."
+        },
+        "segments": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "description": "One line with 2 or 3 labels sharing the 60-character strip budget.",
+          "items": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "tone": {
+                "enum": [
+                  "good",
+                  "warn",
+                  "bad",
+                  "info",
+                  "muted"
+                ]
+              },
+              "align": {
+                "enum": [
+                  "left",
+                  "center",
+                  "right"
+                ]
+              }
+            }
+          }
         },
         "panel": {
           "$ref": "#/$defs/id",

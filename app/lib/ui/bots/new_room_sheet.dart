@@ -11,6 +11,7 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/bots_state.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -28,7 +29,6 @@ Future<void> showNewRoomSheet(BuildContext context) async {
   final origin = container.read(dsBotProvider);
   final roomId = await showAppSheet<String>(
     context,
-    dismissal: SheetDismissal.button,
     isScrollControlled: true,
     builder: (sheet) => const NewRoomSheet(),
   );
@@ -114,104 +114,108 @@ class _NewRoomSheetState extends ConsumerState<NewRoomSheet> {
       for (final bot in team?.bots ?? const <DsBot>[])
         if (!(team?.isMain(bot.id) ?? false)) bot,
     ];
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetTitleBar(l10n.botsNewGroup),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 8),
-                child: TextField(
-                  key: const ValueKey('room-name'),
-                  controller: _name,
-                  inputFormatters: [LengthLimitingTextInputFormatter(60)],
-                  decoration: InputDecoration(hintText: l10n.botsGroupNameOptional),
+    return DiscardGuard(
+      listenable: _name,
+      isDirty: () => _name.text.trim().isNotEmpty || _picked.isNotEmpty,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetTitleBar(l10n.botsNewGroup),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 8),
+                  child: TextField(
+                    key: const ValueKey('room-name'),
+                    controller: _name,
+                    inputFormatters: [LengthLimitingTextInputFormatter(60)],
+                    decoration: InputDecoration(hintText: l10n.botsGroupNameOptional),
+                  ),
                 ),
-              ),
-              SheetSectionLabel(_picked.isEmpty ? l10n.botsMembers : l10n.botsMembersSelected(_picked.length)),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  children: [
-                    SheetGroup(
-                      children: [
-                        for (final bot in bots)
-                          InkWell(
-                            key: ValueKey('member-${bot.id}'),
-                            onTap: saving || !writable ? null : () => _toggle(bot.id),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 56),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                child: Row(
-                                  children: [
-                                    BotAvatar(bot: bot, size: 32),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            bot.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: theme.textTheme.bodyLarge?.copyWith(fontSize: 15),
-                                          ),
-                                          if (bot.role.isNotEmpty)
+                SheetSectionLabel(_picked.isEmpty ? l10n.botsMembers : l10n.botsMembersSelected(_picked.length)),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    children: [
+                      SheetGroup(
+                        children: [
+                          for (final bot in bots)
+                            InkWell(
+                              key: ValueKey('member-${bot.id}'),
+                              onTap: saving || !writable ? null : () => _toggle(bot.id),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 56),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                  child: Row(
+                                    children: [
+                                      BotAvatar(bot: bot, size: 32),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
                                             Text(
-                                              bot.role,
+                                              bot.name,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+                                              style: theme.textTheme.bodyLarge?.copyWith(fontSize: 15),
                                             ),
-                                        ],
+                                            if (bot.role.isNotEmpty)
+                                              Text(
+                                                bot.role,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+                                              ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                    Icon(
-                                      _picked.contains(bot.id) ? AppIcons.radioOn : AppIcons.radioOff,
-                                      size: 22,
-                                      color: _picked.contains(bot.id) ? theme.colorScheme.primary : dsh.textTertiary,
-                                    ),
-                                  ],
+                                      Icon(
+                                        _picked.contains(bot.id) ? AppIcons.radioOn : AppIcons.radioOff,
+                                        size: 22,
+                                        color: _picked.contains(bot.id) ? theme.colorScheme.primary : dsh.textTertiary,
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              if (changed)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
-                  child: Text(l10n.botsCreationConnectionChanged, style: TextStyle(color: dsh.danger)),
-                ),
-              if (_error case final error? when !changed)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 0),
-                  child: Text(error, style: theme.textTheme.bodySmall?.copyWith(color: dsh.danger)),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 12, SheetTitleBar.inset, 16),
-                child: FilledButton(
-                  key: const ValueKey('room-create'),
-                  onPressed: _validMembers(team) && writable && !saving ? _create : null,
-                  child: Text(
-                    saving ? l10n.botsCreating : (_picked.length < 2 ? l10n.botsPickTwoBots : l10n.commonCreate),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-              ),
-            ],
+                if (changed)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+                    child: Text(l10n.botsCreationConnectionChanged, style: TextStyle(color: dsh.danger)),
+                  ),
+                if (_error case final error? when !changed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 0),
+                    child: Text(error, style: theme.textTheme.bodySmall?.copyWith(color: dsh.danger)),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 12, SheetTitleBar.inset, 16),
+                  child: FilledButton(
+                    key: const ValueKey('room-create'),
+                    onPressed: _validMembers(team) && writable && !saving ? _create : null,
+                    child: Text(
+                      saving ? l10n.botsCreating : (_picked.length < 2 ? l10n.botsPickTwoBots : l10n.commonCreate),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

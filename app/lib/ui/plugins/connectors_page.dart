@@ -29,6 +29,7 @@ import 'connector_accounts.dart';
 import 'mcp/custom_mcp_errors.dart';
 import 'mcp/mcp_host_server_form_page.dart';
 import 'mcp/mcp_import_sheet.dart';
+import 'mcp/mcp_json_import.dart';
 import 'mcp/mcp_probe.dart';
 import 'mcp/mcp_server_form_page.dart';
 import 'official_connectors.dart';
@@ -125,6 +126,12 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   Future<void> _add() async {
     if (await _ensure() == null || !mounted) return;
     await openMcpServerForm(context);
+  }
+
+  Future<void> _importJson() async {
+    final draft = await showMcpJsonImport(context);
+    if (draft == null || !mounted) return;
+    await openMcpServerForm(context, initialDraft: draft);
   }
 
   Future<void> _import() async {
@@ -258,6 +265,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
                     trailing: _enabling ? const _Spinner() : null,
                     onTap: _enabling ? null : _add,
                   ),
+                  ListPageRow(icon: AppIcons.code, title: l10n.mcpJsonImport, onTap: _enabling ? null : _importJson),
                   ListPageRow(icon: AppIcons.download, title: l10n.mcpImport, onTap: _enabling ? null : _import),
                 ],
                 if (hosted != null && hostWritable)

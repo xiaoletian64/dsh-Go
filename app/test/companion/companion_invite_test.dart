@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/companion/companion_agent.dart' show CompanionAgentRoomUi;
 import 'package:dsh_app/companion/companion_initiative.dart';
 import 'package:dsh_app/companion/companion_initiative_owner.dart';
 import 'package:dsh_app/companion/companion_keeper.dart';
@@ -1098,7 +1099,8 @@ void main() {
       await tester.scrollUntilVisible(find.text('试听'), 300, scrollable: find.byType(Scrollable).first);
       await tester.tap(find.text('试听'));
       await room.settle();
-      expect(find.text('没成功：HTTP 503 controlled voice failure'), findsOneWidget);
+      expect(find.text('没成功：HTTP 503'), findsOneWidget);
+      expect(find.textContaining('controlled voice failure'), findsNothing);
       speechReply.complete(unavailable());
       await room.settle();
       await tester.tap(find.byTooltip('返回'));
@@ -1112,6 +1114,65 @@ void main() {
       await room.close();
     }
   });
+
+  for (final source in [CompanionVoiceSource.custom, CompanionVoiceSource.preset]) {
+    testWidgets('changing a ${source.name} voice during download releases the next memory question', (tester) async {
+      final downloading = Completer<void>();
+      final speech = Completer<http.Response>();
+      final room = _Room(
+        tester,
+        root,
+        capturePreparation: false,
+        voiceClient: () => MockClient((_) async {
+          if (downloading.isCompleted) return http.Response('', 503);
+          downloading.complete();
+          return speech.future;
+        }),
+      )..answer = _conversationReply;
+      await room.open(seed: _seedFollowup);
+      try {
+        final voice = room.container.read(companionVoiceSettingsProvider.notifier);
+        await settleMixed(tester, voice.ready());
+        final settings = CompanionVoiceSettings(
+          on: true,
+          source: source,
+          systemFallback: false,
+          customUrl: 'https://voice.example/first',
+          preset: 'openai',
+          presetKeys: const {'openai': 'first', 'siliconflow': 'second'},
+        );
+        await settleMixed(tester, voice.update(settings));
+        await tester.enterText(find.byType(TextField), '我想和你聊一会儿');
+        await tester.pump();
+        await tester.tap(find.byIcon(AppIcons.send).last);
+        await settleMixed(tester, downloading.future);
+        tester.binding.focusManager.primaryFocus?.unfocus();
+        await room.settle();
+        // Let the short reply bubble expire while its audio is still on the way.
+        await room.wait(const Duration(seconds: 11));
+        final page = tester.state(find.byType(CompanionPage)) as CompanionAgentRoomUi;
+        var stops = 0;
+        final subscription = room.container.read(companionSpeakerProvider).stops.listen((_) => stops++);
+        addTearDown(subscription.cancel);
+        await settleMixed(tester, voice.update(settings.copyWith()));
+        expect(stops, 0);
+        expect(page.initiativeView.blocked, isTrue);
+
+        final next = source == CompanionVoiceSource.custom
+            ? settings.copyWith(customUrl: 'https://voice.example/second')
+            : settings.copyWith(preset: 'siliconflow');
+        await settleMixed(tester, voice.update(next));
+        expect(stops, 1);
+        // No native player saw that ID, so no native stop receipt can arrive.
+        expect(page.initiativeView.blocked, isFalse);
+        speech.complete(http.Response('', 503));
+        await room.waitForFollowup();
+      } finally {
+        if (!speech.isCompleted) speech.complete(http.Response('', 503));
+        await room.close();
+      }
+    });
+  }
 
   testWidgets('after a quiet while she asks, silently; yes takes her to the cushion once', (tester) async {
     final room = _Room(tester, root);

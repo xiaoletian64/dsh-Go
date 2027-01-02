@@ -2,14 +2,31 @@ package io.github.ccch1mneyyy.dsh_app.runtime
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Pure product state selection only. These tests do not run the Android Handler,
- * Process waiter, stop signals, controller ownership, or the 180-second deadline.
+ * Process waiter, stop signals, controller ownership, or a real startup deadline.
  */
 class StartupFailureStateTest {
     private val noToken = "no startup token received within 180s"
     private val noPort = "token seen but port 3080 never accepted connections"
+
+    @Test fun tokenDeadlineUsesTheSelectedMinutesForBothWaitingAndDiagnostics() {
+        assertEquals(3, DshProcess.DEFAULT_STARTUP_TIMEOUT_MINUTES)
+        for (minutes in listOf(3, 5, 10)) {
+            val deadline = object : CountDownLatch(1) {
+                override fun await(timeout: Long, unit: TimeUnit): Boolean {
+                    assertEquals(minutes * 60L, unit.toSeconds(timeout))
+                    return false
+                }
+            }
+            val message = DshProcess.awaitStartupToken(deadline, minutes)
+            assertEquals("no startup token received within ${minutes * 60}s", message)
+            assertNull(DshProcess.awaitStartupToken(CountDownLatch(0), minutes))
+        }
+    }
 
     @Test fun ordinaryStopsAndCrashesAreNotConvertedToLocalStartupFailures() {
         for (complete in listOf(false, true)) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/phone_state.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -26,9 +28,32 @@ class _Client extends DshClient {
   Future<void> cancel(String sessionId) async => cancelled.add(sessionId);
 }
 
+class _DelayedClient extends _Client {
+  _DelayedClient({this.delayCancel = false}) : super(extraRunning: true);
+
+  final bool delayCancel;
+  final reply = Completer<void>();
+  int listings = 0;
+
+  @override
+  Future<List<SessionSummary>> listSessions() async {
+    listings++;
+    if (!delayCancel) await reply.future;
+    return super.listSessions();
+  }
+
+  @override
+  Future<void> cancel(String sessionId) async {
+    await super.cancel(sessionId);
+    if (delayCancel) await reply.future;
+  }
+}
+
 class _Local extends LocalConnectionController {
   _Local(this.client);
   final DshClient client;
+
+  void replace(DshClient next) => state = AsyncData(HostConnection(client: next, isLocal: true));
 
   @override
   Future<HostConnection?> build() async => HostConnection(client: client, label: '本机', isLocal: true);
@@ -238,6 +263,68 @@ void main() {
     expect(client.cancelled, ['busy', 'busy']);
   });
 
+  for (final change in ['resume', 'restart', 'modern task', 'connection', 'watcher disposal', 'next stop']) {
+    test('a slow legacy session list cannot cancel turns after $change', () async {
+      Map<String, Object?> status({bool stopped = false, int launch = 1, bool modern = false}) => {
+        ...phoneStatus(taskActive: !stopped, taskStopped: stopped),
+        'taskProtocol': 1,
+        'tasks': [],
+        'callerCapability': {'launch': launch, 'modernSeen': modern},
+      };
+      final native = FakePhoneNative(status: status())..install();
+      final client = _DelayedClient();
+      final local = _Local(client);
+      final container = ProviderContainer(overrides: [localConnectionProvider.overrideWith(() => local)]);
+      addTearDown(container.dispose);
+      await container.read(localConnectionProvider.future);
+      container.listen(phoneStopWatcherProvider, (_, _) {});
+      await pumpEventQueue();
+
+      native.push(status(stopped: true));
+      await pumpEventQueue();
+      expect(client.listings, 1);
+      switch (change) {
+        case 'resume':
+          native.push(status());
+        case 'restart':
+          native.push(status(stopped: true, launch: 2));
+        case 'modern task':
+          native.push(status(stopped: true, modern: true));
+        case 'connection':
+          final next = _Client();
+          local.replace(next);
+          expect(container.read(localConnectionProvider).value?.client, same(next));
+        case 'watcher disposal':
+          container.invalidate(phoneStopWatcherProvider);
+        case 'next stop':
+          native.push(status());
+          native.push(status(stopped: true));
+      }
+      await pumpEventQueue();
+      client.reply.complete();
+      await pumpEventQueue();
+      expect(client.cancelled, change == 'next stop' ? ['busy', 'other-busy'] : isEmpty);
+    });
+  }
+
+  test('resuming while cancelling the first legacy session leaves later turns alone', () async {
+    final native = FakePhoneNative(status: phoneStatus(taskActive: true))..install();
+    final client = _DelayedClient(delayCancel: true);
+    final container = ProviderContainer(overrides: [localConnectionProvider.overrideWith(() => _Local(client))]);
+    addTearDown(container.dispose);
+    await container.read(localConnectionProvider.future);
+    container.listen(phoneStopWatcherProvider, (_, _) {});
+    await pumpEventQueue();
+    native.push(phoneStatus(taskStopped: true));
+    await pumpEventQueue();
+    expect(client.cancelled, ['busy']);
+    native.push(phoneStatus(taskActive: true));
+    await pumpEventQueue();
+    client.reply.complete();
+    await pumpEventQueue();
+    expect(client.cancelled, ['busy']);
+  });
+
   test('invalid initial status revision cannot establish a stop watcher baseline', () async {
     final native = FakePhoneNative(status: {...phoneStatus(), 'statusRevision': '1'})..install();
     final client = _Client();
@@ -252,7 +339,7 @@ void main() {
     expect(client.cancelled, isEmpty);
   });
 
-  for (final source in <Object?>['SCREEN_OFF', 'ENVIRONMENT', 'UNKNOWN', null, 7]) {
+  for (final source in <Object?>['SCREEN_OFF', 'ACCESSIBILITY', 'ENVIRONMENT', 'UNKNOWN', null, 7]) {
     test('legacy ambient stop does not cancel either running conversation (source=$source)', () async {
       Map<String, Object?> status(bool stopped, Object? reason) {
         final base = phoneStatus(taskActive: !stopped, taskStopped: stopped);

@@ -108,8 +108,12 @@ String tavernPageColorsJs(Map<String, Color> colors) =>
 bool tavernFenceIsHtml(String info, String body) =>
     info.trim().toLowerCase().startsWith(RegExp(r'html\b')) || tavernIsFrontend(body);
 
-/// 酒馆助手's test for a front end (its isFrontend).
-bool tavernIsFrontend(String code) => code.contains('html>') || code.contains('<head>') || code.contains('<body');
+// Keep the helper's literal markers. A document can also open with an
+// uppercase doctype or a root tag carrying attributes, e.g. <HTML lang="ja">.
+final _documentOpening = RegExp(r'^\s*<(?:!doctype\s+html|html)(?=[\s>])', caseSensitive: false);
+
+bool tavernIsFrontend(String code) =>
+    code.contains('html>') || code.contains('<head>') || code.contains('<body') || _documentOpening.hasMatch(code);
 
 /// Elements whose text a blank line does not end: style and script (their
 /// CSS and code), pre and textarea (their text as written), and comments.

@@ -1,7 +1,7 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../../app_platform.dart';
 
 /// Registers the licences of the third-party code, assets and libraries that ship in the APK
 /// or HAP with [LicenseRegistry], so `showLicensePage` lists them. Call once in `main()` before
@@ -12,7 +12,7 @@ import 'package:flutter/services.dart';
 /// a copy, so the one-line source headers are not enough. Copyright holders and licences match
 /// THIRD_PARTY_NOTICES.md at the repository root; each package appears in exactly one entry.
 void registerThirdPartyLicenses({String? os}) {
-  final harmony = (os ?? Platform.operatingSystem) == 'ohos';
+  final harmony = (os ?? appOperatingSystem) == 'ohos';
   LicenseRegistry.addLicense(
     () => Stream<LicenseEntry>.fromIterable([..._copiedCode, ...harmony ? _inTheHap : _inTheApk, ..._iconsAndData]),
   );

@@ -220,6 +220,20 @@ test('model resolution and inference use only the reasoning levels advertised by
   assert.deepEqual(JSON.parse(requests[1].body).reasoning, { effort: 'medium' })
 })
 
+test('#4419 unsupported ChatGPT catalog efforts stay off the picker and out of saved requests', async () => {
+  const rows = [{ slug: model, visibility: 'list', default_reasoning_level: 'ultra',
+    supported_reasoning_levels: ['high', 'ultra', 'persistent', 'xhigh'].map(effort => ({ effort })) }]
+  const { adapter, requests } = harness(url => url.endsWith('/models')
+    ? Response.json({ models: rows })
+    : sse(started, delta, ended, complete))
+  const info = await adapter.resolveModel(provider, model)
+  assert.deepEqual(info.reasoning, { efforts: [{ id: 'high', name: 'high' }, { id: 'xhigh', name: 'xhigh' }] })
+  for (const reasoningEffort of ['ultra', 'persistent']) {
+    await collect(adapter.stream({ ...options, reasoningEffort }))
+    assert.equal('reasoning' in JSON.parse(requests.at(-1).body), false)
+  }
+})
+
 test('a broken model list does not stop an unconfigured saved chat', async (t) => {
   for (const [kind, catalogResponse, code] of [
     ['unavailable', () => new Response(null, { status: 503 }), 'SIWC_HTTP_ERROR'],

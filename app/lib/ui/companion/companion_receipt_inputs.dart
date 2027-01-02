@@ -2,9 +2,9 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
 import '../workspace/directory_picker.dart';
 import '../workspace/text_prompt.dart';
+import 'companion_form_sheet.dart';
 
 /// Four ordered originals and one real output directory. No body upload,
 /// ordinary file API, or typed path is used as a persistent file reference.
@@ -45,23 +45,19 @@ Future<({List<MemoryRow> inputs, MemoryRow outputDirectory})?> chooseCompanionRe
       if (byName.isEmpty) {
         return null;
       }
-      input = await showAppDialog<MemoryRow>(
-        context: context,
+      input = await showCompanionPick<MemoryRow>(
+        context,
         onRouteChanged: onRouteChanged,
-        builder: (dialog) => SimpleDialog(
-          title: Text(l10n.companionReceiptSavedInput('${index + 1}')),
-          children: [
-            for (final entry in byName.entries)
-              SimpleDialogOption(
-                onPressed: entry.value.length == 1 ? () => Navigator.pop(dialog, entry.value.single) : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [Text(entry.key), if (entry.value.length != 1) Text(l10n.companionCompareAmbiguousFile)],
-                ),
-              ),
-            SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
-          ],
-        ),
+        title: l10n.companionReceiptSavedInput('${index + 1}'),
+        options: [
+          for (final entry in byName.entries)
+            CompanionPick(
+              entry.value.first,
+              entry.key,
+              note: entry.value.length == 1 ? null : l10n.companionCompareAmbiguousFile,
+              enabled: entry.value.length == 1,
+            ),
+        ],
       );
     } else {
       if (capability == null || !capability.receiptsToSheet || (storeId != null && capability.hostStoreId != storeId)) {
@@ -120,23 +116,19 @@ Future<({List<MemoryRow> inputs, MemoryRow outputDirectory})?> chooseCompanionRe
     if (!context.mounted || !isCurrent()) {
       throw const DshClosedException('receipt selection changed before durable acceptance');
     }
-    final selected = await showAppDialog<MemoryRow>(
-      context: context,
+    final selected = await showCompanionPick<MemoryRow>(
+      context,
       onRouteChanged: onRouteChanged,
-      builder: (dialog) => SimpleDialog(
-        title: Text(l10n.companionReceiptSavedOutput),
-        children: [
-          for (final entry in byName.entries)
-            SimpleDialogOption(
-              onPressed: entry.value.length == 1 ? () => Navigator.pop(dialog, entry.value.single) : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [Text(entry.key), if (entry.value.length != 1) Text(l10n.companionCompareAmbiguousFile)],
-              ),
-            ),
-          SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
-        ],
-      ),
+      title: l10n.companionReceiptSavedOutput,
+      options: [
+        for (final entry in byName.entries)
+          CompanionPick(
+            entry.value.first,
+            entry.key,
+            note: entry.value.length == 1 ? null : l10n.companionCompareAmbiguousFile,
+            enabled: entry.value.length == 1,
+          ),
+      ],
     );
     // Only the fixed v1 envelope is reconstructed; identity/path remain the
     // actual persisted selection, not a fresh claim about the current folder.

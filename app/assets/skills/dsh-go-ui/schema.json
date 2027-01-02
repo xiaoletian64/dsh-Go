@@ -143,7 +143,7 @@
     "drawerFilter": { "enum": ["all", "running", "pending", "unread"] },
     "density": { "enum": ["compact", "comfortable"] },
     "hideItem": {
-      "enum": ["turnFooter", "tokenCount", "reasoningDetails", "activityStrip", "whaleTail", "todoPill", "goalBar", "pluginCapsule"]
+      "enum": ["turnFooter", "tokenCount", "reasoningDetails", "activityStrip", "whaleTail", "todoPill", "goalBar", "pluginCapsule", "companionRow"]
     },
     "themeMode": { "enum": ["system", "light", "dark"] },
     "accentPreset": { "enum": ["mist", "daiqing", "dusk", "turquoise", "amber", "graphite"] },

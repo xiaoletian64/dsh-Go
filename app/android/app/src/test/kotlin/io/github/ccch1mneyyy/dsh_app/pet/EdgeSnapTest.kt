@@ -15,6 +15,26 @@ class EdgeSnapTest {
     private val h = 198
     private val m = 16
 
+    @Test fun aWideImportedPetFitsAtEitherEdgeAndKeepsItsRequestedSizeWithRoom() {
+        val pack = PetPack.parse(
+            """{"schema": 1, "id": "wide", "pixelArt": true, "scale": 1, "canvas": {"w": 180, "h": 36},
+                "contentBox": {"x": 0, "y": 0, "w": 180, "h": 36},
+                "animations": {"idle": {"sheet": "idle.png", "frameW": 180, "frameH": 36, "cols": 1,
+                  "box": {"x": 0, "y": 0, "w": 180, "h": 36}, "frames": [{"i": 0, "ms": 50}]}}}""",
+        )
+        for (area in listOf(portrait, landscape, portrait.copy(screenW = 168))) {
+            val k = pack.overlayScale("custom:90", 3f, area, m)
+            val frames = PetFrames.of(pack, pack.windowBox(), k)
+            for (side in Side.entries) {
+                val rest = EdgeSnap.position(Dock(side, .5f), frames.reach, area, m)
+                val drawn = frames.rest.at(rest)
+                assertTrue(drawn.left >= area.left + m)
+                assertTrue(drawn.right <= area.screenW - area.right - m)
+            }
+        }
+        assertEquals(pack.screenScale("medium", 3f), pack.overlayScale("medium", 3f, portrait, m))
+    }
+
     @Test fun releaseSnapsToTheNearerSide() {
         assertEquals(Side.LEFT, EdgeSnap.sideFor(100, w, portrait, 0f))
         assertEquals(Side.RIGHT, EdgeSnap.sideFor(800, w, portrait, 0f))
@@ -58,8 +78,8 @@ class EdgeSnapTest {
         val reach = FramePx(0, 0, w, h)
         val right = Dock(Side.RIGHT, 0.5f)
         val left = Dock(Side.LEFT, 0.5f)
-        val tr = EdgeSnap.tucked(right, w, reach, portrait, m)
-        val tl = EdgeSnap.tucked(left, w, reach, landscape, m)
+        val tr = EdgeSnap.tucked(right, reach, reach, portrait, m)
+        val tl = EdgeSnap.tucked(left, reach, reach, landscape, m)
         // Half on screen, the cutout's inset kept on the left; the height as docked.
         assertEquals(1080 - (w - w / 2), tr.x)
         assertEquals(EdgeSnap.position(right, reach, portrait, m).y, tr.y)
@@ -70,6 +90,28 @@ class EdgeSnapTest {
         assertTrue(pr.x < tr.x && pr.x > EdgeSnap.position(right, reach, portrait, m).x)
         assertTrue(pl.x > tl.x)
         assertEquals(tr.y, pr.y)
+    }
+
+    @Test fun aWideActionDoesNotPushTheWholeIdleBodyOutOfSightOrLeaveAnInvisibleStrip() {
+        val wide = PetBox(0f, 0f, 180f, 36f)
+        for (x in listOf(12f, 144f)) {
+            val body = PetBox(x, 0f, 24f, 36f)
+            val idle = PetAnimation("idle", "idle.png", 24, 36, 1, body, listOf(PetFrame(0, 50)), true)
+            val wideAction = idle.copy(name = "working", frameW = 180, box = wide)
+            val frames = PetFrames(wide, 1f, null, listOf(idle, wideAction), body)
+            for (side in Side.entries) {
+                val dock = Dock(side, 0.5f)
+                val at = EdgeSnap.tucked(dock, frames.body, frames.reach, landscape, m)
+                val drawn = frames.body.at(at)
+                val boundary = if (side == Side.LEFT) landscape.left else landscape.screenW - landscape.right
+                assertEquals(boundary - 12, drawn.left)
+                assertEquals(boundary + 12, drawn.right)
+            }
+            // Trim transparent space only while tucked; keep both cells during a blend.
+            assertEquals(frames.body, frames.frameFor(idle, holding = false, tucked = true))
+            assertEquals(frames.rest, frames.frameFor(idle, holding = false, fadingFrom = wideAction, tucked = true))
+            assertEquals(frames.rest, frames.frameFor(idle, holding = false))
+        }
     }
 
     @Test fun herFloatLeansOnTheSideOrTucksHalfPastIt() {

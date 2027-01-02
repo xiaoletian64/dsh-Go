@@ -60,13 +60,13 @@ void main() {
       for (final (unlock, title, hint) in [
         (PhoneUnlock.systemPages, '系统设置', '含权限页、安装器、安全中心、通知栏'),
         (PhoneUnlock.secretFields, '密码和验证码', '填写密码、验证码和支付密码'),
-        (PhoneUnlock.ownApp, 'DSH Go 自身', '读取和打开 DSH Go 的界面'),
+        (PhoneUnlock.ownApp, 'DSH Go 自身', '只读，不能点按、滚动或输入'),
       ]) {
         expect(find.text(title), findsOneWidget);
         expect(find.text(hint), findsOneWidget);
         expect(switchOf(tester, unlock).value, isFalse);
       }
-      expect(find.text('开启后的后果由你承担。建议只在需要时开启，用完关闭。'), findsOneWidget);
+      expect(find.text('建议只在需要时开启，用完关闭。'), findsOneWidget);
       await tester.tap(find.text('银行、支付类 App'));
       await tester.pumpAndSettle();
       expect(find.byType(PhoneAppRulesPage), findsOneWidget);
@@ -212,6 +212,7 @@ void main() {
 
     testWidgets('a task that starts while the page is open: the hold goes dead', (tester) async {
       final h = await pumpPhone(tester, const PhoneUnlockConfirmPage(unlock: PhoneUnlock.ownApp));
+      expect(find.text('可打开 DSH Go 的页面，不能点按、滚动或输入'), findsOneWidget);
       h.native!.push(phoneStatus(a11y: true, taskActive: true));
       await settlePhone(tester);
       expect(tester.widget<HoldToConfirmButton>(find.byType(HoldToConfirmButton)).enabled, isFalse);

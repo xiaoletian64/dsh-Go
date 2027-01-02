@@ -163,6 +163,15 @@ class _Owner {
 
   /// Bumped by stop / speech: a download that finishes later must not play.
   int audioGeneration = 0;
+  final clips = <NativeCapabilityEffect>[];
+  bool downloading = false;
+  Completer<void>? downloadPause;
+
+  void releaseDownload() {
+    downloadPause?.complete();
+    downloadPause = null;
+  }
+
   bool granted = false, denied = false, speaking = false;
   File? file;
   StreamSubscription<DshGoEvent>? captions;
@@ -313,13 +322,29 @@ class NativeCapabilityRuntime {
       switch (effect.type) {
         case 'audio':
           if (effect.op == 'play') {
-            // One clip per owner: another play is a new tap, a new lease.
-            if (o.roles.contains('audio') || o.ended.contains('audio')) return false;
-            o.roles.add('audio');
-            unawaited(_prepare(o, effect, ++o.audioGeneration));
+            if (o.ended.contains('audio')) return false;
+            // Only plays in the same immediate answer share a lease.
+            if (o.roles.add('audio')) {
+              unawaited(_prepare(o, effect, ++o.audioGeneration));
+            } else {
+              o.clips.add(effect);
+            }
           } else {
             if (!o.roles.contains('audio')) return false;
-            if (effect.op == 'stop') ++o.audioGeneration;
+            // There is no native player between clips. A pause here holds
+            // the downloaded file until resume or until the role ends.
+            if (o.downloading && effect.op != 'stop') {
+              if (effect.op == 'pause') {
+                o.downloadPause ??= Completer<void>();
+              } else {
+                o.releaseDownload();
+              }
+              return true;
+            }
+            if (effect.op == 'stop') {
+              o.clips.clear();
+              ++o.audioGeneration;
+            }
             await platform.call(effect.op, o.args);
             if (!_current(o)) return false;
             if (effect.op == 'stop') _terminal(o, 'audio.stopped');
@@ -416,14 +441,19 @@ class NativeCapabilityRuntime {
   Future<void> _prepare(_Owner o, NativeCapabilityEffect effect, int audioGeneration) async {
     File? file;
     var handedToNative = false;
+    o.downloading = true;
     try {
       final media = await download(o.pkg, effect, o.token);
       file = media.$1;
+      while (o.downloadPause != null) {
+        await o.downloadPause!.future;
+      }
       if (!_current(o) || !o.roles.contains('audio') || o.audioGeneration != audioGeneration) {
         await _delete(file);
         return;
       }
       o.file = file;
+      o.downloading = false;
       handedToNative = true;
       await platform.call('play', {...o.args, 'privatePath': file.path, 'contentType': media.$2});
     } catch (_) {
@@ -454,11 +484,21 @@ class NativeCapabilityRuntime {
       unawaited(_revokeOwner(o));
       return;
     }
+    if (kind == 'audio.ended' && o.roles.contains('audio')) {
+      if (o.downloading) return;
+      if (o.clips.isNotEmpty) {
+        // Native has released the old clip. Reuse its one private cache file.
+        unawaited(_prepare(o, o.clips.removeAt(0), ++o.audioGeneration));
+        return;
+      }
+    }
     if (kind == 'voice.speechStart') {
       // Only with proof that this owner's playback is already stopped.
       if (!o.granted || !o.roles.contains('voice') || o.speaking || value['localStopped'] != true) return;
       o.speaking = true;
       ++o.audioGeneration;
+      o.clips.clear();
+      o.releaseDownload();
       // The bridge ends the audio role on speechStart; no audio.stopped follows.
       if (o.roles.remove('audio')) o.ended.add('audio');
       _queue(o, 'voice.speechStart');
@@ -482,7 +522,11 @@ class NativeCapabilityRuntime {
       o.captions = null;
     }
     _queue(o, event, reason);
-    if (role == 'audio') _afterAudio(o);
+    if (role == 'audio') {
+      o.clips.clear();
+      o.releaseDownload();
+      _afterAudio(o);
+    }
   }
 
   /// Listening and the caption go with the owner's clip: once it is over
@@ -536,6 +580,7 @@ class NativeCapabilityRuntime {
     final o = _owner;
     _owner = null;
     if (o == null) return Future.value();
+    o.releaseDownload();
     o.eventTimer?.cancel();
     unawaited(o.captions?.cancel());
     final terminals = <String>{
@@ -649,6 +694,7 @@ final nativeCapabilityDiscoveryProvider = FutureProvider.autoDispose<void>((ref)
     if (isV15Bridge || declarations.contains('before-send')) 'before-send',
     if (isV15Bridge || declarations.contains('attach')) 'attach',
     if (isV15Bridge || hasV15Decl || hasV15Surface) ...const ['prompt', 'open-params'],
+    if (plugins.any((p) => p.wantsDraft)) 'draft.replace',
   };
   ref.read(nativeFeatureStateProvider.notifier).setFeatures(features);
 });

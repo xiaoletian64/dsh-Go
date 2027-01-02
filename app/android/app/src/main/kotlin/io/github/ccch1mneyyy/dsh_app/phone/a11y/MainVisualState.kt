@@ -9,6 +9,7 @@ internal class MainVisualState(private val driverEpoch: Any) {
     private var imageId: String? = null
     private var accepted = false
     private var imageReadableTree = false
+    private var expiredByWindow = false
     /** Window transitions reported by accessibility events; no capture needed, known scope or not. */
     private var transitions = 0L
 
@@ -20,6 +21,7 @@ internal class MainVisualState(private val driverEpoch: Any) {
     }
     @Synchronized fun publish(id: String) {
         published = id to current
+        expiredByWindow = false
         imageId = null
         accepted = false
     }
@@ -39,7 +41,11 @@ internal class MainVisualState(private val driverEpoch: Any) {
     /** Only a readable tree can compare its target after an event. A canvas keeps the old lifetime. */
     @Synchronized fun windowChanged() {
         transitions++
-        if (!imageReadableTree) { imageId = null; accepted = false }
+        if (!imageReadableTree && imageId != null) {
+            expiredByWindow = true
+            imageId = null
+            accepted = false
+        }
     }
     /** A changed window list must not let a newly opened app enter an image's old source policy. */
     fun candidate(id: String, capturedTransitions: Long, readableTree: Boolean = true,
@@ -60,6 +66,7 @@ internal class MainVisualState(private val driverEpoch: Any) {
             if (published?.first != id || transitions != revision) false
             else {
                 imageId = id
+                expiredByWindow = false
                 imageReadableTree = readableTree
                 accepted = false
                 true
@@ -70,6 +77,7 @@ internal class MainVisualState(private val driverEpoch: Any) {
     @Synchronized fun reject(id: String) {
         if (imageId == id) { imageId = null; accepted = false }
     }
+    @Synchronized fun expiredOnWindowChange(id: String): Boolean = published?.first == id && expiredByWindow
     @Synchronized fun imageAccepted(id: String): Boolean = accepted && imageId == id && published?.first == id
     @Synchronized fun consume(id: String): Boolean {
         if (!imageAccepted(id)) return false

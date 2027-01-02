@@ -5,9 +5,8 @@
 // actions, composer or scroll-to-bottom key; the geometry tests
 // (test/web/web_mode_test.dart) hold it to that in every layout.
 //
-// The handle opens the three things only the native app has: the native
-// interface itself, App 设置 (hosts, theme, phone control, background
-// running…) and the host switcher. A 网页版 page, which has no handle, seats
+// The handle opens the native interface, App 设置, the host switcher, and a
+// way to reopen a stuck web page. A 网页版 page, which has no handle, seats
 // the same key as its way back (web_view_page.dart), so the app's one mark
 // stays in its one seat.
 
@@ -20,6 +19,7 @@ import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
 import '../common/sheet_title_bar.dart';
 import '../remote/host_status.dart';
 import '../remote/host_switcher.dart';
@@ -80,12 +80,14 @@ class WebMarkButton extends StatelessWidget {
 
 /// The handle: 网页模式's one key, opening its ways back to the native app.
 class WebHandleButton extends StatelessWidget {
-  const WebHandleButton({super.key, required this.size, required this.onNative});
+  const WebHandleButton({super.key, required this.size, required this.onNative, this.captureReopen});
 
   final double size;
 
   /// 切回原生界面 (the caller hands the conversation over first).
   final Future<void> Function() onNative;
+
+  final VoidCallback? Function()? captureReopen;
 
   static String get tooltip => appL10n.webNativeFeatures;
 
@@ -96,19 +98,34 @@ class WebHandleButton extends StatelessWidget {
       size: size,
       tooltip: tooltip,
       label: tooltip,
-      onTap: () => unawaited(showWebHandleSheet(context, onNative: onNative)),
+      onTap: () => unawaited(showWebHandleSheet(context, onNative: onNative, onReopen: captureReopen?.call())),
     );
   }
 }
 
-/// 切回原生界面 · App 设置 · 切换主机.
-Future<void> showWebHandleSheet(BuildContext context, {required Future<void> Function() onNative}) =>
-    showAppSheet<void>(context, builder: (_) => _HandleSheet(onNative: onNative));
+Future<void> showWebHandleSheet(
+  BuildContext context, {
+  required Future<void> Function() onNative,
+  VoidCallback? onReopen,
+}) async {
+  final reopen = await showAppSheet<bool>(
+    context,
+    isScrollControlled: true,
+    builder: (_) => SingleChildScrollView(
+      child: _HandleSheet(onNative: onNative, canReopen: onReopen != null),
+    ),
+  );
+  if (reopen != true || !context.mounted || onReopen == null) return;
+  final l = context.l10n;
+  final confirmed = await showConfirm(context, title: l.webReopenTitle, body: l.webReopenConfirm, action: l.webReopen);
+  if (confirmed && context.mounted) onReopen();
+}
 
 class _HandleSheet extends ConsumerWidget {
-  const _HandleSheet({required this.onNative});
+  const _HandleSheet({required this.onNative, required this.canReopen});
 
   final Future<void> Function() onNative;
+  final bool canReopen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -159,6 +176,15 @@ class _HandleSheet extends ConsumerWidget {
                   unawaited(showHostSheet(navigator.context, onManage: () => push(const RemoteScreen())));
                 },
               ),
+              if (canReopen)
+                SettingsTile(
+                  key: const ValueKey('web-handle-reopen'),
+                  icon: AppIcons.refresh,
+                  tinted: false,
+                  title: context.l10n.webReopenPage,
+                  chevron: false,
+                  onTap: () => navigator.pop(true),
+                ),
             ],
           ),
         ],

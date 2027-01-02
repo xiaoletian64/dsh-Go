@@ -1,3 +1,4 @@
+# Stop automatic recovery of rolled-back reminders after turn errors; manual retries remain available (schedule-native-lifecycle.test.mjs).
 # Read durable task references for deletion; the cached catalog misses unloaded references (schedule-native-lifecycle.test.mjs).
 # Fence task targets and writes during deletion; upstream has no deletion mutation lease (schedule-native-lifecycle.test.mjs).
 # Require one-use consent for agent create/edit; upstream commits without asking and 0.3 borrows controller leases (schedule-authorization.test.mjs, schedule-native-lifecycle.test.mjs).
@@ -5,6 +6,7 @@
 # Preserve unavailable/rejected authorization outcomes; upstream has no independent task confirmation (schedule-authorization.test.mjs).
 # Defer private task schemas until parse; upstream constructs them during module import (schedule-authorization.test.mjs).
 # Keep asynchronous schedule notices outside management leases and fence first live writes before queue publication (session-first-write.test.mjs).
+# Recheck Android Schedule wall deadlines after deep sleep without scanning before due (schedule-authorization.test.mjs).
 --- a/node_modules/@deepseek-ai/dsh-schedule/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-schedule/lib/index.js
 @@ -12,6 +12,7 @@
@@ -15,7 +17,35 @@
  import { defineDomain, domainTable } from "@deepseek-ai/dsh-storage-domain";
  //#region lib/types/source-error.js
  /** Structured failures for observation submission and automation-task delivery. */
-@@ -1312,6 +1313,7 @@
+@@ -43,5 +44,7 @@
+ /** Internal wall-clock wakeups submitted to the owning Schedule runtime. */
+ /** Largest delay Node timers represent without clamping. */
+ const MAX_TIMER_DELAY_MS = 2147483647;
++// Android's libuv clock stops in deep sleep. Recheck wall time on the existing unref'ed timer.
++const androidRuntime = !!process.env.DSH_GO_RUNTIME_ROOT;
+ /** One segmented timer and a coalesced sequence of acknowledged time signals. */
+ var TimeSource = class {
+@@ -79,2 +82,3 @@
+-			this.request();
+-		}, Math.max(0, Math.min(next - Date.now(), MAX_TIMER_DELAY_MS)));
++			if (androidRuntime && Date.now() < next) this.arm(next);
++			else this.request();
++		}, Math.max(0, Math.min(next - Date.now(), androidRuntime ? 60_000 : MAX_TIMER_DELAY_MS)));
+@@ -1252,1 +1256,12 @@
+-		this.sessionController = sessionController;
++		this.sessionController = sessionController;
++		// A failed turn puts unadmitted reminders back before turn/end. They are
++		// not cold-start work. Keep them available for an explicit retry.
++		this.dshGoReturned = new WeakMap();
++		ctx.on("session/event", (session, event) => {
++			if (event.type === "turn/end") {
++				if (event.data.reason.kind === "error" || event.data.reason.kind === "aborted") {
++					const pending = ctx.agents.get(session.id)?.inbox.nextTurn.filter((input) => input.source?.kind === "schedule");
++					if (pending?.length) this.dshGoReturned.set(session, new Set(pending.map((input) => input.id)));
++				} else if (this.dshGoReturned.delete(session)) this.requestDrive();
++			} else if (event.type === "agent/inbox/spliced" && event.data.outcome === "canceled" && this.dshGoReturned.has(session)) this.requestDrive();
++		});
+@@ -1312,6 +1327,7 @@
  				};
  			}
  			const target = await this.resolveTarget(task);
@@ -23,7 +53,27 @@
  			if (this.stopping) throw new SourceError("The Schedule runtime is stopping.", "SOURCE_CLOSED");
  			const occurrenceAt = new Date(Date.now()).toISOString();
  			const held = task.target.kind !== "new" ? [id] : [];
-@@ -1645,6 +1647,7 @@
+@@ -1376,1 +1392,1 @@
+-			for (const id of await this.deliverDue(group, session !== void 0)) failed.add(id);
++			for (const id of await this.deliverDue(group, session !== void 0, failed)) failed.add(id);
+@@ -1391,1 +1407,1 @@
+-	async deliverDue(group, batch) {
++	async deliverDue(group, batch, deferred) {
+@@ -1397,1 +1413,5 @@
+-				if (this.nextAdmissionAt(member) > Date.now() || await this.recoverOutstandingExecution(member)) continue;
++				if (this.nextAdmissionAt(member) > Date.now()) continue;
++				if (await this.recoverOutstandingExecution(member, true)) {
++					deferred.add(member.record.id);
++					continue;
++				}
+@@ -1462,1 +1482,1 @@
+-	async recoverOutstandingExecution(task) {
++	async recoverOutstandingExecution(task, automatic = false) {
+@@ -1474,1 +1494,2 @@
+-		if (message === void 0) return false;
++		if (message === void 0) return false;
++		if (automatic && this.dshGoReturned.get(agent.session)?.has(message.id)) return task.target.kind !== "new";
+@@ -1645,6 +1666,7 @@
  //#endregion
  //#region lib/types/storage.js
  /** Durable Host-wide Schedule tasks, independently of Session activation. */
@@ -31,7 +81,7 @@
  const recordSchema = z$1.unknown().transform((value, context) => {
  	try {
  		return decodeScheduleRecord(value);
-@@ -1701,7 +1704,7 @@
+@@ -1701,7 +1723,7 @@
  * ignores the former Session binding; a missing target uses that binding or a stable create-once destination.
  * Normal decoding does not write. The next edit or delivery writes this current shape without `sessionId`.
  */
@@ -40,7 +90,7 @@
  	record: recordSchema,
  	sessionId: z$1.unknown().optional(),
  	target: targetSchema.optional(),
-@@ -1782,6 +1785,7 @@
+@@ -1782,6 +1804,7 @@
  	const { prompt: _prompt, ...receipt } = latest;
  	return isDeepStrictEqual(receipt, task.lastDelivery);
  }, { message: "Last delivery must match the latest saved delivery receipt" });
@@ -48,7 +98,7 @@
  /** Authoritative Host tasks retain their domain, backend routing, and envelope; v2 also reads v1 without startup writes. */
  const scheduleDomain = defineDomain({
  	name: "schedule",
-@@ -2224,6 +2228,7 @@
+@@ -2224,6 +2247,7 @@
  		controllerChild;
  		operation;
  		stopping = false;
@@ -56,7 +106,7 @@
  		/**
  		* @param ctx - Host services owning storage, dispatch, and Session restoration.
  		* @param config - Validated delivery-history retention and new-Session admission configuration.
-@@ -2266,6 +2271,7 @@
+@@ -2266,6 +2290,7 @@
  				const domain = await this.ready;
  				const cleanup = async () => {
  					this.stopping = true;
@@ -64,7 +114,7 @@
  					await this.chain;
  					await this.runtime?.dispose();
  					await this.notifications;
-@@ -2369,29 +2375,33 @@
+@@ -2369,29 +2394,33 @@
  		* @returns The stored task. Cancellation does not roll back an in-flight write.
  		*/
  		async create(request, actorSessionId, signal) {
@@ -112,7 +162,7 @@
  				await domain.table("tasks").put(id, task);
  				this.emitChanged();
  				this.runtime?.requestDrive();
-@@ -2540,36 +2550,41 @@
+@@ -2540,36 +2569,41 @@
  		* @returns The updated task, the deletion outcome, or a non-mutating miss or conflict.
  		*/
  		async edit(request, actorSessionId, signal) {
@@ -170,7 +220,7 @@
  				await tasks.put(request.id, task);
  				this.emitChanged();
  				this.runtime?.requestDrive();
-@@ -2577,6 +2592,78 @@
+@@ -2577,6 +2611,78 @@
  				return this.entry(task);
  			});
  		}
@@ -249,7 +299,7 @@
  		/**
  		* Dispatch one post-commit `schedule/changed` notification, containing
  		* synchronous listener failures: every call site emits only after its durable
-@@ -2634,6 +2721,7 @@
+@@ -2634,6 +2740,7 @@
  		}
  		/** Check arming prerequisites without activating a Session; repeated inside the mutation FIFO. */
  		async validateTarget(target, signal) {
@@ -257,7 +307,7 @@
  			if (target.kind === "new") {
  				this.requireSessionCreation();
  				return;
-@@ -2711,7 +2799,9 @@
+@@ -2711,7 +2818,9 @@
  		* Callers queue inside the serialized operation, so teardown, which drains that queue first, cannot overtake it.
  		*/
  		queueNotification(task, actorSessionId, change) {
@@ -268,7 +318,7 @@
  		}
  		/**
  		* Remove every active task that delivers to one Session, inside the queue the tools
-@@ -2766,6 +2856,23 @@
+@@ -2766,6 +2875,23 @@
  			await this.controllerChild.await();
  			return operation.controller = this.webController;
  		}
@@ -292,7 +342,7 @@
  		serialize(work) {
  			if (this.stopping) return Promise.reject(new SourceError("The Schedule service is stopping.", "SOURCE_CLOSED"));
  			const pending = this.chain.then(async () => {
-@@ -2775,7 +2882,8 @@
+@@ -2775,7 +2901,8 @@
  					controller: void 0
  				};
  				try {

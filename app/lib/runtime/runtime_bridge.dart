@@ -144,6 +144,14 @@ class RuntimeFailure {
   /// app looks the same as a crash), so nothing may name a cause.
   final bool causeUnknown;
 
+  /// Exit code 130, an unexplained clean exit or a PRoot signal alone
+  /// cannot establish that the system stopped the engine.
+  bool get unconfirmedProcessExit =>
+      kind == FailureKind.killed &&
+      !causeUnknown &&
+      (((exitCode == 0 || exitCode == 130) && upSeconds != null && summary == null) ||
+          (summary?.startsWith('proot info: vpid 1: terminated with signal ') ?? false));
+
   /// Crash-output suspects first, then recent changes.
   List<String> get culprits => {...suspects, ...recent}.toList();
 }
@@ -175,6 +183,7 @@ class RuntimeBackgroundTask {
 class RuntimeStatus {
   const RuntimeStatus({
     required this.phase,
+    this.remoteOnly = false,
     this.abi,
     this.bundledVersion,
     this.installedVersion,
@@ -195,10 +204,13 @@ class RuntimeStatus {
     this.healthyAt,
     this.networkBlocked = false,
     this.networkBlockedAt,
+    this.startupTimeoutMinutes,
+    this.guestDns,
     this.directEngineEnabled = false,
     this.directEngineAvailable = false,
     this.directEngineActive = false,
     this.directEngineFallbackReason,
+    this.tawcFallbackExitCode,
     this.tawcEngineEnabled = false,
     this.tawcEngineAvailable = false,
     this.tawcEngineActive = false,
@@ -207,6 +219,7 @@ class RuntimeStatus {
     this.launchSelectedMode,
     this.launchSpawned = false,
     this.launchFailureReason,
+    this.lastAutoRestart,
     this.tidyingFiles = false,
     this.resetPending = false,
     this.backgroundTask,
@@ -229,6 +242,9 @@ class RuntimeStatus {
   /// device builds have the permission, store builds don't). The system can still
   /// say no, or take it back.
   final bool longTaskEligible;
+  /// An intentional build without an on-device engine, independent of
+  /// whether a previous full build installed one.
+  final bool remoteOnly;
   final String? abi;
   final String? bundledVersion;
   final String? installedVersion;
@@ -275,6 +291,13 @@ class RuntimeStatus {
   /// When the latest such block started; kept after it lifts.
   final DateTime? networkBlockedAt;
 
+  /// Android startup-token wait for the next launch. Absent on older hosts.
+  final int? startupTimeoutMinutes;
+
+  /// Android guest resolvers. Empty follows the network; null on older hosts.
+  /// Do not include the configured IPs in launchDiagnostics.
+  final List<String>? guestDns;
+
   /// App-local launch option. Unknown/older runtimes remain on the default path.
   final bool directEngineEnabled;
   final bool directEngineAvailable;
@@ -282,6 +305,8 @@ class RuntimeStatus {
   final String? directEngineFallbackReason;
 
   /// The tawcroot launch, on by default (native `TawcrootLaunch`); one of it and Direct is on at most.
+  /// Observed on Android before the automatic switch to compatible launch.
+  final int? tawcFallbackExitCode;
   final bool tawcEngineEnabled;
   final bool tawcEngineAvailable;
   final bool tawcEngineActive;
@@ -296,6 +321,9 @@ class RuntimeStatus {
   final String? launchSelectedMode;
   final bool launchSpawned;
   final String? launchFailureReason;
+
+  /// Last Android restart scheduled after an unexpected exit in this process.
+  final Map<String, int>? lastAutoRestart;
 
   /// The start in progress has been turning PRoot's fake hard links into real
   /// files for more than a moment (once per install, before Direct launch).
@@ -321,10 +349,12 @@ class RuntimeStatus {
   final String? documentsAuthority;
 
   Map<String, Object?> get launchDiagnostics => {
+    if (startupTimeoutMinutes != null) 'startupTimeoutMinutes': startupTimeoutMinutes,
     'directEngineEnabled': directEngineEnabled,
     'directEngineAvailable': directEngineAvailable,
     'directEngineActive': directEngineActive,
     'directEngineFallbackReason': directEngineFallbackReason,
+    'tawcFallbackExitCode': ?tawcFallbackExitCode,
     'tawcEngineEnabled': tawcEngineEnabled,
     'tawcEngineAvailable': tawcEngineAvailable,
     'tawcEngineActive': tawcEngineActive,
@@ -332,6 +362,7 @@ class RuntimeStatus {
     'launchSelectedMode': launchSelectedMode,
     'launchSpawned': launchSpawned,
     'launchFailureReason': launchFailureReason,
+    'lastAutoRestart': ?lastAutoRestart,
   };
 
   bool get isRunning => phase == RuntimePhase.running && baseUrl != null && token != null;
@@ -348,6 +379,7 @@ class RuntimeStatus {
 
   factory RuntimeStatus.fromMap(Map<Object?, Object?> map) => RuntimeStatus(
     phase: RuntimePhase.parse(map['phase']),
+    remoteOnly: map['remoteOnly'] == true,
     backgroundTask: RuntimeBackgroundTask.fromMap(map['transientTask']),
     longTaskEligible: map['longTaskEligible'] == true,
     abi: map['abi'] as String?,
@@ -379,10 +411,13 @@ class RuntimeStatus {
       final num ms => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
       _ => null,
     },
+    startupTimeoutMinutes: (map['startupTimeoutMinutes'] as num?)?.toInt(),
+    guestDns: (map['guestDns'] as List?)?.cast<String>(),
     directEngineEnabled: map['directEngineEnabled'] == true,
     directEngineAvailable: map['directEngineAvailable'] == true,
     directEngineActive: map['directEngineActive'] == true,
     directEngineFallbackReason: map['directEngineFallbackReason'] as String?,
+    tawcFallbackExitCode: (map['tawcFallbackExitCode'] as num?)?.toInt(),
     tawcEngineEnabled: map['tawcEngineEnabled'] == true,
     tawcEngineAvailable: map['tawcEngineAvailable'] == true,
     tawcEngineActive: map['tawcEngineActive'] == true,
@@ -391,6 +426,21 @@ class RuntimeStatus {
     launchSelectedMode: map['launchSelectedMode'] as String?,
     launchSpawned: map['launchSpawned'] == true,
     launchFailureReason: map['launchFailureReason'] as String?,
+    lastAutoRestart: switch (map['lastAutoRestart']) {
+      {
+        'at': final int at,
+        'exitCode': final int code,
+        'attempt': final int attempt,
+        'delaySeconds': final int delay,
+      } && final restart => {
+        'at': at,
+        'exitCode': code,
+        'attempt': attempt,
+        'delaySeconds': delay,
+        if (restart['upSeconds'] case final int seconds) 'upSeconds': seconds,
+      },
+      _ => null,
+    },
     tidyingFiles: map['tidyingFiles'] == true,
     resetPending: map['resetPending'] == true,
     continuedRun: map['continuedRun'] == true,
@@ -745,6 +795,12 @@ class RuntimeBridge {
   Future<void> setRootMaintenance(bool enabled) =>
       _methods.invokeMethod<void>('setRootMaintenance', {'enabled': enabled});
 
+  /// Null when the user cancels the Android document picker.
+  Future<({int files, int skipped})?> backupHome({bool dshOnly = false}) async {
+    final summary = await _methods.invokeMapMethod<String, int>('backupHome', dshOnly ? {'dshOnly': true} : null);
+    return summary == null ? null : (files: summary['files']!, skipped: summary['skipped']!);
+  }
+
   /// Tries to open the system SAF file browser for [scope] (`workspace` or `rootfs`).
   /// Returns false when the device hides DocumentsUI or the host doesn't support it.
   Future<bool> openDocumentsUi({String scope = 'workspace'}) async {
@@ -754,6 +810,14 @@ class RuntimeBridge {
       return false;
     }
   }
+
+  /// Set the Android engine resolver addresses, or pass an empty list to follow the network.
+  Future<void> setGuestDns(List<Uint8List> servers) =>
+      _methods.invokeMethod<void>('setGuestDns', {'servers': servers});
+
+  /// The Android engine snapshots the timeout at launch, including automatic restarts.
+  Future<void> setStartupTimeoutMinutes(int minutes) =>
+      _methods.invokeMethod<void>('setStartupTimeoutMinutes', {'minutes': minutes});
 
   /// Takes effect on the next start; native code rejects changes while active.
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});

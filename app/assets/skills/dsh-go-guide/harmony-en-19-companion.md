@@ -4,19 +4,23 @@ The Companion room is a dedicated full page with an animated Live2D character, s
 
 ## Opening the room and the five tabs
 
+To hide the companion room row in the sidebar, add `"companionRow"` to the `hide` list in the current host’s `ui.json`. You can still open the room from Switch mode.
+
 Tap **Switch mode** at the top of the chat list and choose **Companion room** (or set it as your startup mode). When bundled assets are included, she swims in on your first visit; you can also remove or restore her, import custom ZIP packs, or browse **Workshop**. Assets stay on this phone. HarmonyOS does not include the floating companion window, system digital assistant, screen watching or app notices.
 
 The bottom bar has five tabs:
 
 - **Room**: interactive stage, chat composer and conversation log drawer.
-- **Memories**: view, edit or delete **What she remembers**, and toggle **Remember things in full mode**.
-- **Errands**: manage reminders and errands you leave with her.
+- **Memories**: view, edit or delete **What she remembers**, and toggle **Organize chats automatically**.
+  - In **Import and export memories**, copy the text of current memories. Notification summaries and chats are excluded. Paste `{"memories":[{"text":"I enjoy walking"}]}` or an `items` array, select one item and review it before saving a new memory. Other apps do not sync automatically.
+- **Errands**: manage reminders and errands you leave with her. Open a finished errand, tap **Delete** and confirm to remove its record. Chats and memories are kept.
 - **Porch**: outfit card, neighbor pairing, visits and your postcard journal.
 - **Her**: persona, chat mode, **Her model**, **Her voice**, **Room appearance**, **You two** and initiative pace.
 
 ## Stage, appearance and full-log glass ball
 
-- Stage interactions: pat her head, tap her face/body/tail, poke three times, pinch to zoom and pan, feed snacks from the shell, play with the bubble, rest on the cushion, or tilt/shake the phone (none of these spend tokens; shaking requires a motion sensor and reduced motion off).
+- Stage interactions: pat her head, tap her face/body/tail, poke three times, pinch to zoom and pan, feed snacks from the shell, play with the bubble, rest on the cushion, or tilt/shake the phone (shaking requires a motion sensor and reduced motion off).
+- Under **Her** → **How often she speaks up**, enable **Use model replies for touch** to ask the current model for a short reaction. This is off by default. The device can make up to 20 requests per day, which may incur charges. Preset lines remain available offline.
 - **Room appearance**: open from the **Her** tab to customize light/dark mode, accent color and backdrop (ambient glow, ocean scene, curated scenes or a custom photo with blur/scrim).
 - Log and adjustable glass ball: the room remembers your last view (stage, half log or full log) across visits. Open the log halfway or pull the handle up for full screen:
   - Over the full log, she sits in a centered floating glass ball at the top: double-tap to return to the stage, or pull down for the half log.
@@ -27,8 +31,8 @@ The bottom bar has five tabs:
 ## Chat mode, voice and persona
 
 - **How she talks** and **Her model**:
-  - **Light**: chat only, the phone calling **Her model** directly (no local engine needed). History stays on this phone, and **Start over** begins fresh. By default it uses the DeepSeek API key saved in Settings; you can also pick a model of this phone's own providers (listed while the engine runs, if their key was entered on this phone), or **Another model**: the address, key and model name of any OpenAI- or Anthropic-compatible service, with **Try it** to check first. Unavailable if signed in with a DeepSeek account without a key.
-  - **Full**: runs as a dedicated conversation on the active host's DSH (kept out of the main chat list). Supports host tools and third-party providers configured on the local engine (switch under **Her model**, or adopt an existing bound chat); actions ask you first. **Start over** archives the old chat and starts clean.
+  - **Light**: chat only, the phone calling **Her model** directly (no local engine needed). History stays on this phone. **New chat** starts a new section in the log and keeps earlier messages. By default it uses the DeepSeek API key saved in Settings; you can also pick a model of this phone's own providers (listed while the engine runs, if their key was entered on this phone), or **Another model**: the address, key and model name of any OpenAI- or Anthropic-compatible service, with **Try it** to check first. Unavailable if signed in with a DeepSeek account without a key.
+  - **Full**: runs as a dedicated conversation on the active host's DSH (kept out of the main chat list). Supports host tools and third-party providers configured on the local engine (switch under **Her model**, or adopt an existing bound chat); actions ask you first. **New chat** archives the previous chat on the host. Find it again under **Bind existing chat**. Her memories stay in place.
   - Defaults to **Full** while a host is connected and **Light** otherwise.
 - **Her voice**: open under the **Her** tab and enable **Let her speak** (mutes immediately when you type or speak). On HarmonyOS she uses **The phone's own** offline voice (DeepSeek, external speech services and voice cloning are not available yet); test with **Preview**.
 - Persona, bond and pace: edit her name, what she calls you and her full persona (with **Reset**) under **Her**; **You two** tracks closeness; **How often she speaks up** sets spontaneous prompts and other-chat alerts (**Now and then** by default, or **Often**, **Chatty** or **Quiet**).

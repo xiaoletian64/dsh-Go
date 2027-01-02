@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:dsh_app/tavern/tavern_canvas_answer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-String _direct(Map<String, Object?> reply) => 'window.dsh&&dsh.answer(${jsonEncode(reply)})';
+String _direct(Map<String, Object?> reply) => '!!window.dsh&&dsh.page===7&&(dsh.answer(${jsonEncode(reply)}),true)';
 
 Map<String, Object?> _reply(List<Object?> messages) => {
   'id': 'request-8',
@@ -33,7 +33,7 @@ void main() {
       null,
     ]);
     final direct = _direct(reply);
-    final command = tavernCanvasAnswerJs('snapshot', reply);
+    final command = tavernCanvasAnswerJs(7, 'snapshot', reply);
     final saved = utf8.encode(direct).length - utf8.encode(command).length;
     expect(saved, greaterThan(utf8.encode(text).length - 256));
     expect(saved, lessThan(utf8.encode(jsonEncode(text)).length - 4));
@@ -43,12 +43,17 @@ void main() {
     const receiver = '''
 const vm = require('node:vm'), fs = require('node:fs');
 const observed = [];
-const dsh = {answer(reply) {
+const dsh = {page:7, answer(reply) {
   if (this !== dsh) throw Error('receiver changed');
   observed.push(JSON.stringify(reply));
 }};
 const page = vm.createContext({window: {dsh}, dsh});
-for (const command of JSON.parse(fs.readFileSync(0, 'utf8'))) vm.runInContext(command, page);
+for (const command of JSON.parse(fs.readFileSync(0, 'utf8'))) {
+  dsh.page = 7;
+  if (!vm.runInContext(command, page)) throw Error('missing ACK');
+  dsh.page = 8;
+  if (vm.runInContext(command, page)) throw Error('stale answer received');
+}
 if (observed.length !== 2 || observed[0] !== observed[1]) throw Error('reply changed');
 ''';
     final node = await Process.start('node', ['-e', receiver]);
@@ -63,7 +68,10 @@ if (observed.length !== 2 || observed[0] !== observed[1]) throw Error('reply cha
     final reply = _reply([
       {'message': text, 'swipeId': 0, 'swipes': [{'text': text}]},
     ]);
-    expect(utf8.encode(tavernCanvasAnswerJs('snapshot', reply)).length, lessThan(utf8.encode(_direct(reply)).length));
+    expect(
+      utf8.encode(tavernCanvasAnswerJs(7, 'snapshot', reply)).length,
+      lessThan(utf8.encode(_direct(reply)).length),
+    );
   });
 
   test('short snapshots, failed replies and other RPC methods keep their direct commands', () {
@@ -74,10 +82,14 @@ if (observed.length !== 2 || observed[0] !== observed[1]) throw Error('reply cha
     final long = _reply([
       {'message': text, 'swipeId': 0, 'swipes': [{'text': text}]},
     ]);
-    final failure = {...long, 'ok': false, 'error': {'code': 'closedContext'}};
-    expect(tavernCanvasAnswerJs('snapshot', short), _direct(short));
-    expect(tavernCanvasAnswerJs('snapshot', failure), _direct(failure));
-    expect(tavernCanvasAnswerJs('getChatMessages', long), _direct(long));
-    expect(tavernCanvasAnswerJs('snapshot', _reply([])), _direct(_reply([])));
+    final failure = {
+      ...long,
+      'ok': false,
+      'error': {'code': 'closedContext'},
+    };
+    expect(tavernCanvasAnswerJs(7, 'snapshot', short), _direct(short));
+    expect(tavernCanvasAnswerJs(7, 'snapshot', failure), _direct(failure));
+    expect(tavernCanvasAnswerJs(7, 'getChatMessages', long), _direct(long));
+    expect(tavernCanvasAnswerJs(7, 'snapshot', _reply([])), _direct(_reply([])));
   });
 }

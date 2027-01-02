@@ -541,7 +541,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('devices-remote-host-remove-home-nas')));
     await _settle(tester);
     expect(find.text('移除「书房 NAS」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '移除'));
+    await tester.tap(find.widgetWithText(FilledButton, '移除'));
     await _settle(tester);
     expect(fake.remoteCalls, contains('remove-host:home-nas'));
     expect(find.byKey(const ValueKey('devices-remote-host-home-nas')), findsNothing);
@@ -678,7 +678,7 @@ void main() {
     fake.setRemoteAccount(const RemoteAccountState(serverUrl: 'https://self-c.example.com', signedIn: false));
     await _settle(tester);
     expect(find.byKey(const ValueKey('devices-remote-2fa-input')), findsNothing);
-    expect(find.textContaining('当前二维码仅限局域网'), findsOneWidget);
+    expect(find.textContaining('仅限局域网'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

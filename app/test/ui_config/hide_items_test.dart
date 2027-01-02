@@ -7,6 +7,7 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/goal_dock_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/run_pulse.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/themes/theme_pack.dart';
 import 'package:dsh_app/ui/theme/theme_style.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
@@ -68,6 +69,37 @@ void main() {
   tearDown(() {
     runClock = DateTime.now;
   });
+
+  for (final fork in [true, false]) {
+    testWidgets('#4503 move just one shortcut to More (fork: $fork)', (tester) async {
+      usePhoneView(tester);
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: AssistantMessage(
+              item: const AssistantChatItem(id: 'reply', seq: 1, text: '回答', reasoning: ''),
+              showActions: true,
+              onBranch: () {},
+              onRegenerate: () {},
+            ),
+          ),
+          overrides: [
+            settingsProvider.overrideWith(
+              () => TestSettings(AppSettings(loaded: true, hideReplyFork: fork, hideReplyRegenerate: !fork)),
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 6);
+      expect(find.byTooltip('复制'), findsOneWidget);
+      expect(find.byTooltip('从这里分叉'), fork ? findsNothing : findsOneWidget);
+      expect(find.byTooltip('重新回答'), fork ? findsOneWidget : findsNothing);
+      await tester.tap(find.byTooltip('更多'));
+      await pumpFrames(tester);
+      expect(find.text('从这里分叉'), findsOneWidget);
+      expect(find.text('重新回答'), findsOneWidget);
+    });
+  }
 
   group('turnFooter & tokenCount', () {
     test('TurnFootnote.variants omits token count and speed when showTokens is false', () {
@@ -371,6 +403,47 @@ void main() {
   });
 
   group('reasoningDetails', () {
+    testWidgets('#789 host and local switches combine while reasoning streams', (tester) async {
+      usePhoneView(tester);
+      final source = FakeUiSource()..push(const UiConfigAbsent());
+      const live = AssistantChatItem(id: 'live', text: '', reasoning: '推理中', streaming: true);
+      const reply = AssistantChatItem(id: 'reply', seq: 1, text: '最终答案。', reasoning: '先想一想。');
+      await tester.pumpWidget(
+        testApp(
+          const Scaffold(
+            body: Column(
+              children: [
+                AssistantMessage(item: reply),
+                AssistantMessage(item: live),
+              ],
+            ),
+          ),
+          overrides: [
+            ...sourceOverrides({HostRef.local: source}),
+            settingsProvider.overrideWith(
+              () => TestSettings(const AppSettings(loaded: true, hideInlineThinking: true)),
+            ),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 6);
+      expect(find.byType(ThinkingPill), findsNothing);
+      expect(find.byType(TypingIndicator), findsOneWidget);
+      expect(find.textContaining('最终答案'), findsOneWidget);
+
+      source.text('{"version": 1, "hide": ["reasoningDetails"]}');
+      final container = ProviderScope.containerOf(tester.element(find.byType(AssistantMessage).first), listen: false);
+      await container.read(settingsProvider.notifier).setHideInlineThinking(false);
+      await pumpFrames(tester, 6);
+      expect(find.byType(ThinkingPill), findsNothing);
+      expect(find.byType(TypingIndicator), findsOneWidget);
+
+      source.text('{"version": 1}');
+      await pumpFrames(tester, 6);
+      expect(find.byType(ThinkingPill), findsNWidgets(2));
+      expect(find.byType(TypingIndicator), findsNothing);
+    });
+
     testWidgets('hides ThinkingPill on a finished reply and reacts live', (tester) async {
       usePhoneView(tester);
       final source = FakeUiSource()..push(const UiConfigAbsent());

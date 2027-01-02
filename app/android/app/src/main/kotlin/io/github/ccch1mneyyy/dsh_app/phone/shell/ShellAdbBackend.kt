@@ -119,7 +119,7 @@ internal class ShellAdbBackend(private val context: Context, private val onChang
             val quoted = "'" + classpath.replace("'", "'\\''") + "'"
             candidate = ShellLink.adb(manager.openStream("shell:CLASSPATH=" + quoted +
                 " exec /system/bin/app_process /system/bin " + AndroidShellMain::class.java.name))
-            if (!candidate.probe()) return ShellConnection(errorCode = "identityChanged")
+            candidate.probeError()?.let { return ShellConnection(errorCode = it) }
             synchronized(guard) {
                 if (!valid(ticket) || !wanted()) return ShellConnection(errorCode = "cancelled")
                 channel = candidate

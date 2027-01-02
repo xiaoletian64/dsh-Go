@@ -15,20 +15,23 @@ void main() {
     Map<String, Object?> connection = const {},
     Map<String, Object?> performance = const {},
     Map<String, Object?>? device,
+    RuntimeStatus? status,
   }) => DiagnosticsSnapshot(
     at: DateTime(2026, 10, 31, 18, 2, 3),
-    status: RuntimeStatus(
-      phase: RuntimePhase.running,
-      abi: 'arm64-v8a',
-      bundledVersion: 'r11-dsh0.2.1-rc.4-node24.22.1-ubuntu24.04.5',
-      installedVersion: 'r11-dsh0.2.1-rc.4-node24.22.1-ubuntu24.04.5',
-      dshVersion: '0.2.1-rc.4',
-      nodeVersion: '24.22.1',
-      baseUrl: 'http://127.0.0.1:4512',
-      token: 'launch-token-secret-value',
-      currentExecutionMode: 'proot',
-      launchSelectedMode: 'proot',
-    ),
+    status:
+        status ??
+        RuntimeStatus(
+          phase: RuntimePhase.running,
+          abi: 'arm64-v8a',
+          bundledVersion: 'r11-dsh0.2.1-rc.4-node24.22.1-ubuntu24.04.5',
+          installedVersion: 'r11-dsh0.2.1-rc.4-node24.22.1-ubuntu24.04.5',
+          dshVersion: '0.2.1-rc.4',
+          nodeVersion: '24.22.1',
+          baseUrl: 'http://127.0.0.1:4512',
+          token: 'launch-token-secret-value',
+          currentExecutionMode: 'proot',
+          launchSelectedMode: 'proot',
+        ),
     settings: const AppSettings(apiKey: 'sk-verysecretvalue123', themeMode: ThemeMode.dark, phoneStorage: true),
     native: NativeDiagnostics(
       app: {'versionName': '1.0.6', 'versionCode': 10311700, 'abi': 'arm64-v8a'},
@@ -70,6 +73,29 @@ void main() {
     });
   });
 
+  test('launch preferences stay separate from actual engine observations', () {
+    String launch(RuntimeStatus status) =>
+        diagnosticsMarkdown(snapshot(status: status)).split('\n').singleWhere((line) => line.startsWith('- 启动方式'));
+    const pending = RuntimeStatus(phase: RuntimePhase.installed, tawcEngineEnabled: true);
+    expect(launch(pending), contains('tawcroot（未观测）'));
+    const stopped = RuntimeStatus(
+      phase: RuntimePhase.installed,
+      launchSelectedMode: 'tawcroot',
+      tawcEngineAvailable: true,
+    );
+    expect(launch(stopped), contains('上次选择 tawcroot · 下次普通启动 proot'));
+    const active = RuntimeStatus(
+      phase: RuntimePhase.running,
+      currentExecutionMode: 'proot',
+      launchSelectedMode: 'tawcroot',
+      tawcEngineEnabled: true,
+      directEngineFallbackReason: 'tawcrootFailed',
+    );
+    expect(launch(active), startsWith('- 启动方式：proot · 回退 tawcrootFailed'));
+    const direct = RuntimeStatus(phase: RuntimePhase.installed, directEngineEnabled: true);
+    expect(launch(direct), contains('direct（未观测）'));
+  });
+
   test('the report has the sections a support skill needs', () {
     final text = diagnosticsMarkdown(snapshot());
     expect(text, contains('# DSH Go 本机诊断'));
@@ -96,6 +122,30 @@ void main() {
       final report = diagnosticsMarkdown(snapshot(device: device));
       expect(report.split('\n').singleWhere((line) => line.startsWith('- 设备资源：')), expected);
     }
+  });
+
+  test('Flutter errors include just the first app location without raw stack text', () {
+    final text = diagnosticsMarkdown(
+      snapshot(
+        errors: [
+          AppErrorRecord(
+            at: DateTime(2026, 12, 24),
+            source: AppErrorSource.flutter,
+            message: 'RangeError (length)',
+            count: 7,
+            stack:
+                '#0 build (package:flutter/widgets.dart:12:3)\n'
+                '#1 privateMethod (file:///private/session.dart:9:2)\n'
+                '#2 row (package:dsh_app/ui/chat.dart:22:5)\n'
+                '#3 main (package:dsh_app/main.dart:30:2)',
+          ),
+        ],
+      ),
+    );
+    expect(text, contains('RangeError (length) × 7 · `package:dsh_app/ui/chat.dart:22:5`'));
+    expect(text, isNot(contains('private')));
+    expect(text, isNot(contains('widgets.dart')));
+    expect(text, isNot(contains('main.dart')));
   });
 
   test('secrets never survive, even inside log lines and errors', () {
@@ -139,6 +189,37 @@ void main() {
       ),
     );
     expect(text, contains('显示：1208×2624 · 420dpi · 2.625× · 字号 1.0'));
+    expect(text, isNot(contains('刷新率：')));
+  });
+
+  test('refresh diagnostics distinguish a request from the rates reported by Android', () {
+    final text = diagnosticsMarkdown(
+      snapshot(
+        device: {
+          'display': {
+            'refreshMode': 'auto',
+            'reportedHz': 60.0,
+            'maxHz': 119.88,
+            'requestedHz': 119.88,
+            'beforeReleaseHz': 90.0,
+          },
+        },
+      ),
+    );
+    expect(text, contains('刷新率：auto · 系统报告 60 Hz · 同分辨率最高 119.88 Hz · 最近请求 119.88 Hz · 释放前报告 90 Hz'));
+  });
+
+  test('system refresh mode does not invent an app vote', () {
+    final text = diagnosticsMarkdown(
+      snapshot(
+        device: {
+          'display': {'refreshMode': 'system', 'reportedHz': 60.0, 'maxHz': 120.0},
+        },
+      ),
+    );
+    expect(text, contains('刷新率：system · 系统报告 60 Hz · 同分辨率最高 120 Hz'));
+    expect(text, isNot(contains('最近请求')));
+    expect(text, isNot(contains('释放前报告')));
   });
 
   test('connection and performance maps are printed as facts', () {

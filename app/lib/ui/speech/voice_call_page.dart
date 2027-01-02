@@ -65,9 +65,43 @@ Future<void> openChatCall(
   BuildContext context, {
   required String title,
   required Future<String?> Function() session,
+  String? existingSession,
+  bool Function()? isCurrent,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
-  await openVoiceCall(context, title: title, conversation: ChatCallConversation(container, session));
+  // Following an existing session claims its replies immediately. A second
+  // tap may still be finishing dictation as the first call opens.
+  if (container.read(voiceCallOpenProvider)) return;
+  await openVoiceCall(
+    context,
+    title: title,
+    conversation: ChatCallConversation(container, session, existingSession: existingSession, isCurrent: isCurrent),
+  );
+}
+
+/// Keep the controller on its original route. Only the compact bar takes
+/// taps while minimized, leaving the conversation beneath it interactive.
+class _CallRoute extends PageRouteBuilder<void> {
+  _CallRoute({
+    required super.pageBuilder,
+    required super.transitionsBuilder,
+    required super.transitionDuration,
+    required super.reverseTransitionDuration,
+  }) : super(fullscreenDialog: true);
+
+  bool minimized = false;
+
+  @override
+  bool get opaque => !minimized;
+
+  @override
+  Widget buildModalBarrier() => minimized ? const SizedBox.shrink() : super.buildModalBarrier();
+
+  void setMinimized(bool value) {
+    minimized = value;
+    if (animation!.isCompleted) overlayEntries.first.opaque = opaque;
+    changedInternalState();
+  }
 }
 
 /// Opens a call with [conversation]; [backdrop], when given, is the picture
@@ -80,25 +114,26 @@ Future<void> openVoiceCall(
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   container.read(readAloudProvider.notifier).stop();
-  await Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: true,
-      fullscreenDialog: true,
-      transitionDuration: AppMotion.of(context, const Duration(milliseconds: 520)),
-      reverseTransitionDuration: AppMotion.of(context, AppMotion.collapse),
-      pageBuilder: (_, _, _) => VoiceCallPage(title: title, conversation: conversation, backdrop: backdrop),
-      transitionsBuilder: (_, animation, _, child) {
-        final curve = CurvedAnimation(parent: animation, curve: AppMotion.enter, reverseCurve: AppMotion.exit);
-        // Opening: the page rises out of the dark.
-        return FadeTransition(
-          opacity: curve,
-          child: ScaleTransition(scale: Tween(begin: 1.06, end: 1.0).animate(curve), child: child),
-        );
-      },
-    ),
+  final route = _CallRoute(
+    transitionDuration: AppMotion.of(context, const Duration(milliseconds: 520)),
+    reverseTransitionDuration: AppMotion.of(context, AppMotion.collapse),
+    pageBuilder: (_, _, _) => VoiceCallPage(title: title, conversation: conversation, backdrop: backdrop),
+    transitionsBuilder: (_, animation, _, child) {
+      final curve = CurvedAnimation(parent: animation, curve: AppMotion.enter, reverseCurve: AppMotion.exit);
+      // Opening: the page rises out of the dark.
+      return FadeTransition(
+        opacity: curve,
+        child: ScaleTransition(scale: Tween(begin: 1.06, end: 1.0).animate(curve), child: child),
+      );
+    },
   );
-  // Off the call: its conversation is no longer the one being heard (ChatCallConversation set it).
-  container.read(callChatProvider.notifier).set(null);
+  container.read(voiceCallOpenProvider.notifier).set(true);
+  try {
+    await Navigator.of(context).push(route);
+  } finally {
+    container.read(voiceCallOpenProvider.notifier).set(false);
+    container.read(callChatProvider.notifier).set(null);
+  }
 }
 
 class VoiceCallPage extends ConsumerStatefulWidget {
@@ -149,6 +184,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
     _call.phase,
     _call.ended,
     _call.muted,
+    _call.micSilenced,
     _call.speaker,
     _call.heard,
     _call.caption,
@@ -208,6 +244,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
           speaker: saved.speaker,
           spokenHint: saved.spoken ? appNote(appL10n.speechCallHint) : null,
           pause: saved.pause,
+          volumeGate: saved.volumeGate && mounted && ref.read(operatingSystemProvider) == 'android',
         );
       },
       permission: () async => await bridge.requestPermission() == VoicePermission.granted,
@@ -220,11 +257,20 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
       callTitle: widget.title,
     )..addListener(_changed);
     // Changed in 通话设置 (or anywhere) during the call: from the next sentence on.
+    ref.listenManual(activeHostProvider, (previous, next) {
+      if (previous != next) _call.hangUp(CallHangUp.hostChanged);
+    });
     ref.listenManual(speechVoiceSettingsProvider, (_, _) => unawaited(_settleVoice()));
     ref.listenManual(voiceSettingsProvider, (_, _) => unawaited(_call.refreshRecognizer()));
     ref.listenManual(cloudAsrProvider, (_, _) => unawaited(_call.refreshRecognizer()));
     ref.listenManual(callSettingsProvider.select((s) => s.pause), (_, pause) => _call.setPause(pause));
+    ref.listenManual(callSettingsProvider.select((s) => s.bargeIn), (_, on) => _call.setBargeIn(on));
     ref.listenManual(callSettingsProvider.select((s) => s.background), (_, on) => unawaited(_call.setBackground(on)));
+    ref.listenManual(
+      callSettingsProvider.select((s) => s.idleMinutes),
+      (_, minutes) => _call.setIdleMinutes(minutes),
+      fireImmediately: true,
+    );
     // Felt only: the call's sounds are the microphone's own, as it opens and closes (_arrived).
     Feel.haptic(Haptic.press);
     _enter.forward();
@@ -323,10 +369,8 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
         ref.read(callChatProvider.notifier).set((host: ref.read(activeHostProvider), sessionId: id));
       }
     }
-    final found = liveWordsModel(ref).then<({StreamingAsrModel model, NativeTrial? trial})?>(
-      (v) => v,
-      onError: (Object _) => null,
-    );
+    final found = liveWordsModel(ref)
+        .then<({StreamingAsrModel model, NativeTrial? trial})?>((v) => v, onError: (Object _) => null);
     _callConnect = ref.read(usageStatsProvider.notifier).beginOperation(UsageOperation.callConnect);
     await _call.start();
     await _startLiveWords(pending: found);
@@ -373,8 +417,15 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
           // Already left (Back just before this): nothing of anyone else's is closed.
           if (route == null || !route.isActive) return;
           final navigator = Navigator.of(context);
+          if (!route.isCurrent && route is _CallRoute && route.minimized) {
+            // The page above came from the chat, not the call.
+            navigator.removeRoute(route);
+            return;
+          }
           if (!route.isCurrent) navigator.popUntil((r) => r == route);
-          unawaited(navigator.maybePop());
+          // While hidden, the timer can beat the frame enabling PopScope.
+          // This call has already ended, so its Back gesture must not veto closing.
+          if (navigator.canPop()) navigator.pop();
         },
       );
     }
@@ -417,7 +468,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
       phase: _call.phase,
       mic: _call.micLevel,
       voice: _call.voiceLevel,
-      isMuted: _call.muted,
+      isMuted: _call.muted || _call.micSilenced,
       still: _still,
     );
     // Her mouth follows the voice, twenty times a second at most.
@@ -471,6 +522,9 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
         switch (_call.ended) {
           CallEnd.permission => l10n.speechCallEndPermission,
           CallEnd.microphone => l10n.speechCallEndMicrophone,
+          CallEnd.noRecognizer when ref.read(voiceSettingsProvider) == VoiceMode.engine =>
+            l10n.speechCallEngineUnavailable,
+          CallEnd.noRecognizer when ref.read(voiceSettingsProvider) == VoiceMode.cloud => l10n.speechCloudNotSetUp,
           CallEnd.noRecognizer =>
             wordsForIos
                 ? (ref.read(accountProvider).signedIn
@@ -480,14 +534,16 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
                       ? l10n.speechCallEndNoRecognizerSignedIn
                       : l10n.speechCallEndNoRecognizer),
           CallEnd.background => l10n.speechCallEndBackground,
+          CallEnd.idle => l10n.speechCallEndIdle,
           CallEnd.failed => l10n.speechCallEndFailed,
           CallEnd.hungUp || null => l10n.speechCallEnded,
         },
         false,
       );
     }
-    if (_call.muted && _call.phase != CallPhase.speaking && _call.phase != CallPhase.thinking) {
-      return (l10n.speechCallMuted, false);
+    if (_call.phase != CallPhase.speaking && _call.phase != CallPhase.thinking) {
+      if (_call.muted) return (l10n.speechCallMuted, false);
+      if (_call.micSilenced) return (l10n.speechCallMicSilenced, false);
     }
     return switch (_call.phase) {
       CallPhase.starting => (l10n.speechCallStarting, true),
@@ -519,7 +575,8 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
       theme: dark ? VoiceRingTheme.dark : VoiceRingTheme.light,
       paused: phase == CallPhase.ended,
       level: () => switch (_call.phase) {
-        CallPhase.hearing when !_call.muted => VoiceRingLevel.mic(_call.micLevel),
+        CallPhase.listening ||
+        CallPhase.hearing when !_call.muted && !_call.micSilenced => VoiceRingLevel.mic(_call.micLevel),
         CallPhase.speaking => VoiceRingLevel.playback(_call.voiceLevel),
         _ => 0,
       },
@@ -607,8 +664,21 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
     final image = backdrop == CallBackdrop.image && _imageExists ? settings.image : null;
     final her = backdrop == CallBackdrop.companion && !_stageFailed;
     final (status, dots) = _status(l10n);
+    final route = ModalRoute.of(context);
     final error = _call.error;
+    if (route is _CallRoute && route.minimized) {
+      return MinimizedCallBar(
+        title: widget.title,
+        status: ended || error == null ? status : speechErrorText(l10n, error, listening: _call.errorListening),
+        muted: _call.muted,
+        onMute: ended ? null : () => _call.setMuted(!_call.muted),
+        onHangUp: ended ? null : _hangUp,
+        onRestore: () => route.setMinimized(false),
+      );
+    }
     if (widget.conversation is CompanionCallConversation) ref.watch(companionSessionsProvider);
+    // A new chat gets its id asynchronously, possibly between two phase changes.
+    if (widget.conversation is ChatCallConversation) ref.watch(callChatProvider);
     final sessionId = switch (widget.conversation) {
       final ChatCallConversation chat => chat.sessionId,
       final CompanionCallConversation room => room.sessionId,
@@ -626,11 +696,19 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
     final palette = CallPalette.of(theme.colorScheme, light: !dark);
     final ink = CallInk(dark: dark, child: const SizedBox());
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    void minimize() {
+      if (route is! _CallRoute || ended) return;
+      _stageReady = false;
+      _mouthAt = 0;
+      route.setMinimized(true);
+    }
+
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
       value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: CallInk(
         dark: dark,
         child: Scaffold(
+          resizeToAvoidBottomInset: false,
           backgroundColor: palette.field,
           body: CallClock(
             onTick: _tick,
@@ -692,6 +770,7 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
                           live: !ended && _since != null,
                           blur: keyBlur,
                           onTranscript: _openTranscript,
+                          onMinimize: route is _CallRoute && !ended ? minimize : null,
                           onBackdrop: ended
                               ? null
                               // Trying voices out plays on her speaker: she stops this reply first.
@@ -721,7 +800,9 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
                         CallStatus(
                           text: status,
                           dots: dots,
-                          color: ended && _call.ended != CallEnd.hungUp ? ink.warn : null,
+                          color: ended && _call.ended != CallEnd.hungUp && _call.ended != CallEnd.idle
+                              ? ink.warn
+                              : null,
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -825,6 +906,13 @@ class _VoiceCallPageState extends ConsumerState<VoiceCallPage> with WidgetsBindi
         ),
       ),
     );
+    return PopScope<void>(
+      canPop: ended || route is! _CallRoute,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) minimize();
+      },
+      child: page,
+    );
   }
 }
 
@@ -837,6 +925,7 @@ class _TopBar extends StatelessWidget {
     required this.live,
     required this.blur,
     required this.onTranscript,
+    required this.onMinimize,
     required this.onBackdrop,
   });
 
@@ -845,6 +934,7 @@ class _TopBar extends StatelessWidget {
   final bool live;
   final bool blur;
   final VoidCallback onTranscript;
+  final VoidCallback? onMinimize;
   final VoidCallback? onBackdrop;
 
   @override
@@ -856,6 +946,16 @@ class _TopBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
       child: Row(
         children: [
+          if (onMinimize != null) ...[
+            _RoundKey(
+              key: const ValueKey('call-minimize'),
+              icon: AppIcons.expand,
+              label: l10n.desktopMinimize,
+              blur: blur,
+              onTap: onMinimize,
+            ),
+            const SizedBox(width: 10),
+          ],
           _RoundKey(
             key: const ValueKey('call-transcript'),
             icon: AppIcons.callTranscript,

@@ -25,22 +25,32 @@ internal class BackgroundPreviewDelivery {
 
     fun failure(): Map<String, Any?>? {
         afterSequence = -1 // Re-fetch cached pixels even when the core sequence has not changed.
-        if (message?.get("state") == "unavailable") return null
+        if (message?.get("state") == "unavailable" && message?.get("reason") == null) return null
         return event(checkNotNull(taskId), "unavailable").also { message = it }
     }
 
-    fun accept(state: String, coreSequence: Long, width: Int, height: Int, bytes: ByteArray?): Map<String, Any?>? {
+    fun accept(state: String, coreSequence: Long, width: Int, height: Int, bytes: ByteArray?,
+               reason: String? = null): Map<String, Any?>? {
         if (state == "busy" || state == "frame" && bytes == null) return null
         if (coreSequence == afterSequence && message?.get("state") == state) return null
         afterSequence = coreSequence
         val task = checkNotNull(taskId)
-        val next = if (state == "frame") event(task, state, width, height, bytes) else event(task, state)
+        val next = when (state) {
+            "frame" -> event(task, state, width, height, bytes)
+            // Pass only stable capture outcomes, never arbitrary service errors or protected pixels.
+            "unavailable" -> event(task, state, reason = when (reason) {
+                "blackFrame", "frameTooLarge", "captureFailed" -> reason
+                else -> null
+            })
+            else -> event(task, state)
+        }
         message = next
         return next
     }
 
-    private fun event(task: Long, state: String, width: Int = 0, height: Int = 0, bytes: ByteArray? = null): Map<String, Any?> = mapOf(
+    private fun event(task: Long, state: String, width: Int = 0, height: Int = 0, bytes: ByteArray? = null,
+                      reason: String? = null): Map<String, Any?> = mapOf(
         "taskId" to task, "generation" to generation, "sequence" to eventSequence++, "state" to state,
-        "width" to width, "height" to height, "imageBytes" to bytes,
+        "width" to width, "height" to height, "imageBytes" to bytes, "reason" to reason,
     )
 }

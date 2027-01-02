@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SerialGuestChannel } from '../../../runtime/ios/guest/channel.mjs';
+import { guestDescription } from '../../../runtime/ios/guest/metadata.mjs';
 import { createNativeGuestChannel } from '../../../runtime/ios/guest/native-channel.mjs';
 const request = { mounts: [{ host: '/work', guest: '/workspace' }, { host: '/temp', guest: '/tmp' }],
   mode: 'read-only', cwd: '/workspace', argv: ['/bin/sh', '-c', 'printf x'], env: {}, stdin: '' };
@@ -45,6 +47,22 @@ test('signal cannot override missing settlement or quarantine', async () => {
     await assert.rejects(operation.finished, /not cleanly settled/);
   }
 });
+test('unconfirmed native exit tells active, queued and later jobs to reopen the app', async () => {
+  const f = fixture({ state: 'quarantined' });
+  const channel = new SerialGuestChannel(f.channel);
+  const run = () => channel.execute(request, { graceMs: 200, output: async () => {} });
+  const fault = { code: 'ERR_IOS_GUEST_FAULTED', message: /ERR_IOS_GUEST_FAULTED.*退出.*重新打开.*DSH Go/ };
+  const first = run(), queued = run();
+  await Promise.resolve();
+  f.event('exit', { ...exit, abandoned: false });
+  await assert.rejects(first, fault);
+  await assert.rejects(queued, fault);
+  await assert.rejects(run(), fault);
+  await assert.rejects(channel.dispose(), fault);
+  assert.equal(channel.state, 'faulted');
+  assert.match(guestDescription({ source: 'ios-native-owner', state: channel.state }), fault.message);
+});
+
 test('a consumer rejection after native exit remains a rejection', async () => {
   const f = fixture(), gate = Promise.withResolvers();
   const operation = f.channel.exec(request, async () => gate.promise);

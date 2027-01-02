@@ -2,11 +2,38 @@ import 'dart:math' as math;
 
 /// How an SSH host authenticates. The secret itself lives in the
 /// [SecretStore] under [SshSecrets] keys, never in this config.
-enum SshAuthMethod { password, privateKey }
+enum SshAuthMethod { password, privateKey, none }
+
+const defaultDshHost = '127.0.0.1';
 
 /// Whether the app owns the remote DSH process, attaches to one, or skips DSH
 /// completely (pure agent-host mode over SSH).
-enum SshDshMode { managed, attachOnly, none }
+enum SshDshMode {
+  managed,
+  attachOnly,
+  none;
+
+  /// A bare host as seen by sshd. The port and login token are separate fields.
+  String? resolveRemoteHost(Object? value) {
+    if (this != attachOnly || value == null) return defaultDshHost;
+    if (value is! String) return null;
+    final input = value.trim();
+    if (input.isEmpty) return defaultDshHost;
+    try {
+      final host = Uri(host: input).host;
+      return host.isEmpty || host.contains('%') ? null : host;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Only attach mode needs a port. An unfinished entry in the hidden field
+  /// must not make a managed or agent-only host impossible to restore.
+  int? resolveRemotePort(Object? value) {
+    if (value is int && value > 0 && value <= 65535) return value;
+    return this == attachOnly ? null : 3080;
+  }
+}
 
 /// The remote `dsh web` launch command used when none is configured.
 const defaultDshLaunchCommand = 'dsh web';
@@ -22,7 +49,9 @@ class SshHostConfig {
     this.auth = SshAuthMethod.password,
     this.launchCommand = defaultDshLaunchCommand,
     this.dshMode = SshDshMode.managed,
+    this.remoteHost = defaultDshHost,
     this.remotePort = 3080,
+    this.attachTokenFile,
     this.compression = true,
     this.joinHive = false,
     this.workingDirectory,
@@ -41,8 +70,15 @@ class SshHostConfig {
   final SshAuthMethod auth;
   final SshDshMode dshMode;
 
-  /// Fixed remote loopback port in attach-only mode.
+  /// Destination reached from the SSH host in attach-only mode.
+  final String remoteHost;
   final int remotePort;
+
+  String get _effectiveDshHost => dshMode == SshDshMode.attachOnly ? remoteHost : defaultDshHost;
+  bool get customDshHost => _effectiveDshHost != defaultDshHost;
+
+  /// Optional SFTP path on the SSH host, never the contents of that file.
+  final String? attachTokenFile;
 
   /// Negotiate delayed SSH compression when supported by the server.
   final bool compression;
@@ -69,8 +105,18 @@ class SshHostConfig {
 
   /// Fields that require a new SSH session when they change (name and the
   /// pinned key don't).
-  String get connectionKey =>
-      [host, port, user, auth.name, dshMode.name, remotePort, compression, launchCommand.trim()].join('\u0000');
+  String get connectionKey => [
+    host,
+    port,
+    user,
+    auth.name,
+    dshMode.name,
+    if (customDshHost) remoteHost,
+    remotePort,
+    compression,
+    launchCommand.trim(),
+    if (dshMode == SshDshMode.attachOnly && attachTokenFile != null) attachTokenFile,
+  ].join('\u0000');
 
   /// Changing where we connect forgets the pinned key: it belonged to the old
   /// machine.
@@ -82,7 +128,9 @@ class SshHostConfig {
     SshAuthMethod? auth,
     String? launchCommand,
     SshDshMode? dshMode,
+    String? remoteHost,
     int? remotePort,
+    String? Function()? attachTokenFile,
     bool? compression,
     bool? joinHive,
     String? Function()? workingDirectory,
@@ -99,7 +147,9 @@ class SshHostConfig {
       auth: auth ?? this.auth,
       launchCommand: launchCommand ?? this.launchCommand,
       dshMode: dshMode ?? this.dshMode,
+      remoteHost: remoteHost ?? this.remoteHost,
       remotePort: remotePort ?? this.remotePort,
+      attachTokenFile: attachTokenFile != null ? attachTokenFile() : this.attachTokenFile,
       compression: compression ?? this.compression,
       joinHive: joinHive ?? this.joinHive,
       workingDirectory: workingDirectory != null ? workingDirectory() : this.workingDirectory,
@@ -117,7 +167,9 @@ class SshHostConfig {
     'auth': auth.name,
     'launchCommand': launchCommand,
     'dshMode': dshMode.name,
+    if (customDshHost) 'remoteHost': remoteHost,
     'remotePort': remotePort,
+    if (attachTokenFile != null) 'attachTokenFile': attachTokenFile,
     'compression': compression,
     if (joinHive) 'joinHive': true,
     if (workingDirectory != null) 'workingDirectory': workingDirectory,
@@ -135,10 +187,15 @@ class SshHostConfig {
     final port = raw['port'];
     final command = raw['launchCommand'];
     final cwd = raw['workingDirectory'];
-    final remotePort = raw['remotePort'];
-    if (raw['dshMode'] == 'attachOnly' && (remotePort is! int || remotePort < 1 || remotePort > 65535)) {
-      return null;
-    }
+    final mode = switch (raw['dshMode']) {
+      'attachOnly' => SshDshMode.attachOnly,
+      'none' || 'agentHost' => SshDshMode.none,
+      _ => SshDshMode.managed,
+    };
+    final remoteHost = mode.resolveRemoteHost(raw['remoteHost']);
+    final remotePort = mode.resolveRemotePort(raw['remotePort']);
+    if (remoteHost == null || remotePort == null) return null;
+    final tokenFile = raw['attachTokenFile'];
     return SshHostConfig(
       id: id,
       name: name is String && name.trim().isNotEmpty ? name : host,
@@ -148,12 +205,10 @@ class SshHostConfig {
       auth: SshAuthMethod.values.firstWhere((m) => m.name == raw['auth'], orElse: () => SshAuthMethod.password),
       launchCommand: command is String && command.trim().isNotEmpty ? command : defaultDshLaunchCommand,
       workingDirectory: cwd is String && cwd.trim().isNotEmpty ? cwd : null,
-      dshMode: switch (raw['dshMode']) {
-        'attachOnly' => SshDshMode.attachOnly,
-        'none' || 'agentHost' => SshDshMode.none,
-        _ => SshDshMode.managed,
-      },
-      remotePort: remotePort is int && remotePort > 0 && remotePort < 65536 ? remotePort : 3080,
+      dshMode: mode,
+      remoteHost: remoteHost,
+      remotePort: remotePort,
+      attachTokenFile: tokenFile is String && tokenFile.trim().isNotEmpty ? tokenFile.trim() : null,
       compression: raw['compression'] is bool ? raw['compression'] as bool : true,
       joinHive: raw['joinHive'] == true,
       hostKeyType: raw['hostKeyType'] as String?,
@@ -178,7 +233,9 @@ class SshHostConfig {
       other.auth == auth &&
       other.launchCommand == launchCommand &&
       other.dshMode == dshMode &&
+      other._effectiveDshHost == _effectiveDshHost &&
       other.remotePort == remotePort &&
+      other.attachTokenFile == attachTokenFile &&
       other.compression == compression &&
       other.joinHive == joinHive &&
       other.workingDirectory == workingDirectory &&
@@ -186,9 +243,24 @@ class SshHostConfig {
       other.hostKeyFingerprint == hostKeyFingerprint;
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, host, port, user, auth, launchCommand, dshMode, remotePort, compression, joinHive,
-          workingDirectory, hostKeyType, hostKeyFingerprint);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    host,
+    port,
+    user,
+    auth,
+    launchCommand,
+    dshMode,
+    _effectiveDshHost,
+    remotePort,
+    attachTokenFile,
+    compression,
+    joinHive,
+    workingDirectory,
+    hostKeyType,
+    hostKeyFingerprint,
+  );
 }
 
 /// The secret material for one SSH host, loaded from the [SecretStore].
@@ -210,4 +282,65 @@ class SshSecrets {
   static String attachTokenKey(String hostId) => 'ssh.$hostId.attachToken';
 
   bool get isEmpty => (password == null || password!.isEmpty) && (privateKey == null || privateKey!.trim().isEmpty);
+}
+
+/// One literal Host block pasted into the add-host form. Never treat a
+/// proxy, include or conditional stanza as a direct connection. An identity
+/// path belongs to a different device and is only a cue to choose a key.
+({String alias, String host, String user, int? port, bool usesKey})? parseSshHostBlock(String text) {
+  final directive = RegExp(r'^(\w+)(?:\s*=\s*|\s+)(.+)$');
+  final comment = RegExp(r'\s+#');
+  final values = <String, String>{};
+  for (final raw in text.split('\n')) {
+    final line = raw.split(comment).first.trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    final match = directive.firstMatch(line);
+    if (match == null) return null;
+    final key = match[1]!.toLowerCase();
+    if (key == 'host' ? values.isNotEmpty : values.isEmpty) return null;
+    if (!const {'host', 'hostname', 'user', 'port', 'identityfile'}.contains(key)) return null;
+    var value = match[2]!;
+    if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.substring(1, value.length - 1);
+    }
+    if (value.isEmpty) return null;
+    values[key] ??= value; // OpenSSH uses the first value for each option.
+  }
+  final alias = values['host'];
+  if (alias == null || alias.contains(RegExp(r'[\s!?*%@/:#"=]'))) return null;
+  final name = values['hostname'] ?? alias;
+  if (name.contains(RegExp(r'[\s!?*%@/#"=]'))) return null;
+  final address = parseSshDestination(name.contains(':') && !name.startsWith('[') ? '[$name]' : name);
+  if (address == null || address.port != 22) return null;
+  final user = values['user'] ?? '';
+  if (user.contains(RegExp(r'[\s":\x00-\x1f]'))) return null;
+  final rawPort = values['port'];
+  final port = rawPort == null ? null : int.tryParse(rawPort, radix: 10);
+  if (rawPort != null && (port == null || port < 1 || port > 65535)) return null;
+  return (alias: alias, host: address.host, user: user, port: port, usesKey: values.containsKey('identityfile'));
+}
+
+/// Clipboard shortcuts for the add-host form. Parse only an address and port,
+/// never run a pasted command or put credentials in a host field.
+({String host, String user, int port})? parseSshDestination(String input) {
+  final text = input.trim();
+  final command = RegExp(r'^ssh\s+(?:-p\s*(\d+)\s+)?(\S+)$').firstMatch(text);
+  final address = command?[2] ?? text;
+  if (address.startsWith('-') || address.contains(RegExp(r'\s'))) return null;
+  final uri = Uri.tryParse(address.startsWith('ssh://') ? address : 'ssh://$address');
+  if (uri == null || uri.host.isEmpty || (uri.path.isNotEmpty && uri.path != '/') || uri.hasQuery || uri.hasFragment) {
+    return null;
+  }
+  // Uri drops explicit port zero for schemes without a default port.
+  final suffix = RegExp(r':([+-]?\d*)/?$').firstMatch(address)?[1];
+  if (command?[1] != null && suffix != null) return null;
+  final port = int.tryParse(command?[1] ?? suffix ?? '22');
+  if (port == null || port < 1 || port > 65535) return null;
+  try {
+    final user = Uri.decodeComponent(uri.userInfo);
+    if (user.contains(RegExp(r'[:\x00-\x1f]'))) return null;
+    return (host: uri.host, user: user, port: port);
+  } on FormatException {
+    return null;
+  }
 }

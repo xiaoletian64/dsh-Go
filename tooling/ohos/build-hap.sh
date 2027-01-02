@@ -5,11 +5,12 @@
 #   DSH_OHOS_NATIVE_LIBS=/path/to/hap-libs/arm64-v8a DSH_NODE_HEADERS=/path/to/node-v24.22.1/src \
 #   DSH_OHOS_RUNTIME=/path/to/dsh-runtime-rawfile.zip \
 #     tooling/ohos/build-hap.sh [--debug]
+#   FLUTTER_OHOS=/path/to/flutter-ohos/bin/flutter tooling/ohos/build-hap.sh --skeleton
 #
 # The OHOS plugin overrides apply only for this run: pubspec_overrides.yaml and
 # the lock file it changes are put back on exit, so the Android graph stays as it
-# was. The host needs oh-flutter's AOT tools, published for macOS arm64 only so far
-# (see app/ohos/README.md), plus hvigor and ohpm from HarmonyOS Command Line Tools.
+# was. Release builds need matching oh-flutter frontend and AOT tools. See
+# app/ohos/README.md for host support and the DevEco or command-line toolchain.
 #
 # The Node-side native libraries come from runtime/ohos/native/build-hap-libs.py and are placed only for this run.
 # The runtime is one Stored dsh-runtime/runtime.zip, which the app streams from rawfile; it is never expanded here.
@@ -22,17 +23,27 @@ set -euo pipefail
 
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)"
 FLUTTER="${FLUTTER_OHOS:-flutter}"
-MODE=--release
+MODE=
+SKELETON=0
 DISTRIBUTION=store
 SIGN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --debug|--release) MODE="$1"; shift ;;
+    --skeleton) SKELETON=1; shift ;;
     --distribution)
       DISTRIBUTION="${2:?--distribution requires debug, device or store}"; SIGN=1; shift 2 ;;
-    *) printf 'Usage: build-hap.sh [--debug|--release] [--distribution debug|device|store]\n' >&2; exit 2 ;;
+    *) printf 'Usage: build-hap.sh [--debug|--release|--skeleton] [--distribution debug|device|store]\n' >&2; exit 2 ;;
   esac
 done
+if [[ "$SKELETON" == 1 ]]; then
+  if [[ "$MODE" == --release || ( "$SIGN" == 1 && "$DISTRIBUTION" != debug ) ]]; then
+    printf 'Skeleton HAPs are for debug UI/ArkTS only\n' >&2; exit 2
+  fi
+  MODE=--debug
+elif [[ -z "$MODE" ]]; then
+  MODE=--release
+fi
 case "$DISTRIBUTION" in
   debug|device|store) ;;
   *) printf 'Unknown distribution\n' >&2; exit 2 ;;
@@ -49,52 +60,66 @@ signing_python() ( export "${SIGN_KEYS[@]}"; python3 -I -B "$DISTRIBUTION_HELPER
 if [[ "$SIGN" == 1 ]]; then
   signing_python check-signing
 fi
-NATIVE_LIBS="${DSH_OHOS_NATIVE_LIBS:?Set DSH_OHOS_NATIVE_LIBS to the arm64-v8a directory from build-hap-libs.py}"
-: "${DSH_NODE_HEADERS:?Set DSH_NODE_HEADERS to the pinned Node source src directory}"
-RUNTIME="${DSH_OHOS_RUNTIME:?Set DSH_OHOS_RUNTIME to the zip from runtime/ohos/package/compose-runtime.py}"
-RUNTIME="$(cd "$(dirname "$RUNTIME")" && pwd)/$(basename "$RUNTIME")"
-[[ -f "$RUNTIME" ]] || { printf 'Missing runtime zip: %s\n' "$RUNTIME" >&2; exit 1; }
-PREBUILT=(libnode.so libdsh_flock.so libdsh_require_builtin.so)
-# Optional Python is one complete signed pair; never copy arbitrary extra libraries.
-if [[ -f "$NATIVE_LIBS/libdsh_python.so" || -f "$NATIVE_LIBS/libpython3.14.so" ]]; then
-  PREBUILT+=(libdsh_python.so libpython3.14.so)
+if [[ "$SKELETON" == 0 ]]; then
+  NATIVE_LIBS="${DSH_OHOS_NATIVE_LIBS:?Set DSH_OHOS_NATIVE_LIBS to the arm64-v8a directory from build-hap-libs.py}"
+  : "${DSH_NODE_HEADERS:?Set DSH_NODE_HEADERS to the pinned Node source src directory}"
+  RUNTIME="${DSH_OHOS_RUNTIME:?Set DSH_OHOS_RUNTIME to the zip from runtime/ohos/package/compose-runtime.py}"
+  RUNTIME="$(cd "$(dirname "$RUNTIME")" && pwd)/$(basename "$RUNTIME")"
+  [[ -f "$RUNTIME" ]] || { printf 'Missing runtime zip: %s\n' "$RUNTIME" >&2; exit 1; }
+  PREBUILT=(libnode.so libdsh_flock.so libdsh_require_builtin.so)
+  # Optional Python is one complete signed pair; never copy arbitrary extra libraries.
+  if [[ -f "$NATIVE_LIBS/libdsh_python.so" || -f "$NATIVE_LIBS/libpython3.14.so" ]]; then
+    PREBUILT+=(libdsh_python.so libpython3.14.so)
+  fi
+  if [[ -f "$NATIVE_LIBS/libdsh_linux.so" ]]; then PREBUILT+=(libdsh_linux.so); fi
+  if [[ -f "$NATIVE_LIBS/libdsh_workspace_grants.so" ]]; then PREBUILT+=(libdsh_workspace_grants.so); fi
+  # Image is an explicit optional product library; SDK dependencies remain system libraries.
+  if [[ -f "$NATIVE_LIBS/libdsh_image_codec.so" ]]; then PREBUILT+=(libdsh_image_codec.so); fi
+  for lib in "${PREBUILT[@]}"; do
+    [[ -f "$NATIVE_LIBS/$lib" ]] || { printf 'Missing native library: %s\n' "$NATIVE_LIBS/$lib" >&2; exit 1; }
+  done
+  export DSH_NODE_HEADERS
 fi
-if [[ -f "$NATIVE_LIBS/libdsh_linux.so" ]]; then PREBUILT+=(libdsh_linux.so); fi
-if [[ -f "$NATIVE_LIBS/libdsh_workspace_grants.so" ]]; then PREBUILT+=(libdsh_workspace_grants.so); fi
-# Image is an explicit optional product library; SDK dependencies remain system libraries.
-if [[ -f "$NATIVE_LIBS/libdsh_image_codec.so" ]]; then PREBUILT+=(libdsh_image_codec.so); fi
-for lib in "${PREBUILT[@]}"; do
-  [[ -f "$NATIVE_LIBS/$lib" ]] || { printf 'Missing native library: %s\n' "$NATIVE_LIBS/$lib" >&2; exit 1; }
-done
 
 cd "$APP"
 LIBS=ohos/entry/libs/arm64-v8a
 RAWFILE=ohos/entry/src/main/resources/rawfile
-LOCK="$(mktemp)"
-cp pubspec.lock "$LOCK"
 MODULE=ohos/entry/src/main/module.json5
-MODULE_KEPT="$(mktemp)"
+PROFILE=ohos/entry/build-profile.json5
+SAVED="$(mktemp -d)"
+MODULE_KEPT="$SAVED/module.json5"
+cp pubspec.lock "$SAVED/lock"
 cp "$MODULE" "$MODULE_KEPT"
 ENGINE_HAR=""
 ENGINE_KEPT=""
 PREPARED=""
+STAGED=()
 restore() {
   if [[ -n "$ENGINE_KEPT" ]]; then mv -f "$ENGINE_KEPT" "$ENGINE_HAR"; fi
   if [[ -n "$PREPARED" ]]; then rm -rf "$PREPARED"; fi
-  rm -rf pubspec_overrides.yaml ohos/.vendor
-  for lib in "${PREBUILT[@]}"; do rm -f "$LIBS/$lib"; done
-  rmdir "$LIBS" ohos/entry/libs 2>/dev/null || true
-  rm -rf "$RAWFILE/dsh-runtime"
-  rmdir "$RAWFILE" 2>/dev/null || true
+  for path in "${STAGED[@]}"; do
+    rm -rf "$path"
+    if [[ -e "$SAVED/$path" || -L "$SAVED/$path" ]]; then mv "$SAVED/$path" "$path"; fi
+  done
+  rmdir ohos/entry/libs "$RAWFILE" 2>/dev/null || true
+  if [[ -f "$SAVED/profile" ]]; then cp "$SAVED/profile" "$PROFILE"; fi
   cp "$MODULE_KEPT" "$MODULE"
-  rm -f "$MODULE_KEPT"
-  cp "$LOCK" pubspec.lock
-  rm -f "$LOCK"
+  cp "$SAVED/lock" pubspec.lock
+  rm -rf "$SAVED"
 }
 trap restore EXIT
+# A local staging tree may be left over from manual development. Keep it out
+# of this build (including skeletons) and put it back on either exit path.
+for path in pubspec_overrides.yaml ohos/.vendor "$LIBS" "$RAWFILE/dsh-runtime"; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    mkdir -p "$SAVED/$(dirname "$path")"
+    mv "$path" "$SAVED/$path"
+  fi
+  STAGED+=("$path")
+done
 python3 -I -B "$DISTRIBUTION_HELPER" permissions --distribution "$DISTRIBUTION" --input "$MODULE_KEPT" --output "$MODULE"
 # Signing happens outside hvigor, so neither its project model nor cache gets credentials.
-if ! python3 -I - ohos/build-profile.json5 <<'PY_UNSIGNED'
+if ! python3 -I -X utf8 - ohos/build-profile.json5 <<'PY_UNSIGNED'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
 sys.exit(0 if re.search(r'"signingConfigs"\s*:\s*\[\s*\]', text) else 1)
@@ -104,14 +129,23 @@ then
   exit 1
 fi
 UNSIGNED_CANDIDATES=("$APP/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap" "$APP/build/hap/outputs/default/entry-default-unsigned.hap")
-if [[ "$SIGN" == 1 ]]; then
-  for hap in "${UNSIGNED_CANDIDATES[@]}"; do rm -f "$hap"; done
-fi
+for hap in "${UNSIGNED_CANDIDATES[@]}"; do rm -f "$hap"; done
 
-mkdir -p "$LIBS"
-for lib in "${PREBUILT[@]}"; do cp "$NATIVE_LIBS/$lib" "$LIBS/$lib"; done
-mkdir -p "$RAWFILE"
-python3 -I - "$RUNTIME" "$RAWFILE" <<'PY_RUNTIME_ARCHIVE'
+if [[ "$SKELETON" == 1 ]]; then
+  cp "$PROFILE" "$SAVED/profile"
+  python3 -I -X utf8 - "$PROFILE" <<'PY_PROFILE'
+import pathlib, re, sys
+path = pathlib.Path(sys.argv[1])
+profile, count = re.subn(r'"externalNativeOptions"\s*:\s*\{[^{}]*\},\s*', '', path.read_text())
+if count != 1:
+    sys.exit("Cannot locate the native build configuration in " + str(path))
+path.write_text(profile)
+PY_PROFILE
+else
+  mkdir -p "$LIBS"
+  for lib in "${PREBUILT[@]}"; do cp "$NATIVE_LIBS/$lib" "$LIBS/$lib"; done
+  mkdir -p "$RAWFILE"
+  python3 -I -X utf8 - "$RUNTIME" "$RAWFILE" <<'PY_RUNTIME_ARCHIVE'
 import pathlib, sys, zipfile
 transport, rawfile = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 with zipfile.ZipFile(transport) as bundle:
@@ -122,8 +156,9 @@ with zipfile.ZipFile(transport) as bundle:
         sys.exit(f"{transport} must contain one unencrypted Stored dsh-runtime/runtime.zip")
     bundle.extract(entries[0], rawfile)
 PY_RUNTIME_ARCHIVE
-python3 -I -B "$APP/../runtime/ohos/package/linux-assets.py" \
-  --runtime-zip "$RAWFILE/dsh-runtime/runtime.zip" --native-directory "$LIBS"
+  python3 -I -B "$APP/../runtime/ohos/package/linux-assets.py" \
+    --runtime-zip "$RAWFILE/dsh-runtime/runtime.zip" --native-directory "$LIBS"
+fi
 FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v "$FLUTTER")")")")"
 python3 -I -B "$APP/../tooling/ohos/patch_framework.py" "$FLUTTER_ROOT"
 if [[ "$MODE" == --release ]]; then
@@ -147,7 +182,6 @@ if [[ "$MODE" == --release ]]; then
 else
   printf 'build-hap: %s has no pinned fixes, paste and haptics stay upstream\n' "$MODE" >&2
 fi
-export DSH_NODE_HEADERS
 cp ohos/pubspec_overrides.ohos.yaml pubspec_overrides.yaml
 "$FLUTTER" pub get
 python3 "$APP/../tooling/ohos/vendor_platform_switches.py"
@@ -160,13 +194,14 @@ python3 -I -B "$APP/../tooling/ohos/prepare-forks.py" \
 # No icon tree shaking: oh-flutter's const_finder fails on its own Dart ("Invalid SDK hash").
 # ENABLE_FLEX_OVERFLOW: oh-flutter's release-only strategy shrinks the whole app's
 # device pixel ratio when a Column overflows. Android clips the overflow and carries on.
-"$FLUTTER" build hap "$MODE" --target-platform ohos-arm64 --no-tree-shake-icons --dart-define=ENABLE_FLEX_OVERFLOW=false
+"$FLUTTER" build hap "$MODE" --no-codesign --target-platform ohos-arm64 --no-tree-shake-icons \
+  --dart-define=ENABLE_FLEX_OVERFLOW=false --dart-define=DSH_OHOS_BUILD=true
 python3 -I -B "$APP/../tooling/ohos/prepare-forks.py" \
   --verify-package-config "$APP/.dart_tool/package_config.json" --output "$APP/ohos/.vendor/forks" --after-build
 python3 -I -B "$APP/../tooling/ohos/prepare-forks.py" --verify-installed "$APP/ohos"
 if [[ "$MODE" == --release ]]; then
   # What ohpm installed is what hvigor compiled.
-  python3 -I - "$APP/../tooling/ohos/embedding-fixes/pasteboard-settlement.json" > "$PREPARED/fix-outputs.tsv" <<'PY_EMBEDDING_FIXES'
+  python3 -I -X utf8 - "$APP/../tooling/ohos/embedding-fixes/pasteboard-settlement.json" > "$PREPARED/fix-outputs.tsv" <<'PY_EMBEDDING_FIXES'
 import json, sys
 for fix in json.load(open(sys.argv[1]))['fixes']:
     target = fix['target']
@@ -185,18 +220,29 @@ PY_EMBEDDING_FIXES
   done < "$PREPARED/fix-outputs.tsv"
 fi
 
+UNSIGNED=""
+for hap in "${UNSIGNED_CANDIDATES[@]}"; do
+  [[ -f "$hap" ]] || continue
+  if [[ -n "$UNSIGNED" ]] && ! cmp -s "$UNSIGNED" "$hap"; then
+    printf 'Two different unsigned HAP outputs were produced; refusing ambiguous build output\n' >&2
+    exit 1
+  fi
+  UNSIGNED="$hap"
+done
+[[ -n "$UNSIGNED" ]] || { printf 'No fresh unsigned HAP was produced\n' >&2; exit 1; }
+NAME=dsh-go
+if [[ "$SKELETON" == 1 ]]; then
+  NAME=dsh-go-skeleton
+  mkdir -p "$APP/build/hap"
+  mv "$UNSIGNED" "$APP/build/hap/$NAME-unsigned.hap"
+  for hap in "${UNSIGNED_CANDIDATES[@]}"; do rm -f "$hap"; done
+  UNSIGNED="$APP/build/hap/$NAME-unsigned.hap"
+  printf 'Debug UI/ArkTS only, no local engine: %s\n' "$UNSIGNED"
+else
+  python3 -I -B "$APP/../tooling/ohos/runtime_archive_audit.py" "$UNSIGNED" "$RUNTIME"
+fi
 if [[ "$SIGN" == 1 ]]; then
-  UNSIGNED=""
-  for hap in "${UNSIGNED_CANDIDATES[@]}"; do
-    [[ -f "$hap" ]] || continue
-    if [[ -n "$UNSIGNED" ]] && ! cmp -s "$UNSIGNED" "$hap"; then
-      printf 'Two different unsigned HAP outputs were produced; refusing ambiguous signing input\n' >&2
-      exit 1
-    fi
-    UNSIGNED="$hap"
-  done
-  [[ -n "$UNSIGNED" ]] || { printf 'No fresh unsigned HAP was produced\n' >&2; exit 1; }
-  SIGNED="$APP/build/hap/dsh-go-$DISTRIBUTION-signed.hap"
+  SIGNED="$APP/build/hap/$NAME-$DISTRIBUTION-signed.hap"
   signing_python sign --input "$UNSIGNED" --output "$SIGNED"
   printf 'Signed and verified HAP: %s\n' "$SIGNED"
 fi

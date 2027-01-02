@@ -45,5 +45,7 @@
   "pluginConfigNameWorktree": "Менеджер worktree",
   "pluginConfigNameWorktreeTools": "Инструменты worktree",
   "pluginConfigNameRalphWorkflow": "Движок сценариев",
-  "pluginConfigNameRalphTools": "Инструменты Ralph"
+  "pluginConfigNameRalphTools": "Инструменты Ralph",
+  "pluginConfigShortcut": "Настройки плагинов",
+  "pluginConfigRelayHint": "Выберите его в списке плагинов веб-версии"
 }

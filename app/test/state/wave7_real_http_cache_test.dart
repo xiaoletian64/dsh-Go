@@ -9,6 +9,7 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/account_state.dart';
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
@@ -68,6 +69,19 @@ class _HttpLists {
   }
 
   Future<void> handle(HttpRequest request) async {
+    // The HarmonyOS plugin list also probes this optional Host route.
+    if (request.uri.path == runtimeCapabilitiesPath) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+    if (request.uri.path == '/') {
+      request.response
+        ..statusCode = HttpStatus.seeOther
+        ..cookies.add(Cookie('dsh-auth-test', 'fixture'));
+      await request.response.close();
+      return;
+    }
     if (request.uri.path == '/api/remote.mux') {
       final ws = await WebSocketTransformer.upgrade(request);
       sockets.add(ws);
@@ -251,6 +265,20 @@ void main() {
   _RealHttpBinding();
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  for (final os in ['ohos', 'android', 'ios']) {
+    test('local $os reads the full session list with its platform transport', () async {
+      final host = await _HttpLists.start();
+      addTearDown(host.close);
+      final c = ProviderContainer(overrides: [operatingSystemProvider.overrideWithValue(os)]);
+      addTearDown(c.dispose);
+      final client = await c.read(localClientConnectorProvider)(baseUri: host.uri, token: 'fixture');
+      addTearDown(client.close);
+      expect(client.backgroundLists, os != 'ohos');
+      expect(await client.listSessions(), hasLength(50));
+      expect(host.calls, ['session/list']);
+    });
+  }
+
   for (final background in [false, true]) {
     test('four real list sources retain provider metadata during startup (worker=$background)', () async {
       final host = await _HttpLists.start();

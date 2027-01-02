@@ -34,8 +34,8 @@ import kotlin.math.roundToInt
  * row open the conversation, a long press opens the menu. A touch that starts elsewhere in a grown
  * window does nothing.
  *
- * Tucked half past the edge, the sprite leans on it ([lean]): turned about the middle of its rest
- * frame's foot, which is where the screen ends, so only the half off screen swings past the window.
+ * Tucked half past the edge, the sprite leans on it ([lean]) around the body's centre line,
+ * even if a wide gesture needs more room on one side than the other.
  */
 @SuppressLint("ViewConstructor")
 internal class PetView(context: Context, private val listener: Listener) : FrameLayout(context) {
@@ -189,6 +189,7 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
     /** The window's size at rest. */
     val pixelWidth: Int get() = sprites?.frames?.rest?.width ?: 0
     val pixelHeight: Int get() = sprites?.frames?.rest?.height ?: 0
+    val pixelBody: FramePx get() = sprites?.frames?.body ?: frame
 
     /** Every frame the window may take while docked ([PetFrames.reach]). */
     val reach: FramePx get() = sprites?.frames?.reach ?: frame
@@ -221,9 +222,9 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         val t = (SystemClock.uptimeMillis() - fadeStart).toFloat() / BLEND_MS
         val leaning = lean != 0f
         if (leaning) {
-            val rest = s.frames.rest
+            val body = s.frames.body
             canvas.save()
-            canvas.rotate(lean, (rest.left + rest.right) / 2f - frame.left, (rest.bottom - frame.top).toFloat())
+            canvas.rotate(lean, (body.left + body.right) / 2f - frame.left, (body.bottom - frame.top).toFloat())
         }
         if (from != null && t < 1f && s.sheet(from) != null) {
             // Old × (1 − t) plus new × t in one layer: a true crossfade, the body never goes see-through.
@@ -287,6 +288,20 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         ViewConfiguration.getDoubleTapTimeout().toLong(),
         ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat(),
     )
+    // A focusable ask bar would intercept the second tap before it could open the conversation.
+    private var pendingAsk: Runnable? = null
+
+    fun afterSingleTap(ask: () -> Unit) {
+        val action = Runnable { pendingAsk = null; ask() }
+        pendingAsk = action
+        postDelayed(action, ViewConfiguration.getDoubleTapTimeout().toLong())
+    }
+
+    private fun cancelAsk() {
+        pendingAsk?.let { removeCallbacks(it) }
+        pendingAsk = null
+    }
+
     private val longPress = Runnable {
         if (touching && !dragging) {
             longPressed = true
@@ -296,6 +311,15 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         }
     }
 
+    // A fast drag can cross the threshold only in UP, with no intervening MOVE.
+    private fun beginDragIfNeeded(dx: Float, dy: Float) {
+        if (dragging || longPressed || (abs(dx) <= slop && abs(dy) <= slop)) return
+        dragging = true
+        taps.clear()
+        removeCallbacks(longPress)
+        listener.onDragStart()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -303,6 +327,7 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
                 // Off the body (a thought cloud, the air over a jump): not the pet's, and the rest
                 // of the gesture isn't either.
                 if (!onBody(event.x, event.y)) return false
+                cancelAsk()
                 downX = event.rawX
                 downY = event.rawY
                 lastX = downX
@@ -311,32 +336,34 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
                 dragging = false
                 longPressed = false
                 tracker?.recycle()
-                tracker = VelocityTracker.obtain().also { it.addMovement(event) }
+                tracker = VelocityTracker.obtain().also { it.trackOnScreen(event) }
                 postDelayed(longPress, longPressMs)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touching) return true
                 lastX = event.rawX
                 lastY = event.rawY
-                tracker?.addMovement(event)
+                tracker?.trackOnScreen(event)
                 val dx = event.rawX - downX
                 val dy = event.rawY - downY
-                if (!dragging && !longPressed && (abs(dx) > slop || abs(dy) > slop)) {
-                    dragging = true
-                    taps.clear()
-                    removeCallbacks(longPress)
-                    listener.onDragStart()
-                }
+                beginDragIfNeeded(dx, dy)
                 if (longPressed) listener.onMenuMove(event.rawX, event.rawY)
                 else if (dragging) listener.onDrag(dx.roundToInt(), dy.roundToInt())
             }
             MotionEvent.ACTION_UP -> {
                 if (!touching) return true
                 removeCallbacks(longPress)
-                tracker?.addMovement(event)
+                val dx = event.rawX - downX
+                val dy = event.rawY - downY
+                beginDragIfNeeded(dx, dy)
                 when {
                     longPressed -> listener.onMenuEnd(event.rawX, event.rawY, false)
-                    dragging -> listener.onDragEnd(velocity())
+                    dragging -> {
+                        tracker?.trackOnScreen(event)
+                        // UP may be beyond the last MOVE, including across the screen's midpoint.
+                        listener.onDrag(dx.roundToInt(), dy.roundToInt())
+                        listener.onDragEnd(velocity())
+                    }
                     else -> {
                         val size = companionGeometry
                         // Left and right halves split at the body's centre line (anchor.x), not the window's.
@@ -364,6 +391,18 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         return f.hit(anim).contains(x + frame.left, y + frame.top)
     }
 
+    // The window moves under the finger. Its local coordinates can even run backwards
+    // while catching up. Track in the same screen coordinates as the drag itself.
+    private fun VelocityTracker.trackOnScreen(event: MotionEvent) {
+        val screen = MotionEvent.obtain(event)
+        try {
+            screen.setLocation(event.rawX, event.rawY)
+            addMovement(screen)
+        } finally {
+            screen.recycle()
+        }
+    }
+
     private fun velocity(): Float {
         val t = tracker ?: return 0f
         t.computeCurrentVelocity(1000)
@@ -373,6 +412,7 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
     fun cancelInteraction() = cancelGesture()
 
     private fun cancelGesture() {
+        cancelAsk()
         taps.clear()
         val held = touching && longPressed
         val dragged = touching && dragging
@@ -408,8 +448,8 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
-        AccessibilityNodeInfo.ACTION_CLICK -> { listener.onTap(false); true }
-        AccessibilityNodeInfo.ACTION_LONG_CLICK -> { listener.onLongPress(null, null); true }
+        AccessibilityNodeInfo.ACTION_CLICK -> { cancelAsk(); listener.onTap(false); true }
+        AccessibilityNodeInfo.ACTION_LONG_CLICK -> { cancelAsk(); listener.onLongPress(null, null); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
 

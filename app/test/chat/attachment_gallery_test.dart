@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/attachments.dart';
+import 'package:dsh_app/state/draft_store.dart' show chatDraftOwnerProvider;
+import 'package:dsh_app/state/hosts_state.dart' show HostRef;
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/chat/widgets/image_gallery.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart' show SettingsTile;
@@ -55,6 +57,39 @@ List<MethodCall> _mockGallery(WidgetTester tester) {
 
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('an unreadable draft thumbnail stays removable and does not leak into the next picture', (tester) async {
+    usePhoneView(tester);
+    final truncated = DraftAttachment.sniff('broken.png', Uint8List.fromList(tinyPng.take(8).toList()));
+    final items = [truncated, _drafts().first];
+    // A 56 dp tile capped to the 208 dp preview height at 2x. Finish
+    // decoding deterministically once the thumbnail is on screen.
+    final thumbnail = attachmentThumbnail(MemoryImage(truncated.bytes), width: 112, height: 416);
+    final key = await thumbnail.obtainKey(ImageConfiguration.empty);
+    final decode = Completer<ImageInfo>();
+    imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(decode.future));
+    addTearDown(() => imageCache.evict(key));
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) =>
+                ComposerTray(items: items, onRemove: (item) => setState(() => items.remove(item))),
+          ),
+        ),
+      ),
+    );
+    final broken = find.byIcon(AppIcons.imageBroken);
+    decode.completeError(const FormatException('truncated image'));
+    await pumpFrames(tester);
+    expect(tester.takeException(), isNull);
+    expect(broken, findsOneWidget);
+    await tester.tap(find.bySemanticsLabel(RegExp(r'broken\.png')));
+    await pumpFrames(tester);
+    expect(items.single.name, 'first.png');
+    expect(broken, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final pending in [false, true]) {
     testWidgets('${pending ? 'pending message' : 'composer'} groups images, filters files and starts at second', (
@@ -128,6 +163,62 @@ void main() {
     expect(requests.toSet(), {'image-0', 'image-1', 'image-2'});
     expect(tester.takeException(), isNull);
   });
+
+  for (final moveHost in [false, true]) {
+    testWidgets('retry a failed attachment on its own page (host changed: $moveHost)', (tester) async {
+      usePhoneView(tester);
+      final first = Completer<Uint8List>();
+      final retried = Completer<Uint8List>();
+      var host = HostRef.local;
+      final requests = <String>[];
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: SentAttachments.echoed(sessionId: 'session', images: [_stored(0), _stored(1)], files: const []),
+          ),
+          overrides: [
+            chatDraftOwnerProvider.overrideWith((ref) => (host: host, sshTarget: null)),
+            sessionImageProvider.overrideWith((ref, key) {
+              final id = key.$2.attachmentId;
+              requests.add(id);
+              if (id == 'image-0') return Future.value(_png(1));
+              return first.isCompleted ? retried.future : first.future;
+            }),
+          ],
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.bySemanticsLabel('图片').at(1));
+      await pumpFrames(tester);
+      first.completeError(StateError('download interrupted'));
+      await pumpFrames(tester);
+      final failed = find.byKey(const ValueKey('attachment-gallery-error-1'));
+      expect(failed, findsOneWidget);
+      expect(requests, ['image-0', 'image-1']);
+      if (moveHost) {
+        host = const HostRef.ssh('other');
+        final container = ProviderScope.containerOf(tester.element(failed), listen: false);
+        container.invalidate(chatDraftOwnerProvider);
+      }
+      await tester.tap(find.text('重试'));
+      await pumpFrames(tester);
+      if (moveHost) {
+        expect(requests, ['image-0', 'image-1']);
+        expect(failed, findsOneWidget);
+      } else {
+        expect(requests, ['image-0', 'image-1', 'image-1']);
+        expect(failed, findsNothing);
+        await _swipe(tester, next: false);
+        retried.complete(_png(2));
+        await pumpFrames(tester);
+        _expectPage(1, 2);
+        await _swipe(tester, next: true);
+        expect(find.byKey(const ValueKey('attachment-gallery-image-1')), findsOneWidget);
+        expect(requests, ['image-0', 'image-1', 'image-1']);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('stored lazy pages survive their source bubble unmounting', (tester) async {
     usePhoneView(tester);

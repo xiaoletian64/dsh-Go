@@ -114,6 +114,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(RoomPage), findsOneWidget);
     expect(container.read(hiveFrontProvider), 'r1');
+    expect(watch.preferred, 'r1');
     Navigator.of(tester.element(find.byType(RoomPage))).pop();
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));

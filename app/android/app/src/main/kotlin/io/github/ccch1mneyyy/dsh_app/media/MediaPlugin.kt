@@ -101,7 +101,10 @@ class MediaPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
             "saveVideoFile" -> saveVideoFile(call, result)
             "openSettings" -> result.success(openSettings())
             "recentPhotos" -> withPhotoAccess(result) { recentPhotos(call.argument<Int>("limit") ?: 20) }
-            "readPhoto" -> withPhotoAccess(result) { readPhoto(call.argument<String>("id"), call.argument<Int>("maxEdge") ?: 512) }
+            "readPhoto" -> withPhotoAccess(result) {
+                readPhoto(call.argument<String>("id"), call.argument<Int>("maxEdge") ?: 512,
+                    call.argument<Int>("maxBytes") ?: 1024 * 1024)
+            }
             else -> result.notImplemented()
         }
     }
@@ -159,7 +162,7 @@ class MediaPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         return photos
     }
 
-    private fun readPhoto(id: String?, maxEdge: Int): Map<String, Any?> {
+    private fun readPhoto(id: String?, maxEdge: Int, maxBytes: Int): Map<String, Any?>? {
         val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             id?.toLongOrNull() ?: throw MediaError("invalid", "no photo id"))
         val resolver = context.contentResolver
@@ -169,7 +172,7 @@ class MediaPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         } catch (e: java.io.FileNotFoundException) {
             throw MediaError("missing", e.message)
         }
-        val edge = maxEdge.coerceIn(64, 2048)
+        val edge = maxEdge.coerceIn(1, 2048)
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= edge) sample *= 2
         val decoded = resolver.openInputStream(uri)?.use {
@@ -183,11 +186,17 @@ class MediaPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         val turn = ShareImages.upright(Matrix(), ShareImages.orientation(resolver, uri))
         val upright = if (turn.isIdentity) scaled
             else Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, turn, true)
-        val bytes = ByteArrayOutputStream().use { out ->
-            upright.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            out.toByteArray()
+        if (scaled !== decoded) decoded.recycle()
+        if (upright !== scaled) scaled.recycle()
+        try {
+            val bytes = ByteArrayOutputStream().use { out ->
+                if (!upright.compress(Bitmap.CompressFormat.JPEG, 85, out)) return null
+                out.toByteArray()
+            }
+            return companionJpeg(bytes, upright.width, upright.height, maxBytes, upright)
+        } finally {
+            upright.recycle()
         }
-        return mapOf("bytes" to bytes, "width" to upright.width, "height" to upright.height, "mime_type" to "image/jpeg")
     }
 
     // ---------------------------------------------------------------------------------------------

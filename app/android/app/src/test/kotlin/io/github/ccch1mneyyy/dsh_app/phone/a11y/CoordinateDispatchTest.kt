@@ -11,6 +11,46 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class CoordinateDispatchTest {
+    private fun observation(width: Int = 400, height: Int = 800, pkg: String? = "other") =
+        ScreenObservation(pkg, emptyList(), Box(0, 0, width, height), false, false, false, emptyList())
+
+    @Test fun rejectedCoordinatesReportSizeOrForegroundChangesWithoutDisclosingTheApp() {
+        fun change(current: ScreenObservation): String {
+            val previous = observation()
+            assertFalse(current.reusableCoordinates(previous, 60, 80))
+            return coordinateChangeMessage(emptyList(), "own", 60, 80, previous, current)
+        }
+        val rotated = change(observation(width = 800, height = 400))
+        assertTrue(rotated.contains("400×800"))
+        assertTrue(rotated.contains("800×400"))
+        assertTrue(rotated.contains("screen(image:true)"))
+        val switched = change(observation(pkg = "private-marker"))
+        assertTrue(switched.contains("前台应用已切换"))
+        assertFalse(switched.contains("private-marker"))
+        assertFalse(change(observation(pkg = null)).contains("前台应用已切换"))
+    }
+
+    @Test fun ownWindowHintRequiresAnAppUnderneathTheActualTap() {
+        val small = UiWindow(1, WindowKind.APP, "own", null, Box(10, 20, 100, 120), null)
+        val app = UiWindow(2, WindowKind.APP, "other", null, Box(0, 0, 400, 800), null)
+        val unknown = UiWindow(3, WindowKind.APP, null, null, small.bounds, null)
+        fun hint(vararg windows: UiWindow, x: Int = 60) =
+            coordinateChangeMessage(windows.toList(), "own", x, 80, observation(), observation(pkg = "own")).contains("DSH")
+        assertTrue(hint(small, app))
+        assertFalse(hint(small, app, x = 100))
+        assertFalse(hint(app, small))
+        assertFalse(hint(unknown, small, app))
+        assertFalse(hint(small, unknown))
+        assertFalse(hint(small))
+    }
+
+    @Test fun changedScreenshotTargetCallsForAFreshObservationAfterScrollingStops() {
+        val message = coordinateChangeMessage(emptyList(), "own", 60, 80, observation(), observation())
+        assertTrue(message.contains("没有点击"))
+        assertTrue(message.contains("稳定"))
+        assertTrue(message.contains("screen(image:true)"))
+    }
+
     @Test fun queuedTimeoutSealsTheOriginalTicketAgainstLateMainAndThreadReuse() {
         val sent = AtomicInteger()
         val ticket = CoordinateDispatch(Thread.currentThread(), { true }, { it() }) { sent.incrementAndGet(); true }

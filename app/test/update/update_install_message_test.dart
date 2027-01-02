@@ -9,8 +9,8 @@ void main() {
   test('Chinese unknown outcome does not claim cancellation or native submission', () {
     AppLocale.use(AppLocale.zhCN);
     expect(describeUpdateProblem(UpdateProblem.installUnconfirmed), (
-      '尚未确认安装结果',
-      '安装包已保留。可先检查系统提示，再重试或用系统安装器打开。',
+      '还不知道装好没有',
+      '先处理系统提示，再重试。安装包还在。',
     ));
     expect(describeUpdateProblem(UpdateProblem.installCancelled).$1, '已取消安装');
   });
@@ -18,9 +18,9 @@ void main() {
   test('English unknown outcome remains distinct from explicit cancellation', () {
     AppLocale.use(AppLocale.en);
     expect(describeUpdateProblem(UpdateProblem.installUnconfirmed), (
-      'Installation result not confirmed',
-      'The package is saved. Check any system prompts, then retry or open it with the system installer.',
+      'Install result unknown',
+      'Respond to any system prompt, then retry. The package is still here.',
     ));
-    expect(describeUpdateProblem(UpdateProblem.installCancelled).$1, isNot('Installation result not confirmed'));
+    expect(describeUpdateProblem(UpdateProblem.installCancelled).$1, isNot('Install result unknown'));
   });
 }

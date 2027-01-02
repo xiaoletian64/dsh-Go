@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="self_update_confirm_title">この DSH Go アップデートをインストールしますか？</string>
-    <string name="self_update_confirm">チャネル：%1$s（UID %2$d）\nバージョン：%3$s（%4$d）\nSHA-256：%5$s\n\n検証済みのこの DSH Go アップデートのみを許可します。アプリは終了し、実行中のタスクは中断される場合があります。既存のアプリデータは保持されます。システムの署名検証とセキュリティポリシーは引き続き適用され、システムがインストールを拒否する場合があります。</string>
-    <string name="self_update_allow_once">このアップデートをインストール</string>
-    <string name="self_update_wait_title">インストールの待機を終了しますか？</string>
-    <string name="self_update_wait_confirm">以前のリクエストがシステムインストーラーで実行中の可能性があります。このローカル記録を消去してもインストールはキャンセルされません。進行中のインストールがないことを確認してください。記録の消去によってインストールや再試行は行われません。</string>
-    <string name="self_update_wait_end">待機記録を消去</string>
-    <string name="phone_shell_confirm">Android システムコマンド（%1$s、UID %2$s）を実行します。システム設定やアプリデータが変更される可能性があります。画面操作の確認免除は適用されません。このコマンドのみ許可：\n\n%3$s</string>
+    <string name="self_update_confirm_title">この更新をインストールしますか？</string>
+    <string name="self_update_confirm">DSH Go は終了し、実行中のタスクは中断されることがあります。チャットと設定は残ります。</string>
+    <string name="self_update_confirm_detail">%3$s（%4$d）· %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">インストール</string>
+    <string name="self_update_wait_title">インストール結果の待機を終了しますか？</string>
+    <string name="self_update_wait_confirm">システムがインストール中でないことを確認してください。待機の記録だけを消し、インストールは取り消しません。</string>
+    <string name="self_update_wait_end">待機を終了</string>
+    <string name="phone_shell_confirm">Android システムコマンド（%1$s、UID %2$s）を実行しますか？システム設定やアプリデータが変わることがあります。\n\n%3$s</string>
     <string name="background_shizuku_missing">利用可能な Shizuku / Sui インターフェースが検出されませんでした</string>
     <string name="background_sui_stopped">Sui インターフェースは現在利用できません</string>
     <string name="background_sui_permission">Sui の権限が許可されていません</string>
@@ -59,7 +60,7 @@
     <string name="overlay_continue">続行</string>
     <string name="overlay_public_approval">DSH が承認を待っています</string>
     <string name="overlay_channel">スマホ操作の承認</string>
-    <string name="overlay_channel_description">DSH のスマホ操作を今回のみ許可・このターンで許可・キャンセルする通知</string>
+    <string name="overlay_channel_description">DSH がスマホを操作する前の確認</string>
     <string name="overlay_stopped">停止済み</string>
     <string name="overlay_paused">一時停止中・続行をタップして再開</string>
     <string name="overlay_pause">一時停止</string>
@@ -119,6 +120,7 @@
     <string name="pet_label">ペット</string>
     <string name="pet_open_channel">ペットから開く</string>
     <string name="pet_tap_open">タップして開く</string>
+    <string name="pet_open_blocked">DSH Go のバックグラウンド表示か通知を許可してください。</string>
     <string name="pet_probe_title">ログインを修正</string>
     <string name="pet_probe_done">完了</string>
     <string name="pet_probe_public">ターンが完了しました</string>
@@ -135,17 +137,21 @@
     <string name="pet_companion_answer">返事をする</string>
     <string name="pet_companion_typing">入力中…</string>
     <string name="pet_companion_room">彼女の部屋へ</string>
+    <string name="pet_companion_to_work">仕事モードに切り替える</string>
+    <string name="pet_companion_to_room">お部屋モードに切り替える</string>
     <string name="pet_companion_unwatch">画面を見るのをやめる</string>
     <string name="pet_companion_watch">一緒に画面を見る</string>
     <string name="pet_companion_tuck">画面の端にしまう</string>
     <string name="pet_companion_hide">1時間隠す</string>
     <string name="pet_wheel_talk">話す</string>
     <string name="pet_wheel_room">部屋へ</string>
+    <string name="pet_wheel_to_work">仕事モード</string>
+    <string name="pet_wheel_to_room">お部屋モード</string>
     <string name="pet_wheel_unwatch">見ない</string>
     <string name="pet_wheel_watch">一緒に見る</string>
     <string name="pet_wheel_tuck">端へ</string>
     <string name="pet_wheel_hide">1時間隠す</string>
-    <string name="pet_companion_unwatched">画面を見るのをやめました。再開するには長押しして「一緒に画面を見る」を選んでください。</string>
+    <string name="pet_companion_unwatched">画面を見るのをやめました。再開するには長押しして、お部屋モードで「一緒に画面を見る」を選んでください。</string>
     <string name="pet_companion_hidden">1時間後にまた戻ってきます</string>
     <string name="pet_companion_task_done">あっち終わったよ、見てみる？</string>
     <string name="pet_companion_task_error">あっちで少し問題が起きたみたい、一緒に見てみよう。</string>
@@ -161,6 +167,7 @@
     <string name="pet_ask_send">送信</string>
     <string name="pet_ask_hold_to_talk">長押しで話す</string>
     <string name="pet_ask_sending">送信中</string>
+    <string name="pet_ask_open_draft">送信を確認できません。タップして新しいチャットで下書きを開きます。</string>
     <string name="pet_ask_failed">送信できませんでした</string>
     <string name="pet_ask_listening">聴き取り中・離すと完了</string>
     <string name="pet_ask_transcribing">文字起こし中</string>
@@ -301,7 +308,6 @@
     <string name="service_stop_phone">スマホ操作を停止</string>
     <string name="service_stop">エンジンを停止</string>
     <string name="service_package_checksum_failed">ランタイムの検証に失敗しました（SHA-256 不一致）。アプリを再インストールしてください</string>
-    <string name="service_storage_insufficient">空き容量が不足しています：約 %1$s MB 必要、空き %2$s MB</string>
     <string name="voice_call_channel">音声通話</string>
     <string name="voice_call_channel_description">バックグラウンドで音声通話中に表示される常駐通知</string>
     <string name="voice_call_title">音声通話</string>

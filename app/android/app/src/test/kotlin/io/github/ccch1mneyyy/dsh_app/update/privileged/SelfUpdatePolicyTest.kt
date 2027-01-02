@@ -50,7 +50,8 @@ class SelfUpdatePolicyTest {
         error("packageMismatch") { SelfUpdatePolicy.validate(newer.copy(packageName = "another.app"), old, 11) }
         error("packageMismatch") { SelfUpdatePolicy.validate(newer, old.copy(packageName = "another.app"), 11) }
         error("signatureMismatch") { SelfUpdatePolicy.validate(newer.copy(signers = setOf("attacker")), old, 11) }
-        error("signatureMismatch") { SelfUpdatePolicy.validate(newer.copy(signers = emptySet()), old, 11) }
+        error("signatureUnavailable") { SelfUpdatePolicy.validate(newer.copy(signers = emptySet()), old, 11) }
+        error("signatureUnavailable") { SelfUpdatePolicy.validate(newer, old.copy(signers = emptySet()), 11) }
         error("versionMismatch") { SelfUpdatePolicy.validate(newer, old, 12) }
         error("notNewer") { SelfUpdatePolicy.validate(old, old, 10) }
         error("notNewer") { SelfUpdatePolicy.validate(old.copy(versionCode = 9), old, 9) }

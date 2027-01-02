@@ -39,13 +39,16 @@ internal class CompanionFloatView(
     private var closed = false
     private var rendererGone = false
     private var ready = false
-    private var seenBounds = false
     private var state = PetPack.IDLE
     private var reduced = false
     private var dimmed = false
     private var edgeSide: Side? = null
     private var peeking = false
-    private val timeout = Runnable { fail("companion_start_timeout") }
+    private val frames = CompanionFloatFrames(
+        arm = { main.postDelayed(it, 15_000) },
+        cancel = { main.removeCallbacks(it) },
+        failed = ::fail,
+    )
 
     val view = WebView(context.applicationContext)
 
@@ -114,9 +117,9 @@ internal class CompanionFloatView(
         }
     }
 
-    fun start() {
-        main.postDelayed(timeout, 15_000)
-        view.loadUrl(endpoint.page)
+    fun start(retry: Boolean) {
+        frames.start()
+        view.loadUrl(endpoint.loadPage(retry))
     }
 
     fun state(next: String, reduceMotion: Boolean) {
@@ -187,20 +190,13 @@ internal class CompanionFloatView(
                 if (edgeSide != null) sendEdge()
             }
             "floatBounds" -> {
-                val value = json.optJSONObject("bounds")
-                if (value == null) {
-                    // Shader preparation may leave the first buffer empty. Keep its
-                    // startup deadline; do not hide the page before its first picture.
-                    if (seenBounds) listener.bounds(null)
-                } else {
-                    val box = geometry.fromBuffer(json.optInt("width"), json.optInt("height"), FramePx(
+                val box = json.optJSONObject("bounds")?.let { value ->
+                    geometry.fromBuffer(json.optInt("width"), json.optInt("height"), FramePx(
                         value.optInt("left", -1), value.optInt("top", -1),
                         value.optInt("right", -1), value.optInt("bottom", -1),
                     )) ?: return fail("companion_protocol_failed")
-                    seenBounds = true
-                    main.removeCallbacks(timeout)
-                    listener.bounds(box)
                 }
+                if (frames.accept(box != null)) listener.bounds(box)
             }
             "floatError" -> fail(if (json.optString("code") == "companion_context_lost")
                 "companion_context_lost" else "companion_render_failed")
@@ -217,7 +213,7 @@ internal class CompanionFloatView(
         if (closed) return
         closed = true
         ready = false
-        main.removeCallbacks(timeout)
+        frames.close()
         try {
             if (!rendererGone) {
                 view.evaluateJavascript("window.stage?.command({type:'dispose'})", null)

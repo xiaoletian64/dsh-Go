@@ -146,7 +146,7 @@ void main() {
 
     await _act(tester, id, '删除预设');
     expect(find.text('删除预设「社区预设」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(await tavern.listPresets(), isEmpty);
     expect(find.byKey(ValueKey('tavern-preset-$id')), findsNothing);

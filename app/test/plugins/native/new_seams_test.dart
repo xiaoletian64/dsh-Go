@@ -5,6 +5,8 @@
 import 'package:dsh_app/plugins/native/native_model.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
 import 'package:dsh_app/plugins/native/native_surface.dart';
+import 'package:dsh_app/ui/chat/agent_chat_list.dart';
+import 'package:dsh_app/ui/chat/widgets/message_actions.dart';
 import 'package:dsh_app/ui/chat/widgets/plus_panel.dart';
 import 'package:dsh_app/ui/chat/widgets/turn_footnote.dart';
 import 'package:dsh_app/ui/plugins/native/native_panel.dart';
@@ -16,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart' show Consumer, ProviderC
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../chat/support/harness.dart';
+import '../../chat/support/sample_chat.dart' show assistant, user;
 import 'support.dart';
 
 Map<String, Object?> _plugin({
@@ -247,16 +250,111 @@ void main() {
     TurnTrace trace() => TurnTrace(
       turn: 3,
       startSeq: 1,
+      endSeq: 3,
       start: DateTime(2026, 11, 5, 9),
       end: DateTime(2026, 11, 5, 9, 1),
       spans: const [],
     );
 
-    test('is the first thing to go', () {
+    test('the base variants omit the plugin suffix', () {
       final variants = TurnFootnote.variants(trace(), note: '¥0.03');
       expect(variants.first, contains('¥0.03'));
       expect(variants.skip(1).any((v) => v.contains('¥0.03')), isFalse);
       expect(TurnFootnote.variants(trace()), variants.skip(1).toList());
+    });
+
+    testWidgets('a narrow footer keeps the plugin amount beside the turn metadata', (tester) async {
+      const amount = '¥0.04｜1.54M｜99%';
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: SizedBox(
+              width: 144,
+              child: TurnFootnote(trace: trace(), notes: const NativeTurnNotes([(text: amount, tone: 'info')])),
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.textContaining(amount, findRichText: true), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the footer drops below a crowded row of actions on a narrow phone', (tester) async {
+      void noop() {}
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: SizedBox(
+              width: 256,
+              child: ReplyActionRow(
+                text: () => 'copy',
+                onShare: noop,
+                onReadAloud: noop,
+                onRegenerate: noop,
+                onBranch: noop,
+                onMore: noop,
+                trailing: TurnFootnote(
+                  trace: trace(),
+                  notes: const NativeTurnNotes([(text: '¥0.04｜1.54M｜99%', tone: 'info')]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await pumpFrames(tester);
+      final footer = tester.getRect(find.byType(TurnFootnote));
+      expect(footer.top, greaterThanOrEqualTo(tester.getBottomLeft(find.byType(IconButton).first).dy));
+      expect(footer.width, greaterThan(144));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an external turn shows a live note using its backend and canonical session', (tester) async {
+      final bridge = FakeBridge(
+        contributions([
+          _plugin(
+            notes: [
+              {
+                'id': 'cost',
+                'ready': true,
+                'backends': ['external'],
+              },
+            ],
+          ),
+        ]),
+      );
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: AgentChatList(
+              items: [user(1, 'Hi'), assistant(2, 'Hello')],
+              turns: [trace()],
+              running: false,
+              backend: 'claude',
+              sessionId: 'ext:claude:s1',
+            ),
+          ),
+          overrides: nativeOverrides(bridge),
+        ),
+      );
+      await pumpFrames(tester);
+      expect(find.byType(TurnFootnote), findsOneWidget);
+      final sub = bridge.sockets
+          .expand((socket) => socket.sent)
+          .singleWhere((m) => m['t'] == 'sub' && m['id'] == 'cost');
+      expect(sub['scope'], containsPair('backend', 'claude'));
+      expect(sub['scope'], containsPair('sessionId', 'ext:claude:s1'));
+      bridge.socket.push({
+        't': 'data',
+        'sub': sub['sub'],
+        'rev': '1',
+        'data': {
+          '3': {'text': '1.5M'},
+        },
+      });
+      await pumpFrames(tester);
+      expect(find.textContaining('1.5M', findRichText: true), findsOneWidget);
     });
 
     Widget note() =>

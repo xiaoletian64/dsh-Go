@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 
 class _Carrier extends DshCarrier {
@@ -26,11 +27,15 @@ class _Carrier extends DshCarrier {
 
 class _Link implements DshMuxLink {
   late DshMuxFrameHandler frame;
+  late DshMuxLossHandler lost;
   String? eventsId;
   final eventsOpened = Completer<void>();
 
   @override
-  void start({required DshMuxFrameHandler onFrame, required DshMuxLossHandler onLost}) => frame = onFrame;
+  void start({required DshMuxFrameHandler onFrame, required DshMuxLossHandler onLost}) {
+    frame = onFrame;
+    lost = onLost;
+  }
   @override
   void open(String streamId, String endpoint, Map<String, Object?> payload) {
     if (endpoint == r'$events') {
@@ -58,6 +63,58 @@ class _Link implements DshMuxLink {
 const _options = MuxOptions(retryCaps: [Duration.zero]);
 
 void main() {
+  test('short ready generations retain backoff, stable and explicit reconnects reset it', () {
+    fakeAsync((time) {
+      const caps = [Duration(seconds: 1), Duration(seconds: 4), Duration(seconds: 12)];
+      final carrier = _Carrier();
+      final client = DshClient.withCarrier(carrier, muxOptions: const MuxOptions(retryCaps: caps));
+      final mux = client.mux;
+      late _Link link;
+      void expectReadyWithin(Duration upper, {Duration lower = Duration.zero}) {
+        _Link? next;
+        carrier.nextLink.future.then((l) => next = l);
+        unawaited(mux.ready());
+        if (lower > Duration.zero) {
+          time.elapse(lower);
+          expect(next, isNull, reason: 'an additional ready caller must respect backoff');
+        }
+        time.elapse(upper - lower);
+        link = next!;
+        link.ready();
+        time.flushMicrotasks();
+        expect(mux.generation, isNotNull);
+        expect(mux.waitingToRetry, isFalse);
+      }
+
+      void dropAfter(int seconds) {
+        time.elapse(Duration(seconds: seconds));
+        link.lost(const DshCarrierLostException('network lost'), null);
+      }
+
+      expectReadyWithin(Duration.zero);
+      dropAfter(4);
+      expectReadyWithin(caps.first);
+      dropAfter(2);
+      expectReadyWithin(caps[1], lower: caps.first);
+      dropAfter(5);
+      expectReadyWithin(caps.last, lower: caps[1]);
+      dropAfter(13);
+      expectReadyWithin(caps.first);
+      dropAfter(1);
+      final immediate = carrier.nextLink.future;
+      mux.reconnect();
+      immediate.then((l) => link = l);
+      time.flushMicrotasks();
+      link.ready();
+      expect(mux.generation, isNotNull);
+      dropAfter(2);
+      expectReadyWithin(caps.first);
+      unawaited(client.close());
+      time.flushMicrotasks();
+      expect(time.nonPeriodicTimerCount, 0);
+    });
+  });
+
   for (final (name, stream) in <(String, Stream<Object?> Function(DshMux))>[
     ('receipts', (mux) => mux.hostEventReceipts),
     ('events', (mux) => mux.hostEvents),
@@ -121,6 +178,30 @@ void main() {
     final other = DshClient.withCarrier(_Carrier(), muxOptions: _options);
     addTearDown(other.close);
     expect(other.mux.lastReadyGenerationNumber, 0, reason: 'history belongs to this mux instance only');
+  });
+
+  test('only backoff can be skipped when resume and network changes overlap', () async {
+    final carrier = _Carrier();
+    final client = DshClient.withCarrier(carrier, muxOptions: const MuxOptions(retryCaps: [Duration(minutes: 1)]));
+    addTearDown(client.close);
+    final mux = client.mux;
+    final opened = carrier.nextLink.future;
+    final started = mux.ready();
+    final first = await opened;
+    await first.eventsOpened.future;
+    first.ready();
+    await started;
+    first.lost(const DshCarrierLostException('suspended'), null);
+    expect(mux.waitingToRetry, isTrue);
+    final next = carrier.nextLink.future;
+    mux.reconnect();
+    expect(mux.waitingToRetry, isFalse);
+    final second = await next;
+    await second.eventsOpened.future;
+    expect(mux.state, DshConnectionState.reconnecting);
+    expect(mux.waitingToRetry, isFalse);
+    second.ready();
+    expect(mux.generation!.number, 2);
   });
 
   test('ready history advances on accepted reconnects but ignores retired-link frames', () async {

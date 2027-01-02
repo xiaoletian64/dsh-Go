@@ -4,11 +4,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dsh_app/companion/companion_light.dart';
 import 'package:dsh_app/companion/companion_memory.dart';
 import 'package:dsh_app/companion/companion_pack.dart';
 import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/l10n/gen/app_localizations.dart';
 import 'package:dsh_app/links/launcher_entries.dart';
+import 'package:dsh_app/state/companion_agent_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -42,12 +44,15 @@ class _Bridge extends DshConnection {
   String instance = 'first-instance';
   final phoneSessions = <String>{};
   String? rejectPrepare;
+  Completer<void>? preparing;
   String? deviceConflict;
   bool failRevoke = false;
   bool chatUsage = false;
   bool phoneMemory = true;
   final prepared = <Map<String, Object?>>[];
+  final rebinds = <Map<String, Object?>>[];
   final boundSessions = <String>{};
+  final archivedSessions = <String>[];
   final revokes = <Map<String, Object?>>[];
   final binds = <Map<String, Object?>>[];
 
@@ -149,11 +154,16 @@ class _Bridge extends DshConnection {
 
   @override
   Future<DshHttpResponse> postJson(String path, Object? body, {Duration? timeout}) async {
+    if (path.endsWith('/phone-memory/rebind')) {
+      rebinds.add(Map<String, Object?>.from(body! as Map));
+      return json(body);
+    }
     if (path.endsWith('/prompt-context')) {
       final update = Map<String, Object?>.from(body! as Map);
       prepared.add(update);
+      if (preparing case final pending?) await pending.future;
       final code = rejectPrepare;
-      rejectPrepare = null;
+      if (code != 'companion/memory-context-stale') rejectPrepare = null;
       if (code != null) {
         return json({
           'error': {'code': code, 'message': 'scripted preparation rejection'},
@@ -162,7 +172,10 @@ class _Bridge extends DshConnection {
       if (update.containsKey('phoneMemory')) phoneSessions.add(update['sessionId']! as String);
       return json(capability(update['sessionId']! as String));
     }
-    if (path == '/api/agentPresets/list' || path == '/api/agentPresets/select' || path == '/api/session/projections') {
+    if (path == '/api/agentPresets/list' ||
+        path == '/api/agentPresets/select' ||
+        path == '/api/session/projections' ||
+        path == '/api/workspace/archiveSession') {
       final envelope = body! as Map;
       final args = (envelope['payload'] as Map)['args'] as Map;
       final Object? result;
@@ -173,6 +186,13 @@ class _Bridge extends DshConnection {
         expect(args['agentPreset'], companionPresetId);
         boundSessions.add(id);
         result = companionPresetId;
+      } else if (path == '/api/workspace/archiveSession') {
+        final request = args['request'] as Map;
+        expect(request['stopActivity'], isFalse);
+        final id = request['sessionId']! as String;
+        expect(boundSessions, contains(id));
+        archivedSessions.add(id);
+        result = {'archivedSessionIds': [id]};
       } else {
         final id = (args['request'] as Map)['sessionId'];
         result = boundSessions.contains(id) ? {'asOfSeq': -1, 'values': {'agentPreset': companionPresetId}} : null;
@@ -472,6 +492,83 @@ void main() {
     }
   });
 
+  for (final delivered in [false, true]) {
+    testWidgets('changing the next model only retires unsent room messages (delivered: $delivered)', (tester) async {
+      final room = _Room(root)..bridge.chatUsage = true;
+      await room.open(tester);
+      final gate = Completer<void>();
+      if (delivered) {
+        room.client.releaseCommit = gate;
+      } else {
+        room.bridge.preparing = gate;
+      }
+      try {
+        await room.say(tester, '看看文件');
+        final session = room.bridge.prepared.single['sessionId']! as String;
+        expect(room.client.prompts.length, delivered ? 1 : 0);
+        if (delivered) {
+          expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, '找到文件了。');
+        }
+        room.client.journal(session, 'model/selection', {'provider': 'p', 'model': 'next'});
+        await room.settle(tester);
+        gate.complete();
+        await room.settle(tester);
+        final replies = room.memory.store.messages().where((row) => row['role'] == 'assistant');
+        expect(room.client.prompts.length, delivered ? 1 : 0);
+        expect(replies.map((row) => row['text']), [if (delivered) '[动作:点头]找到文件了。\n里面有三行。']);
+        if (delivered) {
+          final request = room.client.prompts.single.requestId;
+          expect(room.memory.store.hostChatDeliveries().single['request_id'], request);
+          expect(replies.single['id'], endsWith(':$request'));
+          expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, '找到文件了。\n里面有三行。');
+        }
+        expect(room.asked, isEmpty);
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await room.close(tester);
+      }
+    });
+  }
+
+  testWidgets('a full room turn keeps its session when explicit remember runs with auto-organizing paused', (tester) async {
+    final room = _Room(root);
+    await room.open(tester);
+    final commit = room.client.releaseCommit = Completer<void>();
+    try {
+      await room.say(tester, '请记住，我喜欢淡茶。');
+      final id = room.client.prompts.single.session;
+      await room.memory.setAutoOrganize(false);
+      final store = room.memory.store;
+      final source = store.messages().singleWhere((row) => row['role'] == 'user');
+      final turn = store.beginAgentTurn(
+        messageId: source['id']! as String,
+        expectedSourceRev: source['source_rev']! as int,
+        shownCardRevisions: const {},
+      )['id']! as String;
+      final result = store.applyAgentMemoryTool(
+        turnId: turn, callId: 'tea', toolName: 'remember',
+        input: {'text': '你喜欢淡茶。', 'keywords': ['淡茶']},
+      );
+      expect(result.applied, isTrue, reason: result.code);
+      commit.complete();
+      room.client.releaseCommit = null;
+      await room.settle(tester);
+      await room.say(tester, '想喝点淡茶。');
+      expect(room.client.prompts.map((p) => p.session), [id, id]);
+      expect(room.bridge.prepared.last['sessionId'], id);
+      expect(room.bridge.rebinds.single['ifOwned'], true);
+      expect(room.bridge.rebinds.single['sessionId'], id);
+      await room.memory.setAutoOrganize(true);
+      await room.say(tester, '喝完了。');
+      expect(room.client.prompts.map((p) => p.session), [id, id, id]);
+      expect(room.bridge.archivedSessions, isEmpty);
+      expect(room.asked, isEmpty);
+    } finally {
+      if (!commit.isCompleted) commit.complete();
+      await room.close(tester);
+    }
+  });
+
   testWidgets('two full room turns keep one session and present only their own marks', (tester) async {
     final room = _Room(root);
     const first = '今天散步看到一片落叶。';
@@ -523,6 +620,63 @@ void main() {
     }
   });
 
+  for (final failure in [
+    const DshRemoteException('refused', 'rejected'),
+    const DshRemoteException('session/writer-held', 'private refusal text'),
+    DshTransportException('not connected', TimeoutException('opening'), DshHttpTimeoutStage.opening),
+  ]) {
+    testWidgets('a known prompt failure shows only its own cause: ${failure is DshRemoteException ? failure.code : failure.runtimeType}', (tester) async {
+      final room = _Room(root);
+      await room.open(tester);
+      try {
+        room.client.promptFailure = failure;
+        await room.say(tester, '问一下');
+        expect(room.client.prompts, hasLength(1));
+        final l10n = L10n.of(tester.element(find.byType(CompanionPage)));
+        final expected = switch (failure) {
+          DshRemoteException(code: 'session/writer-held') => l10n.stateChatWriterHeld,
+          DshTransportException() => l10n.companionConnectTimeout,
+          _ => l10n.companionSendFailed,
+        };
+        expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, expected);
+      } finally {
+        await room.close(tester);
+      }
+    });
+  }
+
+  for (final code in [
+    'companion/context-restarted',
+    'companion/phone-memory-unsupported',
+    'companion/memory-context-stale',
+  ]) {
+    testWidgets('a preparation rejection explains why the full prompt was not sent: $code', (tester) async {
+      final room = _Room(root);
+      await room.open(tester);
+      try {
+        room.bridge.rejectPrepare = code;
+        await room.say(tester, '请继续。');
+        expect(room.client.prompts, isEmpty);
+        final context = tester.element(find.byType(CompanionPage));
+        if (code == 'companion/memory-context-stale') {
+          final agent = ProviderScope.containerOf(context).read(companionAgentProvider);
+          expect(agent.error, isA<CompanionHostError>().having((error) => error.hostFailure, 'cause', CompanionHostFailure.memoryChanged),
+              reason: 'sessions ${room.sessions.created}, prepared ${room.bridge.prepared.length}');
+          expect(room.bridge.prepared, hasLength(2), reason: 'one automatic recovery only');
+        }
+        final l10n = L10n.of(context);
+        final expected = switch (code) {
+          'companion/context-restarted' => l10n.companionMemoryHostRestarted,
+          'companion/phone-memory-unsupported' => l10n.companionMemoryHostUnsupported,
+          _ => l10n.companionMemoryContextChanged,
+        };
+        expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, expected);
+      } finally {
+        await room.close(tester);
+      }
+    });
+  }
+
   testWidgets('unknown prompt result keeps its original id, context and SQLite source for an explicit retry', (
     tester,
   ) async {
@@ -532,15 +686,22 @@ void main() {
       const raw = ' 这次请保留原文 ';
       room.client.dropNext = true;
       await room.say(tester, raw);
+      final l10n = L10n.of(tester.element(find.byType(CompanionPage)));
+      expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, l10n.companionSendUnconfirmed);
       final first = room.client.prompts.single;
       final snapshot = room.bridge.prepared.single;
       final source = room.memory.store.messages().single;
       await tester.pump(const Duration(seconds: 2));
       expect(room.client.prompts, hasLength(1));
       expect(room.asked, isEmpty);
+      room.client.promptFailure = DshTransportException('not connected', TimeoutException('opening'), DshHttpTimeoutStage.opening);
       await room.say(tester, raw);
       expect(room.client.prompts, [first, first]);
-      expect(room.bridge.prepared, [snapshot, snapshot]);
+      expect(tester.widget<CompanionSpeech>(find.byType(CompanionSpeech)).text, l10n.companionSendUnconfirmed);
+      room.client.promptFailure = null;
+      await room.say(tester, raw);
+      expect(room.client.prompts, [first, first, first]);
+      expect(room.bridge.prepared, [snapshot, snapshot, snapshot]);
       expect(room.memory.store.messages().where((row) => row['role'] == 'user').single['id'], source['id']);
     } finally {
       await room.close(tester);

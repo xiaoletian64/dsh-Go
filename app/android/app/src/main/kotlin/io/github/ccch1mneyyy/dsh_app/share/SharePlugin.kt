@@ -8,6 +8,9 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.DragAndDropPermissions
+import android.view.DragEvent
+import android.view.View
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
@@ -16,19 +19,19 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import java.io.File
-import java.io.IOException
+import java.io.FileNotFoundException
 import java.util.concurrent.Executors
 
 /**
  * Text, images and files shared to the app from other apps: MethodChannel `dsh/share`.
  *
- * [ShareActivity] (the share sheet's target) forwards every ACTION_SEND / ACTION_SEND_MULTIPLE
+ * [ShareActivity] (the share sheet's target) forwards every ACTION_SEND / ACTION_SEND_MULTIPLE / ACTION_VIEW / ACTION_PROCESS_TEXT
  * to MainActivity as [ACTION_SHARE]; this plugin takes it from the launch intent (cold start) or
  * onNewIntent, copies the shared files into `cache/share/<slot>/` off the main thread (photos
  * scaled to [ShareImages.MAX_SIDE], see there) and pushes one `share` call to Dart:
  *
  * ```
- * {text, subject,
+ * {text, subject, sessionHint?,
  *  files:   [{path, name, mime, size}],              // readable with dart:io
  *  skipped: [{name, reason: too_large | unreadable | too_many}]}
  * ```
@@ -80,10 +83,16 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding
         binding.addOnNewIntentListener(this)
+        binding.activity.findViewById<View>(android.R.id.content)?.setOnDragListener { _, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> ready && event.localState == null
+                DragEvent.ACTION_DROP -> takeDrop(event)
+                else -> false
+            }
+        }
         val launch = binding.activity.intent ?: return
-        if (launch.getBooleanExtra(EXTRA_TAKEN, false)) return
         if ((launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
-        if (take(launch)) launch.putExtra(EXTRA_TAKEN, true)
+        take(launch)
     }
 
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
@@ -91,6 +100,7 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
 
     override fun onDetachedFromActivity() {
+        activity?.activity?.findViewById<View>(android.R.id.content)?.setOnDragListener(null)
         activity?.removeOnNewIntentListener(this)
         activity = null
     }
@@ -100,6 +110,9 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     /** Starts reading what [intent] shares; false when it isn't a share. */
     private fun take(intent: Intent): Boolean {
         if (intent.action != ACTION_SHARE) return false
+        // A warm launch can become the next activity binding's launch intent.
+        if (intent.getBooleanExtra(EXTRA_TAKEN, false)) return true
+        intent.putExtra(EXTRA_TAKEN, true)
         val share = Received(
             text = textOf(intent),
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.takeIf { it.isNotEmpty() },
@@ -107,6 +120,39 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
             type = intent.type,
         )
         if (share.text == null && share.streams.isEmpty()) return true
+        // A sender may suggest a search in the destination picker. It cannot
+        // name a draft directly as a local drag-and-drop event can.
+        val action = intent.getStringExtra(EXTRA_SENT_AS)
+        val sessionHint = if (action == Intent.ACTION_SEND) {
+            intent.getStringExtra(EXTRA_SESSION_ID)?.trim()?.ifEmpty { null }
+        } else null
+        enqueue(share, sessionHint = sessionHint, selection = action == Intent.ACTION_PROCESS_TEXT)
+        return true
+    }
+
+    /** Only a real drop can target the open draft. Capture it before copying,
+     * and hold the system's temporary URI grant only until that copy finishes. */
+    private fun takeDrop(event: DragEvent): Boolean {
+        val clip = event.clipData ?: return false
+        val streams = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+        if (streams.isEmpty()) return false
+        val grant = activity?.activity?.requestDragAndDropPermissions(event) ?: return false
+        val share = Received(null, null, streams, null)
+        methods.invokeMethod("dropTarget", null, object : MethodChannel.Result {
+            override fun success(result: Any?) = enqueue(share, result as? String, grant)
+            override fun error(code: String, message: String?, details: Any?) = success(null)
+            override fun notImplemented() = success(null)
+        })
+        return true
+    }
+
+    private fun enqueue(
+        share: Received,
+        target: String? = null,
+        grant: DragAndDropPermissions? = null,
+        sessionHint: String? = null,
+        selection: Boolean = false,
+    ) {
         worker.execute {
             val event = try {
                 read(share)
@@ -114,9 +160,16 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 mapOf("text" to share.text, "subject" to share.subject, "files" to emptyList<Any>(),
                     "skipped" to share.streams.map { skip(null, "unreadable") })
             }
-            main.post { deliver(event) }
+            main.post {
+                grant?.release()
+                deliver(when {
+                    selection -> event + ("selection" to true)
+                    target != null -> event + ("dropTarget" to target)
+                    sessionHint != null -> event + ("sessionHint" to sessionHint)
+                    else -> event
+                })
+            }
         }
-        return true
     }
 
     private class Received(val text: String?, val subject: String?, val streams: List<Uri>, val type: String?)
@@ -162,7 +215,9 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
     private class Item(val file: File?, val name: String?, val mime: String?, val problem: String? = null)
 
     private fun readOne(uri: Uri, slot: File, fallbackType: String?): Item {
-        if (!readable(uri)) return Item(null, null, null, "unreadable")
+        if (!externalShareSource(uri.scheme, uri.authority, context.packageName)) {
+            return Item(null, null, null, "unreadable")
+        }
         val resolver = context.contentResolver
         var name: String? = null
         var size = -1L
@@ -189,56 +244,41 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         )
         val target = ShareNames.unique(slot, shown)
 
-        if (ShareImages.scalable(mime)) {
-            try {
-                ShareImages.prepare(resolver, uri, target)?.let { return Item(it, shown, ShareImages.mimeOf(it), null) }
-            } catch (_: Throwable) {
-                // Undecodable here: sent as it is.
-            }
-        }
-        if (size > MAX_FILE_BYTES) return Item(null, shown, mime, "too_large")
-        val input = try {
-            resolver.openInputStream(uri)
-        } catch (_: Exception) {
+        val image = ShareImages.scalable(mime)
+        fun resized(source: Uri): File? = try {
+            ShareImages.prepare(resolver, source, target)
+        } catch (_: Throwable) {
+            // Undecodable here: keep the original when it fits.
             null
-        } ?: return Item(null, shown, mime, "unreadable")
-        try {
-            input.use { stream ->
-                target.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read < 0) break
-                        copied += read
-                        if (copied > MAX_FILE_BYTES) {
-                            out.close()
-                            target.delete()
-                            return Item(null, shown, mime, "too_large")
-                        }
-                        out.write(buffer, 0, read)
-                    }
+        }
+        val copy = try {
+            if (size > MAX_FILE_BYTES) null else copySharedFile(
+                target, MAX_FILE_BYTES,
+                prepare = if (image) { raw -> resized(Uri.fromFile(raw)) } else null,
+            ) {
+                try {
+                    resolver.openInputStream(uri)
+                } catch (missing: FileNotFoundException) {
+                    // A virtual image may only be available through its typed representation.
+                    if (!image) throw missing
+                    resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream()
                 }
             }
-        } catch (_: IOException) {
-            target.delete()
+        } catch (_: Exception) {
             return Item(null, shown, mime, "unreadable")
         }
-        return Item(target, shown, mime)
+        if (copy == null) {
+            // Oversize photos can still fit after sampling directly from the source.
+            if (image) resized(uri)?.let { return Item(it, shown, ShareImages.mimeOf(it)) }
+            return Item(null, shown, mime, "too_large")
+        }
+        return Item(copy.file, shown, if (copy.resized) ShareImages.mimeOf(copy.file) else mime)
     }
 
     private fun extensionOf(mime: String?): String? = when (mime) {
         null -> null
         ShareNames.SHARE_CODE_MIME -> ShareNames.SHARE_CODE_EXTENSION
         else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
-    }
-
-    /** Another app's `content:` URI. */
-    private fun readable(uri: Uri): Boolean {
-        if (uri.scheme?.lowercase() != "content") return false
-        val authority = uri.authority ?: return false
-        val own = context.packageName
-        return authority.split(';').none { it == own || it.startsWith("$own.") }
     }
 
     private fun skip(name: String?, reason: String): Map<String, Any?> = mapOf("name" to name, "reason" to reason)
@@ -253,12 +293,13 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
         const val CHANNEL = "dsh/share"
         const val ACTION_SHARE = "io.github.ccch1mneyyy.dsh_app.action.SHARE"
 
-        /** The action the sender used (ACTION_SEND / ACTION_SEND_MULTIPLE). */
+        /** The action the sender used (ACTION_SEND / ACTION_SEND_MULTIPLE / ACTION_VIEW / ACTION_PROCESS_TEXT). */
         const val EXTRA_SENT_AS = "io.github.ccch1mneyyy.dsh_app.share.SENT_AS"
+        private const val EXTRA_SESSION_ID = "io.github.ccch1mneyyy.dsh_app.extra.SESSION_ID"
         private const val EXTRA_TAKEN = "io.github.ccch1mneyyy.dsh_app.share.TAKEN"
 
         /** The composer's limit (lib/state/attachments.dart `maxAttachments`). */
-        const val MAX_ITEMS = 9
+        const val MAX_ITEMS = 20
 
         /** `maxFileBytes` there. */
         const val MAX_FILE_BYTES = 200L * 1024 * 1024
@@ -305,7 +346,22 @@ class SharePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 }
             }
             val text = parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
-            return text.ifEmpty { null }?.take(MAX_TEXT_CHARS)
+            return plainShareText(text)
         }
     }
+}
+
+/** Bound the Binder handoff without cutting a supplementary character in half. */
+internal fun plainShareText(input: CharSequence?): String? {
+    val text = input?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val limit = SharePlugin.MAX_TEXT_CHARS
+    if (text.length <= limit) return text
+    val split = text[limit - 1].isHighSurrogate() && text[limit].isLowSurrogate()
+    return text.take(if (split) limit - 1 else limit)
+}
+
+/** Only another app's content: URI. A provider can have an Android user prefix (0@authority). */
+internal fun externalShareSource(scheme: String?, authority: String?, own: String): Boolean {
+    if (scheme?.lowercase() != "content" || authority.isNullOrEmpty()) return false
+    return authority.substringAfterLast('@').split(';').none { it == own || it.startsWith("$own.") }
 }

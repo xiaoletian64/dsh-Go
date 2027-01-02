@@ -109,6 +109,7 @@ final class IOSPhoneCoreDevice: NSObject {
     var capabilities: [String: Bool]?
     var checks: [String: Bool] = [:]
     var failure: IOSPhoneCoreFailure?
+    var verifyingDDI: IOSPhoneDDICache.Variant?
     var stopping = false
     var terminal = false
     var fault: FaultOrigin?
@@ -258,11 +259,14 @@ final class IOSPhoneCoreDevice: NSObject {
     }
     let deadline = now().addingTimeInterval(["ascii", "prepareInput"].contains(operation) ? 110 : 35)
     while true {
-      guard !Task.isCancelled, current(), active === run, !run.stopping,
-        !run.terminal, !run.faulted, run.pairingGeneration == pairing.generation,
-        now() < deadline else {
+      let live = !Task.isCancelled && current() && active === run && !run.stopping
+        && !run.terminal && !run.faulted && run.pairingGeneration == pairing.generation
+      guard live, now() < deadline else {
         native.cancel(run.handle, pending.id)
         stop(run)
+        // A read that reached the Swift deadline without a native reply
+        // has the same outcome as an explicit native request timeout.
+        if live && !pending.mutating { return .failure(.init(code: "ERR_PHONE_REQUEST_TIMEOUT")) }
         // Dispatch may already have happened. The late result and terminal
         // callback still own cleanup, but this caller never retries/falls back.
         return .failure(.init(code: "ERR_PHONE_ACTION_UNCONFIRMED", mayHaveActed: pending.mutating))
@@ -270,7 +274,19 @@ final class IOSPhoneCoreDevice: NSObject {
       // Cancellation, revocation and an inline native callback can all occur
       // before request() returns. A stored result is not authority to report a
       // success after this exact owner/call has ceased to be current.
-      if let reply = pending.reply { return reply }
+      if let reply = pending.reply {
+        if run.pending === pending {
+          run.pending = nil
+          // A timed-out read can leave the native tunnel marked ready. Retire
+          // only its own run and let the next explicit operation prepare anew.
+          if !pending.mutating, case .success(let result) = reply, result.status == 1,
+            result.metadata.code == "ERR_PHONE_REQUEST_TIMEOUT" {
+            stop(run)
+            return .failure(.init(code: "ERR_PHONE_REQUEST_TIMEOUT"))
+          }
+        }
+        return reply
+      }
       do { try await Task.sleep(nanoseconds: 20_000_000) }
       catch { /* Next iteration cancels the exact request and retires its owner. */ }
     }
@@ -452,9 +468,12 @@ final class IOSPhoneCoreDevice: NSObject {
     if let value = event.pairingVerified { run.checks["pairingVerified"] = value }
     if let value = event.lockdownReady { run.checks["lockdownReady"] = value }
     if let value = event.ddiMounted { run.checks["ddiMounted"] = value }
+    let variant = event.variant.flatMap(IOSPhoneDDICache.Variant.init(rawValue:))
     switch kind {
     case 0, 5:
       guard !run.stopping else { return }
+      // A checksum error may carry only its code. Scope the last verified target to this run.
+      if event.stage == "verifyingAssets" { run.verifyingDDI = variant }
       var value: [String: Any] = ["phase": "starting", "code": "OK"]
       if let stage = event.stage, ["pairing", "tunnel", "services", "verifyingAssets", "personalizing", "uploading", "mounting", "refreshingServices"].contains(stage) { value["stage"] = stage }
       if let count = event.completedBytes, count >= 0 { value["completedBytes"] = count }
@@ -470,7 +489,7 @@ final class IOSPhoneCoreDevice: NSObject {
       let code = Self.safeCode(event.code) ?? (kind == 2 ? "OK" : "ERR_PHONE_CORE_PROTOCOL")
       run.capabilities = nil
       run.failure = .init(code: kind == 2 ? "ERR_PHONE_CANCELLED" : code,
-        variant: ["personalized", "cryptex"].contains(event.variant ?? "") ? event.variant : nil,
+        variant: variant?.rawValue ?? (code == "ERR_PHONE_DDI_INTEGRITY" ? run.verifyingDDI?.rawValue : nil),
         mayHaveActed: event.mayHaveActed ?? (kind == 4))
       run.fault = kind == 4 ? .native : nil
       run.terminal = kind != 4
@@ -509,8 +528,9 @@ final class IOSPhoneCoreDevice: NSObject {
     if metadata.kind == "apps", (bytes?.count ?? 0) > 1024 * 1024 {
       pending.reply = .failure(.init(code: "ERR_PHONE_CORE_PROTOCOL")); run.pending = nil; stop(run); return
     }
+    // Keep the request slot until its caller consumes the result. Otherwise
+    // a new input could be admitted just before this caller retires the run.
     pending.reply = .success(IOSPhoneCoreReply(status: status, metadata: metadata, bytes: bytes))
-    run.pending = nil
   }
 
   private func setState(_ value: [String: Any]) { state = value; onStateChanged?() }

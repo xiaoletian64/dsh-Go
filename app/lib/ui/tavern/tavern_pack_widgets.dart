@@ -11,36 +11,11 @@ import '../../l10n/l10n.dart';
 import '../../tavern/tavern_packs.dart';
 import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_tool_turns.dart' show tavernNewId;
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/theme.dart';
-
-Future<bool> tavernPackConfirm(
-  BuildContext context, {
-  required String title,
-  required String message,
-  required String action,
-}) async {
-  final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(title),
-      content: Text(message),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(dialog).pop(false), child: Text(l10n.commonCancel)),
-        TextButton(
-          key: const ValueKey('tavern-pack-confirm'),
-          onPressed: () => Navigator.of(dialog).pop(true),
-          child: Text(action),
-        ),
-      ],
-    ),
-  );
-  return ok == true;
-}
 
 /// Diagnostics as lines, the blocking ones marked; [note] above them.
 Future<void> showTavernPackIssues(
@@ -116,10 +91,10 @@ Future<TavernCastMapping?> importTavernPackCast(
   TavernPackCast cast,
 ) async {
   final l10n = context.l10n;
-  final ok = await tavernPackConfirm(
+  final ok = await showConfirm(
     context,
     title: l10n.tavernPackCastImportTitle(cast.name),
-    message: l10n.tavernPackCastImportNote,
+    body: l10n.tavernPackCastImportNote,
     action: l10n.tavernPackCastImportAction,
   );
   if (!ok || !context.mounted) return null;

@@ -1,10 +1,23 @@
 package io.github.ccch1mneyyy.dsh_app.runtime
 
+import io.github.ccch1mneyyy.dsh_app.performance.PerformancePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LaunchStartTest {
     private val installed = RuntimeController.Phase.INSTALLED.wire
+
+    @Test fun aRememberedRemoteHostOnlyAppliesWhenRestoringIt() {
+        for (kind in listOf("direct", "relay", "ssh", "computer")) {
+            val host = """{"kind":"$kind","id":"lab"}"""
+            assertEquals(true, PerformancePolicy.restoresRemote(true, host))
+            assertEquals(false, PerformancePolicy.restoresRemote(false, host))
+        }
+        for (raw in listOf(null, "", "broken", """{"kind":"local","id":"local"}""",
+                """{"kind":"ssh"}""", """{"kind":"ssh","id":""}""", """{"kind":"unknown","id":"lab"}""")) {
+            assertEquals(false, PerformancePolicy.restoresRemote(true, raw))
+        }
+    }
 
     @Test fun startsAnInstalledIdleRuntimeWhenTheSettingIsOn() {
         assertEquals(true, LaunchStart.shouldStart(true, installed, SafeState.OFF.wire, autoSafe = true, strikes = 0))

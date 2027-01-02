@@ -1,4 +1,7 @@
 {
+  "agentInventoryAcpNote": "这里只列出 DSH Go 提供的 MCP 服务，看不到连接状态",
+  "agentInventoryUnread": "未读取",
+  "agentMcpSupplied": "已提供",
   "agentInventoryGroup": "扩展与指令",
   "agentInventoryMcp": "MCP 服务器",
   "agentInventorySkills": "技能与子代理",

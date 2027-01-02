@@ -38,7 +38,7 @@ class CustomWallpaper {
   });
 
   /// Pictures over this are refused (the system picker's budget for photos, too).
-  static const maxBytes = 15 * 1024 * 1024;
+  static const maxBytes = 25 * 1024 * 1024;
 
   /// Clips over this are refused.
   static const maxVideoBytes = 30 * 1024 * 1024;

@@ -36,6 +36,7 @@ class SegmentedPill<T> extends StatefulWidget {
     required this.selected,
     required this.onChanged,
     this.expand = true,
+    this.slider = false,
     this.height = 36,
     this.onReselect,
   }) : assert(segments.length >= 2);
@@ -53,6 +54,10 @@ class SegmentedPill<T> extends StatefulWidget {
   /// Fill the available width (each segment an equal share); false sizes the
   /// control to its longest label.
   final bool expand;
+
+  /// For ordered levels: slide from anywhere on the track and tint the
+  /// thumb by the level under the finger. A tap still picks a segment.
+  final bool slider;
   final double height;
 
   static const inset = 3.0;
@@ -117,7 +122,7 @@ class _SegmentedPillState<T> extends State<SegmentedPill<T>> {
     final n = widget.segments.length;
     final track = dark ? Colors.white.withValues(alpha: 0.07) : colors.onSurface.withValues(alpha: 0.06);
     // Dark: a lifted grey like iOS's control, clearly apart from the track.
-    final thumb = dark ? Colors.white.withValues(alpha: 0.2) : Colors.white;
+    final baseThumb = dark ? Colors.white.withValues(alpha: 0.2) : Colors.white;
     final style = SegmentedPill.labelStyle(context);
     // Grows with large system text instead of squeezing the labels.
     final height = math.max(
@@ -130,27 +135,32 @@ class _SegmentedPillState<T> extends State<SegmentedPill<T>> {
     Widget pill(double width) {
       final segment = (width - 2 * SegmentedPill.inset) / n;
       final rest = SegmentedPill.inset + _index * segment;
-      final left = (_drag ?? rest).clamp(SegmentedPill.inset, SegmentedPill.inset + (n - 1) * segment);
+      double clamp(double x) => x.clamp(SegmentedPill.inset, SegmentedPill.inset + (n - 1) * segment);
+      int indexAt(double x) => ((clamp(x) - SegmentedPill.inset) / segment).round();
+      final left = clamp(_drag ?? rest);
       // While dragging, the label under the thumb reads as selected.
-      final current = _drag == null ? _index : ((left - SegmentedPill.inset) / segment).round().clamp(0, n - 1);
-      return GestureDetector(
+      final current = _drag == null ? _index : indexAt(left);
+      final thumb = widget.slider && _drag != null
+          ? Color.alphaBlend(colors.primary.withValues(alpha: 0.08 + 0.22 * current / (n - 1)), baseThumb)
+          : baseThumb;
+
+      void drag(double x, double delta) {
+        final previous = _drag ?? rest;
+        final next = widget.slider ? clamp(x - segment / 2) : previous + delta;
+        if (fluid && indexAt(next) != indexAt(previous)) Feel.tick();
+        setState(() => _drag = next);
+      }
+
+      final control = GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: enabled ? (_) => setState(() => _drag = rest) : null,
-        onHorizontalDragUpdate: enabled
-            ? (d) {
-                final next = ((_drag ?? rest) + d.delta.dx).clamp(
-                  SegmentedPill.inset,
-                  SegmentedPill.inset + (n - 1) * segment,
-                );
-                // One tick per segment crossed.
-                final under = ((next - SegmentedPill.inset) / segment).round();
-                if (fluid && under != current) Feel.tick();
-                setState(() => _drag = (_drag ?? rest) + d.delta.dx);
-              }
-            : null,
+        onHorizontalDragStart: enabled ? (d) => drag(d.localPosition.dx, 0) : null,
+        onHorizontalDragUpdate: enabled ? (d) => drag(d.localPosition.dx, d.delta.dx) : null,
         onHorizontalDragEnd: enabled
             ? (_) {
-                final target = current;
+                // Pointer-up may arrive before the last move has painted.
+                final drag = _drag;
+                if (drag == null) return;
+                final target = indexAt(drag);
                 setState(() => _drag = null);
                 // The fluid tier ticked as the thumb crossed over.
                 _pick(target, tick: !fluid);
@@ -258,6 +268,9 @@ class _SegmentedPillState<T> extends State<SegmentedPill<T>> {
           ),
         ),
       );
+      // Flutter ends an accepted drag on pointer cancellation. Clear the
+      // preview first so an interrupted gesture never selects a new value.
+      return Listener(onPointerCancel: (_) => setState(() => _drag = null), child: control);
     }
 
     if (!widget.expand) {

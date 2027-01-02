@@ -45,6 +45,7 @@ export 'src/deepseek_import_api.dart';
 export 'src/device_hub_api.dart';
 export 'src/dsh_go_api.dart';
 export 'src/dsbot_api.dart';
+export 'src/dsbot_upload.dart';
 export 'src/engine_settings_api.dart';
 export 'src/editors_api.dart';
 export 'src/endpoint_compat.dart' show OptionalEndpointSupport;

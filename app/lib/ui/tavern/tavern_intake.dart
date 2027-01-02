@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter/material.dart';
@@ -18,19 +19,20 @@ import '../../tavern/tavern_file_kind.dart';
 import '../../tavern/tavern_provider.dart';
 import 'tavern_character_page.dart';
 
-/// Whether [file] (named [name] by its sender) is a character card. Reads the
-/// file; cards are a few MB at most.
+/// Whether [file] (named [name] by its sender) is a character card. Keep shared
+/// JSON detection conservative so ordinary work files stay in the composer.
 Future<bool> isTavernCardFile(File file, String name) async {
   final lower = name.toLowerCase();
   if (lower.endsWith('.charx')) return true;
   if (!lower.endsWith('.png') && !lower.endsWith('.json')) return false;
   try {
-    final bytes = await file.readAsBytes();
-    if (lower.endsWith('.png')) return tavernPngIsCard(bytes);
-    final json = jsonDecode(utf8.decode(bytes));
-    if (json is! Map) return false;
-    final spec = json['spec'];
-    return spec is String && spec.startsWith('chara_card_v') || json.containsKey('first_mes');
+    if (lower.endsWith('.png')) return tavernPngIsCard(await file.readAsBytes());
+    return await Isolate.run(() {
+      final json = jsonDecode(utf8.decode(file.readAsBytesSync()));
+      if (json is! Map) return false;
+      final spec = json['spec'];
+      return spec is String && spec.startsWith('chara_card_v') || json.containsKey('first_mes');
+    });
   } catch (_) {
     return false;
   }

@@ -16,10 +16,9 @@ import '../../state/android_features.dart';
 import '../../state/hosts_state.dart';
 import '../../state/onboarding_state.dart';
 import '../../state/sessions_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
-import '../theme/theme.dart';
 import 'reset_outcome.dart';
 
 /// Deletes the runtime and everything in it (a reset that keeps nothing and
@@ -66,25 +65,14 @@ class LocalUninstallRow extends ConsumerWidget {
 
   Future<void> _confirm(BuildContext context, {required bool harmony}) async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.localEnvUninstallTitle),
-        content: Text(harmony ? l10n.harmonyUninstallBody : l10n.localEnvUninstallBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.localEnvUninstallConfirm),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.localEnvUninstallTitle,
+      body: harmony ? l10n.harmonyUninstallBody : l10n.localEnvUninstallBody,
+      action: l10n.localEnvUninstallConfirm,
+      danger: true,
     );
-    if (ok != true || !context.mounted) return;
+    if (!ok || !context.mounted) return;
     Feel.thud();
     final container = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.maybeOf(context);

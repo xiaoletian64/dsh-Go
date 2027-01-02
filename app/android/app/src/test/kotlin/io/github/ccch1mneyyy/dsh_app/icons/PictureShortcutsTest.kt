@@ -26,4 +26,12 @@ class PictureShortcutsTest {
         // Not the recent conversations' ids (ShortcutsPlugin.RECENT_PREFIX).
         assertTrue(!PictureShortcuts.id(5).startsWith("chat:"))
     }
+
+    @Test fun aChatPictureIsStableAndIndependentOfDynamicRecentsAndAppPictures() {
+        val chat = PictureShortcuts.Chat("same-session", "host-a", "host-a-session-key")
+        assertEquals(chat.id, chat.copy().id)
+        assertNotEquals(chat.id, chat.copy(host = "host-b", key = "host-b-session-key").id)
+        assertNotEquals(chat.id, PictureShortcuts.id(1))
+        assertTrue(!chat.id.startsWith("chat:"))
+    }
 }

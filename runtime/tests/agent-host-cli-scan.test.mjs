@@ -30,6 +30,15 @@ import { managerCommand } from '../agent-host/lib/agents/package-install.js';
 
 const WINDOWS = process.platform === 'win32';
 
+function clearExecutableOverrides(t) {
+  for (const key of ['CODEX_EXECUTABLE', 'CLAUDE_CODE_EXECUTABLE']) {
+    const value = process.env[key];
+    if (value === undefined) continue;
+    delete process.env[key];
+    t.after(() => { process.env[key] = value; });
+  }
+}
+
 function makeTempDir(t, prefix = 'cli-scan-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -116,6 +125,7 @@ test('readWindowsRegistryEnvironment merges HKCU + HKLM PATH with priority expan
   const userOut = [
     '',
     'HKEY_CURRENT_USER\\Environment',
+    '    Dsh_Home    REG_EXPAND_SZ    %USERPROFILE%\\dsh-data',
     '    Path    REG_EXPAND_SZ    %USERPROFILE%\\AppData\\Roaming\\npm;"%CUSTOM_TOOLS%\\bin"',
     '    CUSTOM_TOOLS    REG_EXPAND_SZ    %USERPROFILE%\\DevTools',
     '    PNPM_HOME    REG_SZ    C:\\Users\\demo\\AppData\\Local\\pnpm',
@@ -152,6 +162,8 @@ test('readWindowsRegistryEnvironment merges HKCU + HKLM PATH with priority expan
   });
 
   const entries = splitPathEnv(resolved.env.Path, 'win32');
+  assert.equal(resolved.env.DSH_HOME, 'C:\\Users\\demo\\dsh-data');
+  assert.equal(resolved.delta.DSH_HOME, resolved.env.DSH_HOME);
   assert.equal(entries[0], 'C:\\ProcOnly');
   assert.ok(entries.includes('C:\\Users\\demo\\AppData\\Roaming\\npm'));
   assert.ok(entries.includes('C:\\Users\\demo\\DevTools\\bin'));
@@ -201,6 +213,114 @@ test('readPosixLoginShellEnv whitelists shell, falls back from -ilc to -lc, and 
     },
   });
   assert.equal(badShellCalls[0], '/bin/sh');
+});
+
+test('login shell output includes its own sentinel in JSON and may split a UTF-8 path across chunks', async () => {
+  const loginPath = '/home/用户/bin';
+  const proxy = 'http://127.0.0.1:8123';
+  const result = await resolveCliEnvironment({
+    baseEnv: { SHELL: '/bin/bash', PATH: '/bin' },
+    platform: 'linux', home: '/home/tester', execPath: '/app/node',
+    existsSync: () => false, readdirSync: () => [],
+    spawnImpl: (_shell, _args, { env }) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      const mark = env.DSH_GO_ENV_MARK;
+      const payload = JSON.stringify({
+        ...env, PATH: loginPath, DSH_HOME: '/work/dsh', HTTP_PROXY: proxy, HTTPS_PROXY: proxy,
+      });
+      const bytes = Buffer.from('Welcome!\n' + mark + payload + mark + '\n');
+      const split = bytes.indexOf('用') + 1;
+      queueMicrotask(() => {
+        child.stdout.emit('data', bytes.subarray(0, split));
+        child.stdout.emit('data', bytes.subarray(split));
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  assert.equal(result.loginPath, loginPath);
+  assert.equal(result.delta.PATH, loginPath + ':/bin:/app');
+  assert.equal(result.delta.DSH_HOME, '/work/dsh');
+  assert.equal(result.delta.HTTP_PROXY, proxy);
+  assert.equal(result.delta.HTTPS_PROXY, proxy);
+  assert.equal(result.env.DSH_GO_ENV_MARK, undefined);
+});
+
+test('#4430 POSIX login keeps an engine proxy and carries shell proxy defaults without unrelated variables', async () => {
+  const result = await resolveCliEnvironment({
+    platform: 'linux', home: '/home/tester', execPath: '/app/node',
+    baseEnv: { SHELL: '/bin/bash', PATH: '/bin', HTTPS_PROXY: 'http://127.0.0.1:8123' },
+    spawnImpl: (_shell, _args, { env }) => {
+      const mark = env.DSH_GO_ENV_MARK;
+      const output = JSON.stringify({
+        ...env, https_proxy: 'http://127.0.0.1:9999', http_proxy: 'http://127.0.0.1:8124',
+        NO_PROXY: 'localhost,127.0.0.1', ALL_PROXY: 'socks5://127.0.0.1:8125', OTHER_VALUE: 'unused',
+      });
+      return fakeChildProcess({ stdout: mark + output + mark });
+    },
+  });
+  assert.equal(result.env.HTTPS_PROXY, 'http://127.0.0.1:8123');
+  assert.equal(result.env.https_proxy, undefined);
+  assert.equal(result.delta.http_proxy, 'http://127.0.0.1:8124');
+  assert.equal(result.delta.NO_PROXY, 'localhost,127.0.0.1');
+  assert.equal(result.delta.ALL_PROXY, 'socks5://127.0.0.1:8125');
+  for (const key of ['OTHER_VALUE', 'https_proxy', 'HTTPS_PROXY']) assert(!Object.hasOwn(result.delta, key));
+});
+
+test('a timed-out POSIX login shell falls back to installed CLI dirs and the newest usable nvm bin', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const home = '/home/tester';
+  const installed = [
+    '.local/bin', '.npm-global/bin', '.volta/bin', '.bun/bin', '.cargo/bin', '.deno/bin',
+    '.fnm/aliases/default/bin', '.asdf/shims', '.mise/shims', '.local/share/pnpm',
+  ].map(dir => `${home}/${dir}`);
+  const nvm = `${home}/.nvm/versions/node`;
+  const dirs = new Set([...installed, '/usr/local/bin', '/opt/homebrew/bin', `${home}/Library/pnpm`,
+    `${nvm}/v22.9.0/bin`, `${nvm}/v22.10.0/bin`, `${nvm}/current/bin`]);
+  let attempts = 0;
+  const resolved = resolveCliEnvironment({
+    platform: 'linux', home, execPath: '/app/node',
+    baseEnv: { SHELL: '/bin/zsh', PATH: '/bin', PNPM_HOME: `${home}/.local/share/pnpm/` },
+    existsSync: dir => dirs.has(dir.replace(/\/$/, '')),
+    readdirSync: dir => dir === nvm ? ['v22.9.0', 'v22.10.0', 'v24.0.0', 'current'] : [],
+    spawnImpl() { attempts++; return new EventEmitter(); },
+  });
+  t.mock.timers.tick(5_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  t.mock.timers.tick(5_000);
+  const result = await resolved;
+  assert.equal(result.loginPath, '/bin');
+  assert.equal(result.delta.PATH, result.env.PATH);
+  assert.deepEqual(splitPathEnv(result.env.PATH, 'linux'), [
+    '/bin', ...installed.slice(0, -1), `${home}/.local/share/pnpm/`, '/usr/local/bin', `${nvm}/v22.10.0/bin`, '/app',
+  ]);
+});
+
+test('macOS login and inherited PATH precede fallback bins; disabling probes skips the filesystem too', async () => {
+  const options = {
+    platform: 'darwin', home: '/Users/me', execPath: '/app/node',
+    baseEnv: { SHELL: '/bin/zsh', PATH: '/base:/bin' },
+    existsSync: dir => ['/Users/me/.local/bin', '/Users/me/Library/pnpm', '/opt/pnpm', '/opt/homebrew/bin'].includes(dir),
+    readdirSync: () => { throw new Error('no nvm'); },
+    spawnImpl(_shell, args, { env }) {
+      if (args.includes('-i')) throw new Error('interactive shell unavailable');
+      const mark = env.DSH_GO_ENV_MARK;
+      return fakeChildProcess({ stdout: mark + JSON.stringify({ PATH: '/shell:/bin:/Users/me/.local/bin', PNPM_HOME: '/opt/pnpm' }) + mark });
+    },
+  };
+  const result = await resolveCliEnvironment(options);
+  assert.equal(result.loginPath, '/shell:/bin:/Users/me/.local/bin');
+  assert.equal(result.env.PATH, '/shell:/bin:/Users/me/.local/bin:/base:/opt/pnpm:/Users/me/Library/pnpm:/opt/homebrew/bin:/app');
+  let probes = 0;
+  const probe = () => { probes++; };
+  const isolated = await resolveCliEnvironment({ ...options,
+    baseEnv: { ...options.baseEnv, DSH_GO_NO_HOST_ENV_PROBE: '1' },
+    existsSync: probe, readdirSync: probe, spawnImpl: probe,
+  });
+  assert.equal(probes, 0);
+  assert.equal(isolated.env.PATH, '/base:/bin:/app');
 });
 
 test('CliEnvironmentManager caches within TTL and forces re-read on refresh=true', async () => {
@@ -291,6 +411,7 @@ function makeHubFixture(t, Hub, commandsFactory, routesFactory, {
   wslScanner,
 } = {}) {
   const root = makeTempDir(t, 'hub-scan-');
+  clearExecutableOverrides(t);
   const detectCalls = [];
   const openCalls = [];
   const specs = new Map();
@@ -584,26 +705,14 @@ test('findDsh and managerCommand locate binaries inside quoted PATH directories 
 test('agent-host and bridge lib/agents modules remain in sync', () => {
   const hostDir = new URL('../agent-host/lib/agents/', import.meta.url);
   const bridgeDir = new URL('../bridge/dsh-go-bridge/lib/agents/', import.meta.url);
-  const identical = [
-    'cli-env.js',
-    'cli-paths.js',
-    'wsl-scan.js',
-    'hub.js',
-    'commands.js',
-    'login.js',
-    'session-settings.js',
-    'package-install.js',
-    'claude-sdk.js',
-  ];
-  for (const file of identical) {
-    const a = readFileSync(new URL(file, hostDir), 'utf8');
-    const b = readFileSync(new URL(file, bridgeDir), 'utf8');
-    assert.equal(a, b, `${file} must be identical between agent-host and bridge`);
+  // agent-permissions-hive.test.mjs covers the complete shared directory.
+  // routes.js differs only in the location of the WebSocket implementation.
+  for (const file of ['hub.js', 'rooms.js', 'peers.js', 'cli-env.js', 'link.js']) {
+    assert.ok(readFileSync(new URL(file, hostDir)).equals(readFileSync(new URL(file, bridgeDir))), `${file} must be byte-identical`);
   }
-  const hostRoutesBody = readFileSync(new URL('routes.js', hostDir), 'utf8').split("import { AgentError } from './hub.js';")[1];
-  const bridgeRoutesBody = readFileSync(new URL('routes.js', bridgeDir), 'utf8').split("import { AgentError } from './hub.js';")[1];
-  assert.ok(hostRoutesBody && bridgeRoutesBody);
-  assert.equal(hostRoutesBody, bridgeRoutesBody, 'routes.js implementation must stay identical between agent-host and bridge');
+  const hostRoutes = readFileSync(new URL('routes.js', hostDir), 'utf8');
+  const bridgeRoutes = readFileSync(new URL('routes.js', bridgeDir), 'utf8');
+  assert.equal(bridgeRoutes, hostRoutes.replace("from '../ws.js'", "from '../native/ws.js'"));
 
   const hostBundle = readFileSync(new URL('../vendor/agent-backends/agent-backends.mjs', hostDir), 'utf8');
   const bridgeBundle = readFileSync(new URL('../vendor/agent-backends/agent-backends.mjs', bridgeDir), 'utf8');
@@ -650,6 +759,8 @@ test('real vendored agent-backends.mjs exports discovery API and drives mode=fas
     platform: process.platform,
     home: root,
     execPath: process.execPath,
+    // A login shell on a developer machine can prepend another real CLI to the fixture PATH.
+    spawnImpl: () => fakeChildProcess({ exitCode: 1 }),
     runReg: async args => (args[1].startsWith('HKCU')
       ? `\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    "${fakeNpmDir}"\r\n`
       : ''),
@@ -657,14 +768,11 @@ test('real vendored agent-backends.mjs exports discovery API and drives mode=fas
   });
 
   const savedPath = process.env.PATH;
-  const savedCodexExec = process.env.CODEX_EXECUTABLE;
-  delete process.env.CODEX_EXECUTABLE;
+  clearExecutableOverrides(t);
   // On POSIX, simulate PATH containing the fake npm dir; on Windows, cliEnv injects it from registry!
   process.env.PATH = WINDOWS ? '' : fakeNpmDir;
   t.after(() => {
     process.env.PATH = savedPath;
-    if (savedCodexExec !== undefined) process.env.CODEX_EXECUTABLE = savedCodexExec;
-    else delete process.env.CODEX_EXECUTABLE;
   });
 
   const hub = new HostHub({ dataRoot: root, cliEnv });
@@ -701,4 +809,39 @@ test('real vendored agent-backends.mjs exports discovery API and drives mode=fas
   assert.equal(restored.overridePath, null);
   assert.equal(restored.item.installed, true);
   assert.equal(restored.item.status, 'ready');
+});
+
+test('a fallback CLI stays marked outside the terminal PATH until the shell supplies it', { skip: WINDOWS }, async t => {
+  const root = makeTempDir(t);
+  const bin = join(root, '.local', 'bin');
+  mkdirSync(bin, { recursive: true });
+  const launcher = join(bin, 'codex');
+  writeFileSync(launcher, '#!/bin/sh\necho "codex-cli 0.199.1"\n', { mode: 0o755 });
+  clearExecutableOverrides(t);
+  const savedPath = process.env.PATH;
+  process.env.PATH = join(root, 'empty');
+  t.after(() => { process.env.PATH = savedPath; });
+  let shellPath = process.env.PATH;
+  const cliEnv = new CliEnvironmentManager({
+    home: root,
+    existsSync: path => path === bin,
+    spawnImpl(_shell, _args, { env }) {
+      const mark = env.DSH_GO_ENV_MARK;
+      return fakeChildProcess({ stdout: mark + JSON.stringify({ PATH: shellPath }) + mark });
+    },
+  });
+  const hub = new HostHub({ dataRoot: root, cliEnv });
+  t.after(() => hub.dispose());
+  const scan = async mode => (await hub.list({ mode, only: ['codex'], refresh: true })).find(b => b.id === 'codex');
+  for (const mode of ['fast', 'full']) {
+    const row = await scan(mode);
+    assert.equal(row.executablePath, launcher);
+    assert.equal(row.offPath, true, mode);
+  }
+  assert.equal((await hub.list({ only: [] })).find(b => b.id === 'codex').offPath, true);
+  const custom = await hub.setBackendPath('codex', launcher);
+  assert.equal(custom.item.offPath, false);
+  await hub.setBackendPath('codex', '');
+  shellPath = bin;
+  assert.equal((await scan('fast')).offPath, false);
 });

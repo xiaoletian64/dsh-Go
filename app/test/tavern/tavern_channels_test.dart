@@ -1,17 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dsh_app/state/provider_keys.dart';
+import 'package:dsh_app/state/providers_state.dart';
 import 'package:dsh_app/tavern/tavern_channels.dart';
 import 'package:dsh_app/tavern/tavern_generation.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/tavern/tavern_settings.dart';
+import 'package:dsh_app/ui/providers/provider_widgets.dart' show FormSmallButton;
+import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/tavern/tavern_channels_page.dart';
 import 'package:dsh_app/ui/tavern/tavern_number_tile.dart';
 import 'package:dsh_app/ui/tavern/tavern_settings_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
-import 'package:dsh_tavern/dsh_tavern.dart' show TavernModelConfig;
+import 'package:dsh_tavern/dsh_tavern.dart' show TavernModelConfig, TavernReasoningEffort;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +25,14 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/test_fonts.dart';
+import '../providers/support.dart' show MemoryProviderKeyVault;
+
+class _DelayedVault extends MemoryProviderKeyVault {
+  final result = Completer<Map<String, String>>();
+
+  @override
+  Future<Map<String, String>> readAll() => result.future;
+}
 
 class _Keys implements TavernChannelKeys {
   final stored = <String, String>{};
@@ -47,8 +60,10 @@ class _Keys implements TavernChannelKeys {
 
 const _relay = TavernChannel(id: 'c1', name: 'Relay', baseUrl: 'https://relay.example/v1', model: 'gpt-x');
 
-Widget _app(_Keys keys, Widget home) => ProviderScope(
+Widget _app(_Keys keys, Widget home, {ProvidersSnapshot? source, ProviderKeyVault? vault}) => ProviderScope(
   overrides: [
+    if (source != null) customProvidersProvider.overrideWith((ref) async => source),
+    if (vault != null) providerKeyVaultProvider.overrideWithValue(vault),
     tavernProvider.overrideWith((ref) => PreviewTavern(tick: Duration.zero)),
     tavernChannelKeysProvider.overrideWithValue(keys),
   ],
@@ -85,7 +100,26 @@ void main() {
       expect(TavernChannel.listFromJson('[{"id": "x"}, ${jsonEncode(_relay.toJson())}]'), [_relay]);
     });
 
+    test('#2197 channel effort survives reload and defaults to automatic on old preferences', () {
+      expect(_relay.toJson(), isNot(contains('reasoningEffort')));
+      final stored = {..._relay.toJson(), 'reasoningEffort': 'high'};
+      final channel = TavernChannel.fromJson(stored)!;
+      expect(channel.copyWith(name: 'Renamed').toJson()['reasoningEffort'], 'high');
+      expect(channel, isNot(_relay));
+      expect(TavernChannel.listFromJson(TavernChannel.listToJson([channel])), [channel]);
+      expect(TavernChannel.fromJson({...stored, 'reasoningEffort': 'unknown'}), _relay);
+      final config = tavernModelConfig(
+        TavernSettings(channel: channel.id, channels: [channel]),
+        appKey: () => '',
+        keys: _Keys(),
+      );
+      expect(config.reasoningEffort, TavernReasoningEffort.high);
+    });
+
     test('/models sits where /chat/completions does', () {
+      const gemini = 'https://generativelanguage.googleapis.com/v1beta';
+      expect(tavernModelsUrl('$gemini/?test=1#note').toString(), '$gemini/openai/models?test=1');
+      expect(tavernModelsUrl('$gemini/openai/chat/completions').toString(), '$gemini/openai/models');
       expect(tavernModelsUrl('https://a.example/v1').toString(), 'https://a.example/v1/models');
       expect(tavernModelsUrl('https://a.example/v1/').toString(), 'https://a.example/v1/models');
       expect(tavernModelsUrl('https://a.example/v1/chat/completions').toString(), 'https://a.example/v1/models');
@@ -209,6 +243,10 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('tavern-channel-base-url')), 'https://relay.example/v1');
     await tester.enterText(find.byKey(const ValueKey('tavern-channel-key')), 'sk-relay');
     await tester.enterText(find.byKey(const ValueKey('tavern-channel-model')), 'gpt-x');
+    final effort = find.byKey(const ValueKey('tavern-channel-effort'));
+    await _show(tester, effort);
+    await tester.tap(find.descendant(of: effort, matching: find.text('高')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('tavern-channel-save')));
     await tester.pumpAndSettle();
 
@@ -216,6 +254,7 @@ void main() {
     final settings = _container(tester).read(tavernSettingsProvider);
     expect(settings.activeChannel?.name, 'relay.example');
     expect(settings.activeChannel?.baseUrl, 'https://relay.example/v1');
+    expect(settings.activeChannel?.toJson()['reasoningEffort'], 'high');
     expect(keys.stored.values, ['sk-relay']);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
@@ -230,6 +269,12 @@ void main() {
     );
     expect(find.byKey(const ValueKey('tavern-thinking')), findsNothing);
     expect(find.byKey(const ValueKey('tavern-key')), findsNothing);
+    final quick = find.byKey(const ValueKey('tavern-effort'));
+    await _show(tester, quick);
+    await tester.tap(find.descendant(of: quick, matching: find.text('自动')));
+    await tester.pumpAndSettle();
+    expect(_container(tester).read(tavernSettingsProvider).activeChannel?.toJson(), isNot(contains('reasoningEffort')));
+    expect(keys.stored.values, ['sk-relay']);
   });
 
   testWidgets('DeepSeek takes a model name typed under 自定义', (tester) async {
@@ -319,8 +364,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-channel-c1-edit')));
     await tester.pumpAndSettle();
     expect(find.text('已存了 Key，不填就保持原样'), findsOneWidget);
-    await _show(tester, find.byKey(const ValueKey('tavern-channel-delete')));
-    await tester.tap(find.byKey(const ValueKey('tavern-channel-delete')));
+    final delete = find.byKey(const ValueKey('tavern-channel-delete'));
+    await tester.scrollUntilVisible(delete, 250, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.tap(delete);
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
@@ -350,14 +397,19 @@ void main() {
     container.read(tavernSettingsProvider);
     await Future<void>.delayed(Duration.zero);
     await container.read(tavernSettingsProvider.notifier).saveChannel(_relay.copyWith(headers: {'api-key': 'secret'}));
+    await container.read(tavernSettingsProvider.notifier).setReasoningEffort('c1', TavernReasoningEffort.low);
     expect(keys.headers['c1'], {'api-key': 'secret'});
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(TavernSettingsController.channelsKey), isNot(contains('secret')));
 
     final again = ProviderContainer(overrides: [tavernChannelKeysProvider.overrideWithValue(keys)]);
     addTearDown(again.dispose);
     again.read(tavernSettingsProvider);
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
-    expect(again.read(tavernSettingsProvider).channels.single.headers, {'api-key': 'secret'});
+    final restored = again.read(tavernSettingsProvider).channels.single;
+    expect(restored.headers, {'api-key': 'secret'});
+    expect(restored.reasoningEffort, TavernReasoningEffort.low);
   });
 
   test('a channel of its own needs no DeepSeek key to send', () async {
@@ -377,7 +429,13 @@ void main() {
   test('the engine is told the channel in use, its headers, and the helper model', () async {
     final keys = _Keys()..stored['c1'] = 'sk-relay';
     final relay = _relay.copyWith(headers: {'X-Title': 'T'});
-    final local = const TavernChannel(id: 'c2', name: 'Local', baseUrl: 'http://192.168.1.2:1234/v1', model: 'qwen');
+    const local = TavernChannel(
+      id: 'c2',
+      name: 'Local',
+      baseUrl: 'http://192.168.1.2:1234/v1',
+      model: 'qwen',
+      reasoningEffort: TavernReasoningEffort.medium,
+    );
     TavernModelConfig of(TavernSettings s) => tavernModelConfig(s, appKey: () => 'sk-app', keys: keys);
 
     // DeepSeek's own: the app's key, no helper of ours.
@@ -396,6 +454,8 @@ void main() {
     expect(await config.apiKey(), 'sk-relay');
     final helper = config.auxiliary!;
     expect((helper.baseUrl, helper.model, helper.thinking), ('http://192.168.1.2:1234/v1', 'qwen', false));
+    expect(config.reasoningEffort, TavernReasoningEffort.auto);
+    expect(helper.reasoningEffort, TavernReasoningEffort.medium);
     expect(await helper.apiKey(), isNull);
 
     // DeepSeek's flash as the helper, under any channel.
@@ -440,6 +500,148 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-channel-save')));
     await tester.pumpAndSettle();
     expect(keys.stored, isEmpty);
+  });
+
+  group('copy from app', () {
+    const providers = [
+      CustomProvider(
+        id: 'go',
+        displayName: 'Go',
+        api: ProviderApi.openaiCompletions,
+        apiKeyEnv: 'GO_KEY',
+        baseUrl: 'https://go.example/v1',
+        models: [ProviderModelSpec(id: 'go-model')],
+        headers: {'x-opencode-session': 'synthetic-session'},
+      ),
+      CustomProvider(id: 'bare', displayName: 'Bare', api: ProviderApi.openaiCompletions, baseUrl: 'https://bare.example'),
+    ];
+
+    Future<void> show(WidgetTester tester, ProviderKeyVault vault, {bool local = true}) async {
+      SharedPreferences.setMockInitialValues({});
+      _phone(tester);
+      await tester.pumpWidget(
+        _app(
+          _Keys(),
+          const TavernChannelEditPage(),
+          source: ProvidersSnapshot(supported: true, providers: providers, local: local),
+          vault: vault,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> copy(WidgetTester tester, String id) async {
+      await tester.tap(find.byKey(ValueKey('tavern-channel-copy-$id')));
+      await tester.pumpAndSettle();
+    }
+
+    String field(WidgetTester tester, String name) =>
+        tester.widget<TextField>(find.byKey(ValueKey('tavern-channel-$name'))).controller!.text;
+
+    testWidgets('copies request headers and never carries credentials to the next channel', (tester) async {
+      await show(tester, MemoryProviderKeyVault({'go': 'local-test-key'}));
+      await copy(tester, 'go');
+      expect(field(tester, 'headers'), 'x-opencode-session: synthetic-session');
+      expect(field(tester, 'key'), 'local-test-key');
+      expect(field(tester, 'model'), 'go-model');
+      await copy(tester, 'bare');
+      expect(field(tester, 'headers'), isEmpty);
+      expect(field(tester, 'key'), isEmpty);
+      expect(field(tester, 'model'), isEmpty);
+    });
+
+    testWidgets('a remote provider sharing a local ID never takes its key', (tester) async {
+      await show(tester, MemoryProviderKeyVault({'go': 'local-test-key'}), local: false);
+      await copy(tester, 'go');
+      expect(field(tester, 'key'), isEmpty);
+      expect(field(tester, 'headers'), 'x-opencode-session: synthetic-session');
+    });
+
+    testWidgets('late clipboard data cannot put a key into the next provider', (tester) async {
+      final clipboard = Completer<Map<String, String>>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => call.method == 'Clipboard.getData' ? clipboard.future : null,
+      );
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await show(tester, MemoryProviderKeyVault({}));
+      await copy(tester, 'go');
+      final paste = find.text('粘贴');
+      await _show(tester, paste);
+      await tester.tap(paste);
+      await tester.pump();
+      await copy(tester, 'bare');
+      clipboard.complete({'text': 'old-test-key'});
+      await tester.pumpAndSettle();
+      expect(field(tester, 'base-url'), 'https://bare.example');
+      expect(field(tester, 'key'), isEmpty);
+      await tester.tap(paste);
+      await tester.pumpAndSettle();
+      expect(field(tester, 'key'), 'old-test-key');
+    });
+
+    testWidgets('a pending model lookup belongs to the original provider only', (tester) async {
+      await show(tester, MemoryProviderKeyVault({}));
+      await copy(tester, 'go');
+      final response = Completer<http.Response>();
+      final calls = <Uri>[];
+      final button = find.byKey(const ValueKey('tavern-channel-fetch'));
+      await _show(tester, button);
+      http.runWithClient(
+        () => tester.widget<FormSmallButton>(button).onPressed!(),
+        () => MockClient((request) {
+          calls.add(request.url);
+          return response.future;
+        }),
+      );
+      await tester.pump();
+      expect(calls.single.host, 'go.example');
+      await copy(tester, 'bare');
+      response.complete(http.Response('{"data":[{"id":"stale-model"}]}', 200));
+      await tester.pumpAndSettle();
+      expect(find.text('stale-model'), findsNothing);
+      expect(field(tester, 'model'), isEmpty);
+      expect(tester.widget<FormSmallButton>(button).onPressed, isNotNull);
+      http.runWithClient(
+        () => tester.widget<FormSmallButton>(button).onPressed!(),
+        () => MockClient((request) async {
+          calls.add(request.url);
+          return http.Response('{"data":[{"id":"new-model"}]}', 200);
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(calls.last.host, 'bare.example');
+      await tester.tap(find.text('new-model'));
+      await tester.pumpAndSettle();
+      expect(field(tester, 'model'), 'new-model');
+    });
+
+    testWidgets('a key that arrives after a different selection cannot replace the new draft', (tester) async {
+      final vault = _DelayedVault();
+      await show(tester, vault);
+      await copy(tester, 'go');
+      await copy(tester, 'bare');
+      vault.result.complete({'go': 'old-test-key'});
+      await tester.pumpAndSettle();
+      expect(field(tester, 'base-url'), 'https://bare.example');
+      expect(field(tester, 'key'), isEmpty);
+    });
+
+    testWidgets('a pending provider copy cannot overwrite a newer effort selection', (tester) async {
+      final vault = _DelayedVault();
+      await show(tester, vault);
+      await copy(tester, 'go');
+      final effort = find.byKey(const ValueKey('tavern-channel-effort'));
+      await tester.scrollUntilVisible(effort, 250, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: effort, matching: find.text('高')));
+      await tester.pumpAndSettle();
+      vault.result.complete({'go': 'old-test-key'});
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsSegmentTile<TavernReasoningEffort>>(effort).selected, TavernReasoningEffort.high);
+      expect(field(tester, 'key'), isEmpty);
+      expect(field(tester, 'model'), isEmpty);
+    });
   });
 
   testWidgets('a channel keeps the headers typed on its page; a malformed line is said', (tester) async {

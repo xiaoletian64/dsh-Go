@@ -181,6 +181,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('#1437 an invalid album URI offers file selection before decoding a QR code', (tester) async {
+    initialized = Completer<void>()..complete();
+    messenger.setMockMethodCallHandler(photoChannel, (_) async => throw PlatformException(code: 'no_valid_image_uri'));
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('从相册识别'));
+    await tester.pumpAndSettle();
+    expect(find.text('没能读取图片'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(scanner.analyses, 0);
+    expect(find.text('这张图里没找到二维码'), findsNothing);
+    expect(reported, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a photo decoder exception is not misreported as a missing QR code', (tester) async {
     initialized = Completer<void>();
     scanner.imageFails = true;

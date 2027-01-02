@@ -52,6 +52,75 @@ void main() {
     });
   }
 
+  test('#4548 archived tasks survive playback but cannot finish the next board', () {
+    final log = RoomLog();
+    RoomRecord record(int i, Map<String, Object?> fields) => RoomRecord.fromJson({
+      'id': '$i.pc.a',
+      'at': [i, 'pc'],
+      'time': i,
+      'by': 'you',
+      ...fields,
+    })!;
+    final entries = [
+      record(1, {
+        'add': {'id': 'old', 'title': 'old'},
+      }),
+      record(2, {
+        'on': '1.pc.a',
+        'task': 'old',
+        'change': {'state': 'done', 'result': 'ok'},
+      }),
+      record(3, {'finished': 1}),
+      record(4, {
+        'add': {'id': 'new', 'title': 'new'},
+      }),
+      record(5, {
+        'boardCleared': {
+          'ids': ['old'],
+        },
+      }),
+      record(6, {
+        'on': '4.pc.a',
+        'task': 'new',
+        'change': {'state': 'done'},
+      }),
+    ];
+    entries.reversed.forEach(log.know);
+    expect(log.view(until: 3).allFinished, isTrue);
+    final current = log.view();
+    expect(current.tasks.keys, ['new']);
+    expect(current.allTasks['old']?.result, 'ok');
+    expect(current.allFinished, isFalse);
+    log.know(record(7, {'finished': 2}));
+    expect(log.view().allFinished, isFalse);
+    log.know(record(8, {'finished': 1}));
+    expect(log.view().allFinished, isTrue);
+  });
+
+  test('a replay cut cannot reveal a fast reply before its question on another clock', () {
+    final log = RoomLog();
+    for (final (clock, host, time, say) in [
+      (3, 'phone', 46000, 'answer'),
+      (1, 'pc', 40000, 'open'),
+      (2, 'pc', 47000, 'question'),
+      (4, 'phone', 46001, 'follow up'),
+    ]) {
+      log.know(
+        RoomRecord.fromJson({
+          'id': '$clock.$host',
+          'at': [clock, host],
+          'time': time,
+          'by': host,
+          'say': say,
+        })!,
+      );
+    }
+    expect(log.view(until: 46001).records.map((r) => r.say), ['open']);
+    expect(log.view(until: 47000).records.map((r) => r.say), ['open', 'question', 'answer', 'follow up']);
+    expect(log.view().records.map((r) => r.time), [40000, 47000, 46000, 46001]);
+    expect(log.view().records.map(log.view().replayTime), [40000, 47000, 47000, 47000]);
+  });
+
   test('a reported file or check is distinct from files found by the Host', () {
     final log = RoomLog();
     final report = {
@@ -84,6 +153,45 @@ void main() {
     final task = log.view().tasks['t1']!;
     expect(task.report, report);
     expect(task.made, isEmpty);
+  });
+
+  test('#4209 only reports outputs with a known timestamp before the latest claim', () {
+    final log = RoomLog();
+    void put(int n, Map<String, Object?> entry) => log.know(
+      RoomRecord.fromJson({
+        'id': 'r$n',
+        'at': [n, 'A'],
+        'time': n * 1000,
+        'by': 'agent',
+        ...entry,
+      })!,
+    );
+    put(1, {
+      'add': {'id': 'build', 'title': 'Build'},
+    });
+    put(2, {
+      'task': 'build',
+      'on': 'r1',
+      'change': {'state': 'doing', 'who': 'agent'},
+    });
+    put(3, {
+      'task': 'build',
+      'on': 'r2',
+      'change': {
+        'state': 'done',
+        'made': [
+          {'path': 'old.zip', 'mtimeMs': 1999.9},
+          {'path': 'now.zip', 'mtimeMs': 2000},
+          {'path': 'new.zip', 'mtimeMs': 2600},
+          {'path': 'unknown.zip'},
+        ],
+      },
+    });
+    final task = log.view().tasks['build']!;
+    expect(task.filesPredatingTask, ['old.zip']);
+    expect(task.made, hasLength(4));
+    task.since = null;
+    expect(task.filesPredatingTask, isEmpty);
   });
 
   test('a room can be seen as it was', () {

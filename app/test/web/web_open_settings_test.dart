@@ -283,6 +283,12 @@ void main() {
   });
 
   group('exact, unique navigation controls', () {
+    test('navigation inside a plugin does not compete with the section menu', () async {
+      final out = await page({'innerNav': 'Memo'});
+      landed(out, 'memo');
+      expect(pressed(out), ['direct', 'section:memo']);
+    }, skip: skip);
+
     for (final icon in ['📝', 'M']) {
       test('a text icon ($icon) does not become part of the section label', () async {
         final out = await page({

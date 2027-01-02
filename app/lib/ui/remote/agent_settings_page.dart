@@ -31,12 +31,14 @@ import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/agent_install_state.dart';
 import '../../state/agent_settings_state.dart';
+import '../../state/hosts_state.dart';
 import '../../state/model_channels_state.dart';
 import '../bots/bots_page.dart' show BotTag;
 import '../chat/agent/agent_mark.dart';
 import '../chat/agent/agent_mode_sheet.dart' show agentModeSubtitle;
 import '../chat/agent/agent_model_sheet.dart' show agentShortModel;
 import '../chat/model_sheet.dart' show effortLabel;
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../common/page_hero.dart';
 import '../common/risk_notice.dart';
@@ -69,9 +71,26 @@ import 'model_channels_page.dart';
   return (StatusTone.ok, l10n.agentBackendReady);
 }
 
-/// The agents the Host can install (again) itself; agy only on Linux, which
-/// the Host says when asked.
-const _installable = {'claude', 'codex', 'acp:pi', 'acp:agy'};
+// ACP can supply a labelled npm command plus a separate sign-in instruction.
+// Older Hosts send a bare command, which needs no parsing.
+final _labelledInstall = RegExp(r'^Install [^:\r\n]+: *(npm (?:i|install) [^\r\n]+?)(?:\. (Run .+))?$');
+
+List<Widget> _installHint(String hint) {
+  final text = hint.trim();
+  final match = _labelledInstall.firstMatch(text);
+  if (match == null && text.startsWith('Install ')) return [FeatureNote(text)];
+  return [
+    Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: AgentCommandBox(command: match?[1] ?? text),
+    ),
+    if (match?[2] case final note?) FeatureNote(note),
+  ];
+}
+
+/// Older Hosts can omit installation details for these agents. Antigravity
+/// depends on the Host platform, so only its advertised installer counts.
+const _installable = {'claude', 'codex', 'acp:pi', 'acp:minimax'};
 
 /// Whether the Host can install or update [backend] automatically.
 bool agentBackendCanInstall(AgentBackendInfo backend) =>
@@ -129,6 +148,60 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
     await ref.read(agentBackendChoiceProvider.notifier).select(_id);
     if (navigator.mounted) navigator.popUntil((route) => route.isFirst);
   }
+
+  bool _removing = false;
+
+  ({String title, String name, String message}) _removalText(L10n l10n, AgentBackendInfo backend) => switch (backend.id) {
+    'claude' => (title: l10n.agentRemoveSdk, name: 'Claude SDK', message: l10n.agentRemoveSdkConfirm),
+    'acp:agy' => (title: l10n.agentRemoveAgy, name: 'Antigravity CLI', message: l10n.agentRemoveAgyConfirm),
+    _ => (title: l10n.agentRemoveNpm(backend.label), name: backend.label, message: l10n.agentRemoveNpmConfirm),
+  };
+
+  Future<void> _confirmChange(AgentBackendInfo backend, {bool remove = false}) async {
+    final connection = ref.read(agentBackendsConnectionProvider);
+    if (connection == null) return;
+    final l10n = context.l10n;
+    final removal = _removalText(l10n, backend);
+    final confirmed = await showConfirm(
+      context,
+      title: remove ? l10n.agentRemoveTitle(removal.name) : l10n.agentCodexReinstallTitle,
+      body: remove ? removal.message : l10n.agentCodexReinstallConfirm(backend.installVersion!),
+      action: remove ? l10n.agentRemoveComponent : l10n.commonInstall,
+      danger: remove,
+    );
+    if (!mounted || !confirmed) return;
+    // The Host, target version or chosen CLI may have changed under the dialog.
+    if (!identical(connection, ref.read(agentBackendsConnectionProvider)) ||
+        !_currentProbe(ref.read(agentBackendsScanProvider), backend) ||
+        ref.read(agentInstallsProvider).containsKey(backend.id)) {
+      return;
+    }
+    if (!remove) return installAgentWithNotice(context, ref, backend);
+
+    setState(() => _removing = true);
+    final channel = connection.client.openAgentChannel();
+    try {
+      await channel.removeComponent(backend.id);
+    } catch (error) {
+      if (mounted && identical(connection, ref.read(agentBackendsConnectionProvider))) {
+        final reason = error is DshRemoteException && error.code == 'agent-backends/busy'
+            ? l10n.agentComponentBusy
+            : agentDetectErrorReason(l10n, error);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+      }
+    } finally {
+      unawaited(channel.dispose());
+      if (mounted) {
+        setState(() => _removing = false);
+        if (identical(connection, ref.read(agentBackendsConnectionProvider))) {
+          ref.read(agentBackendsRefreshProvider.notifier).refresh();
+        }
+      }
+    }
+  }
+
+  bool _currentProbe(AgentBackendsScanState scan, AgentBackendInfo backend) =>
+      !scan.fromCache && !scan.isRescanning && scan.error == null && scan.snapshot?.backends.contains(backend) == true;
 
   @override
   Widget build(BuildContext context) {
@@ -197,6 +270,16 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
     final source = agentSourceLabel(l10n, backend.source);
     final isStale = backend.stale;
     final showBrokenCard = backend.isBroken && !isStale;
+    final problem = showBrokenCard ? AgentCliProblem.detect(_id, backend.diagnostic ?? backend.hint) : null;
+    // A PATH hit alone cannot tell us which installation npm would replace.
+    final offerReinstall =
+        problem == AgentCliProblem.missingPackage &&
+        connection?.isThisDevice == true &&
+        backend.source == 'npm' &&
+        backend.overridePath == null &&
+        backend.installKind == 'npm-global' &&
+        backend.installVersion?.trim().isNotEmpty == true &&
+        _currentProbe(ref.watch(agentBackendsScanProvider), backend);
     const gap = SizedBox(height: 24);
 
     return AppPage(
@@ -254,8 +337,21 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                     ),
                     chevron: false,
                   ),
+                  if (offerReinstall)
+                    ListPageRow(
+                      key: const ValueKey('agent-codex-reinstall'),
+                      icon: AppIcons.download,
+                      title: installing ? state : l10n.agentCodexReinstall,
+                      subtitle: installing && progress.isNotEmpty
+                          ? progress
+                          : 'npm · @openai/codex@${backend.installVersion}',
+                      trailing: installing ? const AgentRowSpinner() : null,
+                      chevron: false,
+                      onTap: installing ? null : () => unawaited(_confirmChange(backend)),
+                    ),
                 ],
               ),
+              if (problem != null) FeatureNote(problem.hint(l10n)),
               gap,
             ],
             if (!backend.installed) ...[
@@ -279,11 +375,7 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                 )
               else if (isStale) ...[
                 FeatureNote(backend.diagnostic ?? l10n.agentSettingsUpdateHint),
-                if (backend.hint case final hint? when hint.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: AgentCommandBox(command: hint),
-                  ),
+                if (backend.hint case final hint? when hint.isNotEmpty) ..._installHint(hint),
               ] else if (backend.isNeedsComponent && canInstall)
                 ListPageCard(
                   children: [
@@ -316,11 +408,7 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                 )
               else if (!showBrokenCard && !backend.isChecking) ...[
                 FeatureNote(l10n.agentBackendHowToInstall(backend.label)),
-                if (backend.hint case final hint? when hint.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: AgentCommandBox(command: hint),
-                  ),
+                if (backend.hint case final hint? when hint.isNotEmpty) ..._installHint(hint),
               ],
               if (!showBrokenCard && !backend.isChecking && !isStale) FeatureNote(l10n.agentsAfterInstall),
               gap,
@@ -382,7 +470,7 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
                   ListPageRow(icon: AppIcons.info, title: l10n.commonVersion, value: backend.version ?? '—'),
                   // Only a missing or too-old agent: installing pins DSH Go's version, which
                   // would take a newer one the host already has back down.
-                  if (_installable.contains(_id) && (installing || backend.stale))
+                  if (installing || (backend.stale && canInstall))
                     ListPageRow(
                       icon: AppIcons.refresh,
                       title: installing ? l10n.agentSettingsUpdating : l10n.agentSettingsUpdate,
@@ -395,6 +483,21 @@ class _AgentSettingsPageState extends ConsumerState<AgentSettingsPage> {
               ),
               gap,
               AgentCliDetailsSection(backend: backend, allowOverride: allowOverride),
+            ],
+            if (backend.canRemoveComponent && _currentProbe(ref.watch(agentBackendsScanProvider), backend)) ...[
+              gap,
+              ListPageCard(
+                children: [
+                  ListPageRow(
+                    key: const ValueKey('agent-remove-component'),
+                    icon: AppIcons.delete,
+                    title: _removalText(l10n, backend).title,
+                    trailing: _removing ? const AgentRowSpinner() : null,
+                    chevron: false,
+                    onTap: installing || _removing ? null : () => unawaited(_confirmChange(backend, remove: true)),
+                  ),
+                ],
+              ),
             ],
             if (_id.startsWith('acp:custom-')) ...[
               gap,
@@ -429,6 +532,7 @@ class _NewChatDefaults extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final defaults = ref.watch(agentChatDefaultsProvider(backendId));
+    final phone = ref.watch(activeHostProvider).isLocal;
     final controller = ref.read(agentChatDefaultsProvider(backendId).notifier);
     if (defaults.learned && defaults.models.isEmpty && defaults.modes.isEmpty && defaults.efforts.isEmpty) {
       return const SizedBox.shrink();
@@ -525,7 +629,7 @@ class _NewChatDefaults extends ConsumerWidget {
                       options: defaults.modes,
                       current: defaults.mode,
                       labelOf: (o) => o.label,
-                      subtitleOf: (o) => agentModeSubtitle(l10n, backendId, o),
+                      subtitleOf: (o) => agentModeSubtitle(l10n, backendId, o, phone: phone),
                       onPicked: (mode) async {
                         if (agentModeIsBypass(mode) && !await confirmRisk(context, RiskNotices.fullAccess)) return;
                         await controller.pick(mode: mode);

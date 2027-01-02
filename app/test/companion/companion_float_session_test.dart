@@ -166,12 +166,53 @@ void main() {
     expect(h.states.last.configured, isTrue);
   });
 
+  test('retry recovers from storage failure with the same selection', () async {
+    h.failStore = true;
+    await h.session.select(selected);
+    expect(h.states.last.problem, 'companion_storage');
+    h.failStore = false;
+    await h.session.retry();
+    expect(h.log.where((event) => event == 'store'), hasLength(2));
+    expect(h.states.last.configured, isTrue);
+  });
+
   test('retry takes the old page back from native, closes it, and hands over a new one', () async {
     await h.session.select(selected);
     h.log.clear();
     await h.session.retry();
     expect(h.log, ['clear', 'close:start', 'close:end', 'check', 'open', 'configure', 'configured']);
     expect(h.states.last.configured, isTrue);
+  });
+
+  for (final native in [true, false]) {
+    test('retry finishes a failed switch back to pixels without reopening her page (native=$native)', () async {
+      await h.session.select(selected);
+      h.failClear = native;
+      h.failClose = !native;
+      await h.session.select(pixels);
+      expect(h.states.last.problem, native ? 'companion_channel_failed' : 'companion_storage');
+      h.failClear = false;
+      h.failClose = false;
+      h.log.clear();
+      await h.session.retry();
+      expect(h.log, native ? ['clear'] : ['close:start', 'close:end']);
+      expect(h.states.last.problem, isNull);
+      expect(h.states.last.configured, isFalse);
+    });
+  }
+
+  test('a successful cleanup after one lost clear reply settles the pixel selection', () async {
+    await h.session.select(selected);
+    h.failClear = true;
+    h.closeGate = Completer<void>();
+    final switchBack = h.session.select(pixels);
+    await pumpEventQueue();
+    h.failClear = false;
+    h.closeGate!.complete();
+    await switchBack;
+    expect(h.log.where((e) => e == 'clear'), hasLength(2));
+    expect(h.states.last.problem, isNull);
+    expect(h.states.last.configured, isFalse);
   });
 
   test('retry asks for nothing while pixels are selected', () async {

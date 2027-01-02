@@ -135,6 +135,18 @@ def credited(pack: Path) -> bytes:
     return out.getvalue()
 
 
+def with_companion(original: bytes) -> bytes:
+    """Register the same credited pack in either platform's Flutter manifest."""
+    manifest, end = decode(original)
+    # Only rewrite a manifest this codec reproduces byte for byte.
+    if end != len(original) or bytes(encode(manifest, bytearray())) != original:
+        sys.exit('AssetManifest.bin does not round-trip; not touching it')
+    if ASSET in manifest:
+        sys.exit(f'{ASSET} is already in this build')
+    manifest[ASSET] = [{'asset': ASSET}]
+    return bytes(encode(manifest, bytearray()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--aot', type=Path, required=True)
@@ -144,19 +156,12 @@ def main():
     if args.out.exists():
         sys.exit(f'{args.out} already exists')
     manifest_path = args.aot / 'flutter_assets/AssetManifest.bin'
-    original = manifest_path.read_bytes()
-    manifest, end = decode(original)
-    # Only rewrite a manifest this codec reproduces byte for byte.
-    if end != len(original) or bytes(encode(manifest, bytearray())) != original:
-        sys.exit('AssetManifest.bin does not round-trip; not touching it')
-    if ASSET in manifest:
-        sys.exit(f'{ASSET} is already in this build')
+    manifest = with_companion(manifest_path.read_bytes())
     pack = credited(args.pack)
     shutil.copytree(args.aot, args.out)
     (args.out / 'flutter_assets' / ASSET).write_bytes(pack)
-    manifest[ASSET] = [{'asset': ASSET}]
-    (args.out / 'flutter_assets/AssetManifest.bin').write_bytes(bytes(encode(manifest, bytearray())))
-    print(f'{ASSET}: {len(pack)} bytes; AssetManifest.bin {len(manifest) - 1} → {len(manifest)} assets')
+    (args.out / 'flutter_assets/AssetManifest.bin').write_bytes(manifest)
+    print(f'{ASSET}: {len(pack)} bytes; updated AssetManifest.bin')
 
 
 if __name__ == '__main__':

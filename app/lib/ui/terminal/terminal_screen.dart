@@ -33,20 +33,11 @@ class TerminalCardFrame extends StatelessWidget {
 
   final Widget child;
 
-  /// The dark theme of the current palette (light mode keeps the card dark).
-  static final _darkThemes = <AppAccent, ThemeData>{};
-
-  static ThemeData _darkThemeFor(AppAccent accent) {
-    if (_darkThemes.length > 4) _darkThemes.clear();
-    return _darkThemes.putIfAbsent(accent, () => buildDarkTheme(accent: accent));
-  }
-
   @override
   Widget build(BuildContext context) {
-    final ambient = Theme.of(context);
     final palette = TerminalPalette.of(context);
     return Theme(
-      data: ambient.brightness == Brightness.dark ? ambient : _darkThemeFor(DshSurfaces.of(context).accent),
+      data: darkThemeOf(context),
       child: DecoratedBox(
         decoration: ShapeDecoration(
           color: palette.background,
@@ -488,6 +479,7 @@ class TerminalScreenState extends ConsumerState<TerminalScreen> with FieldPaste<
     );
     screen = TerminalKeyboard(
       key: _keyboard,
+      inputOwner: (_tab.id, _terminal),
       focusNode: widget.focusNode,
       enabled: canType,
       deferAfterAndroidInsetLoss: android,

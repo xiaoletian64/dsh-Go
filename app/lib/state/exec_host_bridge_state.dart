@@ -29,7 +29,7 @@ class ExecHostBridgeController extends Notifier<Map<String, ExecHostBridgeStatus
     var alive = true;
     final bridge = ExecHostBridge(
       connect: () => connection.connectWebSocket(ExecHostBridge.path),
-      loadSecrets: (id) => owner.read(hostsProvider.notifier).loadSecrets(id, throwOnReadError: true),
+      loadSecrets: (host) => owner.read(hostsProvider.notifier).connectionSecrets(host, includeAttachToken: false),
       transportFactory: owner.read(sshTransportFactoryProvider),
       onStatus: (value) {
         if (alive && owner.mounted) state = value;

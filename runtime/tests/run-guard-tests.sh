@@ -26,8 +26,9 @@ done
 NODE_VERSION="${NODE_VERSION:-$(sed -nE 's/^NODE_VERSION="\$\{NODE_VERSION:-(.+)\}"$/\1/p' "$RUNTIME/build-runtime.sh")}"
 NODE="$RUNTIME/.cache/host-node/node-v$NODE_VERSION-linux-x64/bin/node"
 [[ -x "$NODE" ]] || NODE="$(command -v node)"
-# Several CI runners can share one machine: take a free port unless one was given.
-[[ -n "$PORT" ]] || PORT="$("$NODE" -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
+# dsh web picks the port unless one was given: one probed beforehand could be taken by a
+# neighbouring test before dsh web binds it.
+PORT="${PORT:-0}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/dsh-guard-test.XXXXXX")"
 DSH_PID=""
 cleanup() {
@@ -62,6 +63,7 @@ for _ in $(seq 1 240); do
   sleep 0.5
 done
 if [[ -z "$token" ]]; then echo "dsh web did not start:" >&2; tail -40 "$LOG" >&2; exit 1; fi
+PORT="$(sed -n 's#^dsh web: http://127\.0\.0\.1:\([0-9]*\)/.*#\1#p' "$LOG" | head -1)"
 rc=0
 "$NODE" "$HERE/route-guard.mjs" "http://127.0.0.1:$PORT" "$token" "${EXTRA[@]}" || rc=$?
 if grep -qiE 'dsh-go-bridge.*(error|fail)|route-probe.*(error|fail)' "$LOG"; then

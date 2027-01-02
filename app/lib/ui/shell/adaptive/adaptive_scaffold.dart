@@ -9,6 +9,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
+import '../../../state/adaptive_layout_state.dart' show LayoutPrefs;
 import '../../common/side_insets.dart';
 import '../../theme/backdrop_frame.dart';
 import '../../theme/theme.dart';
@@ -23,6 +24,16 @@ class AdaptiveChrome extends InheritedWidget {
   const AdaptiveChrome({super.key, required this.layout, required super.child});
 
   final AdaptiveLayout layout;
+
+  static AdaptiveLayout resolve(BuildContext context, LayoutPrefs prefs, {bool hasSession = true}) =>
+      AdaptiveLayout.resolve(
+        window: MediaQuery.sizeOf(context),
+        padding: MediaQuery.paddingOf(context),
+        hasSession: hasSession,
+        sidebarOpen: prefs.sidebarOpen,
+        panelOpen: prefs.panelOpen,
+        compactColumns: prefs.compactColumns,
+      );
 
   static AdaptiveChrome? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AdaptiveChrome>();
 

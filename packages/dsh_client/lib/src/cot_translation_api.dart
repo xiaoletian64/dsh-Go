@@ -64,8 +64,8 @@ class ReasoningFragment {
   /// Whitespace kept verbatim after the fragment.
   final String suffix;
 
-  /// Finished (followed by a paragraph break, or the stream is over): only
-  /// complete fragments are translated, the growing tail stays original.
+  /// Only complete fragments are translated. A growing tail or a character
+  /// that cannot fit in one request stays in its original form.
   final bool complete;
 }
 
@@ -87,7 +87,16 @@ List<ReasoningFragment> reasoningFragments(String text, {required bool running, 
     while (paragraph.length - offset > limit) {
       var cut = offset + limit;
       final unit = paragraph.codeUnitAt(cut - 1);
-      if (unit >= 0xD800 && unit <= 0xDBFF) cut -= 1;
+      if (unit >= 0xD800 && unit <= 0xDBFF) {
+        if (limit > 1) {
+          cut--;
+        } else if (paragraph.codeUnitAt(cut) >= 0xDC00 && paragraph.codeUnitAt(cut) <= 0xDFFF) {
+          // Moving the cut back would never advance. Keep this pair out of one-unit requests.
+          out.add(ReasoningFragment(paragraph.substring(offset, cut + 1), '', complete: false));
+          offset = cut + 1;
+          continue;
+        }
+      }
       final head = paragraph.substring(offset, cut);
       final ws = RegExp(r'\s+\S*$').firstMatch(head);
       if (ws != null && ws.start > 0) cut = offset + ws.start;

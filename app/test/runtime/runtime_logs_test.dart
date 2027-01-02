@@ -90,6 +90,40 @@ void main() {
     debugPrintSynchronously('B6_DELIVERY_JSON ${jsonEncode(delivered)}');
   });
 
+  test('a burst of long lines keeps the newest logs before and after the initial snapshot', () async {
+    c.read(localRuntimeLogsProvider);
+    final body = 'x' * (64 * 1024);
+    void send(int start) => bridge.batch([for (var i = start; i < start + 48; i++) _entry(i, '$i $body')]);
+    void check(int last) {
+      final lines = c.read(localRuntimeLogsProvider);
+      expect(lines.fold<int>(0, (sum, line) => sum + line.length * 2), lessThanOrEqualTo(8 * 1024 * 1024));
+      expect(lines.last, '$last $body');
+      expect(lines.length, greaterThan(48));
+      expect(lines.first, '${last - lines.length + 1} $body');
+    }
+
+    send(1);
+    send(49);
+    await _settle();
+    bridge.snapshots.single.complete(const RuntimeLogSnapshot([], 0));
+    await _settle();
+    check(96);
+    send(97);
+    await _settle();
+    check(144);
+  });
+
+  test('a single large error remains complete until new output replaces it', () async {
+    c.read(localRuntimeLogsProvider);
+    final error = 'error ${'x' * (4 * 1024 * 1024)} end';
+    bridge.snapshots.single.complete(RuntimeLogSnapshot([_entry(1), _entry(2, error)], 2));
+    await _settle();
+    expect(c.read(localRuntimeLogsProvider).single, same(error));
+    bridge.batch([_entry(3)]);
+    await _settle();
+    expect(c.read(localRuntimeLogsProvider), ['line 3']);
+  });
+
   test('snapshot cutpoint retains distinct equal text, drops overlap, and ignores late duplicate batches', () async {
     c.read(localRuntimeLogsProvider);
     bridge.batch([_entry(1, 'same'), _entry(2, 'same'), _entry(3, 'later')]);

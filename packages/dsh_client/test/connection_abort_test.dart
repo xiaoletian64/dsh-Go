@@ -8,6 +8,9 @@ import 'package:test/test.dart';
 class _Headers implements HttpHeaders {
   final values = <String, Object>{};
   @override
+  void add(String name, Object value, {bool preserveHeaderCase = false}) => set(name, value);
+
+  @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
     values[name] = value;
   }
@@ -126,6 +129,127 @@ class _Exchange {
 }
 
 void main() {
+  test('replacing an owned pool preserves its original HTTP overrides and connection policy', () {
+    final pools = <HttpClient>[];
+    final connection = HttpOverrides.runZoned(
+      () => DshConnection(Uri.parse('http://127.0.0.1'), connectTimeout: const Duration(seconds: 4)),
+      createHttpClient: (_) {
+        final client = Zone.root.run(() => HttpClient());
+        pools.add(client);
+        return client;
+      },
+    );
+    addTearDown(connection.close);
+    connection.resetHttpPool();
+    connection.resetHttpPool();
+    expect(pools.length, 3);
+    for (final pool in pools) {
+      expect(pool.connectionTimeout, const Duration(seconds: 4));
+      expect(pool.idleTimeout, const Duration(seconds: 15));
+      expect(pool.autoUncompress, isTrue);
+    }
+    connection.close();
+    connection.resetHttpPool();
+    expect(pools.length, 3);
+  });
+
+  test('a tunnel switch leaves an injected HTTP client under its owner’s control', () async {
+    final request = _AcceptedRequest()..response.complete(_Response(200, const Stream.empty()));
+    final http = _DelayedClient()..gate.complete(request);
+    final connection = DshConnection(Uri.parse('http://127.0.0.1'), httpClient: http);
+    connection.resetHttpPool();
+    expect((await connection.postJson('/example', {})).statusCode, 200);
+    expect(http.opened.isCompleted, isTrue);
+    connection.close();
+  });
+
+  test('a retired connection cannot send new requests or open a fresh bounded client', () async {
+    final request = _AcceptedRequest()..response.complete(_Response(200, const Stream.empty()));
+    final transport = _DelayedClient()..gate.complete(request);
+    final connection = DshConnection(Uri.parse('http://localhost'), httpClient: transport)..close();
+    final closed = throwsA(isA<DshClosedException>());
+    await expectLater(connection.get('/old'), closed);
+    await expectLater(connection.postJson('/old', {}), closed);
+    await expectLater(connection.connectWebSocket('/api/remote.mux'), closed);
+    expect(transport.opened.isCompleted, isFalse);
+    await HttpOverrides.runZoned(
+      () => expectLater(connection.getBounded('/old', maxBytes: 64), closed),
+      createHttpClient: (_) => fail('a bounded read opened a client after close'),
+    );
+    final replacement = DshConnection(connection.baseUri, httpClient: transport);
+    addTearDown(replacement.close);
+    expect((await replacement.get('/new')).statusCode, 200);
+  });
+
+  test('a pool change lets an accepted write finish without replaying it', () async {
+    final host = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => host.close(force: true));
+    final accepted = Completer<void>();
+    final release = Completer<void>();
+    final paths = <String>[];
+    host.listen((request) async {
+      await request.drain<void>();
+      paths.add(request.uri.path);
+      if (request.uri.path == '/first') {
+        accepted.complete();
+        await release.future;
+      }
+      request.response.write(request.uri.path);
+      await request.response.close();
+    });
+    final connection = DshConnection(Uri.parse('http://127.0.0.1:${host.port}'));
+    addTearDown(connection.close);
+    final first = connection.postJson('/first', {});
+    await accepted.future;
+    connection.resetHttpPool();
+    expect((await connection.postJson('/second', {})).text, '/second');
+    release.complete();
+    expect((await first).text, '/first');
+    expect(paths, ['/first', '/second']);
+  });
+
+  test('a rejected login identifies the token exchange without exposing its value', () async {
+    final request = _AcceptedRequest()..response.complete(_Response(401, const Stream.empty()));
+    final transport = _DelayedClient()..gate.complete(request);
+    final connection = DshConnection(Uri.parse('http://localhost'), httpClient: transport);
+    await expectLater(
+      connection.login('example'),
+      throwsA(
+        isA<DshHttpException>()
+            .having((error) => error.statusCode, 'statusCode', 401)
+            .having((error) => error.stage, 'stage', DshHttpStage.tokenExchange)
+            .having((error) => error.toString(), 'message', isNot(contains('example'))),
+      ),
+    );
+  });
+
+  test('forwarded mux sends the remote Host and cookie, preserving the upgrade failure stage', () async {
+    final request = _AcceptedRequest();
+    final transport = _DelayedClient()..gate.complete(request);
+    const authority = '127.0.0.1:41203';
+    final connection = DshConnection(
+      Uri.parse('http://127.0.0.1:19523'),
+      hostHeader: authority,
+      cookie: const DshCookie(name: 'dsh-auth-test', value: 'example', authority: authority),
+      httpClient: transport,
+    );
+    final upgrade = connection.connectWebSocket('/api/remote.mux');
+    final rejected = expectLater(
+      upgrade,
+      throwsA(
+        isA<DshHttpException>()
+            .having((error) => error.statusCode, 'statusCode', 401)
+            .having((error) => error.stage, 'stage', DshHttpStage.webSocketUpgrade),
+      ),
+    );
+    await transport.opened.future;
+    await Future<void>.delayed(Duration.zero);
+    request.response.completeError(const WebSocketException('upgrade rejected', 401));
+    await rejected;
+    expect(request.headers.values['Host'], authority);
+    expect(request.headers.values['Cookie'], 'dsh-auth-test=example');
+  });
+
   for (final timeout in [false, true]) {
     test('${timeout ? 'timeout' : 'explicit abort'} before openUrl returns cannot send late headers or body', () async {
       final transport = _DelayedClient();
@@ -143,7 +267,11 @@ void main() {
       );
       final expected = expectLater(
         pending,
-        throwsA(timeout ? isA<DshTransportException>() : isA<DshClosedException>()),
+        throwsA(
+          timeout
+              ? isA<DshTransportException>().having((e) => e.timeoutStage, 'stage', DshHttpTimeoutStage.opening)
+              : isA<DshClosedException>(),
+        ),
       );
       await transport.opened.future;
       if (!timeout) abort.abort();
@@ -203,6 +331,21 @@ void main() {
       });
     });
   }
+  test('a reply that stalls after its first bytes reports a body timeout and releases the stream', () {
+    fakeAsync((clock) {
+      final exchange = _Exchange()..headers(200);
+      exchange.body.add([1, 2]);
+      clock.flushMicrotasks();
+      expect(exchange.delivered.single, [1, 2]);
+      clock.elapse(const Duration(seconds: 1));
+      expect(
+        exchange.result,
+        isA<DshTransportException>().having((e) => e.timeoutStage, 'stage', DshHttpTimeoutStage.body),
+      );
+      expect(exchange.body.hasListener, isFalse);
+    });
+  });
+
   for (final timeout in [false, true]) {
     test(
       'headers released after ${timeout ? 'deadline' : 'abort'} retire their response without consuming its body',
@@ -220,7 +363,12 @@ void main() {
             exchange.abort.abort();
           }
           clock.flushMicrotasks();
-          expect(exchange.result, timeout ? isA<DshTransportException>() : isA<DshClosedException>());
+          expect(
+            exchange.result,
+            timeout
+                ? isA<DshTransportException>().having((e) => e.timeoutStage, 'stage', DshHttpTimeoutStage.headers)
+                : isA<DshClosedException>(),
+          );
 
           exchange.body.add([7, 8]);
           exchange.headers(200);

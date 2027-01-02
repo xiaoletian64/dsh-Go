@@ -1,7 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.root
 
 import android.app.Activity
-import android.app.Dialog
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,12 +8,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,12 +17,9 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import io.github.ccch1mneyyy.dsh_app.MainActivity
 import io.github.ccch1mneyyy.dsh_app.R
@@ -37,6 +27,8 @@ import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
 import io.github.ccch1mneyyy.dsh_app.phone.AppVisibility
 import io.github.ccch1mneyyy.dsh_app.phone.PromptInputPolicy
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.injectGuard
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptCard
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptDialog
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -68,7 +60,7 @@ class RootConfirmation(
         val answer: CompletableFuture<Outcome> = CompletableFuture(),
     ) {
         val finished = AtomicBoolean(false)
-        var dialog: Dialog? = null
+        var dialog: PromptDialog? = null
         var countdown: Runnable? = null
 
         fun complete(outcome: Outcome) {
@@ -215,24 +207,14 @@ class RootConfirmation(
         if (pending.finished.get() || active !== pending) return
         if (!isUsableForeground(host)) return
         cancelBackgroundNotification()
-        val dialog = Dialog(host)
+        val dialog = PromptDialog(host)
         try {
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-            dialog.setContentView(buildCard(host, pending))
-            dialog.setCanceledOnTouchOutside(false)
             dialog.setOnCancelListener {
                 pending.complete(Outcome.DENIED)
                 cleanupOnMain(pending)
             }
-            dialog.window?.apply {
-                setBackgroundDrawableResource(android.R.color.transparent)
-                addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-            dialog.show()
-            dialog.window?.setLayout(
-                minOf(host.resources.displayMetrics.widthPixels - dp(host, 24), dp(host, 472)),
-                WindowManager.LayoutParams.WRAP_CONTENT,
-            )
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.present(buildCard(host, pending), maxWidthDp = 472)
             pending.dialog = dialog
         } catch (_: Exception) {
             runCatching { dialog.dismiss() }
@@ -242,47 +224,13 @@ class RootConfirmation(
     }
 
     private fun buildCard(ctx: Context, pending: Pending): View {
-        val dark = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val bg = if (dark) 0xFF232730.toInt() else 0xFFFBFCFF.toInt()
-        val ink = if (dark) 0xFFE6E9F0.toInt() else 0xFF1E232E.toInt()
-        val danger = if (dark) 0xFFE57373.toInt() else 0xFFC62828.toInt()
-        val onDanger = if (dark) 0xFF1F0808.toInt() else Color.WHITE
-
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(ctx, 18), dp(ctx, 16), dp(ctx, 18), dp(ctx, 16))
-            background = GradientDrawable().apply {
-                setColor(bg)
-                cornerRadius = dp(ctx, 20).toFloat()
-            }
-            filterTouchesWhenObscured = true
-        }
-        card.addView(
-            TextView(ctx).apply {
-                text = AppStrings.get(ctx, R.string.root_confirm_title)
-                textSize = 15f
-                setTextColor(danger)
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 0, 0, dp(ctx, 8))
-            },
-        )
-
-        val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(
-            TextView(ctx).apply {
-                text = pending.request.detail.take(8192)
-                textSize = 15f
-                setTextColor(ink)
-                setLineSpacing(0f, 1.2f)
-                setPadding(0, 0, 0, dp(ctx, 12))
-            },
-        )
-        val remainingView = TextView(ctx).apply {
-            textSize = 12f
-            setTextColor(ink)
-            setPadding(0, 0, 0, dp(ctx, 12))
-        }
-        content.addView(remainingView)
+        val look = PromptCard(ctx)
+        val card = look.frame(AppStrings.get(ctx, R.string.root_confirm_title))
+        card.filterTouchesWhenObscured = true
+        val content = look.column()
+        content.addView(look.body(pending.request.detail.take(8192)), look.below(12))
+        val remainingView = look.note()
+        content.addView(remainingView, look.below(12))
 
         val tick = object : Runnable {
             override fun run() {
@@ -297,74 +245,24 @@ class RootConfirmation(
 
         val armedAt = SystemClock.elapsedRealtime() + ARM_DELAY_MS
         val live = { !pending.finished.get() && active === pending && !lockedProvider() }
-
-        val allowButton = GuardedButton(ctx, armedAt, live).apply {
-            text = AppStrings.get(ctx, R.string.root_confirm_allow_once)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(onDanger)
-            minimumHeight = dp(ctx, 48)
-            minimumWidth = dp(ctx, 48)
-            setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-            background = RippleDrawable(
-                ColorStateList.valueOf(0x33FFFFFF),
-                GradientDrawable().apply {
-                    cornerRadius = dp(ctx, 14).toFloat()
-                    setColor(danger)
-                },
-                null,
-            )
-            setOnClickListener {
-                pending.complete(Outcome.ALLOWED)
-                cleanupOnMain(pending)
-            }
-        }
-        val denyButton = GuardedButton(ctx, armedAt, live).apply {
-            text = AppStrings.get(ctx, R.string.root_confirm_reject)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ink)
-            minimumHeight = dp(ctx, 48)
-            minimumWidth = dp(ctx, 48)
-            setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-            background = RippleDrawable(
-                ColorStateList.valueOf(if (dark) 0x22FFFFFF else 0x22000000),
-                GradientDrawable().apply {
-                    cornerRadius = dp(ctx, 14).toFloat()
-                    setColor(bg)
-                    setStroke(dp(ctx, 1), ink)
-                },
-                null,
-            )
-            setOnClickListener {
-                pending.complete(Outcome.DENIED)
-                cleanupOnMain(pending)
-            }
-        }
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(ctx, 8) }
-        content.addView(allowButton, lp)
-        content.addView(denyButton, LinearLayout.LayoutParams(lp))
-
-        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.72).toInt().coerceAtLeast(dp(ctx, 80))
-        card.addView(
-            object : ScrollView(ctx) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    val limit = minOf(
-                        maxH,
-                        if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxH
-                        else MeasureSpec.getSize(heightMeasureSpec),
-                    )
-                    super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+        fun button(label: Int, tone: PromptCard.Tone, outcome: Outcome) =
+            look.style(GuardedButton(ctx, armedAt, live), AppStrings.get(ctx, label), tone).apply {
+                setOnClickListener {
+                    pending.complete(outcome)
+                    pending.dialog?.answered = true
+                    cleanupOnMain(pending)
                 }
-            }.apply {
-                addView(content)
-                isFillViewport = false
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+            }
+        content.addView(
+            look.buttons(
+                listOf(
+                    button(R.string.root_confirm_allow_once, PromptCard.Tone.DANGER, Outcome.ALLOWED),
+                    button(R.string.root_confirm_reject, PromptCard.Tone.QUIET, Outcome.DENIED),
+                ),
+            ),
+            look.below(20),
         )
+        card.addView(look.scroll(content), look.below(0))
         return card
     }
 
@@ -429,8 +327,6 @@ class RootConfirmation(
 
     private fun isUsableForeground(host: Activity): Boolean =
         !host.isFinishing && !host.isDestroyed && (AppVisibility.isResumed(host) || MainActivity.inForeground)
-
-    private fun dp(ctx: Context, value: Int) = (ctx.resources.displayMetrics.density * value).toInt()
 
     private class GuardedButton(
         ctx: Context,

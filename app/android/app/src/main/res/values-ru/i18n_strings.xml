@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="self_update_confirm_title">Установить это обновление DSH Go?</string>
-    <string name="self_update_confirm">Канал: %1$s (UID %2$d)\nВерсия: %3$s (%4$d)\nSHA-256: %5$s\n\nРазрешить только это проверенное обновление DSH Go. Приложение закроется, текущие задачи могут быть прерваны. Данные приложения сохранятся. Проверка подписи и политики безопасности системы остаются в силе; система может отклонить установку.</string>
-    <string name="self_update_allow_once">Установить обновление</string>
-    <string name="self_update_wait_title">Завершить ожидание установки?</string>
-    <string name="self_update_wait_confirm">Предыдущий запрос всё ещё может выполняться в системном установщике. Очистка этой локальной записи не отменит его. Сначала убедитесь, что установка не идёт. Очистка записи ничего не устанавливает и не повторяет.</string>
-    <string name="self_update_wait_end">Очистить запись ожидания</string>
-    <string name="phone_shell_confirm">Выполнить системную команду Android (%1$s, UID %2$s). Она может изменить системные настройки или данные приложений. Исключения подтверждения управления экраном не действуют. Разрешить только эту команду:\n\n%3$s</string>
+    <string name="self_update_confirm_title">Установить обновление?</string>
+    <string name="self_update_confirm">DSH Go закроется, текущие задачи могут прерваться. Чаты и настройки сохранятся.</string>
+    <string name="self_update_confirm_detail">%3$s (%4$d) · %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">Установить</string>
+    <string name="self_update_wait_title">Больше не ждать результата?</string>
+    <string name="self_update_wait_confirm">Убедитесь, что система ничего не устанавливает. Сбросится только ожидание, установка не отменится.</string>
+    <string name="self_update_wait_end">Не ждать</string>
+    <string name="phone_shell_confirm">Выполнить системную команду Android (%1$s, UID %2$s)? Она может изменить настройки системы или данные приложений.\n\n%3$s</string>
     <string name="background_shizuku_missing">Доступный интерфейс Shizuku / Sui не обнаружен</string>
     <string name="background_sui_stopped">Интерфейс Sui сейчас недоступен</string>
     <string name="background_sui_permission">Разрешение Sui не предоставлено</string>
@@ -65,7 +66,7 @@
     <string name="overlay_continue">Продолжить</string>
     <string name="overlay_public_approval">DSH ждёт подтверждения</string>
     <string name="overlay_channel">Подтверждение управления телефоном</string>
-    <string name="overlay_channel_description">Разрешить раз, на этот ход или отменить действия DSH на телефоне</string>
+    <string name="overlay_channel_description">Запросы перед действиями DSH на телефоне</string>
     <string name="overlay_stopped">Остановлено</string>
     <string name="overlay_paused">Пауза · Нажмите «Продолжить»</string>
     <string name="overlay_pause">Пауза</string>
@@ -131,6 +132,7 @@
     <string name="pet_label">Питомец</string>
     <string name="pet_open_channel">Открыть от питомца</string>
     <string name="pet_tap_open">Нажмите, чтобы открыть</string>
+    <string name="pet_open_blocked">Разрешите DSH Go открывать окна в фоне или отправлять уведомления.</string>
     <string name="pet_probe_title">Починить вход</string>
     <string name="pet_probe_done">Готово</string>
     <string name="pet_probe_public">Ход завершён</string>
@@ -147,17 +149,21 @@
     <string name="pet_companion_answer">Ответить ей</string>
     <string name="pet_companion_typing">Она печатает</string>
     <string name="pet_companion_room">В её комнату</string>
+    <string name="pet_companion_to_work">Переключить в рабочий режим</string>
+    <string name="pet_companion_to_room">Переключить в режим комнаты</string>
     <string name="pet_companion_unwatch">Не смотреть на экран</string>
     <string name="pet_companion_watch">Смотреть экран со мной</string>
     <string name="pet_companion_tuck">Сдвинуть к краю</string>
     <string name="pet_companion_hide">Скрыть на час</string>
     <string name="pet_wheel_talk">Чат</string>
     <string name="pet_wheel_room">Комната</string>
+    <string name="pet_wheel_to_work">Работа</string>
+    <string name="pet_wheel_to_room">Комната</string>
     <string name="pet_wheel_unwatch">Отвернуться</string>
     <string name="pet_wheel_watch">Смотреть</string>
     <string name="pet_wheel_tuck">К краю</string>
     <string name="pet_wheel_hide">На 1 ч</string>
-    <string name="pet_companion_unwatched">Она перестала смотреть на экран. Удерживайте её и выберите «Смотреть экран со мной», чтобы вернуть.</string>
+    <string name="pet_companion_unwatched">Просмотр экрана приостановлен. Чтобы возобновить, нажмите и удерживайте её, а в режиме комнаты выберите «Смотреть экран со мной».</string>
     <string name="pet_companion_hidden">Она вернётся через час</string>
     <string name="pet_companion_task_done">Там всё готово, посмотрим?</string>
     <string name="pet_companion_task_error">Там возникла проблема, давай посмотрим вместе.</string>
@@ -173,6 +179,7 @@
     <string name="pet_ask_send">Отправить</string>
     <string name="pet_ask_hold_to_talk">Удерживайте и говорите</string>
     <string name="pet_ask_sending">Отправка</string>
+    <string name="pet_ask_open_draft">Отправка не подтверждена. Нажмите, чтобы открыть черновик в новом чате.</string>
     <string name="pet_ask_failed">Не отправлено</string>
     <string name="pet_ask_listening">Слушаю. Отпустите для завершения</string>
     <string name="pet_ask_transcribing">Распознавание</string>
@@ -319,7 +326,6 @@
     <string name="service_stop_phone">Остановить управление</string>
     <string name="service_stop">Остановить движок</string>
     <string name="service_package_checksum_failed">Проверка среды выполнения не пройдена (несовпадение SHA-256). Переустановите приложение</string>
-    <string name="service_storage_insufficient">Недостаточно памяти: требуется около %1$s MB, доступно %2$s MB</string>
     <string name="voice_call_channel">Голосовой звонок</string>
     <string name="voice_call_channel_description">Постоянное уведомление во время фонового голосового звонка</string>
     <string name="voice_call_title">Голосовой звонок</string>

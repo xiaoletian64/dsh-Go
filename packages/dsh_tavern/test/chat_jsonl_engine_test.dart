@@ -41,6 +41,64 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test('a native chat exports the card name, not an unused placeholder', () async {
+    final id = await card();
+    final chat = await engine.createChat(id);
+    final file = (await engine.exportChat(chat, fileName: '故事.jsonl')).single;
+    expect(StChatDocument.decode(file.fileName, file.bytes).header['character_name'], '鲸');
+  });
+
+  test('editing one swipe changes only its reasoning through the next prompt and JSONL round trip', () async {
+    final id = await card();
+    final imported = await engine.importChats(id, [
+      _file('story.jsonl', [
+        {
+          ..._message('main', extra: {'reasoning': 'old thought'}),
+          'swipes': ['main', 'side'],
+          'swipe_id': 0,
+          'swipe_info': [
+            {
+              'extra': {'reasoning': 'old thought'},
+            },
+            {
+              'extra': {'reasoning': 'other thought'},
+            },
+          ],
+        },
+      ]),
+    ]);
+    final chat = imported.chatIds.single;
+    final first = (await engine.path(chat)).single;
+    await engine.editReasoning(chat, first.nodeId, 'changed thought');
+    final edited = (await engine.path(chat)).single;
+    expect(edited.text, 'main');
+    expect(edited.reasoning, 'changed thought');
+    expect(edited.nodeId, first.nodeId);
+    expect(edited.siblingCount, 2);
+    final files = await engine.exportChat(chat);
+    final main = StChatDocument.decode(files.first.fileName, files.first.bytes);
+    expect(main.header['character_name'], '鲸');
+    final copy = (await engine.importChats(id, files)).chatIds.single;
+    final selected = (await engine.path(copy)).single;
+    expect(selected.reasoning, 'changed thought');
+    await engine.selectSibling(copy, selected.nodeId, 1);
+    expect((await engine.path(copy)).single.reasoning, 'other thought');
+
+    await engine.setSettings({
+      'reasoning': {'add_to_prompts': true},
+    });
+    _done(await engine.send(chat, 'next').toList());
+    expect(_bodyText(model.bodies.last), contains('changed thought'));
+    expect(_bodyText(model.bodies.last), isNot(contains('old thought')));
+    await engine.editReasoning(chat, first.nodeId, '');
+    final cleared = (await engine.path(chat)).first;
+    expect(cleared.reasoning, isNull);
+    expect(cleared.text, 'main');
+    final saved = (await engine.exportChat(chat)).first;
+    final message = StChatDocument.decode(saved.fileName, saved.bytes).messages.first;
+    expect(message['extra'], isNot(contains('reasoning')));
+  });
+
   test('Tavern imports and exports JSONL without adding a greeting or evaluating macros', () async {
     final id = await card({'first_mes': '{{incglobalvar::unexpected}}GREETING'});
     final Tavern facade = engine;
@@ -62,6 +120,7 @@ void main() {
         },
         header: {
           'foreignHeader': ['鲸🐋'],
+          'character_name': 'Original name',
         },
       ),
     ]);
@@ -78,6 +137,7 @@ void main() {
     final exported = await facade.exportChat(chatId);
     final document = StChatDocument.decode(exported.first.fileName, exported.first.bytes);
     expect(document.header['foreignHeader'], ['鲸🐋']);
+    expect(document.header['character_name'], 'Original name');
     expect(document.messages.single['mes'], path.single.text);
     expect((document.messages.single['extra']! as Map<String, Object?>)['foreign'], {'keep': 7});
     expect(engine.globalVariables, isEmpty);

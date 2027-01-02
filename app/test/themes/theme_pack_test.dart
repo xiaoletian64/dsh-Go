@@ -300,6 +300,23 @@ void main() {
     }
   });
 
+  test('a large CJK font may fill the shared theme budget once across multiple roles', () {
+    final manifest = seamManifest({
+      'typography': {'readingFont': 'Book.ttf', 'uiFont': 'Book.ttf'},
+    });
+    final font = Uint8List(24 * 1024 * 1024)..setAll(0, [0, 1, 0, 0]);
+    final theme = ThemePackValidator.validateParts(manifest, {'Book.ttf': font});
+    expect(theme.assets.keys, ['Book.ttf']);
+    expect(theme.assets['Book.ttf'], same(font));
+    final over = seamManifest({
+      'typography': {'readingFont': 'Book.ttf', 'uiFont': 'Second.ttf'},
+    });
+    expect(
+      () => ThemePackValidator.validateParts(over, {'Book.ttf': font, 'Second.ttf': font}),
+      throwsA(isA<ThemeValidationException>().having((e) => e.code, 'code', 'theme-asset-total-size')),
+    );
+  });
+
   test('validator checks referenced PNGs and OTF/TTF fonts and rejects invalid archives', () {
     final pngBytes = workshopPng(8, 8);
     final fontBytes = Uint8List.fromList([

@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/engine_settings_state.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/sheet_navigator.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/smooth_size.dart';
@@ -225,10 +226,12 @@ Future<void> showNumberSheet(
   required Future<bool> Function() onReset,
   String? suffix,
   FieldCountUnit? countUnit,
+  String? hint,
 }) => showFieldSheet<void>(
   context,
   (_) => NumberFieldSheet(
     title: title,
+    hint: hint,
     meta: meta,
     unit: unit,
     suffix: suffix,
@@ -254,9 +257,13 @@ class NumberFieldSheet extends StatefulWidget {
     required this.onReset,
     this.suffix,
     this.countUnit,
+    this.hint,
   });
 
   final String title;
+
+  /// What the number does, for a setting whose row says nothing of it.
+  final String? hint;
   final SchemaMeta meta;
   final FieldUnit unit;
 
@@ -284,6 +291,9 @@ String _typedText(num? stored, FieldUnit unit) {
 
 class _NumberFieldSheetState extends State<NumberFieldSheet> with _AcknowledgedSheet<NumberFieldSheet> {
   late final _controller = TextEditingController(text: _typedText(widget.current ?? widget.inherited, widget.unit));
+
+  /// What the field showed when the sheet opened.
+  late final _opened = _typedText(widget.current ?? widget.inherited, widget.unit);
 
   @override
   void dispose() {
@@ -399,93 +409,100 @@ class _NumberFieldSheetState extends State<NumberFieldSheet> with _AcknowledgedS
     final unitLabel = _unitLabel;
     final stored = _stored;
     final valueStyle = AppType.tabular(theme.textTheme.headlineMedium!.copyWith(fontWeight: FontWeight.w600));
-    return FieldSheetFrame(
-      title: widget.title,
-      actions: EditorSheetActions(
-        busy: _busy,
-        onDone: _submit,
-        onRestore: widget.modified ? () => unawaited(_save(widget.onReset)) : null,
-      ),
-      children: [
-        SheetCard(
-          child: Row(
-            children: [
-              StepKey(
-                key: const ValueKey('step-down'),
-                icon: AppIcons.decrement,
-                tooltip: l10n.engineFieldDecrease,
-                onPressed: !_busy && _canDown ? () => _step(-1) : null,
-              ),
-              Expanded(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Flexible(
-                      child: IntrinsicWidth(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 32),
-                          child: TextField(
-                            key: const ValueKey('number-input'),
-                            enabled: !_busy,
-                            controller: _controller,
-                            textAlign: TextAlign.center,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[-+0-9.eE]'))],
-                            style: valueStyle,
-                            onChanged: (_) => setState(() => _error = null),
-                            onSubmitted: (_) => _submit(),
-                            decoration: const InputDecoration(
-                              isCollapsed: true,
-                              filled: false,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              contentPadding: EdgeInsets.symmetric(vertical: 8),
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => !_busy && _controller.text != _opened,
+      child: FieldSheetFrame(
+        title: widget.title,
+        actions: EditorSheetActions(
+          busy: _busy,
+          onDone: _submit,
+          onRestore: widget.modified ? () => unawaited(_save(widget.onReset)) : null,
+        ),
+        children: [
+          SheetCard(
+            child: Row(
+              children: [
+                StepKey(
+                  key: const ValueKey('step-down'),
+                  icon: AppIcons.decrement,
+                  tooltip: l10n.engineFieldDecrease,
+                  onPressed: !_busy && _canDown ? () => _step(-1) : null,
+                ),
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Flexible(
+                        child: IntrinsicWidth(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 32),
+                            child: TextField(
+                              key: const ValueKey('number-input'),
+                              enabled: !_busy,
+                              controller: _controller,
+                              textAlign: TextAlign.center,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[-+0-9.eE]'))],
+                              style: valueStyle,
+                              onChanged: (_) => setState(() => _error = null),
+                              onSubmitted: (_) => _submit(),
+                              decoration: const InputDecoration(
+                                isCollapsed: true,
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(vertical: 8),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                    if (unitLabel != null) ...[
-                      const SizedBox(width: 6),
-                      Text(unitLabel, style: theme.textTheme.bodyLarge?.copyWith(color: colors.textTertiary)),
+                      if (unitLabel != null) ...[
+                        const SizedBox(width: 6),
+                        Text(unitLabel, style: theme.textTheme.bodyLarge?.copyWith(color: colors.textTertiary)),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              StepKey(
-                key: const ValueKey('step-up'),
-                icon: AppIcons.increment,
-                tooltip: l10n.engineFieldIncrease,
-                onPressed: !_busy && _canUp ? () => _step(1) : null,
-              ),
-            ],
-          ),
-        ),
-        if (_sliderDivisions case final divisions?)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Slider(
-              value: (stored ?? widget.inherited ?? _min!).clamp(_min!, _max!).toDouble(),
-              min: _min!.toDouble(),
-              max: _max!.toDouble(),
-              divisions: divisions,
-              activeColor: scheme.onSurfaceVariant,
-              inactiveColor: scheme.onSurface.withValues(alpha: 0.1),
-              onChanged: _busy
-                  ? null
-                  : (v) {
-                      final index = ((v - _min!) / _sliderStep).round();
-                      final snapped = decimalStepValue(_min!, _sliderStep, index) ?? v;
-                      if (snapped != stored) Feel.detent();
-                      _setStored(snapped);
-                    },
+                StepKey(
+                  key: const ValueKey('step-up'),
+                  icon: AppIcons.increment,
+                  tooltip: l10n.engineFieldIncrease,
+                  onPressed: !_busy && _canUp ? () => _step(1) : null,
+                ),
+              ],
             ),
           ),
-        SheetHelper(helper: _helper, error: _error),
-      ],
+          if (_sliderDivisions case final divisions?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Slider(
+                value: (stored ?? widget.inherited ?? _min!).clamp(_min!, _max!).toDouble(),
+                min: _min!.toDouble(),
+                max: _max!.toDouble(),
+                divisions: divisions,
+                activeColor: scheme.onSurfaceVariant,
+                inactiveColor: scheme.onSurface.withValues(alpha: 0.1),
+                onChanged: _busy
+                    ? null
+                    : (v) {
+                        final index = ((v - _min!) / _sliderStep).round();
+                        final snapped = decimalStepValue(_min!, _sliderStep, index) ?? v;
+                        if (snapped != stored) Feel.detent();
+                        _setStored(snapped);
+                      },
+              ),
+            ),
+          SheetHelper(
+            helper: [widget.hint, _helper].where((line) => line != null && line.isNotEmpty).join('\n'),
+            error: _error,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -688,6 +705,9 @@ class _TextFieldSheetState extends State<TextFieldSheet> with _AcknowledgedSheet
 
   late final _controller = TextEditingController(text: widget.modified ? widget.current ?? '' : '');
 
+  /// What the field showed when the sheet opened.
+  late final _opened = widget.modified ? widget.current ?? '' : '';
+
   @override
   void dispose() {
     _controller.dispose();
@@ -696,9 +716,7 @@ class _TextFieldSheetState extends State<TextFieldSheet> with _AcknowledgedSheet
 
   void _submit() {
     if (_busy) return;
-    final text = _multiline || widget.meta.role == 'regexp'
-        ? _controller.text
-        : _controller.text.trim();
+    final text = _multiline || widget.meta.role == 'regexp' ? _controller.text : _controller.text.trim();
     if (text.isEmpty) {
       if (widget.modified) {
         unawaited(_save(widget.onReset));
@@ -753,63 +771,67 @@ class _TextFieldSheetState extends State<TextFieldSheet> with _AcknowledgedSheet
                   ? TextInputType.datetime
                   : TextInputType.text);
     final inherited = widget.inherited;
-    return FieldSheetFrame(
-      title: widget.title,
-      actions: EditorSheetActions(
-        busy: _busy,
-        onDone: _submit,
-        onRestore: widget.modified ? () => unawaited(_save(widget.onReset)) : null,
-      ),
-      children: [
-        TextField(
-          key: const ValueKey('text-input'),
-          enabled: !_busy,
-          controller: _controller,
-          autofocus: true,
-          autocorrect: false,
-          // A single-line URL needs suggestions enabled to retain Android's
-          // URI variation; disabling them selects a password variation.
-          enableSuggestions: keyboard == TextInputType.url,
-          minLines: multiline ? 4 : 1,
-          maxLines: multiline ? 8 : 1,
-          keyboardType: keyboard,
-          textInputAction: multiline ? TextInputAction.newline : TextInputAction.done,
-          onChanged: (_) {
-            if (_error != null || colorRole) setState(() => _error = null);
-          },
-          onSubmitted: multiline ? null : (_) => _submit(),
-          decoration: InputDecoration(
-            hintText: widget.placeholder ?? (inherited == null || inherited.isEmpty ? null : inherited),
-            suffixIcon: dateRole
-                ? IconButton(
-                    onPressed: _busy ? null : () => unawaited(_pickDate()),
-                    tooltip: widget.title,
-                    icon: const Icon(AppIcons.calendar),
-                  )
-                : colorRole
-                ? Center(
-                    widthFactor: 1,
-                    child: SchemaColorDot(
-                      schemaHexColor(_controller.text.isEmpty ? inherited ?? '' : _controller.text),
-                      key: const ValueKey('schema-color-preview'),
-                    ),
-                  )
-                : null,
-          ),
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => !_busy && _controller.text != _opened,
+      child: FieldSheetFrame(
+        title: widget.title,
+        actions: EditorSheetActions(
+          busy: _busy,
+          onDone: _submit,
+          onRestore: widget.modified ? () => unawaited(_save(widget.onReset)) : null,
         ),
-        if (colorRole) ...[
-          const SizedBox(height: 4),
-          SchemaColorSwatches(
-            onPick: _busy
-                ? null
-                : (hex) => setState(() {
-                    _controller.text = hex;
-                    _error = null;
-                  }),
+        children: [
+          TextField(
+            key: const ValueKey('text-input'),
+            enabled: !_busy,
+            controller: _controller,
+            autofocus: true,
+            autocorrect: false,
+            // A single-line URL needs suggestions enabled to retain Android's
+            // URI variation; disabling them selects a password variation.
+            enableSuggestions: keyboard == TextInputType.url,
+            minLines: multiline ? 4 : 1,
+            maxLines: multiline ? 8 : 1,
+            keyboardType: keyboard,
+            textInputAction: multiline ? TextInputAction.newline : TextInputAction.done,
+            onChanged: (_) {
+              if (_error != null || colorRole) setState(() => _error = null);
+            },
+            onSubmitted: multiline ? null : (_) => _submit(),
+            decoration: InputDecoration(
+              hintText: widget.placeholder ?? (inherited == null || inherited.isEmpty ? null : inherited),
+              suffixIcon: dateRole
+                  ? IconButton(
+                      onPressed: _busy ? null : () => unawaited(_pickDate()),
+                      tooltip: widget.title,
+                      icon: const Icon(AppIcons.calendar),
+                    )
+                  : colorRole
+                  ? Center(
+                      widthFactor: 1,
+                      child: SchemaColorDot(
+                        schemaHexColor(_controller.text.isEmpty ? inherited ?? '' : _controller.text),
+                        key: const ValueKey('schema-color-preview'),
+                      ),
+                    )
+                  : null,
+            ),
           ),
+          if (colorRole) ...[
+            const SizedBox(height: 4),
+            SchemaColorSwatches(
+              onPick: _busy
+                  ? null
+                  : (hex) => setState(() {
+                      _controller.text = hex;
+                      _error = null;
+                    }),
+            ),
+          ],
+          SheetHelper(error: _error),
         ],
-        SheetHelper(error: _error),
-      ],
+      ),
     );
   }
 }
@@ -969,52 +991,56 @@ class _SecretFieldSheetState extends State<SecretFieldSheet> with FieldPaste<Sec
           ? SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onPrimary))
           : Text(l10n.commonDone),
     );
-    return FieldSheetFrame(
-      title: widget.title,
-      actions: SheetActions(
-        secondary: widget.configured && widget.writable
-            ? OutlinedButton(
-                style: _outline(context, color: colors.danger),
-                onPressed: _busy ? null : () => unawaited(_run(widget.onClear)),
-                child: Text(l10n.engineFieldRemove),
-              )
-            : null,
-        primary: save,
-      ),
-      children: [
-        TextField(
-          key: const ValueKey('secret-input'),
-          controller: _controller,
-          autofocus: widget.writable,
-          enabled: widget.writable && !_busy,
-          obscureText: _obscure,
-          obscuringCharacter: '•',
-          autocorrect: false,
-          enableSuggestions: false,
-          enableIMEPersonalizedLearning: false,
-          keyboardType: TextInputType.visiblePassword,
-          onChanged: (_) => setState(() => _error = null),
-          decoration: InputDecoration(
-            hintText: widget.configured ? '••••••••' : 'sk-…',
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: l10n.commonPaste,
-                  icon: const Icon(AppIcons.paste, size: 20),
-                  onPressed: widget.writable && !_busy ? () => unawaited(_paste()) : null,
-                ),
-                IconButton(
-                  tooltip: _obscure ? l10n.engineFieldShow : l10n.commonHide,
-                  icon: Icon(_obscure ? AppIcons.showSecret : AppIcons.hideSecret, size: 20),
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                ),
-              ],
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => !_busy && _value.isNotEmpty,
+      child: FieldSheetFrame(
+        title: widget.title,
+        actions: SheetActions(
+          secondary: widget.configured && widget.writable
+              ? OutlinedButton(
+                  style: _outline(context, color: colors.danger),
+                  onPressed: _busy ? null : () => unawaited(_run(widget.onClear)),
+                  child: Text(l10n.engineFieldRemove),
+                )
+              : null,
+          primary: save,
+        ),
+        children: [
+          TextField(
+            key: const ValueKey('secret-input'),
+            controller: _controller,
+            autofocus: widget.writable,
+            enabled: widget.writable && !_busy,
+            obscureText: _obscure,
+            obscuringCharacter: '•',
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            keyboardType: TextInputType.visiblePassword,
+            onChanged: (_) => setState(() => _error = null),
+            decoration: InputDecoration(
+              hintText: widget.configured ? '••••••••' : 'sk-…',
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: l10n.commonPaste,
+                    icon: const Icon(AppIcons.paste, size: 20),
+                    onPressed: widget.writable && !_busy ? () => unawaited(_paste()) : null,
+                  ),
+                  IconButton(
+                    tooltip: _obscure ? l10n.engineFieldShow : l10n.commonHide,
+                    icon: Icon(_obscure ? AppIcons.showSecret : AppIcons.hideSecret, size: 20),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        SheetHelper(helper: widget.writable ? null : l10n.engineFieldFromEnvironment, error: _error),
-      ],
+          SheetHelper(helper: widget.writable ? null : l10n.engineFieldFromEnvironment, error: _error),
+        ],
+      ),
     );
   }
 }
@@ -1115,77 +1141,81 @@ class _ListFieldSheetState extends ConsumerState<ListFieldSheet> {
       for (final v in enumValues ?? const <Object?>[])
         if (!items.any((e) => jsonEquals(e, v))) v,
     ];
-    return FieldSheetFrame(
-      title: widget.title,
-      children: [
-        if (items.isNotEmpty)
-          SheetCard(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Column(
-                children: [
-                  for (final (i, item) in items.indexed)
-                    EngineFieldRow(
-                      key: ValueKey('item-$i'),
-                      title: _label(item),
-                      chevron: false,
-                      trailing: RemoveKey(
-                        tooltip: l10n.engineFieldRemoveItem(_label(item)),
-                        onPressed: () => unawaited(widget.onChange([...items]..removeAt(i))),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        if (enumValues != null) ...[
-          if (missing.isNotEmpty) ...[
-            const SizedBox(height: 12),
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => _controller.text.trim().isNotEmpty,
+      child: FieldSheetFrame(
+        title: widget.title,
+        children: [
+          if (items.isNotEmpty)
             SheetCard(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Material(
                 type: MaterialType.transparency,
                 child: Column(
                   children: [
-                    for (final v in missing)
+                    for (final (i, item) in items.indexed)
                       EngineFieldRow(
-                        icon: AppIcons.add,
-                        title: _label(v),
+                        key: ValueKey('item-$i'),
+                        title: _label(item),
                         chevron: false,
-                        onTap: () => unawaited(widget.onChange([...items, v])),
+                        trailing: RemoveKey(
+                          tooltip: l10n.engineFieldRemoveItem(_label(item)),
+                          onPressed: () => unawaited(widget.onChange([...items]..removeAt(i))),
+                        ),
                       ),
                   ],
                 ),
               ),
             ),
-          ],
-        ] else ...[
-          SizedBox(height: items.isEmpty ? 0 : 12),
-          TextField(
-            key: const ValueKey('list-input'),
-            controller: _controller,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: _item.type == 'number' ? TextInputType.number : TextInputType.url,
-            textInputAction: TextInputAction.done,
-            onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
-            },
-            onSubmitted: (_) => unawaited(_add(items)),
-            decoration: InputDecoration(
-              hintText: widget.placeholder ?? l10n.engineFieldAddItem(widget.itemLabel ?? l10n.engineFieldItem),
-              suffixIcon: IconButton(
-                tooltip: l10n.commonAdd,
-                icon: Icon(AppIcons.addEntry, color: colors.textTertiary),
-                onPressed: () => unawaited(_add(items)),
+          if (enumValues != null) ...[
+            if (missing.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              SheetCard(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    children: [
+                      for (final v in missing)
+                        EngineFieldRow(
+                          icon: AppIcons.add,
+                          title: _label(v),
+                          chevron: false,
+                          onTap: () => unawaited(widget.onChange([...items, v])),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ] else ...[
+            SizedBox(height: items.isEmpty ? 0 : 12),
+            TextField(
+              key: const ValueKey('list-input'),
+              controller: _controller,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: _item.type == 'number' ? TextInputType.number : TextInputType.url,
+              textInputAction: TextInputAction.done,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+              onSubmitted: (_) => unawaited(_add(items)),
+              decoration: InputDecoration(
+                hintText: widget.placeholder ?? l10n.engineFieldAddItem(widget.itemLabel ?? l10n.engineFieldItem),
+                suffixIcon: IconButton(
+                  tooltip: l10n.commonAdd,
+                  icon: Icon(AppIcons.addEntry, color: colors.textTertiary),
+                  onPressed: () => unawaited(_add(items)),
+                ),
               ),
             ),
-          ),
-          SheetHelper(error: _error),
+            SheetHelper(error: _error),
+          ],
+          const SizedBox(height: 16),
         ],
-        const SizedBox(height: 16),
-      ],
+      ),
     );
   }
 }
@@ -1281,62 +1311,66 @@ class _DictFieldSheetState extends ConsumerState<DictFieldSheet> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final entries = widget.read(ref);
-    return FieldSheetFrame(
-      title: widget.title,
-      children: [
-        if (entries.isNotEmpty)
-          SheetCard(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Column(
-                children: [
-                  for (final MapEntry(:key, :value) in entries.entries)
-                    EngineFieldRow(
-                      title: key,
-                      value: '$value',
-                      chevron: false,
-                      trailing: RemoveKey(
-                        tooltip: l10n.engineFieldRemoveItem(key),
-                        onPressed: () => unawaited(widget.onChange({...entries}..remove(key))),
+    return DiscardGuard(
+      listenable: Listenable.merge([_key, _value]),
+      isDirty: () => _key.text.trim().isNotEmpty || _value.text.trim().isNotEmpty,
+      child: FieldSheetFrame(
+        title: widget.title,
+        children: [
+          if (entries.isNotEmpty)
+            SheetCard(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    for (final MapEntry(:key, :value) in entries.entries)
+                      EngineFieldRow(
+                        title: key,
+                        value: '$value',
+                        chevron: false,
+                        trailing: RemoveKey(
+                          tooltip: l10n.engineFieldRemoveItem(key),
+                          onPressed: () => unawaited(widget.onChange({...entries}..remove(key))),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
+          SizedBox(height: entries.isEmpty ? 0 : 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('dict-key'),
+                  controller: _key,
+                  autocorrect: false,
+                  decoration: InputDecoration(hintText: l10n.commonName),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('dict-value'),
+                  controller: _value,
+                  autocorrect: false,
+                  onSubmitted: (_) => unawaited(_add(entries)),
+                  decoration: InputDecoration(hintText: l10n.engineFieldValue),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: l10n.commonAdd,
+                icon: Icon(AppIcons.addEntry, color: DshColors.of(context).textTertiary),
+                onPressed: () => unawaited(_add(entries)),
+              ),
+            ],
           ),
-        SizedBox(height: entries.isEmpty ? 0 : 12),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const ValueKey('dict-key'),
-                controller: _key,
-                autocorrect: false,
-                decoration: InputDecoration(hintText: l10n.commonName),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                key: const ValueKey('dict-value'),
-                controller: _value,
-                autocorrect: false,
-                onSubmitted: (_) => unawaited(_add(entries)),
-                decoration: InputDecoration(hintText: l10n.engineFieldValue),
-              ),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              tooltip: l10n.commonAdd,
-              icon: Icon(AppIcons.addEntry, color: DshColors.of(context).textTertiary),
-              onPressed: () => unawaited(_add(entries)),
-            ),
-          ],
-        ),
-        SheetHelper(error: _error),
-        const SizedBox(height: 16),
-      ],
+          SheetHelper(error: _error),
+          const SizedBox(height: 16),
+        ],
+      ),
     );
   }
 }
@@ -1453,6 +1487,12 @@ class _ObjectItemPageState extends State<_ObjectItemPage> {
   final Map<String, String> _errors = {};
   bool _busy = false;
 
+  bool get _edited =>
+      !jsonEquals(_draft, widget.initial) ||
+      _controllers.entries.any(
+        (e) => e.value.text != (widget.initial[e.key] == null ? '' : '${widget.initial[e.key]}'),
+      );
+
   @override
   void dispose() {
     for (final c in _controllers.values) {
@@ -1505,32 +1545,36 @@ class _ObjectItemPageState extends State<_ObjectItemPage> {
     final l10n = context.l10n;
     final fields = widget.item.effective.fields ?? const {};
     final colors = DshColors.of(context);
-    return FieldSheetFrame(
-      title: widget.title,
-      actions: SheetActions(
-        secondary: widget.onDelete == null
-            ? null
-            : OutlinedButton(
-                style: _outline(context, color: colors.danger),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        final navigator = SheetNavigator.of(context);
-                        if (await widget.onDelete!()) navigator.pop();
-                      },
-                child: Text(l10n.commonDelete),
-              ),
-        primary: FilledButton(
-          style: _fill(context),
-          onPressed: _busy ? null : () => unawaited(_save()),
-          child: Text(l10n.commonDone),
+    return DiscardGuard(
+      listenable: Listenable.merge([..._controllers.values]),
+      isDirty: () => !_busy && _edited,
+      child: FieldSheetFrame(
+        title: widget.title,
+        actions: SheetActions(
+          secondary: widget.onDelete == null
+              ? null
+              : OutlinedButton(
+                  style: _outline(context, color: colors.danger),
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final navigator = SheetNavigator.of(context);
+                          if (await widget.onDelete!()) navigator.pop();
+                        },
+                  child: Text(l10n.commonDelete),
+                ),
+          primary: FilledButton(
+            style: _fill(context),
+            onPressed: _busy ? null : () => unawaited(_save()),
+            child: Text(l10n.commonDone),
+          ),
         ),
+        children: [
+          for (final MapEntry(:key, :value) in fields.entries)
+            if (kindOf(value) case final kind when kind != FieldKind.hidden)
+              Padding(padding: const EdgeInsets.only(bottom: 12), child: _draftField(key, value, kind)),
+        ],
       ),
-      children: [
-        for (final MapEntry(:key, :value) in fields.entries)
-          if (kindOf(value) case final kind when kind != FieldKind.hidden)
-            Padding(padding: const EdgeInsets.only(bottom: 12), child: _draftField(key, value, kind)),
-      ],
     );
   }
 
@@ -1584,6 +1628,7 @@ class _ObjectItemPageState extends State<_ObjectItemPage> {
             TextField(
               controller: _controllerFor(key),
               autocorrect: false,
+              onChanged: (_) => setState(() {}),
               keyboardType: kind == FieldKind.number
                   ? const TextInputType.numberWithOptions(decimal: true)
                   : TextInputType.text,

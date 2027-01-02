@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/market_stats.dart';
+import '../../state/plugins/market_bookmarks.dart';
 import '../../state/plugins_state.dart';
 import '../common/capsule_chip.dart';
 import '../common/edge_fade.dart';
@@ -33,6 +34,12 @@ class MarketSliver extends ConsumerStatefulWidget {
 class _MarketSliverState extends ConsumerState<MarketSliver> {
   late final TextEditingController _search = TextEditingController(text: ref.read(marketBrowseProvider).query);
   Timer? _debounce;
+  String? _folder;
+
+  void _resetFilters() {
+    setState(() => _folder = null);
+    ref.read(marketBrowseProvider.notifier).resetFilters();
+  }
 
   @override
   void dispose() {
@@ -78,20 +85,74 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
       ),
     );
 
+    final saved = ref.watch(marketBookmarksProvider).value ?? const <String, String>{};
+    final folders = {if (saved.isNotEmpty) '', ...saved.values};
+    final folder = folders.contains(_folder) ? _folder : null;
+    final names = folder == null
+        ? null
+        : {for (final entry in saved.entries) if (folder.isEmpty || entry.value == folder) entry.key};
+
     final body = browse.view == MarketView.official
-        ? _officialSlivers(context, browse.filterFor(MarketView.official))
-        : _communitySlivers(context, browse.filterFor(MarketView.community));
+        ? _officialSlivers(context, browse.active, names)
+        : _communitySlivers(context, browse.active, names);
 
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: searchField),
         SliverToBoxAdapter(child: viewSwitch),
+        if (folders.isNotEmpty)
+          SliverToBoxAdapter(
+            child: _ChipBar(
+              children: [
+                for (final name in folders)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: CapsuleChoiceChip(
+                      label: name.isEmpty ? l10n.marketBookmarks : name,
+                      icon: name.isEmpty ? AppIcons.bookmark : AppIcons.folder,
+                      selected: folder == name,
+                      onSelected: () => setState(() => _folder = folder == name ? null : name),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ...body,
       ],
     );
   }
 
-  List<Widget> _officialSlivers(BuildContext context, MarketFilter filter) {
+  Widget _emptyResults(MarketView view, MarketFilter filter, {required bool resettable}) {
+    final l10n = context.l10n;
+    final query = filter.query.trim();
+    final official = view == MarketView.official;
+    final String? label;
+    final VoidCallback? action;
+    if (resettable) {
+      label = l10n.marketResetFilters;
+      action = _resetFilters;
+    } else if (query.isNotEmpty) {
+      label = official ? l10n.marketSearchCommunity : l10n.marketSearchOfficial;
+      action = () =>
+          ref.read(marketBrowseProvider.notifier).setView(official ? MarketView.community : MarketView.official);
+    } else {
+      label = null;
+      action = null;
+    }
+    return SliverToBoxAdapter(
+      child: EmptyView(
+        icon: AppIcons.noResults,
+        title: query.isNotEmpty
+            ? l10n.pluginsNoSearchResults(query)
+            : (official || filter.tags.isNotEmpty ? l10n.marketNoFilteredPlugins : l10n.pluginsNoCategoryPlugins),
+        actionLabel: label,
+        onAction: action,
+        padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
+      ),
+    );
+  }
+
+  List<Widget> _officialSlivers(BuildContext context, MarketFilter filter, Set<String>? names) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
@@ -117,8 +178,8 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
         ),
         const SliverToBoxAdapter(child: _SubmitPlugin()),
       ],
-      data: (catalog) {
-        if (catalog.entries.isEmpty) {
+      data: (all) {
+        if (all.entries.isEmpty && filter.query.trim().isEmpty) {
           return [
             SliverToBoxAdapter(
               child: EmptyView(
@@ -131,6 +192,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
           ];
         }
 
+        final catalog = all.onlyPackages(names);
         final scopedEntries = filterOfficialMarket(
           catalog,
           MarketFilter(scope: filter.scope),
@@ -214,14 +276,14 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
                       style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary)),
                     ),
                   ),
-                  if (filter.hasActiveFilters)
+                  if (names != null || filter.hasActiveFilters)
                     TextButton(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         textStyle: theme.textTheme.labelMedium,
                       ),
-                      onPressed: controller.resetFilters,
+                      onPressed: _resetFilters,
                       child: Text(l10n.marketResetFilters),
                     ),
                 ],
@@ -229,17 +291,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
             ),
           ),
           if (results.isEmpty)
-            SliverToBoxAdapter(
-              child: EmptyView(
-                icon: AppIcons.noResults,
-                title: filter.query.trim().isNotEmpty
-                    ? l10n.pluginsNoSearchResults(filter.query.trim())
-                    : l10n.marketNoFilteredPlugins,
-                actionLabel: filter.hasActiveFilters ? l10n.marketResetFilters : null,
-                onAction: filter.hasActiveFilters ? controller.resetFilters : null,
-                padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
-              ),
-            )
+            _emptyResults(MarketView.official, filter, resettable: names != null || filter.hasActiveFilters)
           else
             _cards(results),
           const SliverToBoxAdapter(child: _SubmitPlugin()),
@@ -248,7 +300,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
     );
   }
 
-  List<Widget> _communitySlivers(BuildContext context, MarketFilter filter) {
+  List<Widget> _communitySlivers(BuildContext context, MarketFilter filter, Set<String>? names) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
@@ -323,7 +375,8 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
           ),
         ),
       ],
-      data: (catalog) {
+      data: (all) {
+        final catalog = all.onlyPackages(names);
         final results = filterMarket(catalog, filter, stats: stats, engagement: engagement);
         final hidden = hiddenWebOnlyCount(catalog, filter);
         final categories = marketCategoriesFor(
@@ -391,14 +444,14 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
                       style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary)),
                     ),
                   ),
-                  if (filter.hasActiveFilters)
+                  if (names != null || filter.hasActiveFilters)
                     TextButton(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         textStyle: theme.textTheme.labelMedium,
                       ),
-                      onPressed: controller.resetFilters,
+                      onPressed: _resetFilters,
                       child: Text(l10n.marketResetFilters),
                     ),
                   if (hidden > 0 || filter.showWebOnly)
@@ -416,17 +469,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
             ),
           ),
           if (results.isEmpty)
-            SliverToBoxAdapter(
-              child: EmptyView(
-                icon: AppIcons.noResults,
-                title: filter.query.trim().isNotEmpty
-                    ? l10n.pluginsNoSearchResults(filter.query.trim())
-                    : (filter.tags.isNotEmpty ? l10n.marketNoFilteredPlugins : l10n.pluginsNoCategoryPlugins),
-                actionLabel: filter.hasActiveFilters ? l10n.marketResetFilters : null,
-                onAction: filter.hasActiveFilters ? controller.resetFilters : null,
-                padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
-              ),
-            )
+            _emptyResults(MarketView.community, filter, resettable: names != null || filter.hasActiveFilters)
           else
             _cards(results),
           SliverToBoxAdapter(

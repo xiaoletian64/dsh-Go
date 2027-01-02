@@ -5,7 +5,7 @@
   "remoteWebRefresh": "ホームを更新",
   "remoteWebBusy": "アクセスが集中しています。しばらくしてからお試しください",
   "remoteWebPairingRequired": "接続認可の期限が切れました。ホストへ再接続または再ペアリングしてください。",
-  "remoteWebHostNotReady": "ホストの Web 版が準備できていません。DSH Web を起動し、Remote プラグインを 0.6.6 以降に更新してください。",
+  "remoteWebHostNotReady": "ホストの Web 版が準備できていません。DSH Web を起動し、Remote プラグインを 0.6.6 以降に更新してください",
   "remoteWebReconnect": "接続が切れています。ホストに再接続してから開き直してください。",
   "remoteWebUnsafeUrl": "Web アドレスを検証できなかったため表示を中止しました。ホスト設定を確認してください。",
   "remoteWebExchangeRejected": "アクセス検証に失敗しました。もう一度お試しください。",

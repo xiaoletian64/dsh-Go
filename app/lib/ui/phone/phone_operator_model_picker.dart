@@ -39,6 +39,11 @@ class PhoneOperatorModelPicker extends ConsumerWidget {
         builder: (context, ref, _) {
           final l10n = context.l10n;
           final models = ref.watch(_localModels);
+          final missingCustom =
+              current != null &&
+              current.provider != 'deepseek-official' &&
+              models.asData?.value.any((item) => item.provider == current.provider && item.id == current.model) ==
+                  false;
           Widget option(String title, ModelSelection? model, {String? subtitle}) {
             final selected = current?.provider == model?.provider && current?.model == model?.model;
             return ListPageRow(
@@ -75,7 +80,7 @@ class PhoneOperatorModelPicker extends ConsumerWidget {
                           ListPageRow(title: l10n.viewModelLoadFailed, onTap: () => ref.invalidate(_localModels)),
                         ],
                         data: (items) => [
-                          if (items.isEmpty) ...[
+                          if (items.isEmpty)
                             ListPageRow(
                               title: l10n.viewModelNone,
                               subtitle: l10n.viewModelEnterKey,
@@ -85,10 +90,12 @@ class PhoneOperatorModelPicker extends ConsumerWidget {
                                 if (context.mounted) ref.invalidate(_localModels);
                               },
                             ),
+                          if (items.isEmpty || missingCustom) ...[
                             if (ref.watch(activeHostProvider).isLocal)
                               ListPageRow(
                                 title: l10n.viewModelManageProviders,
-                                subtitle: l10n.commonThisPhone,
+                                subtitle: missingCustom ? l10n.phoneOperatorReviewProvider : l10n.commonThisPhone,
+                                subtitleMaxLines: missingCustom ? 6 : 1,
                                 onTap: ref.watch(readListLiveConnectionProvider)?.isLocal == true
                                     ? () async {
                                         if (!ref.read(activeHostProvider).isLocal ||
@@ -104,7 +111,10 @@ class PhoneOperatorModelPicker extends ConsumerWidget {
                             else
                               ListPageRow(
                                 title: l10n.remoteSwitchToPhone,
-                                subtitle: l10n.viewModelManageProviders,
+                                subtitle: missingCustom
+                                    ? l10n.phoneOperatorReviewProvider
+                                    : l10n.viewModelManageProviders,
+                                subtitleMaxLines: missingCustom ? 6 : 1,
                                 onTap: () => ref.read(activeHostProvider.notifier).select(HostRef.local),
                               ),
                           ],

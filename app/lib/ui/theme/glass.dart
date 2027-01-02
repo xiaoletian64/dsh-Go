@@ -65,6 +65,15 @@ extension GlassFinishPainters on GlassFinish {
 /// 玻璃内部是半透明的,普通 `BoxShadow` 画在形状下方会透过玻璃、又被模糊
 /// 一次,玻璃中间发灰。这里用 even-odd 裁剪,只在形状**外部**画投影。
 class GlassSurface extends StatelessWidget {
+  /// Extra paint space for scrollable glass and its shadow clip.
+  static double shadowExtent(List<BoxShadow> shadows) {
+    var extent = 0.0;
+    for (final s in shadows) {
+      extent = math.max(extent, s.blurRadius * 2 + s.spreadRadius.abs() + s.offset.distance);
+    }
+    return extent;
+  }
+
   const GlassSurface({
     super.key,
     this.tier = GlassTier.card,
@@ -220,7 +229,10 @@ class GlassSurface extends StatelessWidget {
     if (shape is RoundedSuperellipseBorder) {
       return ClipRSuperellipse(borderRadius: shape.borderRadius, child: child);
     }
-    return ClipPath(clipper: ShapeBorderClipper(shape: shape), child: child);
+    return ClipPath(
+      clipper: ShapeBorderClipper(shape: shape),
+      child: child,
+    );
   }
 
   /// Maximum Gaussian blur sigma used on desktop Skia (20px physical radius at 2x DPR),
@@ -276,7 +288,7 @@ const _glassPathCacheLimit = 64;
 /// Returns an exact [RRect] for shapes whose outline is a rounded rectangle (so Skia
 /// can run analytic GPU RRect stroke/clip shaders), or null for superellipses/custom paths.
 RRect? _exactRRectFor(ShapeBorder shape, Rect rect, TextDirection? textDirection) {
-  if (shape is CircleBorder) {
+  if (shape is CircleBorder && shape.eccentricity == 0) {
     final diameter = rect.shortestSide;
     return RRect.fromRectAndRadius(
       Rect.fromCenter(center: rect.center, width: diameter, height: diameter),
@@ -292,12 +304,11 @@ RRect? _exactRRectFor(ShapeBorder shape, Rect rect, TextDirection? textDirection
   return null;
 }
 
-/// Returns an [RRect] suitable for Skia's GPU analytical nine-patch shadow blur shader.
-/// For blurred shadows, approximating a superellipse with its matching RRect avoids CPU
-/// software path-blur rasterization and is visually indistinguishable under MaskFilter.blur.
+/// Keep the existing desktop approximation for superellipse shadows. Mobile
+/// shadows use Skia’s RRect fast path only when it preserves the outline.
 RRect? _shadowRRectFor(ShapeBorder shape, Rect rect, TextDirection? textDirection) {
   if (_exactRRectFor(shape, rect, textDirection) case final rrect?) return rrect;
-  if (shape is RoundedSuperellipseBorder) {
+  if (isDesktop && shape is RoundedSuperellipseBorder) {
     return shape.borderRadius.resolve(textDirection).toRRect(rect);
   }
   return null;
@@ -363,7 +374,7 @@ class _GlassEdgePainter extends CustomPainter {
     final desktopSkia = GlassSurface._useDesktopSkiaFilter;
     final exactRRect = desktopSkia ? _exactRRectFor(shape, insetRect, textDirection) : null;
     final path = exactRRect == null ? _cachedOuterPath(shape, insetRect, textDirection) : null;
-    if (hairline.a > 0) {
+    if (hairlineWidth > 0 && hairline.a > 0) {
       final stroke = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = width
@@ -379,11 +390,10 @@ class _GlassEdgePainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(width, 0.8)
         ..shader = desktopSkia
-            ? ui.Gradient.linear(
-                Offset(0, rect.top),
-                Offset(0, rect.top + rect.height * 0.45),
-                [rim, rim.withValues(alpha: 0)],
-              )
+            ? ui.Gradient.linear(Offset(0, rect.top), Offset(0, rect.top + rect.height * 0.45), [
+                rim,
+                rim.withValues(alpha: 0),
+              ])
             : LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -419,12 +429,9 @@ class _GlassShadowPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
-    var extent = 0.0;
-    for (final s in shadows) {
-      extent = math.max(extent, s.blurRadius * 2 + s.spreadRadius.abs() + s.offset.distance);
-    }
-    final desktopSkia = GlassSurface._useDesktopSkiaFilter;
-    final outside = desktopSkia
+    final extent = GlassSurface.shadowExtent(shadows);
+    final skia = !ui.ImageFilter.isShaderFilterSupported;
+    final outside = skia
         ? _cachedShadowClipPath(shape, rect, extent, textDirection)
         : (Path()
             ..fillType = PathFillType.evenOdd
@@ -435,7 +442,7 @@ class _GlassShadowPainter extends CustomPainter {
     for (final s in shadows) {
       final shadowRect = rect.shift(s.offset).inflate(s.spreadRadius);
       final paint = s.toPaint();
-      final rrect = desktopSkia ? _shadowRRectFor(shape, shadowRect, textDirection) : null;
+      final rrect = skia ? _shadowRRectFor(shape, shadowRect, textDirection) : null;
       if (rrect != null) {
         canvas.drawRRect(rrect, paint);
       } else {
@@ -495,9 +502,7 @@ class _SlidingGlassState extends State<SlidingGlass> with SingleTickerProviderSt
   );
 
   bool get _atRest =>
-      widget.motion.value == 1 &&
-      widget.motion.status != AnimationStatus.reverse &&
-      (widget.held?.value ?? 0) == 0;
+      widget.motion.value == 1 && widget.motion.status != AnimationStatus.reverse && (widget.held?.value ?? 0) == 0;
 
   bool _instant(BuildContext context) =>
       AppMotion.reduced(context) ||

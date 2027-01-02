@@ -70,13 +70,16 @@ internal class AndroidBackgroundProtection private constructor(private val app: 
         refresh()
     }
 
-    fun detach(owner: DshService) {
+    fun detach(owner: DshService, engineStillRunning: Boolean = false) {
         if (service !== owner) return
         audio.stop()
         location.stop()
         service = null
-        turnRunning = false
-        localWorkRunning = false
+        // Flutter reports edges. Replacing only the service won't replay a live turn.
+        if (!engineStillRunning) {
+            turnRunning = false
+            localWorkRunning = false
+        }
     }
 
     fun refresh() {

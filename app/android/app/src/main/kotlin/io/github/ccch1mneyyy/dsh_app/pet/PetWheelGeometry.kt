@@ -98,7 +98,10 @@ internal class PetWheelGeometry private constructor(
             val label = 16 * d + 22 * d * fontScale.coerceAtLeast(1f) // the gap and the label's pill
             val halfH = radius * cos(PI / (2 * count)).toFloat() + grown + label
             val inwardW = radius + grown + 24 * d + labelWidth
-            val list = fontScale > 1.3f || bottom - top < 2 * halfH || right - left < inwardW + 32 * d
+            // Another spoke would put buttons beyond thumb reach and the
+            // horizontal labels of neighbouring sectors can share a tap.
+            val list = radius > 140 * d || fontScale > 1.3f ||
+                bottom - top < 2 * halfH || right - left < inwardW + 32 * d
             if (list) {
                 val w = (280 * d).roundToInt().coerceAtMost(right - left)
                 val h = ((count * 52 + 12) * d * fontScale.coerceAtLeast(1f)).roundToInt().coerceAtMost(bottom - top)

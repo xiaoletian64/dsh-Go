@@ -10,13 +10,12 @@ story_core.StoryDefinition _storyDefinition(Map<String, Object?> data) {
 
 Map<String, Object?>? _storySnapshot(
   TavernEngine engine,
-  StoredChat chat,
+  _PanelSource source,
   Map<String, Object?> data,
   Map<String, Object?> settings,
 ) {
-  final leaf = chat.currentLeafId;
-  final saved = engine._stateAt(chat.id, leaf);
-  final own = leaf == null ? <String, Object?>{} : _map(engine._store.node(chat.id, leaf).extra['dshgo']);
+  final (:leaf, state: saved, :extra) = source;
+  final own = _readMap(extra['dshgo']);
   final historical = _gameplayHistoricalConfig(engine, saved);
   if (historical.referenced && historical.config == null) {
     return {

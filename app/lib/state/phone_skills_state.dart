@@ -58,7 +58,7 @@ class PhoneSkillsController extends AsyncNotifier<PhoneSkillListing> {
     }
 
     // A registered event source can start before the snapshot. Other hosts first establish that the native channel exists.
-    final early = channel.canListenBeforeSkillListing ? listen() : null;
+    final early = channel.canListenImmediately ? listen() : null;
     late final PhoneSkillListing listing;
     try {
       listing = await channel.listSkills();

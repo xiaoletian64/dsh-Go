@@ -91,6 +91,9 @@ class _Pair {
   bool _done = false;
 
   void start() {
+    // A client reset can fail the write sink independently of the read
+    // stream, before the channel is done and we flush the socket.
+    unawaited(socket.done.then<void>((_) {}, onError: (Object _) => destroy()));
     _up = socket.listen(
       (bytes) {
         // Do not read the next TCP chunk until the gateway has credit for this one.

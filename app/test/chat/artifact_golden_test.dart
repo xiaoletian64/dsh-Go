@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
+import 'package:dsh_app/state/attachments.dart' show chatImageThumbnail;
 import 'package:dsh_app/state/workspace_state.dart';
 import 'package:dsh_app/ui/chat/artifact_preview.dart';
 import 'package:dsh_app/ui/chat/widgets/artifact_card.dart';
@@ -161,7 +162,10 @@ void main() {
         ),
       );
       await tester.runAsync(() async {
-        await precacheImage(ResizeImage(thumbnail, width: 80), tester.element(find.byType(ArtifactCard).first));
+        await precacheImage(
+          chatImageThumbnail(thumbnail, width: 40, dpr: tester.view.devicePixelRatio),
+          tester.element(find.byType(ArtifactCard).first),
+        );
       });
       await pumpFrames(tester, 4);
       await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/artifacts_$suffix.png'));

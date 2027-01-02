@@ -5,13 +5,28 @@
 
 // ignore_for_file: depend_on_referenced_packages
 
+import 'dart:convert';
+
+import 'package:dsh_app/diagnostics/app_error_log.dart';
+import 'package:dsh_app/runtime/runtime_bridge.dart';
+import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/android_features.dart';
+import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/features/session_export_page.dart';
 import 'package:dsh_app/ui/chat/render/mermaid_preview.dart';
 import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
+import 'package:dsh_app/ui/session/conversation_panel.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
+import 'package:dsh_app/ui/web/local_web_screen.dart';
 import 'package:dsh_app/ui/web/web_target.dart';
 import 'package:dsh_app/ui/web/web_view_page.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 import '../chat/support/harness.dart';
@@ -19,8 +34,30 @@ import 'support/fake_webview.dart';
 
 final _url = Uri.parse('http://127.0.0.1:3080/?token=t');
 
+class _LocalEngine extends LocalRuntimeController {
+  @override
+  LocalRuntimeState build() => atPort(3080);
+
+  LocalRuntimeState atPort(int port, {String token = 't'}) => LocalRuntimeState(
+    loaded: true,
+    status: RuntimeStatus(phase: RuntimePhase.running, baseUrl: 'http://127.0.0.1:$port', token: token),
+  );
+
+  void move() => state = atPort(3081);
+  void rotateToken() => state = atPort(3080, token: 'fresh');
+}
+
+class _CookiePlatform extends FakeIslandPlatform {
+  int flushes = 0;
+
+  @override
+  Future<void> flushCookies() async {
+    flushes++;
+  }
+}
+
 late FakeWebViewPlatform _web;
-late FakeIslandPlatform _islands;
+late _CookiePlatform _islands;
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
@@ -45,9 +82,88 @@ void main() {
   setUp(() {
     WebViewPlatform.instance = _web = FakeWebViewPlatform();
     realIslands = IslandPlatform.instance;
-    IslandPlatform.instance = _islands = FakeIslandPlatform();
+    IslandPlatform.instance = _islands = _CookiePlatform();
   });
   tearDown(() => IslandPlatform.instance = realIslands);
+
+  testWidgets('only the built-in web editor gets the Enter preference without reloading its draft', (tester) async {
+    usePhoneView(tester);
+    Widget editor(bool send, {bool local = true}) =>
+        testApp(WebViewPage(url: _url, title: '网页版', localEngine: local, dshWeb: true, mobileEnterSends: send));
+    await tester.pumpWidget(editor(true));
+    await _settle(tester);
+    final page = _web.controllers.single;
+    page.finish();
+    await _settle(tester);
+    final scripts = page.scripts.where((s) => s.contains('__dshMobileEnterSends'));
+    expect(scripts.single, contains('location.origin === "${_url.origin}"'));
+    expect(scripts.single, endsWith('= true;'));
+    await tester.pumpWidget(editor(false));
+    await _settle(tester);
+    expect(_web.controllers.single, same(page));
+    expect(scripts.last, endsWith('= false;'));
+    await tester.pumpWidget(editor(true, local: false));
+    await _settle(tester);
+    expect(scripts, hasLength(2));
+  });
+
+  testWidgets('a same-origin session ZIP opens a confirmation page and never navigates away', (tester) async {
+    usePhoneView(tester);
+    final host = HostConnection(client: DshClient(DshConnection(Uri.parse(_url.origin))), isLocal: true);
+    await tester.pumpWidget(
+      testApp(
+        WebViewPage(url: _url, title: '网页版', dshWeb: true),
+        overrides: [activeConnectionProvider.overrideWithValue(AsyncData(host))],
+      ),
+    );
+    await _settle(tester);
+    final page = _web.controllers.single;
+    page.finish();
+    await _settle(tester);
+    Future<NavigationDecision> visit(String suffix, {bool main = true}) async =>
+        await page.delegate!.navigate!(NavigationRequest(url: _url.resolve(suffix).toString(), isMainFrame: main));
+    const zip = 'api/session.export?sessionId=s%201&includeDescendants=true';
+    expect(await visit(zip, main: false), NavigationDecision.navigate);
+    expect(await visit('api/session.markdown?sessionId=s1'), NavigationDecision.navigate);
+    expect(await visit('api/session.export?sessionId=s1&includeDescendants=false'), NavigationDecision.navigate);
+    expect(await visit(zip), NavigationDecision.prevent);
+    await pumpFrames(tester, 8);
+    expect(tester.widget<SessionExportPage>(find.byType(SessionExportPage)).sessionId, 's 1');
+    expect(find.textContaining('dsh-session-s_1.zip'), findsOneWidget);
+    expect(find.text('选择保存位置'), findsOneWidget);
+    expect(page.loads, [_url]);
+    await tester.binding.handlePopRoute();
+    await pumpFrames(tester, 8);
+    expect(find.byType(SessionExportPage), findsNothing);
+    expect(_web.controllers, hasLength(1));
+  });
+
+  testWidgets('a queued ZIP confirmation cannot adopt a replacement client on the same port', (tester) async {
+    usePhoneView(tester);
+    HostConnection host() => HostConnection(client: DshClient(DshConnection(Uri.parse(_url.origin))), isLocal: true);
+    var active = host();
+    final source = Provider<HostConnection>((ref) => active);
+    await tester.pumpWidget(
+      testApp(
+        WebViewPage(url: _url, title: '网页版', dshWeb: true),
+        overrides: [activeConnectionProvider.overrideWith((ref) => AsyncData(ref.watch(source)))],
+      ),
+    );
+    await _settle(tester);
+    final page = _web.controllers.single;
+    page.finish();
+    await _settle(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(WebViewPage)), listen: false);
+    final zip = _url.resolve('api/session.export?sessionId=s1&includeDescendants=true');
+    final request = NavigationRequest(url: zip.toString(), isMainFrame: true);
+    expect(await page.delegate!.navigate!(request), NavigationDecision.prevent);
+    active = host();
+    container.invalidate(source);
+    await pumpFrames(tester, 8);
+    expect(find.text('主机已切换，未执行'), findsOneWidget);
+    expect(find.text('保存到文件'), findsNothing);
+    expect(find.text('分享'), findsNothing);
+  });
 
   testWidgets('the WebView is guarded once its client is set, before it loads, in the app\'s look', (tester) async {
     await _pumpPage(tester, brightness: Brightness.dark);
@@ -58,6 +174,408 @@ void main() {
     // The guard wraps the client the navigation delegate sets: after it.
     expect(page.calls.indexOf('setNavigationDelegate'), lessThan(page.calls.indexOf('loadRequest')));
     expect(page.loads, [_url]);
+  });
+
+  testWidgets('the sidebar browser remembers opt-in and follows web origins without DSH privileges', (tester) async {
+    usePhoneView(tester);
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final prefs = ProviderContainer.test();
+    final settings = prefs.read(settingsProvider.notifier);
+    await settings.ready;
+    expect(prefs.read(settingsProvider).sidebarBrowser, isFalse);
+    await settings.setSidebarBrowser(true);
+    await tester.pumpWidget(
+      testApp(
+        const Scaffold(body: BrowserPanelKey()),
+        overrides: [operatingSystemProvider.overrideWithValue('android')],
+      ),
+    );
+    final scope = ProviderScope.containerOf(tester.element(find.byType(BrowserPanelKey)), listen: false);
+    await scope.read(settingsProvider.notifier).ready;
+    expect(scope.read(settingsProvider).sidebarBrowser, isTrue);
+    await tester.tap(find.byTooltip('浏览器'));
+    await pumpFrames(tester);
+    const address = 'https://example.org/docs?q=one';
+    await tester.enterText(find.byType(TextField), address);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await pumpFrames(tester);
+    await _settle(tester);
+    final page = _web.controller;
+    expect(page.loads, [Uri.parse(address)]);
+    page.finish();
+    await _settle(tester);
+    expect(page.channels, isEmpty);
+    expect(page.scripts, isEmpty);
+    expect(find.text('https://example.org'), findsOneWidget);
+    const next = 'https://other.example.org/new?private=hidden';
+    Future<NavigationDecision> visit(String url) async =>
+        await page.delegate!.navigate!(NavigationRequest(url: url, isMainFrame: true));
+    for (final url in ['file:///private/file', 'custom://app/action', 'https://user@example.org/']) {
+      expect(await visit(url), NavigationDecision.prevent);
+    }
+    expect(await visit(next), NavigationDecision.navigate);
+    page.delegate!.onPageFinished!(next);
+    await tester.pump();
+    expect(find.text('https://other.example.org'), findsOneWidget);
+    expect(find.textContaining('private=hidden'), findsNothing);
+    expect(page.channels, isEmpty);
+    await tester.binding.handlePopRoute();
+    await pumpFrames(tester);
+    expect(find.byType(BrowserPanelKey), findsOneWidget);
+  });
+
+  testWidgets('Web display compatibility replaces the local view and survives restart', (tester) async {
+    usePhoneView(tester);
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await tester.pumpWidget(
+      testApp(const LocalWebScreen(), overrides: [localRuntimeProvider.overrideWith(_LocalEngine.new)]),
+    );
+    await _settle(tester);
+    final container = ProviderScope.containerOf(tester.element(find.byType(LocalWebScreen)), listen: false);
+    final settings = container.read(settingsProvider.notifier);
+    await settings.ready;
+    expect(tester.widget<WebViewPage>(find.byType(WebViewPage)).hybridComposition, isFalse);
+    await settings.setWebHybridComposition(true);
+    await _settle(tester);
+    expect(tester.widget<WebViewPage>(find.byType(WebViewPage)).hybridComposition, isTrue);
+    expect(_web.controllers, hasLength(2));
+    expect(_web.controllers.last.loads, [_url]);
+    final fresh = ProviderContainer.test();
+    await fresh.read(settingsProvider.notifier).ready;
+    expect(fresh.read(settingsProvider).webHybridComposition, isTrue);
+  });
+
+  testWidgets('a local engine moving ports with the same token replaces the old connection', (tester) async {
+    usePhoneView(tester);
+    final engine = _LocalEngine();
+    await tester.pumpWidget(testApp(const LocalWebScreen(), overrides: ChatHarness(runtime: () => engine).overrides));
+    await _settle(tester);
+    final first = _web.controller;
+    expect(first.loads, [_url]);
+    engine.move();
+    await tester.pump();
+    await _settle(tester);
+    expect(_web.controllers.last.loads, [_url.replace(port: 3081)]);
+    expect(_islands.destroyed, [first.webViewIdentifier]);
+  });
+
+  testWidgets('local login rotates at the same address and ignores late errors from the old page', (tester) async {
+    usePhoneView(tester);
+    final engine = _LocalEngine();
+    await tester.pumpWidget(testApp(const LocalWebScreen(), overrides: ChatHarness(runtime: () => engine).overrides));
+    await _settle(tester);
+    final first = _web.controller;
+    first.start();
+    first.finish();
+    await tester.pump();
+    engine.rotateToken();
+    await tester.pump();
+    await _settle(tester);
+    expect(tester.widget<WebViewPage>(find.byType(WebViewPage)).toStringShort(), isNot(contains('fresh')));
+    final next = _web.controllers.last;
+    expect(next.loads, [
+      _url.replace(queryParameters: {'token': 'fresh'}),
+    ]);
+    expect(_islands.destroyed, [first.webViewIdentifier]);
+    first.fail();
+    next.start();
+    next.finish();
+    await tester.pumpAndSettle();
+    expect(find.text('页面没有打开'), findsNothing);
+    expect(find.textContaining('fresh'), findsNothing);
+  });
+
+  testWidgets('the old renderer cannot change the new conversation after a reopen', (tester) async {
+    usePhoneView(tester);
+    final sessions = <String?>[];
+    await tester.pumpWidget(testApp(WebViewPage(url: _url, title: '网页版', dshWeb: true, onSession: sessions.add)));
+    await _settle(tester);
+    final first = _web.controller;
+    _islands.gone();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('重新打开'));
+    await _settle(tester);
+    _web.controllers.last.post('DshAppState', '{"session":"current"}');
+    first.post('DshAppState', '{"session":"stale"}');
+    expect(sessions, ['current']);
+  });
+
+  testWidgets('a rejected native load stops progress and lets the user retry without exposing its URL', (tester) async {
+    _web.onCreate = (page) => page.loadError = StateError('failure: $_url');
+    await _pumpPage(tester);
+    final page = _web.controller;
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('页面没有打开'), findsOneWidget);
+    expect(find.text('详情'), findsNothing);
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(find.text('页面没有打开'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    page.loadError = null;
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(page.loads, [_url, _url, _url]);
+    page.start();
+    page.finish();
+    await tester.pump();
+    expect(find.text('页面没有打开'), findsNothing);
+  });
+
+  testWidgets('only a DSH Web token login flushes cookies, once per controller', (tester) async {
+    usePhoneView(tester);
+    final root = _url.resolve('/');
+    for (final (url, dshWeb, expected) in [(_url, false, 0), (root, true, 0), (_url, true, 1)]) {
+      await tester.pumpWidget(testApp(WebViewPage(key: UniqueKey(), url: url, title: '网页版', dshWeb: dshWeb)));
+      await _settle(tester);
+      final page = _web.controllers.last;
+      page.start();
+      expect(_islands.flushes, 0);
+      page.delegate!.onPageFinished!(root.toString());
+      await tester.pump();
+      expect(_islands.flushes, expected);
+    }
+    final first = _web.controllers.last;
+    first.start();
+    first.delegate!.onPageFinished!(root.toString());
+    await tester.pump();
+    expect(_islands.flushes, 1);
+
+    _islands.gone();
+    await tester.pump();
+    await tester.tap(find.text('重新打开'));
+    await _settle(tester);
+    _web.controllers.last.delegate!.onPageFinished!(root.toString());
+    await tester.pump();
+    expect(_islands.flushes, 2);
+  });
+
+  testWidgets('a 401 after the DSH launch redirect reopens once at the original URL', (tester) async {
+    await _pumpPage(tester);
+    final first = _web.controller;
+    first.start();
+    void unauthorized(FakeWebViewController page, Uri uri) => page.delegate!.onHttpError!(
+      HttpResponseError(
+        request: WebResourceRequest(uri: uri),
+        response: const WebResourceResponse(uri: null, statusCode: 401),
+      ),
+    );
+    unauthorized(first, _url.resolve('/api/status'));
+    unauthorized(first, _url.replace(port: 3081));
+    await tester.pump();
+    expect(_web.controllers, hasLength(1));
+    unauthorized(first, _url.resolve('/'));
+    await _settle(tester);
+    expect(_web.controllers, hasLength(2));
+    final second = _web.controllers.last;
+    expect(second.loads, [_url]);
+    expect(_islands.destroyed, [first.webViewIdentifier]);
+    final request = NavigationRequest(url: _url.resolve('/').toString(), isMainFrame: true);
+    expect(await first.delegate!.navigate!(request), NavigationDecision.prevent);
+    expect(await second.delegate!.navigate!(request), NavigationDecision.navigate);
+    // Late callbacks from the error document must not finish the retry.
+    second.start();
+    first.finish();
+    first.fail();
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('页面没有打开'), findsNothing);
+    unauthorized(second, _url.resolve('/'));
+    second.finish();
+    await tester.pumpAndSettle();
+    expect(_web.controllers, hasLength(2));
+    expect(find.text('页面没有打开'), findsOneWidget);
+    expect(appErrorLog.snapshot().last.message, 'DSH Web HTTP 401');
+    expect(_islands.flushes, 0);
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(second.loads, [_url, _url]);
+    second.start();
+    second.delegate!.onPageFinished!(_url.resolve('/').toString());
+    await tester.pump();
+    expect(_islands.flushes, 1);
+    expect(find.text('页面没有打开'), findsNothing);
+  });
+
+  testWidgets('only a rejected local engine launch offers local login help', (tester) async {
+    usePhoneView(tester);
+    await tester.pumpWidget(
+      testApp(const LocalWebScreen(), overrides: ChatHarness(runtime: _LocalEngine.new).overrides),
+    );
+    await _settle(tester);
+    final page = _web.controller;
+    void fail(Uri? uri, int status) => page.delegate!.onHttpError!(
+      HttpResponseError(
+        request: uri == null ? null : WebResourceRequest(uri: uri),
+        response: WebResourceResponse(uri: null, statusCode: status),
+      ),
+    );
+    final hint = find.textContaining('本机引擎拒绝了网页登录');
+    page.start();
+    fail(_url.resolve('/api/plugins'), 401);
+    fail(_url.replace(port: 3081), 403);
+    fail(_url.resolve('/?plugin=example'), 401);
+    await tester.pump();
+    expect(find.text('页面没有打开'), findsNothing);
+    for (final (uri, status, showHelp) in [
+      (_url, 401, true),
+      (_url.resolve('/'), 403, true),
+      (null, 401, false),
+      (_url, 503, false),
+    ]) {
+      page.start();
+      await tester.pump();
+      fail(uri, status);
+      page.finish();
+      await tester.pumpAndSettle();
+      expect(find.text('页面没有打开'), findsOneWidget);
+      expect(hint, showHelp ? findsOneWidget : findsNothing);
+      expect(appErrorLog.snapshot().last.message, 'DSH Web HTTP $status');
+      await tester.tap(find.text('详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('HTTP $status'), findsOneWidget);
+      expect(find.textContaining('token='), findsNothing);
+      await tester.tap(find.text('重试'));
+      await _settle(tester);
+    }
+    page.start();
+    page.finish();
+    await tester.pump();
+    expect(find.text('页面没有打开'), findsNothing);
+  });
+
+  testWidgets('SSH web ignores unrelated queries at the login path while loading', (tester) async {
+    await _pumpPage(tester);
+    final page = _web.controller;
+    page.start();
+    final before = appErrorLog.snapshot();
+    page.delegate!.onHttpError!(
+      HttpResponseError(
+        request: WebResourceRequest(uri: _url.resolve('/?plugin=example')),
+        response: const WebResourceResponse(uri: null, statusCode: 401),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('页面没有打开'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(appErrorLog.snapshot(), before);
+    page.finish();
+    await _settle(tester);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('SSH web logs only the main-frame error type and code, without the URL or description', (tester) async {
+    await _pumpPage(tester);
+    final page = _web.controller;
+    page.start();
+    void fail(bool mainFrame) => page.delegate!.onWebResourceError!(
+      WebResourceError(
+        errorCode: -6,
+        errorType: WebResourceErrorType.connect,
+        isForMainFrame: mainFrame,
+        url: _url.toString(),
+        description: 'private reason at $_url',
+      ),
+    );
+
+    final before = appErrorLog.snapshot();
+    fail(false);
+    await tester.pump();
+    expect(find.text('页面没有打开'), findsNothing);
+    expect(appErrorLog.snapshot(), before);
+    fail(true);
+    await tester.pumpAndSettle();
+    expect(find.text('页面没有打开'), findsOneWidget);
+    expect(appErrorLog.snapshot().last.message, 'DSH Web connect (-6)');
+    await tester.tap(find.text('详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('connect (-6)'), findsOneWidget);
+    expect(find.textContaining('private reason'), findsNothing);
+    expect(find.textContaining('token='), findsNothing);
+  });
+
+  testWidgets('a rejected SSH web login shows the host-specific recovery hint and never logs the query', (
+    tester,
+  ) async {
+    usePhoneView(tester);
+    await tester.pumpWidget(testApp(WebViewPage(url: _url, title: '网页版', dshWeb: true, unauthorizedHint: '核对实例令牌')));
+    await _settle(tester);
+    final first = _web.controller;
+    first.start();
+    first.delegate!.onHttpError!(
+      HttpResponseError(
+        request: WebResourceRequest(uri: _url),
+        response: const WebResourceResponse(uri: null, statusCode: 401),
+      ),
+    );
+    first.finish();
+    await tester.pumpAndSettle();
+    expect(_web.controllers, hasLength(1));
+    expect(find.text('页面没有打开'), findsOneWidget);
+    expect(find.text('核对实例令牌'), findsOneWidget);
+    expect(appErrorLog.snapshot().last.message, 'DSH Web HTTP 401');
+    for (final status in [403, 503]) {
+      await tester.tap(find.text('重试'));
+      await _settle(tester);
+      first.start();
+      first.delegate!.onHttpError!(
+        HttpResponseError(
+          request: WebResourceRequest(uri: _url),
+          response: WebResourceResponse(uri: null, statusCode: status),
+        ),
+      );
+      first.finish();
+      await tester.pumpAndSettle();
+      expect(find.text('核对实例令牌'), findsNothing);
+      expect(find.text('检查网络或引擎状态后再试'), findsOneWidget);
+    }
+  });
+
+  for (final hasUrl in [true, false]) {
+    testWidgets('DSH HTTP launch failure offers retry without exposing the token (URL: $hasUrl)', (tester) async {
+      await _pumpPage(tester);
+      final page = _web.controller;
+      page.start();
+      void failed(Uri? uri) => page.delegate!.onHttpError?.call(
+        HttpResponseError(
+          request: uri == null ? null : WebResourceRequest(uri: uri),
+          response: const WebResourceResponse(uri: null, statusCode: 503),
+        ),
+      );
+      failed(_url.resolve('/favicon.ico'));
+      await tester.pump();
+      expect(find.text('页面没有打开'), findsNothing);
+      failed(hasUrl ? _url : null);
+      page.finish();
+      await tester.pumpAndSettle();
+      expect(find.text('页面没有打开'), findsOneWidget);
+      await tester.tap(find.text('详情'));
+      await tester.pumpAndSettle();
+      expect(find.text('HTTP 503'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await _settle(tester);
+      page.start();
+      page.finish();
+      failed(null);
+      await tester.pumpAndSettle();
+      expect(find.text('页面没有打开'), findsNothing);
+      expect(page.loads, [_url, _url]);
+    });
+  }
+
+  testWidgets('a failed navigation delegate never opens DSH outside its guard and can be recreated', (tester) async {
+    _web.onCreate = (page) => page.delegateError = StateError('platform failed');
+    await _pumpPage(tester);
+    final broken = _web.controller;
+    expect(broken.loads, isEmpty);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    _web.onCreate = null;
+    await tester.tap(find.text('重新打开'));
+    await _settle(tester);
+    expect(_web.controllers.last.loads, [_url]);
+    expect(_islands.destroyed, [broken.webViewIdentifier]);
   });
 
   testWidgets('leaving the page destroys its WebView once it is out of the tree', (tester) async {
@@ -153,6 +671,29 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
   });
 
+  testWidgets('input arriving at page finish waits for the bridge and its queued new chat', (tester) async {
+    final link = DshWebLink();
+    await _pumpPage(tester, link: link);
+    final page = _web.controller;
+    await link.open(const DshWebTarget(newSession: true));
+    page.finish();
+    final result = link.compose('selected text');
+    const prefix = 'window.__dshAppCompose && window.__dshAppCompose(';
+    int startOf(String marker) => page.scripts.indexWhere((s) => s.startsWith(marker));
+    for (var i = 0; i < 40 && (startOf(prefix) < 0 || startOf('window.__dshAppOpen &&') < 0); i++) {
+      await _settle(tester);
+    }
+    final script = page.scripts.singleWhere((s) => s.startsWith(prefix));
+    final draft = jsonDecode(script.substring(prefix.length, script.length - 2)) as Map;
+    page.post('DshAppCompose', jsonEncode({'text': true, 'files': 0, 'requestId': ?draft['requestId']}));
+    expect((await result).text, isTrue);
+    final installed = page.scripts.indexWhere((s) => s.contains('window.__dshAppCompose ='));
+    expect(installed, isNonNegative);
+    final target = startOf('window.__dshAppOpen &&');
+    expect(target, greaterThan(installed));
+    expect(startOf(prefix), greaterThan(target));
+  });
+
   testWidgets('an old finish cannot spend a queued target on the loading replacement', (tester) async {
     final link = DshWebLink();
     await _pumpPage(tester, link: link);
@@ -218,6 +759,8 @@ void main() {
     expect(find.text('重新打开'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
+    const external = NavigationRequest(url: 'https://example.org/', isMainFrame: true);
+    expect(await page.delegate!.navigate!(external), NavigationDecision.prevent);
     page.start();
     page.delegate!.onProgress!(90);
     page.finish();

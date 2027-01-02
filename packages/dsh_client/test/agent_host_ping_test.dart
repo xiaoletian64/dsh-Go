@@ -46,6 +46,36 @@ void main() {
     );
   });
 
+  test('starting DSH preserves host error codes separately from display and log text', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    String? code;
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response
+        ..statusCode = 409
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'error': {'code': ?code, 'message': 'cannot start'},
+          }),
+        );
+      await request.response.close();
+    });
+    final connection = DshConnection(Uri(scheme: 'http', host: '127.0.0.1', port: server.port));
+    addTearDown(connection.close);
+    for (code in ['not-installed', 'stopped', 'unrecognized server detail', null]) {
+      await expectLater(
+        connection.startDshOnComputer(),
+        throwsA(
+          isA<DshHttpException>()
+              .having((e) => e.code, 'code', code)
+              .having((e) => e.toString(), 'diagnostic', 'DshHttpException(409): cannot start'),
+        ),
+      );
+    }
+  });
+
   test('GatewayState, GatewayDevice, and GatewayPairing implement value equality', () {
     final t1 = DateTime.utc(2026, 12, 16, 12, 0);
     final t2 = DateTime.utc(2026, 12, 16, 12, 5);

@@ -1,19 +1,25 @@
 // How far the app has got on its way to its first page, on iOS. A step that hangs before runApp
 // would otherwise leave the launch screen up for good, and with a TestFlight build there's no
 // console to read: StartupWatch (ios/Runner/LaunchChannel.swift) puts this on the screen if the
-// app doesn't get there. Other platforms run the steps as they always did.
+// app doesn't get there. Android and HarmonyOS share the deadline and use the app error log.
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart';
 
+import '../app_platform.dart';
+import '../diagnostics/app_error_log.dart';
+import '../diagnostics/redact.dart';
+
 abstract final class StartupTrace {
   static const _channel = MethodChannel('dsh/startup');
 
   /// How long one step may hold up the first frame. Each normally takes a few milliseconds.
+  static const deadline = Duration(seconds: 4);
+
   @visibleForTesting
-  static Duration limit = const Duration(seconds: 4);
+  static Duration limit = deadline;
 
   static bool get _on => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -33,19 +39,26 @@ abstract final class StartupTrace {
     mark('error: ${line.length > 160 ? '${line.substring(0, 159)}…' : line}');
   }
 
-  /// The first page is up and nothing lies over it any more. The watch has done its job, and
-  /// nothing is noted after this.
+  /// The first page is ready and the launch overlay has left or is playing the user's media.
+  /// The watch has done its job, and nothing is noted after this.
   static void finished() {
     if (!_on || _over) return;
     _over = true;
     unawaited(_send('finished', null));
   }
 
-  /// One thing the first frame waits for. On iOS it can't stop the app from starting: a step that
-  /// hangs or throws is noted and the app goes on without it, with [onLate] called when it hung,
-  /// since it may yet finish later (the app has moved on by then).
+  static void _failure(String message, StackTrace stack) {
+    if (_on) {
+      mark(message);
+    } else {
+      appErrorLog.record(AppErrorSource.platform, 'Startup $message', stack);
+    }
+  }
+
+  /// A hung platform channel must not hold the first frame on mobile.
+  /// [onLate] lets a step discard a reply that outlives the deadline.
   static Future<void> step(String name, Future<Object?> Function() run, {void Function()? onLate}) async {
-    if (!_on) {
+    if (!_on && defaultTargetPlatform != TargetPlatform.android && appOperatingSystem != 'ohos') {
       await run();
       return;
     }
@@ -53,11 +66,11 @@ abstract final class StartupTrace {
     try {
       await run().timeout(limit);
       mark('$name ok');
-    } on TimeoutException {
+    } on TimeoutException catch (_, stack) {
       onLate?.call();
-      mark('$name timed out');
-    } on Object catch (error) {
-      mark('$name failed: $error');
+      _failure('$name timed out', stack);
+    } on Object catch (error, stack) {
+      _failure('$name failed: ${redactDiagnostics(error.toString())}', stack);
     }
   }
 

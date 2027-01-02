@@ -1,0 +1,13 @@
+# The optional tool has an isolated provider, outside Android's drawer overlay.
+# Use the same lazy on-disk index only on Android (android-search-overlay-home.test.mjs).
+--- a/node_modules/@deepseek-ai/dsh-experimental-session-search/cordis.patch.yml
++++ b/node_modules/@deepseek-ai/dsh-experimental-session-search/cordis.patch.yml
+@@ -8,7 +8,7 @@
+         - id: optional-session-query-sqlite
+           name: '@deepseek-ai/dsh-session-query-sqlite'
+           config:
+-            path: ':memory:'
++            path: !!js "process.env.DSH_GO_RUNTIME_ROOT ? dshHomePath('session-search.sqlite') : ':memory:'"
+             openAt: first-search
+         - id: optional-tool-session-query
+           name: '@deepseek-ai/dsh-tool-session-query'

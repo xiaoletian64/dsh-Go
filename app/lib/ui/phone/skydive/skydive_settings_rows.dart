@@ -131,7 +131,10 @@ class _SettingsRows extends ConsumerWidget {
           active: s.sessionActive,
           voice: s.voiceEnabled || s.activeVoiceEnabled,
           playback: s.voicePlayback,
-          account: s.credentials,
+          account: s.gateway == null && !s.gatewayUnreadable ? s.credentials : null,
+          service: s.gateway?.endpoint,
+          unreadable: s.gatewayUnreadable,
+          locked: !s.loaded || s.authBusy || s.probing || s.sessionActive,
           authBusy: s.authBusy,
           // Only while a sign-in is under way: what it is waiting for, or what went wrong.
           login: s.pendingSession == null ? null : s.authNotice,
@@ -159,6 +162,13 @@ class _SettingsRows extends ConsumerWidget {
           title: l10n.skydiveExperiment,
           value: s.prefer,
           onChanged: ctrl.setUseAsExperimentalChannel,
+        ),
+        ListPageRow(
+          key: const ValueKey('skydive-service'),
+          title: l10n.skydiveService,
+          subtitle: s.unreadable ? l10n.skydiveGatewayError : s.service?.toString() ?? 'ChatGPT',
+          subtitleMaxLines: 3,
+          onTap: s.locked ? null : () => _pickService(context),
         ),
         if (account != null)
           ListPageRow(

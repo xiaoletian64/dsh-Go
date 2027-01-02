@@ -14,13 +14,14 @@ async function fixture(t) {
     session.append('turn/start', { turn: 1 });
     session.append('user/message', llm.createUserMessage({ content, source: { kind: 'user' } }), { surfaceOp: 'append' });
   }
-  function response(value) {
+  function response(value, replayState) {
+    const content = (Array.isArray(value) ? value : [value]).map(text => ({ type: 'text', text }));
     const stream = new llm.AssistantStreamAccumulator();
-    stream.push({ time: 1, chunk: { type: 'text-delta', index: 0, text: value } });
-    stream.push({ time: 2, chunk: { type: 'finish', reason: { kind: 'stop' } } });
+    content.forEach(({ text }, index) => stream.push({ time: index + 1, chunk: { type: 'text-delta', index, text } }));
+    stream.push({ time: content.length + 1, chunk: { type: 'finish', reason: { kind: 'stop' } } });
     session.append('assistant/message', { turn: 1, step: 1,
-      message: llm.createAssistantMessage({ source: { provider: 'own-fixture', model: 'own-model' },
-        content: [{ type: 'text', text: value }] }), stream: stream.snapshot(),
+      message: llm.createAssistantMessage({ content,
+        source: { provider: 'own-fixture', model: 'own-model', ...(replayState && { replayState }) } }), stream: stream.snapshot(),
     }, { surfaceOp: 'append' });
   }
   const end = () => session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
@@ -74,6 +75,35 @@ test('multiblock whitespace and response commit preserve three wire changes', as
   assert.equal(f.view()[0].response, 'final answer 🙂');
 });
 
+// A single Responses message can include several visible text parts. Only
+// explicit phases from matching pi-ai v2 replay metadata guide the preview.
+const tagged = (phase, id) => ({ type: 'text', textSignature: JSON.stringify({ v: 1, phase, id }) });
+const replay = { kind: 'pi-ai', version: 2, api: 'openai-responses', provider: 'own-fixture',
+  model: 'own-model', stopReason: 'stop' };
+const progress = tagged('commentary', 'msg-1'), answer = tagged('final_answer', 'msg-2');
+for (const [name, parts, blocks, expected, response = replay] of [
+  ['explicit final text wins', ['Progress. '.repeat(20), 'Answer.', 'More.'], [progress, answer, tagged('final_answer', 'msg-3')], 'Answer. More.'],
+  ['a later progress note', ['Answer.', 'Next step.'], [answer, progress], 'Answer.'],
+  ['only commentary', ['First.', 'Second.'], [progress, progress], 'First. Second.'],
+  ['unmarked text', ['用户问：你好', '回答'], undefined, '用户问：你好 回答'],
+  ['unknown phase', ['Context', 'Answer'], [tagged('draft', 'msg-1'), answer], 'Context Answer'],
+  ['partial metadata', ['Context', 'Answer'], [answer], 'Context Answer'],
+  ['invalid metadata', ['Context', 'Answer'], [{ type: 'text', textSignature: '{' }, answer], 'Context Answer'],
+  ['foreign replay', ['Context', 'Answer'], [progress, answer], 'Context Answer', { ...replay, kind: 'other' }],
+]) test('response preview: ' + name, async t => {
+  const f = await fixture(t);
+  f.prompt(text('Hello'));
+  f.session.append('step/start', { turn: 1, step: 1 });
+  f.response(parts, blocks && { response, blocks });
+  f.session.append('step/end', { turn: 1, step: 1 });
+  f.end();
+  assert.equal(f.view()[0].response, expected);
+  const events = await f.session.readEvents();
+  const message = events.find(e => e.type === 'assistant/message').data.message;
+  assert.deepEqual(message.content.map(part => part.text), parts);
+  assert.deepEqual(message.source.replayState?.blocks, blocks);
+});
+
 test('actual v2 checkpoint is ignored on native cold open and source files stay unchanged', async t => {
   const f = await nativeFixture(t, { plugins: ['dsh-session-turn-outline'], cache: true });
   const fixtureFile = new URL('./fixtures/turn-outline-v2-checkpoint.json', import.meta.url);
@@ -118,7 +148,7 @@ test('actual v2 checkpoint is ignored on native cold open and source files stay 
   assert.deepEqual(await readFile(logFile), logBefore, 'Cold read does not rewrite source JSONL');
   assert.equal(await readFile(fixtureFile, 'utf8'), raw, 'Captured legacy fixture stays byte-identical');
   assert.equal(cached?.values.turnOutline, undefined, 'Wrong-version row is not served by cache-only read');
-  assert.equal(snapshot.meta.turnOutline.stateVersion, 3);
+  assert.equal(snapshot.meta.turnOutline.stateVersion, 4);
   assert.equal(snapshot.values.turnOutline[0].prompt, 'a'.repeat(48) + '…');
   assert.ok(snapshot.values.turnOutline[0].prompt.isWellFormed());
 });

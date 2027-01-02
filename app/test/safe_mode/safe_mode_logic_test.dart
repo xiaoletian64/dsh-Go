@@ -1,6 +1,7 @@
 // Safe mode, Dart side: parsing the native status, the failure card's decision table,
 // the repair prompt, and the platform-channel calls.
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/engine_control.dart';
@@ -89,7 +90,7 @@ void main() {
       expect(text, contains('b 之后升级过'));
       expect(text, contains('重新启用：c'));
       expect(text, contains('设置恢复'));
-      expect(text, contains('无需联网'));
+      expect(text, contains('不会卸载插件'));
     });
   });
 
@@ -122,6 +123,126 @@ void main() {
       final description = SafeModeActions.describeDisableThirdParty(const ['dshmarket', 'save-token']);
       expect(description, contains('dshmarket、save-token'));
       expect(description, contains('不会卸载插件'));
+    });
+
+    test('#1120 a PRoot trace assertion explains kernel compatibility unless tawcroot can recover', () {
+      for (final line in [704, 714, 723]) {
+        final failure = RuntimeFailure(
+          kind: FailureKind.launchFailed,
+          at: failedAt,
+          summary: './tracee/event.c:$line: int handle_tracee_event(Tracee *, int): assertion "IS_IN_SYSENTER(tracee)" failed',
+        );
+        final card = FailureCardModel.of(failure, lkgUseful: false);
+        expect(card.body, contains('PRoot'));
+        expect(card.body, contains('内核'));
+        expect(card.body, contains('标准跟踪'));
+        expect(card.detail, failure.summary);
+        expect(card.secondary, contains(FailureAction.remote));
+        final recovery = FailureCardModel.of(failure, lkgUseful: false, tawcRecoveryAvailable: true);
+        expect(recovery.body, contains('tawcroot'));
+        expect(recovery.primary, FailureAction.retryWithTawcroot);
+      }
+      final other = RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, summary: 'plugin IS_IN_SYSENTER(tracee)');
+      expect(FailureCardModel.of(other, lkgUseful: false).body, isNot(contains('内核')));
+    });
+
+    test('a damaged bundled overlay offers engine-only repair where available', () {
+      final failure = RuntimeFailure(
+        kind: FailureKind.launchFailed,
+        at: failedAt,
+        summary: 'failed to parse overlay /opt/dsh/node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml: YAMLException:',
+      );
+      final card = FailureCardModel.of(failure, lkgUseful: false, engineRepairAvailable: true);
+      expect(card.body, contains('仅重装引擎层'));
+      expect(card.secondary, contains(FailureAction.reinstallEngine));
+      final unavailable = FailureCardModel.of(failure, lkgUseful: false);
+      expect(unavailable.body, isNot(contains('仅重装引擎层')));
+      expect(unavailable.secondary, isNot(contains(FailureAction.reinstallEngine)));
+    });
+
+    test('an illegal instruction points to compatibility without blaming plugins or memory', () {
+      const signal = 'proot info: vpid 1: terminated with signal 4';
+      final failure = RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, exitCode: 132, summary: signal);
+      final card = FailureCardModel.of(failure, lkgUseful: true, engineRepairAvailable: true);
+      expect(card.body, contains('SIGILL'));
+      expect(card.body, contains('虚拟机'));
+      expect(card.detail, signal);
+      expect(card.primary, FailureAction.remote);
+      expect(card.secondary, contains(FailureAction.retry));
+      expect(card.secondary, isNot(contains(FailureAction.reinstallEngine)));
+      expect(card.secondary, isNot(contains(FailureAction.enterSafe)));
+      expect(card.body, isNot(contains('内存不足')));
+      final wrongExit = RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, exitCode: 1, summary: signal);
+      expect(FailureCardModel.of(wrongExit, lkgUseful: false).body, isNot(contains('SIGILL')));
+    });
+
+    test('the guest loader explains a missing libc separately from an illegal instruction', () {
+      const summary =
+          '/usr/bin/env: error while loading shared libraries: libc.so.6: cannot open shared object file: No such file or directory';
+      final failure = RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, exitCode: 127, summary: summary);
+      final card = FailureCardModel.of(failure, lkgUseful: false, engineRepairAvailable: true);
+      expect(card.body, contains('libc.so.6'));
+      expect(card.body, isNot(contains('SIGILL')));
+      expect(card.secondary, contains(FailureAction.reinstallEngine));
+    });
+
+    test('a missing import in the packaged script offers repair only when available', () {
+      const summary = 'ReferenceError: existsSync is not defined';
+      final failure = RuntimeFailure(kind: FailureKind.launchFailed, at: failedAt, exitCode: 1, summary: summary);
+      final card = FailureCardModel.of(failure, lkgUseful: false, engineRepairAvailable: true);
+      expect(card.body, contains('仅重装引擎层'));
+      expect(card.secondary, contains(FailureAction.reinstallEngine));
+      expect(FailureCardModel.of(failure, lkgUseful: false).body, isNot(contains('仅重装引擎层')));
+    });
+
+    test('zero exit after readiness alone cannot identify a system kill', () {
+      final failure = RuntimeFailure.fromMap({
+        'kind': 'killed',
+        'exitCode': 0,
+        'at': 1,
+        'upSeconds': 46,
+        'recent': ['recent-unrelated-plugin'],
+      })!;
+      final m = FailureCardModel.of(failure, lkgUseful: true);
+      expect(m.title, '引擎已退出，原因未确认');
+      expect(m.body, contains('退出码 0'));
+      expect(m.primary, FailureAction.retry);
+      expect(m.secondary, contains(FailureAction.showLog));
+      expect(failureOneLiner(failure), m.title);
+      final status = RuntimeStatus(phase: RuntimePhase.error, failure: failure);
+      expect(EngineStatusView.of(LocalRuntimeState(loaded: true, status: status)).label, m.title);
+      final killed = RuntimeFailure(kind: FailureKind.killed, at: failedAt, exitCode: 137, upSeconds: 46);
+      expect(FailureCardModel.of(killed, lkgUseful: true).title, '引擎被系统结束了');
+    });
+
+    test('#2331 exit 130 after readiness does not identify who stopped the engine', () {
+      final f = RuntimeFailure.fromMap({'kind': 'killed', 'exitCode': 130, 'at': 1, 'upSeconds': 13})!;
+      final card = FailureCardModel.of(f, lkgUseful: true);
+      expect(card.title, '引擎已退出，原因未确认');
+      expect(card.body, contains('退出码 130'));
+      expect(card.primary, FailureAction.retry);
+      expect(card.secondary, contains(FailureAction.showLog));
+      expect(failureOneLiner(f), card.title);
+      final status = RuntimeStatus(phase: RuntimePhase.error, failure: f);
+      expect(EngineStatusView.of(LocalRuntimeState(loaded: true, status: status)).label, card.title);
+      final original = AppLocale.current;
+      addTearDown(() => AppLocale.use(original));
+      for (final locale in AppLocale.all) {
+        AppLocale.use(locale);
+        expect(FailureCardModel.of(f, lkgUseful: true).body, contains('130'));
+      }
+    });
+
+    test('a PRoot main process signal shows evidence without guessing who sent it', () {
+      const summary = 'proot info: vpid 1: terminated with signal 9';
+      final f = RuntimeFailure(kind: FailureKind.killed, at: failedAt, exitCode: 137, summary: summary, upSeconds: 46);
+      final card = FailureCardModel.of(f, lkgUseful: true);
+      expect(card.title, '引擎已退出，原因未确认');
+      expect(card.detail, summary);
+      expect(card.body, isNot(contains('内存不足')));
+      expect(card.primary, FailureAction.retry);
+      expect(card.secondary, isNot(contains(FailureAction.enterSafe)));
+      expect(failureOneLiner(f), card.title);
     });
 
     test('killed by the system: restart, no safe mode', () {

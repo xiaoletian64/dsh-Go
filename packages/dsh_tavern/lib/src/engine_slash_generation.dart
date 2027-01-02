@@ -451,6 +451,7 @@ extension _SlashGenerationOperations on _ScriptCoordinator {
         model: config.model,
         deepseek: config.deepseek,
         thinking: config.thinking,
+        reasoningEffort: config.reasoningEffort,
         headers: config.headers,
         auxiliary: config.auxiliary,
       ),

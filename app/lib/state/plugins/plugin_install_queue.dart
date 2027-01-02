@@ -439,7 +439,7 @@ class PluginInstallsController extends Notifier<Map<String, PluginInstallJob>> {
       _cancelledRemovals.remove(requestId);
       unawaited(events.cancel());
       if (generation == _generation && ref.mounted) {
-        unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
+        unawaited(ref.read(installedPluginsProvider.notifier)._refreshAfterChange().catchError((Object _) {}));
       }
     }
   }

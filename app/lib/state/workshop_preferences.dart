@@ -8,17 +8,20 @@ import '../workshop/workshop_models.dart';
 
 class WorkshopPendingSubmission {
   WorkshopPendingSubmission({required this.requestId, required this.fingerprint,
-    required this.directoryName, required this.metadata, required List<String> files})
+    required this.directoryName, required this.metadata, required List<String> files, this.startedAt})
     : files = List.unmodifiable(files);
   final String requestId, fingerprint, directoryName;
   final WorkshopMetadata metadata;
   final List<String> files;
+  /// Local journal time, not a server receipt. Older records have no timestamp.
+  final DateTime? startedAt;
 
   factory WorkshopPendingSubmission.fromJson(Object? value) {
     try {
       final map = workshopMap(value);
       final id = map['requestId'], fingerprint = map['fingerprint'];
       final directory = map['directoryName'], files = map['files'];
+      final startedAt = map['startedAt'];
       if (id is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
           !workshopHash(fingerprint) || directory is! String ||
           !RegExp(r'^draft-[A-Za-z0-9_-]{1,100}$').hasMatch(directory) ||
@@ -27,6 +30,7 @@ class WorkshopPendingSubmission {
       }
       return WorkshopPendingSubmission(requestId: id, fingerprint: fingerprint as String,
         directoryName: directory, metadata: WorkshopMetadata.fromJson(map['metadata']),
+        startedAt: startedAt is String ? DateTime.tryParse(startedAt) : null,
         files: files.cast<String>());
     } on Object {
       throw const WorkshopException('workshop_preferences');
@@ -34,7 +38,8 @@ class WorkshopPendingSubmission {
   }
 
   Map<String, Object?> toJson() => {'requestId': requestId, 'fingerprint': fingerprint,
-    'directoryName': directoryName, 'metadata': metadata.toJson(), 'files': files};
+    'directoryName': directoryName, 'metadata': metadata.toJson(), 'files': files,
+    if (startedAt != null) 'startedAt': startedAt!.toUtc().toIso8601String()};
 }
 
 /// Only disclosure acknowledgements and non-secret idempotency identifiers.

@@ -243,18 +243,89 @@ class UpdateEndpoint {
   String toString() => '$id <$url>';
 }
 
+/// A GitHub accelerator takes a complete https://github.com/... URL after
+/// the prefix. Never store embedded credentials, target URLs or query strings.
+String? normalizeUpdateProxy(String input) {
+  final raw = input.trim();
+  try {
+    final uri = Uri.parse(raw);
+    if (!uri.isScheme('https') ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        RegExp(r'[\s\\]').hasMatch(raw)) {
+      return null;
+    }
+    if (RegExp(r'https?://', caseSensitive: false).hasMatch(uri.pathSegments.join('/'))) return null;
+    return '${uri.toString().replaceFirst(RegExp(r'/+$'), '')}/';
+  } on FormatException {
+    // The port and percent-encoded path segments can fail on first access.
+    return null;
+  }
+}
+
+/// One preference value keeps the previous custom address when switching modes.
+class UpdateSourcePreference {
+  const UpdateSourcePreference({this.id = 'auto', this.customPrefix});
+
+  final String id;
+  final String? customPrefix;
+
+  List<String> get stored => [id, customPrefix ?? ''];
+
+  static UpdateSourcePreference restore(List<String>? value, UpdateSources sources) {
+    if (value == null || value.length != 2) return const UpdateSourcePreference();
+    final prefix = normalizeUpdateProxy(value.last);
+    final id = value.first;
+    final known = id == 'official' || (id == 'custom' && prefix != null) || sources.accelerators.any((m) => m.id == id);
+    return UpdateSourcePreference(id: known ? id : 'auto', customPrefix: prefix);
+  }
+
+  UpdateMirror? proxy(UpdateSources sources) {
+    if (id != 'custom') return sources.accelerators.where((m) => m.id == id).firstOrNull;
+    final prefix = normalizeUpdateProxy(customPrefix ?? '');
+    return prefix == null ? null : UpdateMirror(id: id, label: Uri.parse(prefix).host, prefix: prefix);
+  }
+}
+
 /// The ordered list of update sources.
 ///
 /// Metadata ties prefer the beta channel, then our feed, then GitHub, then
 /// accelerators. A previously selected accelerator wins ties among accelerators.
 /// Downloads use the asset URL and its configured mirrors as before.
 class UpdateSources {
-  const UpdateSources({this.channel, this.feed, this.useGithubApi = true, this.mirrors = const [UpdateMirror.github]});
+  const UpdateSources({
+    this.channel,
+    this.feed,
+    this.useGithubApi = true,
+    this.mirrors = const [UpdateMirror.github],
+    this.selectedProxy,
+  });
 
   final UpdateChannel? channel;
   final Uri? feed;
   final bool useGithubApi;
   final List<UpdateMirror> mirrors;
+  final String? selectedProxy;
+
+  Iterable<UpdateMirror> get accelerators => mirrors.where((mirror) => mirror.prefix != null);
+  bool get canChooseSource => mirrors.contains(UpdateMirror.github);
+
+  UpdateSources withPreference(UpdateSourcePreference preference) {
+    if (!canChooseSource || preference.id == 'auto') return this;
+    final chosen = preference.proxy(this);
+    if (chosen == null && preference.id != 'official') return this;
+    return UpdateSources(
+      channel: channel,
+      feed: feed,
+      useGithubApi: useGithubApi,
+      mirrors: [?chosen, ...mirrors.where((m) => m.prefix == null)],
+      selectedProxy: chosen?.id,
+    );
+  }
 
   List<UpdateEndpoint> metadataEndpoints({String? preferred}) {
     final manifests = [
@@ -301,6 +372,15 @@ class UpdateSources {
           out.add(DownloadUrl(rewritten, mirrorId: mirror.id, label: mirror.label));
         }
       }
+    }
+    // A user-selected route wins over the cached mirror and a manifest's
+    // CDN link. A beta download still goes to its authenticated endpoint first.
+    if (selectedProxy case final id?) {
+      return [
+        ...out.where((u) => u.headers.isNotEmpty),
+        ...out.where((u) => u.mirrorId == id),
+        ...out.where((u) => u.headers.isEmpty && u.mirrorId != id),
+      ];
     }
     return out;
   }

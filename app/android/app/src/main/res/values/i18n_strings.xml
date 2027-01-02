@@ -2,13 +2,14 @@
 <!-- Native UI text (notifications, overlays, foreground service, toasts), read through
      i18n/AppStrings.kt so it follows the app language. English here, Chinese in values-zh/. -->
 <resources>
-    <string name="self_update_confirm_title">Install this DSH Go update?</string>
-    <string name="self_update_confirm">Channel: %1$s (UID %2$d)\nVersion: %3$s (%4$d)\nSHA-256: %5$s\n\nAllow only this verified DSH Go update. The app will close and running tasks may be interrupted. Existing app data is kept. System signature and security policies still apply; the system can still refuse installation.</string>
-    <string name="self_update_allow_once">Install this update</string>
-    <string name="self_update_wait_title">End this installation wait?</string>
-    <string name="self_update_wait_confirm">The previous request may still be running in the system installer. Clearing this local record does not cancel it. First check that no installation is in progress. Nothing is installed or retried by clearing this record.</string>
-    <string name="self_update_wait_end">Clear waiting record</string>
-    <string name="phone_shell_confirm">Run an Android system command (%1$s, UID %2$s). It may change system settings or app data. Screen-control confirmation exemptions do not apply. Allow only this command:\n\n%3$s</string>
+    <string name="self_update_confirm_title">Install this update?</string>
+    <string name="self_update_confirm">DSH Go will close and running tasks may be interrupted. Your chats and settings stay.</string>
+    <string name="self_update_confirm_detail">%3$s (%4$d) · %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">Install</string>
+    <string name="self_update_wait_title">Stop waiting for the result?</string>
+    <string name="self_update_wait_confirm">Check that the system isn’t still installing. This only clears the wait, not the installation.</string>
+    <string name="self_update_wait_end">Stop waiting</string>
+    <string name="phone_shell_confirm">Run this Android system command (%1$s, UID %2$s)? It may change system settings or app data.\n\n%3$s</string>
     <!-- background -->
     <string name="background_shizuku_missing">No available Shizuku / Sui interface detected</string>
     <string name="background_sui_stopped">The Sui interface is currently unavailable</string>
@@ -66,7 +67,7 @@
     <string name="overlay_continue">Continue</string>
     <string name="overlay_public_approval">DSH needs approval</string>
     <string name="overlay_channel">Phone control approval</string>
-    <string name="overlay_channel_description">Approve once, for this turn, or cancel DSH’s phone actions</string>
+    <string name="overlay_channel_description">Asks before DSH acts on your phone</string>
     <string name="overlay_stopped">Stopped</string>
     <string name="overlay_paused">Paused · Tap Continue to resume</string>
     <string name="overlay_pause">Pause</string>
@@ -130,6 +131,7 @@
     <string name="pet_label">Pet</string>
     <string name="pet_open_channel">Open from pet</string>
     <string name="pet_tap_open">Tap to open</string>
+    <string name="pet_open_blocked">Allow background pop-ups or notifications for DSH Go.</string>
     <string name="pet_probe_title">Fix sign-in</string>
     <string name="pet_probe_done">Done</string>
     <string name="pet_probe_public">A turn finished</string>
@@ -147,17 +149,21 @@
     <string name="pet_companion_answer">Answer her</string>
     <string name="pet_companion_typing">She’s typing</string>
     <string name="pet_companion_room">Open her room</string>
+    <string name="pet_companion_to_work">Switch to work mode</string>
+    <string name="pet_companion_to_room">Switch to room mode</string>
     <string name="pet_companion_unwatch">Stop watching the screen</string>
     <string name="pet_companion_watch">Watch the screen with me</string>
     <string name="pet_companion_tuck">Tuck her to the edge</string>
     <string name="pet_companion_hide">Hide her for an hour</string>
     <string name="pet_wheel_talk">Talk</string>
     <string name="pet_wheel_room">Her room</string>
+    <string name="pet_wheel_to_work">Work mode</string>
+    <string name="pet_wheel_to_room">Room mode</string>
     <string name="pet_wheel_unwatch">Look away</string>
     <string name="pet_wheel_watch">Watch</string>
     <string name="pet_wheel_tuck">Tuck</string>
     <string name="pet_wheel_hide">Hide 1 h</string>
-    <string name="pet_companion_unwatched">She stopped watching the screen. Long-press her and pick “Watch the screen with me” to bring it back.</string>
+    <string name="pet_companion_unwatched">Screen watching paused. To resume, long-press her and choose “Watch the screen with me” in room mode.</string>
     <string name="pet_companion_hidden">She’ll be back in an hour</string>
     <string name="pet_companion_task_done">That task is done. Want to take a look?</string>
     <string name="pet_companion_task_error">That task hit a problem. Shall we look?</string>
@@ -173,6 +179,7 @@
     <string name="pet_ask_send">Send</string>
     <string name="pet_ask_hold_to_talk">Hold to talk</string>
     <string name="pet_ask_sending">Sending</string>
+    <string name="pet_ask_open_draft">Send unconfirmed. Tap to open this draft in a new chat.</string>
     <string name="pet_ask_failed">Not sent</string>
     <string name="pet_ask_listening">Listening. Let go to finish</string>
     <string name="pet_ask_transcribing">Transcribing</string>
@@ -318,7 +325,6 @@
     <string name="service_stop_phone">Stop phone control</string>
     <string name="service_stop">Stop engine</string>
     <string name="service_package_checksum_failed">Runtime verification failed (SHA-256 mismatch). Reinstall the app</string>
-    <string name="service_storage_insufficient">Not enough storage: about %1$s MB needed, %2$s MB available</string>
     <!-- voice call -->
     <string name="voice_call_channel">Voice call</string>
     <string name="voice_call_channel_description">Ongoing notification while a voice call runs in the background</string>

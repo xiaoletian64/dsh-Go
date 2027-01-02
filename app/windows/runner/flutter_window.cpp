@@ -12,6 +12,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
 #include "windows_clipboard.h"
+#include "windows_dsh_web.h"
 #include "windows_installer.h"
 
 namespace {
@@ -144,6 +145,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::CleanupBeforeEngineTeardown() {
+  desktop_web::Close();
   alive_->store(false, std::memory_order_release);
   HWND hwnd = GetHandle();
   if (hwnd != nullptr) {
@@ -235,7 +237,30 @@ void FlutterWindow::HandleWindowsCall(
           ? std::get_if<flutter::EncodableMap>(call.arguments())
           : nullptr;
   const std::string& method = call.method_name();
-  if (method == "allowFirewall") {
+  if (method == "openDshWeb") {
+    const auto* raw_port = FindValue(args, "port");
+    const auto* port = raw_port ? std::get_if<int32_t>(raw_port) : nullptr;
+    auto read = [args](const char* key, std::wstring* out) {
+      const auto* value = FindString(args, key);
+      return value && Utf16FromUtf8(*value, out);
+    };
+    std::wstring name, value, bridge, target;
+    if (!port || *port <= 0 || *port > 65535 ||
+        !read("cookieName", &name) || !read("cookieValue", &value) ||
+        !read("bridge", &bridge) || !read("target", &target)) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply =
+        std::move(result);
+    desktop_web::Open(*port, std::move(name), std::move(value),
+                      std::move(bridge), std::move(target), [reply](bool ok) {
+                        reply->Success(flutter::EncodableValue(ok));
+                      });
+  } else if (method == "closeDshWeb") {
+    desktop_web::Close();
+    result->Success();
+  } else if (method == "allowFirewall") {
     HandleAllowFirewall(args, std::move(result));
   } else if (method == "trayInit") {
     HandleTrayInit(args, std::move(result));

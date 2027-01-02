@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import io.github.ccch1mneyyy.dsh_app.files.saf.HomeBackup
 import io.github.ccch1mneyyy.dsh_app.files.saf.RootMaintenanceActiveException
 import io.github.ccch1mneyyy.dsh_app.files.saf.SafDocumentsUi
 import android.net.Uri
@@ -18,6 +19,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import android.provider.Settings
 import io.github.ccch1mneyyy.dsh_app.MainActivity
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -42,6 +44,7 @@ class RuntimePlugin :
     private var sink: RuntimeController.EventSink? = null
     private var listenGen = 0L
     private var activity: ActivityPluginBinding? = null
+    private val homeBackup by lazy { HomeBackup(appContext) }
     private var pendingStorageResult: MethodChannel.Result? = null
     private var pendingLocationResult: (() -> Unit)? = null
     private var remoteCoarseRequested = false
@@ -121,19 +124,29 @@ class RuntimePlugin :
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding
         binding.addRequestPermissionsResultListener(this)
+        binding.addActivityResultListener(homeBackup)
     }
 
-    override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
-
-    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
-
-    override fun onDetachedFromActivity() {
+    override fun onDetachedFromActivityForConfigChanges() {
+        activity?.removeActivityResultListener(homeBackup)
         activity?.removeRequestPermissionsResultListener(this)
         activity = null
         finishLocationRequest()
     }
 
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
+
+    override fun onDetachedFromActivity() {
+        onDetachedFromActivityForConfigChanges()
+        homeBackup.cancelPicker()
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (BuildConfig.DSH_REMOTE_ONLY) {
+            when (call.method) {
+                "install", "start", "reset" -> return result.notImplemented()
+            }
+        }
         when (call.method) {
             "getStatus" -> {
                 val ready = boundController?.takeIf { it.isInitialProbeReady }
@@ -179,15 +192,7 @@ class RuntimePlugin :
                     if (controller.rootMaintenanceBlocksRuntime()) return result.error("root_maintenance_active", null, null)
                     // A second call must not end the running unpack's foreground service.
                     if (controller.phase == RuntimeController.Phase.INSTALLING) return result.error("install_busy", null, null)
-                    val intent = Intent(appContext, DshService::class.java).setAction(DshService.ACTION_INSTALL)
-                        .putExtra("upgrade", controller.statusSnapshot()["installedVersion"] != null)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appContext.startForegroundService(intent)
-                    else appContext.startService(intent)
                     controller.install(dropKept = call.argument<Boolean>("dropKept") == true) { error ->
-                        appContext.startService(
-                            Intent(appContext, DshService::class.java).setAction(DshService.ACTION_INSTALL_DONE)
-                                .putExtra(DshService.EXTRA_INSTALL_OK, error == null),
-                        )
                         if (error == null) result.success(null) else result.error(runtimeErrorCode(error, "install_failed"), error.message, null)
                     }
                 }
@@ -262,12 +267,28 @@ class RuntimePlugin :
                     else controller.setRootMaintenance(enabled, done)
                 }
             }
+            "backupHome" -> homeBackup.choose(activity?.activity, call.argument<Boolean>("dshOnly") == true, result)
             "openDocumentsUi" -> {
                 val raw = (call.arguments as? Map<*, *>)?.get("scope")
                 val scope = raw ?: "workspace"
                 if (scope != "workspace" && scope != "rootfs") {
                     result.error("saf_share_invalid", "unknown document scope", null)
                 } else result.success(SafDocumentsUi.open(appContext, activity?.activity, scope as String))
+            }
+            "setGuestDns" -> {
+                val servers = call.argument<List<*>>("servers")?.let(GuestSetup::decodeDnsServers)
+                if (servers == null) result.error("invalid_dns", null, null)
+                else ensureController().setGuestDns(servers) { saved ->
+                    if (saved) result.success(null) else result.error("dns_write_failed", null, null)
+                }
+            }
+            "setStartupTimeoutMinutes" -> {
+                val minutes = call.argument<Int>("minutes")
+                if (minutes == null || minutes <= 0) result.error("invalid_timeout", "Expected positive minutes", null)
+                else {
+                    ensureController().setStartupTimeoutMinutes(minutes)
+                    result.success(null)
+                }
             }
             "setDirectEngine" -> {
                 try {

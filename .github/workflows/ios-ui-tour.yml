@@ -16,25 +16,48 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ios-ui-tour-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  mac:
+    uses: ./.github/workflows/local-mac.yml
+    with:
+      priority: low
+
   tour:
-    runs-on: macos-26
+    needs: mac
+    # A throwaway VM on the local Mac while it is there; it comes with Xcode 26.5 and Flutter.
+    runs-on: ${{ needs.mac.outputs.ios || 'macos-26' }}
     timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ needs.mac.outputs.ios && '26.5' || '26.6' }}.app/Contents/Developer
       FLUTTER_VERSION: 3.47.7
       FLUTTER_SHA256: dd9da574c3168460550117eb0e8dd0313ae934fabf64a82a6d557fff5fd1422e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/app/test/**/goldens/*.png
+
+      - name: Restore the phone runner library
+        id: phone-runner
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ios/PhoneSelfRunnerNative
+          key: ${{ runner.os }}-${{ runner.arch }}-phone-runner-${{ env.DEVELOPER_DIR }}-${{ hashFiles('tooling/ios/phone-self-runner/**', 'tooling/ios/build-phone-self-runner.sh', 'LICENSE') }}
+      - name: Use the restored phone runner library
+        if: steps.phone-runner.outputs.cache-hit == 'true'
+        run: echo "DSH_PHONE_SELF_RUNNER_RESTORED=1" >> "$GITHUB_ENV"
 
       - name: Install Flutter
+        if: ${{ !startsWith(runner.name, 'dshgo-vm') }}
         run: |
           archive="flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"
           curl -fsSL -o "$RUNNER_TEMP/$archive" \
@@ -54,10 +77,17 @@ jobs:
         working-directory: app
         run: bash ../tooling/ios/build.sh --simulator --debug -t test/ios_tour/tour_main.dart
 
+      - name: Save the phone runner library
+        if: steps.phone-runner.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ios/PhoneSelfRunnerNative
+          key: ${{ steps.phone-runner.outputs.cache-primary-key }}
+
       - name: Run the tour
         run: |
           udid="$(python3 tooling/ios/engine-smoke/pick-simulator.py)"
-          xcrun simctl boot "$udid"
+          xcrun simctl boot "$udid" 2>/dev/null || true
           xcrun simctl bootstatus "$udid"
           node tooling/ios/ui-tour.mjs --simulator "$udid" --app app/build/ios/iphonesimulator/Runner.app --out "$RUNNER_TEMP/ui-tour" --video "$RUNNER_TEMP/ui-tour-video"
 

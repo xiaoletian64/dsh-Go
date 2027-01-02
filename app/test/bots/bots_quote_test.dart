@@ -72,7 +72,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byIcon(AppIcons.send));
       await tester.pumpAndSettle();
-      expect(_sends(fake).single, {'sessionId': room ? 'r1' : 'b2', 'text': '> bravo\n\n请解释'});
+      expect(_sends(fake).single, {'sessionId': room ? 'r1' : 'b2', 'requestId': isNotEmpty, 'text': '> bravo\n\n请解释'});
       expect(find.byType(QuoteChip), findsNothing);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
@@ -90,6 +90,7 @@ void main() {
     composer.controller.text = '第二条';
     composer.onSend();
     expect(_sends(fake).map((call) => call['text']), ['> 原话\n\n第一条', '第二条']);
+    expect(_sends(fake).map((call) => call['requestId']).toSet(), hasLength(2));
 
     first.completeError(StateError('first send rejected'));
     await tester.pumpAndSettle();

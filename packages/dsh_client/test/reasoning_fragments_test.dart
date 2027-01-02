@@ -26,6 +26,12 @@ void main() {
     expect(_parts('ab😀cd', limit: 3, running: true), [('ab', '', true), ('😀c', '', true), ('d', '', false)]);
   });
 
+  test('a one-unit budget keeps a pair verbatim and advances past isolated high surrogates', () {
+    expect(_parts('a😀🐋b', limit: 1), [('a', '', true), ('😀', '', false), ('🐋', '', false), ('b', '', true)]);
+    expect(_parts('\uD800x', limit: 1), [('\uD800', '', true), ('x', '', true)]);
+    expect(_parts('😀\n\nend', limit: 1).map((part) => part.$1 + part.$2).join(), '😀\n\nend');
+  });
+
   test('unpaired UTF-16 units are preserved without normalizing the source', () {
     expect(_parts('a\uD800b', limit: 2), [('a', '', true), ('\uD800b', '', true)]);
     expect(_parts('\uDC00ab', limit: 2), [('\uDC00a', '', true), ('b', '', true)]);

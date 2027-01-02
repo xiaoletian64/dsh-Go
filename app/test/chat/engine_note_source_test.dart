@@ -16,6 +16,10 @@ import 'support/pending_notice_harness.dart';
 /// Every `source.kind` DSH 0.2.1-rc.4 inserts into an inbox on its own, with
 /// the kind of text it carries (the English the model reads).
 const _engineNotes = {
+  'runtime-context': 'Working directory, date, and environment.',
+  'time-context': 'Time sampled while preparing turn 1, step 1: 09:00\nBrowser time zone for this request: UTC.',
+  'skill-catalog': 'Available skills.',
+  'plugin:openviking-memory': '<openviking-context source="session-history">history</openviking-context>',
   'user-approval': 'The approval policy changed from "ask" to "never" (changed by the user).',
   'plan-mode': 'The user switched this session to plan mode.',
   'working-directory': 'The working directory changed from "/root" to "/root/app".',
@@ -54,6 +58,52 @@ void main() {
       });
     }
   }
+
+  testWidgets('OpenViking context and identical pasted user text stay separate in the inbox', (tester) async {
+    final h = PendingNoticeHarness();
+    addTearDown(h.dispose);
+    await h.mount(tester);
+    const kind = 'plugin:openviking-memory';
+    final text = _engineNotes[kind]!;
+    h.snapshot([
+      _note(kind, extra: {'plugin': 'openviking-memory', 'form': 'instructions'}),
+      pendingMessage(id: 'mine', text: text, source: {'kind': 'user', 'rpcId': 'r1'}),
+    ], slot: 'next-turn');
+    await h.settle(tester);
+    expect(h.state.pending.map((p) => p.inboxId), ['mine']);
+    expect(find.byType(UserBubble), findsOneWidget);
+    expect(await h.chat.withdrawQueued(h.state.pending.single), isTrue);
+    expect(h.client.calls, ['remove:mine']);
+  });
+
+  testWidgets('a reasoning-only reply keeps runtime snapshots out and preserves a pasted example', (tester) async {
+    final h = PendingNoticeHarness();
+    addTearDown(h.dispose);
+    await h.mount(tester);
+    h.snapshot(const []);
+    const context = 'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.';
+    const reasoning = 'Checking the example\nresponse\nstill part of the reasoning block';
+    h.log('user/message', pendingMessage(id: 'mine', text: context, source: {'kind': 'user'}));
+    h.log('user/message', pendingMessage(text: '$context\nInjected only', source: {'kind': 'runtime-context'}));
+    h.log('assistant/message', {
+      'turn': 1,
+      'step': 1,
+      'message': {
+        'id': 'reply',
+        'role': 'assistant',
+        'content': [
+          {'type': 'reasoning', 'text': reasoning},
+        ],
+      },
+    });
+    await h.settle(tester);
+    expect(h.state.items.whereType<UserChatItem>().single.text, context);
+    expect(find.byType(UserBubble), findsOneWidget);
+    expect(find.textContaining('Injected only', findRichText: true), findsNothing);
+    final reply = h.state.items.whereType<AssistantChatItem>().single;
+    expect(reply.reasoning, reasoning);
+    expect(reply.text, isEmpty);
+  });
 
   testWidgets('a live insertion during an idle chat stays out of it too', (tester) async {
     final h = PendingNoticeHarness();
@@ -131,8 +181,13 @@ void main() {
       h.running(true);
       await h.settle(tester);
       expect(h.state.pending.map((p) => p.text), ['然后跑一下测试']);
-      expect(await h.chat.cancel(), isEmpty);
+      final stop = h.chat.cancel();
+      await tester.pump();
+      expect(h.client.calls, ['cancel:s'], reason: 'the host is still running after acknowledging cancel');
+      h.running(false);
+      await h.settle(tester);
       expect(h.client.calls, ['cancel:s', 'remove:mine', 'prompt:queue:然后跑一下测试']);
+      expect(await stop, isEmpty);
     } finally {
       await h.dispose();
     }

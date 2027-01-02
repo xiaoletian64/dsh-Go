@@ -20,13 +20,20 @@ const claimOf = (record, value) => ({taskId: record.taskId, taskRev: value.taskR
 const inputFailure = error => error?.code === 'FS_STALE_VERSION' ? 'input_changed'
   : error?.code === 'FS_TOO_LARGE' ? 'input_too_large' : error?.code === 'FS_NOT_TEXT' ? 'input_not_text' : 'input_unavailable';
 
-function deadlineTimer(controller, atMs) {
+function deadlineTimer(controller, atMs, budgetEnd = Infinity) {
   let timer;
   const tick = () => {
-    if (atMs === null || controller.signal.aborted) return;
-    const left = atMs - Date.now();
-    if (left <= 0) controller.abort(new NotesTaskError('deadline_expired', 'failed'));
-    else { timer = setTimeout(tick, Math.min(left, 2147483647)); timer.unref?.(); }
+    if (controller.signal.aborted) return;
+    // A timeout can wake early. Recheck the absolute deadline and the monotonic
+    // step reserve before stopping. If both expire together the deadline wins.
+    const deadlineLeft = atMs === null ? Infinity : atMs - Date.now();
+    const left = Math.min(deadlineLeft, budgetEnd - performance.now());
+    if (left <= 0) controller.abort(new NotesTaskError(
+      deadlineLeft <= 0 ? 'deadline_expired' : 'execution_budget_exhausted', 'failed'));
+    else if (Number.isFinite(left)) {
+      timer = setTimeout(tick, Math.min(Math.ceil(left), 2147483647));
+      timer.unref?.();
+    }
   };
   tick();
   return () => clearTimeout(timer);
@@ -60,11 +67,7 @@ export function createNotesToTodosRunner({ctx, store, execution}) {
     const claim = await store.claimStep(id, rev, key, {reserveMs,
       retryKnownSafe: step(store.stored(id), key, rev)?.state === 'waiting'});
     const start = performance.now(), clock = new AbortController();
-    // The reserve is capped at the deadline, so both can fire together; the deadline is the real reason.
-    const timeout = setTimeout(() => clock.abort(new NotesTaskError(
-      claim.deadlineAtMs !== null && Date.now() >= claim.deadlineAtMs ? 'deadline_expired' : 'execution_budget_exhausted',
-      'failed')), claim.reserveMs);
-    timeout.unref?.();
+    const stopClock = deadlineTimer(clock, claim.deadlineAtMs, start + claim.reserveMs);
     const signal = AbortSignal.any([controller.signal, clock.signal]);
     const current = read => guard(id, rev, signal, owner, read);
     let jobEntered = false;
@@ -115,7 +118,7 @@ export function createNotesToTodosRunner({ctx, store, execution}) {
           await store.wait(id, rev, error.notesReason ?? 'step_unavailable');
       }
       throw error;
-    } finally { clearTimeout(timeout); }
+    } finally { stopClock(); }
   }
 
   function artifactData(reference, verified, notes, candidate) {

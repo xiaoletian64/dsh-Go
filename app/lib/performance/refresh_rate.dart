@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../app_platform.dart';
 import 'performance_policy.dart';
 
 /// Marks a low-priority ambient animation (breathing cursor/dot, slow idle sprite)
@@ -49,7 +50,7 @@ class RefreshRateService {
 
   /// The OS by Dart's name for it, so a test can be on another one.
   @visibleForTesting
-  static String operatingSystem = Platform.operatingSystem;
+  static String operatingSystem = appOperatingSystem;
 
   /// How long after the last motion frame the preference is released.
   static const idleAfter = Duration(milliseconds: 700);
@@ -134,6 +135,7 @@ class RefreshRateService {
   /// Called by the settings row and by the stored preference after launch.
   Future<void> setMode(RefreshRateMode mode) async {
     if (_mode == mode || _systemDecides) return;
+    final releaseAndroid = _active && operatingSystem == 'android' && mode != RefreshRateMode.auto;
     _mode = mode;
     _idle?.cancel();
     _idle = null;
@@ -142,6 +144,16 @@ class RefreshRateService {
       _motionRun = 0;
     }
     _sendMode();
+    // Android keeps the last motion flag across modes, even after we cancel the idle timer.
+    if (releaseAndroid) _sendActive(false);
+  }
+
+  /// Android can replace its activity while the same Flutter engine keeps drawing.
+  /// Replay both mode and motion in case the activity missed either edge.
+  void restoreAndroidVote() {
+    if (!_started || operatingSystem != 'android') return;
+    _sendMode();
+    if (_mode == RefreshRateMode.auto) _sendActive(_active);
   }
 
   void _onFrame(Duration timeStamp) {

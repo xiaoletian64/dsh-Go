@@ -244,6 +244,30 @@ test('B3: run.mjs exits immediately when stop file appears before RESTART or dur
   assert.equal(readFileSync(countFile, 'utf8').trim().split('\n').length, 1);
 });
 
+test('run.mjs counts early failures per build when an upgrade races a crash (#4059)', { timeout: 15_000 }, async t => {
+  const root = makeDir(t);
+  const runner = join(root, 'run.mjs');
+  const state = join(root, 'state.json'), trace = join(root, 'trace');
+  const current = { hash: 'new' }, previous = { hash: 'old' };
+  writeFileSync(runner, readFileSync(RUNNER_SRC, 'utf8'));
+  writeFileSync(state, JSON.stringify({ current: previous }));
+  for (const version of [previous, current]) {
+    const bin = join(root, 'versions', version.hash, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'dsh-go-agents.js'), `
+      const fs = require('node:fs'), trace = ${JSON.stringify(trace)}, hash = ${JSON.stringify(version.hash)};
+      const seen = fs.existsSync(trace) && fs.readFileSync(trace, 'utf8').includes(hash);
+      fs.appendFileSync(trace, hash + '\\n');
+      if (seen) process.exit(0);
+      if (hash === 'old') fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(${JSON.stringify({ current, previous })}));
+      process.exit(1);
+    `);
+  }
+  await execFileAsync(process.execPath, [runner], { timeout: 10_000 });
+  assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n'), ['old', 'new', 'new']);
+  assert.deepEqual(JSON.parse(readFileSync(state, 'utf8')), { current, previous });
+});
+
 test('B3: hub.dispose() releases a permanently hung background detection after the grace timeout', async t => {
   const dataRoot = makeDir(t);
   let entered;

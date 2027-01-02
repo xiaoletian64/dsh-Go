@@ -57,6 +57,8 @@ class EntryActivity : Activity() {
                     intent.getStringExtra(EXTRA_SESSION)?.let { putExtra(ShortcutsPlugin.EXTRA_SESSION, it) }
                     intent.getStringExtra(EXTRA_HOST)?.let { putExtra(ShortcutsPlugin.EXTRA_HOST, it) }
                     if (kind == ShortcutsPlugin.KIND_CHAT) {
+                        if (intent.getBooleanExtra(ShortcutsPlugin.EXTRA_PHONE_RETURN, false))
+                            putExtra(ShortcutsPlugin.EXTRA_PHONE_RETURN, true)
                         intent.getStringExtra(ShortcutsPlugin.EXTRA_DRAFT)?.let { putExtra(ShortcutsPlugin.EXTRA_DRAFT, it) }
                     }
                     // 问一句's text the pet couldn't send: into the composer, unsent. Only from the pet.
@@ -123,11 +125,13 @@ class EntryActivity : Activity() {
         fun screenshot(context: Context, path: String): Intent =
             Intent(context, EntryActivity::class.java).setAction(ACTION_SCREENSHOT).putExtra(EXTRA_PATH, path)
 
-        fun openChat(context: Context, sessionId: String, host: String?, draftId: String? = null): Intent =
+        fun openChat(context: Context, sessionId: String, host: String?, draftId: String? = null,
+                     phoneReturn: Boolean = false): Intent =
             Intent(context, EntryActivity::class.java).setAction(ACTION_OPEN_CHAT).apply {
                 putExtra(EXTRA_SESSION, sessionId)
                 if (host != null) putExtra(EXTRA_HOST, host)
                 if (draftId != null) putExtra(ShortcutsPlugin.EXTRA_DRAFT, draftId)
+                if (phoneReturn) putExtra(ShortcutsPlugin.EXTRA_PHONE_RETURN, true)
             }
     }
 }

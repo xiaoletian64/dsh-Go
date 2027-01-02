@@ -8,3 +8,9 @@ String formatTokens(int value) {
   if (value >= 1024 && value % 1024 == 0) return '${value ~/ 1024}K';
   return '$value';
 }
+
+/// `12%`;大于 0 但不到 1% 时写 `<1%`。
+String formatPercent(double fraction) {
+  if (fraction > 0 && fraction < 0.01) return '<1%';
+  return '${(fraction * 100).round()}%';
+}

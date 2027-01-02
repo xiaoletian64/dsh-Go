@@ -98,6 +98,19 @@ it('validates theme packs, referenced PNGs/fonts, and rejects undeclared extras'
   ]);
   expect(validatePack(good, metaFor(good, { kind: 'theme' }), 6)).toMatchObject({ files: 3 });
 
+  const large = Buffer.alloc(24 * 1024 * 1024);
+  large.set(otfFont);
+  const twoRoles = (uiFont: string) => zip([
+    ['theme.json', Buffer.from(JSON.stringify({ ...themeManifest, typography: { ...themeManifest.typography, uiFont } }))],
+    ['paper-bg.png', png(4, 4)],
+    ['reading.otf', large],
+    ...(uiFont === 'other.otf' ? [['other.otf', large]] as [string, Uint8Array][] : []),
+  ]);
+  const shared = twoRoles('reading.otf');
+  expect(validatePack(shared, metaFor(shared, { kind: 'theme' }), 6)).toMatchObject({ files: 3 });
+  const overBudget = twoRoles('other.otf');
+  expect(() => validatePack(overBudget, metaFor(overBudget, { kind: 'theme' }), 6)).toThrow('archive_member_size');
+
   const withExtra = zip([
     ['theme.json', Buffer.from(JSON.stringify(themeManifest))],
     ['paper-bg.png', png(4, 4)],

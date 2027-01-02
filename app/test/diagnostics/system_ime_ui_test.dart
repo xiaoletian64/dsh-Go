@@ -47,13 +47,12 @@ void main() {
     await _pump(tester, diagnostics);
     expect(channel.requests, isEmpty);
     expect(find.text(appL10n.systemImeNotCollected), findsOneWidget);
-    expect(find.text('0 / 64'), findsOneWidget);
+    expect(find.text(appL10n.systemImeClear), findsNothing);
     await tester.tap(find.text(appL10n.systemImeCollect));
     await tester.pump();
     expect(channel.requests, hasLength(1));
     expect(find.text(appL10n.systemImeCollecting), findsOneWidget);
-    await tester.ensureVisible(find.text(appL10n.systemImeClear));
-    await tester.tap(find.text(appL10n.systemImeClear));
+    await tester.tap(find.text(appL10n.commonCancel));
     await tester.pump();
     expect(channel.cancellations, greaterThanOrEqualTo(1));
     channel.requests.single.complete(systemImeEvidence());
@@ -82,7 +81,7 @@ void main() {
     await tester.tap(find.text(appL10n.systemImeCollect));
     channel.requests.last.complete(systemImeEvidence(count: 2));
     await tester.pump();
-    expect(find.text('2 / 64'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
     unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('away')))));
     await tester.pumpAndSettle();
     expect(diagnostics.evidence?.events, hasLength(2));
@@ -149,8 +148,6 @@ void main() {
     await tester.pump();
     expect(find.text(appL10n.systemImeUnavailable), findsOneWidget);
     expect(find.text(appL10n.systemImePermissions), findsOneWidget);
-    expect(find.text(appL10n.systemImePermissionsHint), findsOneWidget);
-    expect(find.text(appL10n.systemImeEvidenceLimits), findsOneWidget);
     expect(channel.requests, hasLength(1));
     expect(tester.takeException(), isNull);
   });

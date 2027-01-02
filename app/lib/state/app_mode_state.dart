@@ -1,6 +1,6 @@
 // 模式: what the app is for right now — 工作 (the DSH chat, in either 界面),
-// 伙伴 (the companion room) or 酒馆 (role play, docs/design/roleplay.md).
-// 工作 is the home; the other two are full pages over it, so everything the
+// 伙伴 (the companion room), 酒馆 (role play) or the active host’s DS Bot team.
+// 工作 is the home; the other modes are full pages over it, so everything the
 // home keeps running (links, shares, updates, notifications) keeps running.
 //
 // [AppModeState.startup] is kept: the next launch opens straight into that
@@ -12,7 +12,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum AppMode { work, companion, tavern }
+enum AppMode { work, companion, tavern, bots }
 
 class AppModeState {
   const AppModeState({this.startup = AppMode.work, this.loaded = false});
@@ -40,7 +40,7 @@ class AppModeController extends Notifier<AppModeState> {
       // No preferences backend (tests) or an unreadable store: 工作.
     }
     // A choice made while reading back wins over the stored value.
-    if (!state.loaded) state = AppModeState(startup: startup, loaded: true);
+    if (ref.mounted && !state.loaded) state = AppModeState(startup: startup, loaded: true);
   }
 
   Future<void> setStartup(AppMode mode) async {

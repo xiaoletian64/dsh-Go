@@ -65,9 +65,8 @@ String quoteLine(String quote) => quote
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
-/// The passage waiting above each conversation's composer, by draft key (the
-/// session id; `new` for the new-chat screen). Kept for the app run, like
-/// draft attachments.
+/// The passage above each composer, by the same key as its draft.
+/// Kept for the app run, like draft attachments.
 class ComposerQuotes extends Notifier<Map<String, String>> {
   @override
   Map<String, String> build() => const {};

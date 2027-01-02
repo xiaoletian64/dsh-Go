@@ -5,10 +5,10 @@ import { LIMITS } from "./limits.js";
 import { chars, cleanBlock, cleanLine, isPlainObject, toJson, truncateChars } from "./util.js";
 
 export const STATIC_TYPES = new Set(["insert", "command", "open", "link", "toast", "copy"]);
-export const ALL_TYPES = new Set([...STATIC_TYPES, "refresh", "patch"]);
+export const ALL_TYPES = new Set([...STATIC_TYPES, "replace", "refresh", "patch"]);
 /** What a deferred result may carry (protocol §4.7): no command / open / link / refresh. */
-export const DEFERRED_TYPES = new Set(["insert", "copy", "toast", "patch"]);
-const SHORTHAND = ["insert", "command", "open", "link", "toast", "copy", "refresh", "patch"];
+export const DEFERRED_TYPES = new Set(["insert", "replace", "copy", "toast", "patch"]);
+const SHORTHAND = ["insert", "replace", "command", "open", "link", "toast", "copy", "refresh", "patch"];
 const COMMAND = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const PAGE = /^(?:panel:([A-Za-z0-9][A-Za-z0-9_.-]{0,39})|canvas:([A-Za-z0-9][A-Za-z0-9_.-]{0,39})|[a-z][a-z0-9-]{0,31})$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
@@ -42,7 +42,7 @@ export function expand(result) {
 
 function fromShorthand(key, v) {
   switch (key) {
-    case "insert": case "toast": case "copy": return { type: key, text: v };
+    case "insert": case "replace": case "toast": case "copy": return { type: key, text: v };
     case "link": return { type: "link", url: v };
     case "open": return isPlainObject(v)
       ? { type: "open", page: v.page, ...(v.params !== undefined ? { params: v.params } : {}) }
@@ -83,7 +83,7 @@ function validateOpenParams(page, raw) {
       out.initialInput = raw.initialInput;
     }
   } else if (page === "session") {
-    for (const k of keys) if (k !== "sessionId" && k !== "messageId") return { error: `open(session) does not accept params.${k}` };
+    for (const k of keys) if (k !== "sessionId" && k !== "messageId" && k !== "turn") return { error: `open(session) does not accept params.${k}` };
     if (typeof raw.sessionId !== "string" || raw.sessionId.length === 0 || raw.sessionId.length > 256 || CTRL.test(raw.sessionId)) {
       return { error: "open(session).params.sessionId is required" };
     }
@@ -93,6 +93,12 @@ function validateOpenParams(page, raw) {
         return { error: "open(session).params.messageId is invalid" };
       }
       out.messageId = raw.messageId;
+    }
+    if (raw.turn !== undefined) {
+      if (!Number.isSafeInteger(raw.turn) || raw.turn < 1 || raw.messageId !== undefined) {
+        return { error: "open(session) expects a positive turn number or a messageId" };
+      }
+      out.turn = raw.turn;
     }
   } else if (page === "session-detail") {
     for (const k of keys) if (k !== "sessionId" && k !== "tab") return { error: `open(session-detail) does not accept params.${k}` };
@@ -307,14 +313,20 @@ export function validate(e, opts) {
   if (opts.fileResult && !["patch", "refresh", "toast"].includes(e.type)) return bad(`${e.type} is not allowed in a file selection callback`);
   const allowed = opts.static ? STATIC_TYPES : opts.deferred ? DEFERRED_TYPES : ALL_TYPES;
   if (!ALL_TYPES.has(e.type)) return { issue: { code: "unknown-effect", message: `unknown effect type ${JSON.stringify(e.type).slice(0, 40)}`, violation: false } };
-  if (!allowed.has(e.type)) return bad(opts.deferred ? `${e.type} is not allowed in a deferred result (only insert, copy, toast, patch)` : `${e.type} is not allowed here`);
+  if (!allowed.has(e.type)) return bad(opts.deferred ? `${e.type} is not allowed in a deferred result (only insert, replace, copy, toast, patch)` : `${e.type} is not allowed here`);
   const ownPanel = (id) => typeof id === "string" && ID.test(id) && opts.panels.has(id);
   switch (e.type) {
-    case "insert": case "copy": {
+    case "insert": case "replace": case "copy": {
+      if (e.type === "replace") {
+        if (!opts.capabilities?.features?.includes("draft.replace")) {
+          return { issue: { code: "unknown-effect", message: "draft.replace is not supported by this app; dropped", violation: false } };
+        }
+        if (!opts.draftGesture) return bad("replace needs a composer tap that supplied the draft");
+      }
       if (typeof e.text !== "string") return bad(`${e.type}.text must be a string`);
       const text = cleanBlock(e.text);
-      const max = e.type === "insert" ? LIMITS.insertChars : LIMITS.copyChars;
-      if (text === "" || chars(text) > max) return bad(`${e.type}.text must be 1-${max} characters`);
+      const max = e.type === "copy" ? LIMITS.copyChars : LIMITS.insertChars;
+      if ((e.type === "replace" ? !text.trim() : !text) || chars(text) > max) return bad(`${e.type}.text must be 1-${max} characters`);
       return { effect: { type: e.type, text } };
     }
     case "toast": {

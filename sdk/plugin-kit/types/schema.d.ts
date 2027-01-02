@@ -513,8 +513,8 @@ export type ManifestIconName = string
 
 export type ManifestCapability = "audio" | "voice" | "micro" | "overlay" | "files" | "host-root" | "canvas" | "hooks" | "before-send" | "attach"
 
-/** App-negotiated feature names usable in `requires` and WS hello/welcome `features` (includes app-side features `prompt` and `open-params` that are not declared in `capabilities`). */
-export type ManifestFeature = "audio" | "voice" | "micro" | "overlay" | "files" | "host-root" | "canvas" | "hooks" | "before-send" | "attach" | "prompt" | "open-params"
+/** App-negotiated feature names usable in `requires` and WS hello/welcome `features` (includes app-side features `prompt`, `open-params` and `draft.replace` that are not declared in `capabilities`). */
+export type ManifestFeature = "audio" | "voice" | "micro" | "overlay" | "files" | "host-root" | "canvas" | "hooks" | "before-send" | "attach" | "prompt" | "open-params" | "draft.replace"
 
 /** Optional backend filter (dsh, external, * or backend id); omitted means ["dsh"]. */
 export type ManifestBackends = string[]
@@ -544,8 +544,19 @@ export interface ManifestAction {
 export interface ManifestStrip {
   id: ManifestId
   icon?: ManifestIconName
-  /** Static fallback, <= 24 characters. */
+  /** Use a compact progress ring instead of the default pill. */
+  shape?: "pill" | "ring"
+  tone?: "good" | "warn" | "bad" | "info" | "muted"
+  /** Completion for a ring strip, from 0 to 1. */
+  progress?: number
+  /** Static fallback, <= 60 characters. */
   text?: ManifestText
+  /** One line with 2 or 3 labels sharing the 60-character strip budget. */
+  segments?: Array<{
+    text: ManifestText
+    tone?: "good" | "warn" | "bad" | "info" | "muted"
+    align?: "left" | "center" | "right"
+  }>
   /** Own panel opened on tap. */
   panel?: ManifestId
   backends?: ManifestBackends
@@ -944,7 +955,7 @@ export interface InvokeResponse {
 
 export type InvokeError = ContributionsError
 
-export type InvokeEffect = InvokeInsert | InvokeCommand | InvokeOpen | InvokeLink | InvokeToast | InvokeCopy | InvokeRefresh | InvokePatch | InvokeAudio | InvokeVoice | InvokeOverlay | InvokePickFile | InvokePickImage | InvokeHostRoot | InvokeAttach | InvokePrompt
+export type InvokeEffect = InvokeInsert | InvokeReplace | InvokeCommand | InvokeOpen | InvokeLink | InvokeToast | InvokeCopy | InvokeRefresh | InvokePatch | InvokeAudio | InvokeVoice | InvokeOverlay | InvokePickFile | InvokePickImage | InvokeHostRoot | InvokeAttach | InvokePrompt
 
 /** Effects allowed in a manifest action's static `effect` (no refresh / patch / prompt / stage attach). */
 export type InvokeStaticEffect = InvokeInsert | InvokeCommand | InvokeOpen | InvokeLink | InvokeToast | InvokeCopy | InvokeStaticAttach
@@ -952,6 +963,12 @@ export type InvokeStaticEffect = InvokeInsert | InvokeCommand | InvokeOpen | Inv
 /** Put text into the composer at the cursor. Never sends. */
 export interface InvokeInsert {
   type: "insert"
+  text: string
+}
+
+/** Replace the unedited draft from a composer tap with draft.replace negotiated. Never sends. */
+export interface InvokeReplace {
+  type: "replace"
   text: string
 }
 
@@ -1046,7 +1063,7 @@ export interface InvokePrompt {
 }
 
 /** Effects a deferred result may carry (§4.7). */
-export type InvokeDeferredEffect = InvokeInsert | InvokeCopy | InvokeToast | InvokePatch | InvokeAttach
+export type InvokeDeferredEffect = InvokeInsert | InvokeReplace | InvokeCopy | InvokeToast | InvokePatch | InvokeAttach
 
 export type InvokeAudio = {
   type: "audio"
@@ -1309,7 +1326,18 @@ export interface ContributionsAction {
 export interface ContributionsStrip {
   id: ContributionsId
   icon?: ContributionsIconName
+  /** Use a compact progress ring instead of the default pill. */
+  shape?: "pill" | "ring"
+  tone?: "good" | "warn" | "bad" | "info" | "muted"
+  /** Completion for a ring strip, from 0 to 1. */
+  progress?: number
   text?: string | null
+  /** One line with 2 or 3 labels sharing the 60-character strip budget. */
+  segments?: Array<{
+    text: string
+    tone?: "good" | "warn" | "bad" | "info" | "muted"
+    align?: "left" | "center" | "right"
+  }>
   panel?: ContributionsId
   /** Has a panel or an on(id) handler */
   tappable?: boolean
@@ -1560,7 +1588,7 @@ export interface ContributionsLimits {
     composerAction?: 10
     messageAction?: 12
     panelTitle?: 16
-    stripText?: 24
+    stripText?: 60
     toast?: 40
     composerTool?: 8
     sessionAction?: 12
@@ -1820,7 +1848,15 @@ export type StreamDown = {
 
 /** Data model of a composer.strip subscription (§4.5). */
 export type StreamStripData = {
+  /** Completion for a ring strip, from 0 to 1. */
+  progress?: number
   text?: string | null
+  /** One line with 2 or 3 labels sharing the 60-character strip budget. */
+  segments?: Array<{
+    text: string
+    tone?: "good" | "warn" | "bad" | "info" | "muted"
+    align?: "left" | "center" | "right"
+  }>
   icon?: string
   tone?: "good" | "warn" | "bad" | "info" | "muted"
 } | null

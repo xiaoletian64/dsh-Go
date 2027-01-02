@@ -1,5 +1,9 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
+/** Called on the plugin worker. A successful request still needs a separate permission result. */
+internal inline fun sendShizukuPermissionRequest(running: Boolean, submit: () -> Unit): Boolean =
+    running && runCatching { submit(); true }.getOrDefault(false)
+
 /** The shared Shizuku API, served by the Shizuku app or by Sui; `installed` (the old field) means either is there. */
 data class ShizukuStatus(
     val installed: Boolean,

@@ -14,6 +14,26 @@ import '../plugins/native/native_taps.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
+// DSH recognizes /skill between words anywhere in a message. Also accept
+// an unspaced CJK prefix while editing and insert the boundary on pick.
+final _skillBoundary = RegExp(
+  r'[\s\p{Ideographic}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]',
+  unicode: true,
+);
+final _skillToken = RegExp(r'^[a-zA-Z0-9-]*$');
+
+int? inlineSkillStart(String text, int caret) {
+  if (caret <= 0 || caret > text.length) return null;
+  final start = text.lastIndexOf('/', caret - 1);
+  if (start <= 0 ||
+      !_skillBoundary.hasMatch(text[start - 1]) ||
+      !_skillToken.hasMatch(text.substring(start + 1, caret)) ||
+      text.substring(0, start).trim().isEmpty) {
+    return null;
+  }
+  return start;
+}
+
 /// The part kept when completing at [caret]. A known token is replaced as a
 /// whole, while an unknown token leaves the draft to the right untouched.
 ({int leading, String suffix}) slashCompletionContext(List<SlashCommand> commands, String text, int caret) {
@@ -30,6 +50,28 @@ bool slashPickInsertsText(SlashCommand command, {required bool hasSuffix}) =>
     hasSuffix ||
     command.kind == SlashCommandKind.skill ||
     ((command.kind == SlashCommandKind.host || command.kind == SlashCommandKind.plugin) && command.takesInput);
+
+/// The completion for both chat composers. Null means run the command now.
+TextEditingValue? slashPickCompletion(
+  SlashCommand command,
+  List<SlashCommand> commands,
+  TextEditingValue value, {
+  bool atCaret = true,
+}) {
+  final caret = atCaret && value.selection.isValid ? value.selection.end : value.text.length;
+  final start = command.kind == SlashCommandKind.skill ? inlineSkillStart(value.text, caret) ?? 0 : 0;
+  final (:leading, :suffix) = slashCompletionContext(commands, value.text.substring(start), caret - start);
+  if (!slashPickInsertsText(command, hasSuffix: suffix.isNotEmpty)) return null;
+  final before = value.text.substring(0, start + leading);
+  final space = start > 0 && !RegExp(r'\s$').hasMatch(before) ? ' ' : '';
+  final prefix = '$before$space/${command.name}';
+  final separator = suffix.isEmpty || !RegExp(r'^\s').hasMatch(suffix) ? ' ' : '';
+  final text = '$prefix$separator$suffix';
+  return TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: prefix.length + 1),
+  );
+}
 
 /// Runs a [SlashCommandKind.plugin] command with [args] on [backend].
 /// Shared by DSH and external-agent chat screens.
@@ -80,7 +122,7 @@ sealed class PaletteContent {
 
   /// 输入框里的内容需要面板吗(以 `/` 开头,且还在打指令名,或者首行的
   /// 已知指令有提示文案、参数还未填写)。
-  static PaletteContent? of(List<SlashCommand> commands, String text, {int? caret}) {
+  static PaletteContent? of(List<SlashCommand> commands, String text, {int? caret, bool inlineSkills = false}) {
     final draft = text;
     if (caret != null) {
       if (caret < 0 || caret > text.length) return null;
@@ -89,6 +131,14 @@ sealed class PaletteContent {
       text = text.substring(0, caret);
     }
     final input = parseSlashInput(text);
+    if (inlineSkills && (input == null || resolveSlashCommand(commands, input.token)?.kind == SlashCommandKind.skill)) {
+      final start = inlineSkillStart(text, text.length);
+      if (start != null) {
+        final skills = commands.where((c) => c.kind == SlashCommandKind.skill).toList();
+        final matches = filterSlashCommands(skills, text.substring(start + 1));
+        return matches.isEmpty ? null : PaletteMatches(matches, hasSuffix: text.length < draft.length);
+      }
+    }
     if (input == null) return null;
     if (!input.hasArgs) {
       final completion = slashCompletionContext(commands, draft, caret ?? draft.length);
@@ -149,9 +199,16 @@ final class PaletteHint extends PaletteContent {
 /// Commands with a [SlashCommand.group] are listed under their headings while
 /// nothing is typed; a filtered list is one ranked list.
 class SlashPalette extends StatelessWidget {
-  const SlashPalette({super.key, required this.content, required this.onPick, this.iconOf = slashIcon});
+  const SlashPalette({
+    super.key,
+    required this.content,
+    required this.onPick,
+    this.iconOf = slashIcon,
+    this.newChat = false,
+  });
 
   final PaletteContent content;
+  final bool newChat;
   final ValueChanged<SlashCommand> onPick;
 
   /// A row's icon (an external agent's chat has its own).
@@ -180,7 +237,7 @@ class SlashPalette extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                l10n.activitySlashNoMatch,
+                newChat ? l10n.activitySlashSkillsAfterCreate : l10n.activitySlashNoMatch,
                 style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
               ),
             ),
@@ -198,12 +255,21 @@ class SlashPalette extends StatelessWidget {
                   command.group!,
                 command,
               ],
+              if (newChat && !typed && !commands.any((c) => c.kind == SlashCommandKind.skill))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 18, 10),
+                  child: Text(
+                    l10n.activitySlashSkillsAfterCreate,
+                    style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+                  ),
+                ),
             ];
             return ListView.builder(
               shrinkWrap: true,
               padding: const EdgeInsets.symmetric(vertical: rowInset),
               itemCount: rows.length,
               itemBuilder: (context, i) => switch (rows[i]) {
+                final Widget note => note,
                 final String heading => _GroupHeading(heading),
                 final command as SlashCommand => _CommandTile(
                   command: command,

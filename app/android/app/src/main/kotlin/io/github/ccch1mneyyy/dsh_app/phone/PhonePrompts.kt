@@ -178,7 +178,7 @@ class PhonePrompts(
                 main.postDelayed(this, minOf(250, ticket.remainingMs).coerceAtLeast(1))
             }
         }
-        ticket.onFinished {
+        ticket.onDismiss {
             onMain {
                 main.removeCallbacks(tick)
                 if (display?.first === ticket) clearDisplay()
@@ -189,8 +189,11 @@ class PhonePrompts(
             tick.run()
             val overlay = PhoneRegistry.overlayGate as? PhonePromptPresenter
             if (overlay != null && show(ticket, PromptSurface.OVERLAY, overlay::showPrompt)) return@onMain
-            if (show(ticket, PromptSurface.NOTIFICATION, notifications::showPrompt)) return@onMain
-            showApp(ticket)
+            ticket.presentWithoutOverlay(
+                resumed = appResumed(),
+                dialog = { showApp(ticket) },
+                notification = { show(ticket, PromptSurface.NOTIFICATION, notifications::showPrompt) },
+            )
         }
     }
 
@@ -206,16 +209,14 @@ class PhonePrompts(
         return true
     }
 
-    private fun showApp(ticket: PromptTicket, alreadyLaunching: Boolean = false) {
-        if (!ticket.live) return
+    /** True if shown now or waiting for the requested Activity to resume. */
+    private fun showApp(ticket: PromptTicket, alreadyLaunching: Boolean = false): Boolean {
+        if (!ticket.live) return false
         val host = activity
         if (host != null && appResumed()) {
-            if (!show(ticket, PromptSurface.APP) { PhonePromptUi.showDialog(host, it) }) ticket.unavailable()
-            return
+            return show(ticket, PromptSurface.APP) { PhonePromptUi.showDialog(host, it) }
         }
-        if (!alreadyLaunching && !reopen(ticket.content.sessionId, ticket.content.host)) {
-            ticket.unavailable(); return
-        }
+        if (!alreadyLaunching && !reopen(ticket.content.sessionId, ticket.content.host)) return false
         val deadline = minOf(ticket.deadline, SystemClock.elapsedRealtime() + 3_000)
         val wait = object : Runnable {
             override fun run() {
@@ -229,6 +230,7 @@ class PhonePrompts(
         }
         main.postDelayed(wait, 100)
         ticket.onFinished { main.removeCallbacks(wait) }
+        return true
     }
 
     /** Activity PendingIntent, not a receiver/service launching an Activity on a notification tap. */
@@ -242,7 +244,7 @@ class PhonePrompts(
         else {
             p.retire()
             clearDisplay()
-            showApp(ticket, alreadyLaunching = true)
+            if (!showApp(ticket, alreadyLaunching = true)) ticket.unavailable()
         }
         return true
     }

@@ -1,7 +1,7 @@
 {
   "tavernScripts": "スクリプトライブラリ",
   "tavernScriptsEmpty": "グローバルスクリプトはまだありません",
-  "tavernScriptsEmptyMessage": "Tavern HelperからエクスポートしたスクリプトJSONをインポートできます。有効なスクリプトはフルページキャンバスで動作します。",
+  "tavernScriptsEmptyMessage": "Tavern Helper のスクリプト JSON を読み込み、全画面キャンバスで実行",
   "tavernScriptsImport": "スクリプトをインポート",
   "tavernScriptsImported": "{count}件のスクリプトをライブラリに追加しました",
   "tavernScriptsExportAll": "すべてエクスポート",

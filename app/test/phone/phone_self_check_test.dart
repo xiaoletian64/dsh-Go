@@ -217,6 +217,39 @@ void main() {
     expect(utf8.encode(report).length, lessThanOrEqualTo(diagnosticsMarkdownBytes));
   });
 
+  test('only an observed probe failure can export fixed diagnostic facts', () {
+    const failure = {
+      'stage': 'activity_ready_wait',
+      'type': 'TimeoutException',
+      'elapsedMs': 3000,
+      'message': 'private-device-content',
+    };
+    String report(Object? detail, {String state = 'fail', bool observed = true, String profile = 'probe_b'}) {
+      final step = _step('input_probe', state, observed, reason: state == 'pass' ? null : 'inputWindowNotReady')
+        ..['probeFailure'] = detail;
+      final snapshot = PhoneSelfCheckSnapshot.parse(_reply('done', profile: profile, steps: [step]));
+      return phoneSelfCheckMarkdown(snapshot);
+    }
+
+    final exported = report(failure);
+    expect(exported, contains('activity_ready_wait, TimeoutException, 3000 ms'));
+    expect(exported, isNot(contains('private-device-content')));
+    for (final text in [
+      report(failure, state: 'pass'),
+      report(failure, observed: false),
+      report(failure, profile: 'target_c2'),
+      report({...failure, 'stage': 'private-stage'}),
+      report({...failure, 'type': 'private-type'}),
+      report({...failure, 'elapsedMs': 60001}),
+      report({...failure, 'elapsedMs': '3000'}),
+      report('private-detail'),
+    ]) {
+      expect(text, isNot(contains('private-')));
+      expect(text, isNot(contains('TimeoutException')));
+      expect(text, isNot(contains('activity_ready_wait')));
+    }
+  });
+
   test('report is a bounded whitelist with no handles or raw content', () {
     const private = 'private-token-account-ocr-screen-data';
     final snapshot = PhoneSelfCheckSnapshot.parse(
@@ -498,10 +531,132 @@ void main() {
     await tester.pump();
     await tester.pump();
     final context = tester.element(find.byType(PhoneSelfCheckPanel));
-    expect(find.text(context.l10n.phoneSelfCheckReason('unavailable')), findsOneWidget);
+    expect(find.text(context.l10n.phoneSelfCheckReason('channel')), findsOneWidget);
+    expect(find.textContaining(context.l10n.phoneDndTitle), findsOneWidget);
     expect(find.byKey(const ValueKey('self-check-reason-channel')), findsNothing);
     expect(find.text('channelUnavailable'), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final stage in ['activity_start', 'input_send', 'receipt_wait', 'unrecognized']) {
+    testWidgets('technical details show only verified probe diagnostics for $stage', (tester) async {
+      final denied = stage == 'input_send' || stage == 'activity_start';
+      final reason = denied ? 'systemOperationDenied' : 'inputUnconfirmed';
+      final probe = _step('input_probe', denied ? 'fail' : 'unknown', true, reason: reason)
+        ..['probeFailure'] = {
+          'stage': stage,
+          'type': denied ? 'SecurityException' : 'TimeoutException',
+          'elapsedMs': 58,
+          'message': 'private-device-content',
+        };
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        _phone,
+        (_) async => _reply(
+          'done',
+          profile: 'probe_b',
+          steps: [
+            for (final stage in ['device', 'channel', 'display']) _step(stage, 'pass', true),
+            probe,
+            _step('cleanup', 'unknown', true, reason: 'releaseUnconfirmed'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        goldenApp(
+          brightness: Brightness.light,
+          home: const Scaffold(body: SingleChildScrollView(child: PhoneSelfCheckPanel())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = tester.element(find.byType(PhoneSelfCheckPanel)).l10n;
+      expect(find.text(l10n.phoneSelfCheckProbeScope), findsOneWidget);
+      expect(find.text(l10n.phoneSelfCheckProbeStartFailed), stage == 'activity_start' ? findsOneWidget : findsNothing);
+      expect(find.text(l10n.phoneSelfCheckProbeSendFailed), stage == 'input_send' ? findsOneWidget : findsNothing);
+      expect(find.text(l10n.phoneSelfCheckProbeNoReceipt), stage == 'receipt_wait' ? findsOneWidget : findsNothing);
+      expect(find.textContaining('TimeoutException'), findsNothing);
+      expect(find.textContaining('SecurityException'), findsNothing);
+      await openPhoneFold(tester, 'self-check-details');
+      expect(find.textContaining('private-device-content'), findsNothing);
+      expect(find.textContaining('unrecognized'), findsNothing);
+      if (stage != 'unrecognized') {
+        final type = denied ? 'SecurityException' : 'TimeoutException';
+        expect(find.text('$stage, $type, 58 ms'), findsOneWidget);
+      }
+      expect(find.text(l10n.phoneSelfCheckReason(denied ? 'denied' : 'input')), findsWidgets);
+      final cleanup = tester.widget<Text>(find.byKey(const ValueKey('self-check-step-cleanup')));
+      expect(cleanup.data, l10n.phoneSelfCheckStepState('unknown'));
+    });
+  }
+
+  test('reports separate receiver setup, missing touch receipt and denied display creation', () {
+    String report(String stage, String reason, {String state = 'fail'}) => phoneSelfCheckMarkdown(
+      PhoneSelfCheckSnapshot.parse(_reply('done', steps: [_step(stage, state, true, reason: reason)])),
+    );
+    expect(report('input_probe', 'inputWindowNotReady'), contains('| input_probe | fail | true | input_window |'));
+    expect(
+      report('input_probe', 'inputUnconfirmed', state: 'unknown'),
+      contains('| input_probe | unknown | true | input |'),
+    );
+    expect(report('display', 'systemOperationDenied'), contains('| display | fail | true | denied |'));
+  });
+
+  testWidgets('#1227 show both the failed probe and the disconnected channel, not after a refused start', (
+    tester,
+  ) async {
+    Map<String, Object?> response({bool refused = false}) => _reply(
+      'done',
+      handle: 'previous',
+      reason: refused ? 'channelUnavailable' : null,
+      steps: [
+        for (final stage in ['device', 'channel', 'display']) _step(stage, 'pass', true),
+        _step('input_probe', 'unknown', true, reason: 'inputUnconfirmed'),
+        _step('cleanup', 'unknown', false, reason: 'cleanupFailed'),
+      ],
+    )..['accepted'] = !refused;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      _phone,
+      (call) async => response(refused: call.method == 'startPhoneSelfCheck'),
+    );
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        home: const Scaffold(body: SingleChildScrollView(child: PhoneSelfCheckPanel())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(PhoneSelfCheckPanel)).l10n;
+    expect(find.text(l10n.phoneSelfCheckReason('input')), findsOneWidget);
+    expect(find.text(l10n.phoneSelfCheckReason('cleanup')), findsOneWidget);
+    expect(find.text(l10n.phoneSelfCheckProbeScope), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('self-check-start')));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.phoneSelfCheckReason('channel')), findsOneWidget);
+    expect(find.text(l10n.phoneSelfCheckReason('cleanup')), findsNothing);
+    expect(find.text(l10n.phoneSelfCheckProbeScope), findsNothing);
+  });
+
+  testWidgets('#1227 a cleanup failure alone needs a single reconnect instruction', (tester) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      _phone,
+      (_) async => _reply(
+        'done',
+        steps: [
+          for (final stage in ['device', 'channel', 'display', 'input_probe']) _step(stage, 'pass', true),
+          _step('cleanup', 'unknown', false, reason: 'cleanupFailed'),
+        ],
+      ),
+    );
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        home: const Scaffold(body: SingleChildScrollView(child: PhoneSelfCheckPanel())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(PhoneSelfCheckPanel)).l10n;
+    expect(find.text(l10n.phoneSelfCheckReason('cleanup')), findsOneWidget);
+    expect(find.text(l10n.phoneSelfCheckProbeScope), findsNothing);
   });
 
   testWidgets('actual failed step shows a fixed next-step explanation without a top reason', (tester) async {
@@ -533,6 +688,42 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('an idle template cannot be saved, but an actual start refusal can', (tester) async {
+    final report = _RecordingReport();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_phone, (call) async {
+      if (call.method == 'startPhoneSelfCheck') {
+        return _reply('idle', profile: 'probe_b', reason: 'channelUnavailable')..['accepted'] = false;
+      }
+      return _reply('idle', profile: 'probe_b');
+    });
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        home: Scaffold(
+          body: SingleChildScrollView(child: PhoneSelfCheckPanel(report: report)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openPhoneFold(tester, 'self-check-details');
+    final save = find.byKey(const ValueKey('self-check-save'));
+    expect(tester.widget<TextButton>(save).onPressed, isNull);
+    expect(report.saved, isEmpty);
+
+    final start = find.byKey(const ValueKey('self-check-start'));
+    await tester.ensureVisible(start);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(save);
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pump();
+    expect(report.saved.single.reason, 'channelUnavailable');
+    expect(phoneSelfCheckMarkdown(report.saved.single), contains('Reason: channel'));
+    report.done.complete();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('Save button is explicit and a late export cannot revive a disposed panel', (tester) async {
     final report = _RecordingReport();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -561,6 +752,62 @@ void main() {
     report.done.complete();
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('#1812 a failed first status read can be retried without starting a check', (tester) async {
+    final calls = <String>[];
+    final status = Completer<Object?>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_phone, (call) async {
+      calls.add(call.method);
+      if (calls.length == 1) throw PlatformException(code: 'disconnected');
+      return status.future;
+    });
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        home: const Scaffold(body: SingleChildScrollView(child: PhoneSelfCheckPanel())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const retry = ValueKey('self-check-retry');
+    const start = ValueKey('self-check-start');
+    expect(find.byKey(retry), findsOneWidget);
+    await tester.tap(find.byKey(retry));
+    await tester.tap(find.byKey(retry));
+    await tester.pump();
+    expect(calls, ['phoneSelfCheckStatus', 'phoneSelfCheckStatus']);
+    status.complete(_reply('idle'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(retry), findsNothing);
+    expect(tester.widget<FilledButton>(find.byKey(start)).onPressed, isNotNull);
+    expect(calls, ['phoneSelfCheckStatus', 'phoneSelfCheckStatus']);
+  });
+
+  testWidgets('#1812 explain start preconditions separately without replaying the request', (tester) async {
+    final reasons = {'foregroundRequired': 'foreground', 'receiverUnavailable': 'receiver'};
+    var starts = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_phone, (call) async {
+      if (call.method == 'phoneSelfCheckStatus') return _reply('idle');
+      expect(call.method, 'startPhoneSelfCheck');
+      return _reply('idle', reason: reasons.keys.elementAt(starts++))..['accepted'] = false;
+    });
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        home: const Scaffold(body: SingleChildScrollView(child: PhoneSelfCheckPanel())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(PhoneSelfCheckPanel)).l10n;
+    for (final reason in reasons.entries) {
+      await tester.tap(find.byKey(const ValueKey('self-check-start')));
+      await tester.pumpAndSettle();
+      expect(phoneSelfCheckReasonGroup(reason.key), reason.value);
+      expect(find.text(l10n.phoneSelfCheckReason(reason.value)), findsOneWidget);
+      expect(find.text(l10n.phoneSelfCheckReason('other')), findsNothing);
+      expect(find.byKey(const ValueKey('self-check-cancel')), findsNothing);
+    }
+    expect(starts, 2);
   });
 
   testWidgets('panel only queries until a person starts or explicitly saves', (tester) async {

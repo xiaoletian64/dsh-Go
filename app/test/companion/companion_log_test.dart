@@ -1146,6 +1146,35 @@ void main() {
     expect(find.text('这家火锅看着好辣'), findsOneWidget);
   });
 
+  testWidgets('light history keeps session boundaries between filtered results (#4263)', (tester) async {
+    final now = DateTime.now();
+    await tester.pumpWidget(
+      room([
+        CompanionLogEntry.her('旧图', at: now, lightSessionId: 'light:a', screen: true),
+        CompanionLogEntry.you('你好', at: now, lightSessionId: 'light:b'),
+        CompanionLogEntry.her('新图', at: now, lightSessionId: 'light:b', screen: true),
+        CompanionLogEntry.her('补充', at: now, lightSessionId: 'light:b', screen: true),
+      ], layout: CompanionLogLayout.full),
+    );
+    await tester.pumpAndSettle();
+    final divider = find.textContaining('新对话');
+    expect(divider, findsOneWidget);
+    expect(tester.getTopLeft(divider).dy, lessThan(tester.getTopLeft(find.text('你好')).dy));
+
+    await tester.tap(find.bySemanticsLabel('搜索聊天记录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('她看屏说的'));
+    await tester.pumpAndSettle();
+    expect(find.text('你好'), findsNothing);
+    expect(divider, findsOneWidget);
+    expect(tester.getTopLeft(divider).dy, lessThan(tester.getTopLeft(find.text('新图')).dy));
+
+    await tester.enterText(find.byType(TextField), '新');
+    await tester.pumpAndSettle();
+    expect(find.text('新图'), findsOneWidget);
+    expect(divider, findsNothing);
+  });
+
   testWidgets('the full log narrows to what she said about the screen, and to what is searched', (tester) async {
     await tester.pumpWidget(
       room(const [

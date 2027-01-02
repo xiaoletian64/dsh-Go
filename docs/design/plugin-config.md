@@ -40,6 +40,12 @@ Bridge 覆盖整个 profile（含 `webserver`/`sandbox-policy`/`dsh-app-phone` �
 4. **四层强制执行**：列表/搜索、状态层、写入层（发请求前校验抛 `PluginConfigFailure`）与页面层均独立校验。
 5. **唯一的核心行例外：MCP 服务器行**。`mcp-server-*` 行（模块 `@deepseek-ai/dsh-mcp-manager/server`，解析到安装自带的管理器包，顶层条目）以 `kind: mcp-server`、`owner: core` 列出：只读写高级项（`toolLoading`、三种超时、`reconnect`、已登录服务器的 `oauth.requestTimeoutMs` / `oauth.authorizationTimeoutMs`），其余字段和 `oauth` 本身拒绝（400），越界值带路径拒绝（422）。基本项仍只走 `connectors/saveServer`。App 只为改过的项发操作，`reconnect` 也逐个子项发；清空的项发 `unset`，恢复成下层（profile 插入时）的值，没有就去掉、用 Host 默认值，和输入框里浅色提示的值一致。App 的插件设置清单不收这类行（owner 是 core），只有自定义服务器的「高级」页用它（`app/lib/ui/plugins/mcp/mcp_server_advanced_page.dart`）；验证 `node --test runtime/tests/plugin-config-mcp-server.test.mjs`。
 
+## 4. 条件字段与模型选择
+
+字段或分组可以声明 `meta.visibleWhen`。例如 `{"path":"embedding.provider","in":["remote"]}` 表示只在当前命名空间的 `embedding.provider` 为 `remote` 时显示。路径从配置根开始，用点分隔。比较值取当前草稿覆盖后的值，字段缺省时再读声明的默认值。条件不受支持、路径未知或没有值和默认值时仍显示。隐藏分组时，搜索也会省略组内字段。显隐只控制展示，保留已存的值和未提交草稿，不执行脚本。
+
+要给两个字符串字段增加模型选择入口，在模型 ID 字段上声明 `meta.extra` 为 `{"dsh-go/model":{"providerField":"service"}}`，其中 `service` 是同一对象内保存渠道 ID 的字段名。选择器使用当前主机的模型目录，原有文本框仍可手动编辑。两项都即时生效时合并为一次写入，两项都需要保存时一起暂存。渠道字段被隐藏、类型不匹配或生效方式不同的组合不提供联动入口。服务端仍对每一项执行原有授权和校验。
+
 ## 最小验证命令
 
 ```bash

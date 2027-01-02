@@ -76,6 +76,21 @@ class _StubSession implements GatewaySession {
 }
 
 void main() {
+  test('the first window fits a 2x desktop without scaling logical pixels twice', () {
+    const small = Rect.fromLTWH(0, 0, 1280, 720);
+    expect(DesktopWindow.fitWindow(small).size, const Size(1180, 720));
+    expect(DesktopWindow.fitWindow(const Rect.fromLTWH(0, 0, 1920, 1080)).size, const Size(1180, 760));
+    expect(DesktopWindow.fitWindow(const Rect.fromLTWH(0, 0, 800, 550)).size, DesktopWindow.minimumSize);
+  });
+
+  test('a smaller work area only moves the oversized axis of a restored window', () {
+    const area = Rect.fromLTWH(-1280, 32, 1280, 688);
+    const saved = Rect.fromLTWH(-1230, 80, 1000, 770);
+    expect(DesktopWindow.fitWindow(area, saved: saved), const Rect.fromLTWH(-1230, 32, 1000, 688));
+    const custom = Rect.fromLTWH(-1230, 60, 1000, 640);
+    expect(DesktopWindow.fitWindow(area, saved: custom), custom);
+  });
+
   test('a saved title bar must stay usable on the remaining display', () {
     const screen = Rect.fromLTWH(0, 0, 1920, 1080);
     bool reachable(double x, double y) => DesktopWindow.reachable(Rect.fromLTWH(x, y, 960, 720), screen);

@@ -1,0 +1,29 @@
+# Keep scoped native tools when the embedded Node type stripper cannot run. See ptc-runtime.test.mjs.
+--- a/node_modules/@deepseek-ai/dsh-tool-registry-ptc/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-tool-registry-ptc/lib/index.js
+@@ -2,1 +2,2 @@
+-import { ToolEntries, ToolExecutionPipeline } from "@deepseek-ai/dsh-tools/pipeline";
++import { NativeToolRegistry, ToolEntries, ToolExecutionPipeline } from "@deepseek-ai/dsh-tools/pipeline";
++import { NodePtcRuntime } from "@deepseek-ai/dsh-ptc-runtime-node";
+@@ -1423,1 +1424,6 @@
+-function apply(ctx, config) {
++function apply(ctx, config) {
++	// The built-in runner strips TypeScript with Wasm before it can dispatch any binding.
++	if (process.platform === "openharmony" && typeof WebAssembly === "undefined" && ctx.ptcRuntime instanceof NodePtcRuntime) {
++		ctx.tools.setRoot(new NativeToolRegistry());
++		return;
++	}
+--- a/node_modules/@deepseek-ai/dsh-tool-registry-ptc/lib/types/index.js
++++ b/node_modules/@deepseek-ai/dsh-tool-registry-ptc/lib/types/index.js
+@@ -2,1 +2,2 @@
+-import { ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
++import { NativeToolRegistry, ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
++import { NodePtcRuntime } from '@deepseek-ai/dsh-ptc-runtime-node';
+@@ -188,1 +189,6 @@
+-export function apply(ctx, config) {
++export function apply(ctx, config) {
++    // The built-in runner strips TypeScript with Wasm before it can dispatch any binding.
++    if (process.platform === 'openharmony' && typeof WebAssembly === 'undefined' && ctx.ptcRuntime instanceof NodePtcRuntime) {
++        ctx.tools.setRoot(new NativeToolRegistry());
++        return;
++    }

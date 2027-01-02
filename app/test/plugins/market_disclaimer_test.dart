@@ -13,7 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../chat/support/harness.dart';
 import 'support/fake_plugin_host.dart';
 
-Finder get _notice => find.text('插件市场风险提示与免责声明');
+Finder get _notice => find.text('插件来自第三方');
 Finder get _market => find.byType(MarketSliver, skipOffstage: false);
 
 Future<void> _choose(WidgetTester tester, String label) async {
@@ -58,7 +58,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(_notice, findsOneWidget);
     expect(_market, findsNothing);
-    await _choose(tester, '我已阅读，进入市场');
+    await _choose(tester, '进入市场');
     expect(_notice, findsNothing);
     expect(_market, findsOneWidget);
   });
@@ -76,7 +76,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(_notice, findsOneWidget);
     expect(_market, findsNothing);
-    await _choose(tester, '我已阅读，进入市场');
+    await _choose(tester, '进入市场');
     expect(_notice, findsNothing);
     expect(_market, findsOneWidget);
     final prefs = await SharedPreferences.getInstance();

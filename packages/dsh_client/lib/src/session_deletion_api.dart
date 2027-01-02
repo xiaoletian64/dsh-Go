@@ -56,7 +56,12 @@ extension SessionDeletionApi on DshClient {
       final error = asMap(body?['error']);
       final code = asString(error?['code']);
       if (code != null && code.isNotEmpty && code.length <= 80) {
-        throw DshRemoteException(code, 'Host refused session deletion');
+        final blocker = asMap(error?['details'])?['blocker'];
+        final known = switch ((code, blocker)) {
+          ('session-related', 'schedule' || 'subagent') || ('session-active', 'goal') => true,
+          _ => false,
+        };
+        throw DshRemoteException(code, 'Host refused session deletion', {if (known) 'blocker': blocker});
       }
       if (response.statusCode == 404 || response.statusCode == 405 || response.statusCode == 501) {
         throw const DshRemoteException('unavailable', 'session deletion is not supported');
@@ -66,5 +71,6 @@ extension SessionDeletionApi on DshClient {
     if (body?['deleted'] != true || body?['sessionId'] != sessionId) {
       throw const DshProtocolException('session deletion reply did not confirm the requested session');
     }
+    invalidateSessionList();
   }
 }

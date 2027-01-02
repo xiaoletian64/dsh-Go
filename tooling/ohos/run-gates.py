@@ -697,7 +697,7 @@ def main():
     g.run('linux-fs-export', lambda: g.py(tools + 'linux-fs-export.test.py', '--source-archive', p('tinyemu_source_archive'), '--cc', p('cc'), '--output', o / 'linux-fs-export'), needs=('tools',), timeout=120, tests=[tools + 'linux-fs-export.test.py', tools + 'linux-fs-export.c'], scope='Production fs_export.c FSDevice ops on the host filesystem against guest escape attempts (dot-dot, guest links, stale fids, FIFO); no VM')
     g.run('host-startup', lambda: g.py(rt + 'host-startup.py', '--node-root', p('node_root'), '--dsh-prefix', prefix(), '--out', o / 'host-startup'), needs=('prepared-inputs',), timeout=240)
     g.run('publication-system-build', lambda: g.py(rt + 'publication-system-build.py', '--node-root', p('node_root'), '--out', o / 'publication-system-build'), needs=('native-tools',), timeout=240)
-    g.run('patcher-contract', lambda: [sys.executable, '-I', '-B', '-m', 'unittest', 'discover', '-s', str(s / 'runtime/tests'), '-p', 'test_patch_dsh.py', '-v'], needs=('tools',), env=lambda: {'DSH_FS_LOCAL_ORIGINAL_JS': str(p('android_pristine') / 'node_modules/@deepseek-ai/dsh-fs-local/lib/index.js')}, tests=['runtime/tests/test_patch_dsh.py'])
+    g.run('patcher-contract', lambda: [sys.executable, '-I', '-B', '-m', 'unittest', 'discover', '-s', str(s / 'runtime/tests'), '-p', 'test_patch_dsh.py', '-v'], needs=('tools',), env=lambda: {'DSH_FILE_OPERATIONS_ORIGINAL_DIR': str(p('android_pristine') / 'node_modules/@deepseek-ai/dsh-util-file-operations/lib')}, tests=['runtime/tests/test_patch_dsh.py'])
     g.node_tests('sim-contract', [rt + 'sim.test.mjs'], needs=('tools',))
     g.node_tests('measurement-helpers', [rt + 'measurement-loader.test.mjs', rt + 'measurement-publication-fixture.test.mjs'], needs=('prepared-inputs',))
     for mode in ('plain', 'jitless'):
@@ -1249,6 +1249,7 @@ def main():
                      mode=mode, needs=('android-targets',), extra=lambda: {'DSH_PREFIX': str(prefix())})
     # Actual storage/cache/shared requests; known-sRGB codec registration is an explicit test seam.
     for mode in ['strict', 'sim']:
+        g.node_tests('attachment-image-output-' + mode, [rt + 'image-output-fallback.test.mjs'], mode=mode, needs=('tools',))
         g.node_tests('attachment-image-cache-' + mode, [rt + 'attachment-image-cache.test.mjs'],
                      mode=mode, needs=('android-targets',), extra=lambda: {'DSH_PREFIX': str(prefix())})
     # Requires the already registered 941-12 image components; this overlay adds no native ABI.
@@ -1443,6 +1444,8 @@ def main():
     g.node_tests('lifecycle-platform', [rt + 'lifecycle-platform.test.mjs'], needs=('prepared-inputs',), extra=lambda: {'DSH_LIFECYCLE_BASE_PIPELINE': str(p('android_pristine') / 'node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js')})
     # Includes steady-heartbeat history isolation and control-completion ACK cases.
     g.node_tests('lifecycle-host-http', [rt + 'lifecycle-host-http.test.mjs'], needs=('prepared-inputs', 'native-publication-build'), extra=lambda: {**linked_env(), 'DSH_LIFECYCLE_BEFORE_ROUTE': str(p('lifecycle_before_route'))})
+    g.node_tests('ios-atomic-owner', [rt + 'ios-atomic-owner.test.mjs'], needs=('android-targets',))
+    g.node_tests('ptc-runtime', [rt + 'ptc-runtime.test.mjs'], needs=('android-targets',))
     g.node_tests('publication-platform', [rt + 'publication-platform.test.mjs', rt + 'fs-exclusive.test.mjs'], needs=('android-targets',), extra=lambda: {'DSH_TEST_PREFIX': str(o / 'targets/ohos-prefix')})
     g.node_tests('publication-capabilities-route', [rt + 'publication-capabilities-route.test.mjs'], needs=('prepared-inputs',), extra=lambda: {'M6_TEST_PREFIX': str(prefix()), 'M6_TEST_CAPABILITIES_MODULE': str(s / 'runtime/ohos/capabilities/index.mjs')})
     g.run('publication-startup', lambda: g.py(rt + 'publication-startup.py', '--node', node(), '--simulation', s / 'runtime/ohos/sim/preload.mjs', '--linked-lib', native() / 'libpublication-test-linked.so', '--out', o / 'publication-startup.json'), needs=('native-publication-build',), timeout=240)

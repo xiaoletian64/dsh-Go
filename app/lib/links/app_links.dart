@@ -19,7 +19,8 @@
 //   router.context — a BuildContext under the home route (sheets, dialogs,
 //   toasts), null while the home shell isn't on screen.
 //
-// Reserved hosts: `share` (分享码, lib/share_code), `forum` (community login,
+// Reserved hosts: `ask` (native chat draft, ui/shell/system_entry_host.dart),
+// `share` (分享码, lib/share_code), `forum` (community login,
 // e.g. `dshgo://forum/auth?payload=…`), `open` (a page of the app,
 // links/page_links.dart), and the share host's own name for
 // hosted conversation links (`dshgo://go.dshtui.com/c/…`, the same as its

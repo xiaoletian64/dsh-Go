@@ -5,6 +5,7 @@
 // v2 emptyState and gallery (docs/design/plugin-seams.md).
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -12,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_icons.dart' show nativeIcon;
+import '../../common/edge_fade.dart';
 import '../../common/pressable.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -483,7 +485,7 @@ class DshUiProgressBlock extends StatelessWidget {
 // ───────────────────────── table ─────────────────────────
 
 /// 表格：表头一条细线，行间不画线；数字列右对齐、等宽数字；放不下时
-/// 横向滑动。首列贴左缘、末列贴右缘，列间 24。
+/// 横向滑动，还有内容的那一端淡出。首列贴左缘、末列贴右缘，列间 24。
 class DshUiTableBlock extends StatelessWidget {
   const DshUiTableBlock({super.key, required this.node});
 
@@ -519,28 +521,33 @@ class DshUiTableBlock extends StatelessWidget {
       );
     }
 
-    final widths = <int, TableColumnWidth>{
-      for (var c = 0; c <= last; c++)
-        c: const MinColumnWidth(IntrinsicColumnWidth(flex: 1), FixedColumnWidth(maxColumn)),
-    };
     return LayoutBuilder(
-      builder: (context, box) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minWidth: box.maxWidth),
-          child: Table(
-            columnWidths: widths,
-            defaultVerticalAlignment: TableCellVerticalAlignment.top,
-            children: [
-              TableRow(
-                decoration: BoxDecoration(
-                  border: Border(bottom: BorderSide(color: colors.outlineVariant, width: 0.5)),
+      builder: (context, box) => HorizontalEdgeFade(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: box.maxWidth),
+            child: Table(
+              columnWidths: {
+                for (var c = 0; c <= last; c++)
+                  c: MinColumnWidth(
+                    const IntrinsicColumnWidth(flex: 1),
+                    // 首列至多半宽,后面的列才露得出来。
+                    FixedColumnWidth(c == 0 && last > 0 ? math.min(maxColumn, box.maxWidth / 2) : maxColumn),
+                  ),
+              },
+              defaultVerticalAlignment: TableCellVerticalAlignment.top,
+              children: [
+                TableRow(
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: colors.outlineVariant, width: 0.5)),
+                  ),
+                  children: [for (var c = 0; c <= last; c++) cell(c, node.columns[c].label, head, header: true)],
                 ),
-                children: [for (var c = 0; c <= last; c++) cell(c, node.columns[c].label, head, header: true)],
-              ),
-              for (final row in node.rows)
-                TableRow(children: [for (var c = 0; c <= last; c++) cell(c, row[c], body, header: false)]),
-            ],
+                for (final row in node.rows)
+                  TableRow(children: [for (var c = 0; c <= last; c++) cell(c, row[c], body, header: false)]),
+              ],
+            ),
           ),
         ),
       ),

@@ -55,6 +55,9 @@ class TavernPresetSelection {
   final List<String> missingPresetIds;
 }
 
+/// A storage row needs only an id, a display name and the size on disk.
+typedef TavernCardStorage = ({TavernCharacter character, int bytes});
+
 /// One character in the library: the card's V3 `data` plus what the library
 /// knows about it.
 class TavernCharacter {
@@ -471,6 +474,10 @@ final class TavernDeepSeekImported {
   final String chatId;
 }
 
+/// Optional default for an OpenAI-compatible channel. Auto leaves the request
+/// to the preset and provider. DeepSeek uses its own thinking switch.
+enum TavernReasoningEffort { auto, low, medium, high }
+
 /// Where the model calls go. The key is read through [apiKey] each call, so
 /// the app keeps it in secure storage and the engine never stores it.
 class TavernModelConfig {
@@ -480,6 +487,7 @@ class TavernModelConfig {
     this.model = 'deepseek-flash',
     this.deepseek = true,
     this.thinking = false,
+    this.reasoningEffort = TavernReasoningEffort.auto,
     this.headers = const {},
     this.auxiliary,
   });
@@ -493,6 +501,7 @@ class TavernModelConfig {
   /// endpoint.
   final bool deepseek;
   final bool thinking;
+  final TavernReasoningEffort reasoningEffort;
 
   /// Additional HTTP headers, never included in inspection data or logs.
   /// A non-empty [apiKey] overrides Authorization with Bearer authentication.
@@ -500,10 +509,14 @@ class TavernModelConfig {
   final Map<String, String> headers;
 
   /// Configuration for director, secret and other helper requests. Null keeps
-  /// the current channel, using DeepSeek flash or the configured generic model
-  /// with thinking disabled. An explicit configuration is used as supplied.
+  /// the current channel, using DeepSeek flash with thinking disabled or the
+  /// configured generic model and effort. An explicit configuration is used as supplied.
   final TavernModelConfig? auxiliary;
 }
+
+/// Compaction runs after the logical removal. If it cannot complete, SQLite
+/// can still reuse the released pages and the user can retry compaction.
+typedef TavernInspectionCleanup = ({int removed, int freedBytes, bool compacted});
 
 /// The tavern. One per app; [open] it on the app's support directory.
 abstract interface class Tavern {
@@ -730,6 +743,10 @@ abstract interface class Tavern {
   /// description, greetings, creatorNotes and regexDiagnostics are empty.
   /// Use [character] for full card details.
   Stream<List<TavernCharacter>> watchCharacters();
+
+  /// Largest card directories first. Does not decode card bodies or assets,
+  /// even when the bookshelf cannot recover a missing or damaged index.
+  Future<List<TavernCardStorage>> characterStorage();
 
   /// Loads one character's full details, including greetings and creatorNotes.
   Future<TavernCharacter?> character(String id);
@@ -1109,6 +1126,10 @@ abstract interface class Tavern {
 
   Future<void> edit(String chatId, String nodeId, String text);
 
+  /// Replaces the stored reasoning on this swipe without replaying body
+  /// macros or changing the selected branch. Empty text clears it.
+  Future<void> editReasoning(String chatId, String nodeId, String text);
+
   /// Hides [nodeId] and its whole subtree, returning an undo token. Data is
   /// physically removed the next time the store is opened. Existing callers
   /// may ignore the token; implementations must forward the returned String.
@@ -1296,6 +1317,10 @@ abstract interface class Tavern {
   /// A malformed/unsupported row retains its id with available=false and null
   /// payload, so it neither invents a proposal nor hides valid neighboring rows.
   Future<List<TavernDirectorEvent>> readDirectorEvents(String chatId, {int limit = 50, String? beforeEventId});
+
+  /// Keeps each chat's two latest completed prompts, its latest inspection
+  /// pointer and all non-prompt evidence. Busy during a turn or backup.
+  Future<TavernInspectionCleanup> cleanupInspectionPrompts();
 
   /// Creates a complete ZIP at [destinationPath], outside this data root.
   /// Active turns or another backup return busy. New operations are rejected

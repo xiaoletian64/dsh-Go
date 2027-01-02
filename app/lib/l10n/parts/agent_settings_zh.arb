@@ -15,7 +15,7 @@
   "agentSettingsDefaults": "新对话默认值",
   "agentSettingsDefaultsUnknown": "模型、思考深度和权限模式",
   "agentSettingsDefaultsLater": "开一次对话后可选",
-  "agentSettingsDefaultsHint": "只对之后新开的对话生效；「默认」就是用 {name} 自己的设置。",
+  "agentSettingsDefaultsHint": "只影响新对话，「默认」用 {name} 自己的设置",
   "@agentSettingsDefaultsHint": {
     "placeholders": {
       "name": {
@@ -35,6 +35,17 @@
   "agentSettingsUpdateHint": "这个版本太旧，更新到 DSH Go 适配的版本",
   "agentSettingsUpdating": "正在更新…",
   "agentSettingsInstall": "安装",
+  "agentCodexPackageMissing": "Codex 缺少这个平台的程序包。检查 npm 源后重新扫描，或指定可用的 Codex 路径",
+  "agentCodexReinstallTitle": "重新安装 Codex？",
+  "agentCodexReinstall": "重新安装 Codex",
+  "agentCodexReinstallConfirm": "npm 会全局安装 @openai/codex@{version}，替换现有版本。",
+  "@agentCodexReinstallConfirm": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "agentSettingsUpdateUnsupported": "这台主机上没法自动更新 {name}",
   "@agentSettingsUpdateUnsupported": {
     "placeholders": {
@@ -60,7 +71,7 @@
   "agentSignInSwitchAccount": "换个账号",
   "agentSignInSwitchCodex": "先退出现在的账号，再用浏览器登录新的",
   "agentSignInSwitchTitle": "换个账号？",
-  "agentSignInSwitchBody": "{name} 会先退出现在的账号；新账号没登录完之前，主机上它就没有账号可用。",
+  "agentSignInSwitchBody": "{name} 会先退出现在的账号，登录新账号前暂时不能用。",
   "@agentSignInSwitchBody": {
     "placeholders": {
       "name": {
@@ -72,7 +83,7 @@
   "agentSignInSwitchOnHost": "在主机的终端里运行这条命令，登录另一个账号。",
   "agentSignInTerminal": "在主机的终端登录",
   "agentSignInTerminalOnce": "登录一次，之后的对话都能用",
-  "agentSignInTerminalHint": "{name} 只能在主机上登录：在主机的终端里运行这条命令，按提示登录后再开始对话。",
+  "agentSignInTerminalHint": "在主机的终端里运行这条命令，登录 {name} 后再开始对话",
   "@agentSignInTerminalHint": {
     "placeholders": {
       "name": {
@@ -120,7 +131,7 @@
   },
   "agentsInUse": "使用中",
   "agentsUse": "用它聊天",
-  "agentsNote": "编程 Agent 在这台主机上运行，各用自己的账号或 API Key。",
+  "agentsNote": "Agent 在这台主机上运行，各用自己的账号或 API Key",
   "agentsManage": "管理 Agent",
   "agentsManageHint": "安装、登录、API Key 和默认设置",
   "agentsInstallHint": "把 {name} 装到这台主机上",
@@ -141,29 +152,29 @@
   "agentControlModeAgyDefault": "改文件直接做，跑命令前先问你",
   "agentControlModeAgyAuto": "大多数操作直接做，不可逆的仍会问你",
   "agentSettingsDefaultsUnknownModels": "模型和思考深度",
-  "agentsAfterInstall": "装好以后，在这里登录、配置 API Key，并设置新对话用的模型和权限。",
+  "agentsAfterInstall": "装好后，在这里登录并选择模型和权限",
   "agentsPick": "选择 Agent",
   "agentLiveTitle": "正在运行",
   "agentLiveWaiting": "等你确认",
   "agentLiveIdle": "空闲",
   "agentLiveEnd": "结束",
   "agentLiveEndAll": "全部结束",
-  "agentLiveEndSession": "结束会话",
-  "agentLiveEndTitle": "结束这个会话？",
-  "agentLiveEndAllTitle": "{count, plural, other{结束这 {count} 个会话？}}",
+  "agentLiveEndSession": "结束对话",
+  "agentLiveEndTitle": "结束这个对话？",
+  "agentLiveEndAllTitle": "{count, plural, other{结束这 {count} 个对话？}}",
   "@agentLiveEndAllTitle": {
     "placeholders": {
       "count": { "type": "int" }
     }
   },
-  "agentLiveEndBody": "它还在工作，结束后这一轮不会做完。对话记录会留着，之后发消息可以接着聊。",
+  "agentLiveEndBody": "正在进行的这一轮不会做完，对话记录会保留。",
   "agentLiveEndFailed": "没能结束：{detail}",
   "@agentLiveEndFailed": {
     "placeholders": {
       "detail": { "type": "String" }
     }
   },
-  "agentLiveNote": "Agent 只在对话用到时启动，空闲一阵后自动结束。结束后记录还在，发消息会接着它继续。",
+  "agentLiveNote": "空闲一阵会自动结束，发消息就能接着聊",
   "terminalOpenFailed": "现在打不开终端",
   "terminalRunThere": "在终端运行",
   "terminalCommandHint": "在这个对话的文件夹里打开终端",
@@ -183,11 +194,26 @@
     }
   },
   "agentLimitsMax": "最多同时运行",
-  "agentLimitsNote": "只有空闲、而且没有打开着的会话才会被结束；正在工作或等你确认的不会。",
+  "agentLimitsNote": "正在工作、等你确认或打开着的对话不会被结束",
   "agentLimitsFailed": "没能改：{detail}",
   "@agentLimitsFailed": {
     "placeholders": {
       "detail": { "type": "String" }
     }
-  }
+  },
+  "agentCodexServerCrash": "Codex 服务崩溃了（SIGSEGV / 139），请检查主机上的 CLI 版本和启动环境",
+  "agentRemoveTitle": "卸载 {name}？",
+  "@agentRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "agentRemoveComponent": "卸载",
+  "agentRemoveSdk": "卸载 Claude SDK",
+  "agentRemoveSdkConfirm": "DSH Go 安装的 Claude SDK 会删除。登录信息和历史对话会保留，之后可以重装。",
+  "agentComponentBusy": "组件正在使用，先结束相关对话再试",
+  "agentRemoveAgy": "卸载 Antigravity CLI",
+  "agentRemoveAgyConfirm": "DSH Go 下载的 agy 会删除，其他设备也用不了。登录信息和历史对话会保留。"
 }

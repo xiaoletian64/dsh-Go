@@ -7,7 +7,10 @@
 // code block's scroll, or the 快捷入口 panel's [QuickPanelDragRecognizer].
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
+
+import '../common/edge_fade.dart';
 
 /// 抽屉拖动手势识别器:**同一根手指全程由抽屉持有,右滑拉开、左滑推回**。
 ///
@@ -78,10 +81,6 @@ class DrawerDragRecognizer extends OneSequenceGestureRecognizer {
   @protected
   double get openingSign => 1;
 
-  /// 关着时,朝拉开方向滑了 [distance] 是否够表态(已过 [_slop])。
-  @protected
-  bool opensAfter(double distance, PointerDeviceKind kind) => true;
-
   /// 手势结束([PointerUpEvent] 或 [PointerCancelEvent])时交给 [onEnd] 的速度。
   @protected
   double endVelocity(PointerEvent event) => _velocity?.getVelocity().pixelsPerSecond.dx ?? 0;
@@ -95,6 +94,9 @@ class DrawerDragRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
+    // The finger that caught the drawer must also settle it. A second
+    // pointer must not reset the drag and leave its scrim half open.
+    if (_velocity != null) return;
     _accum = Offset.zero;
     _accepted = false;
     _velocity = VelocityTracker.withKind(event.kind);
@@ -126,7 +128,9 @@ class DrawerDragRecognizer extends OneSequenceGestureRecognizer {
       final open = isOpen();
       final towards = _accum.dx * openingSign;
       if (open || towards > 0) {
-        if (!open && !opensAfter(towards, event.kind)) return;
+        // 和表格、代码块或抽屉内会话行的右滑同时越过设备阈值，让内层先赢。
+        // 反向收起面板仍可直接跟手。
+        if (towards > 0 && towards <= computeHitSlop(event.kind, gestureSettings)) return;
         _accepted = true;
         onStart();
         resolve(GestureDisposition.accepted);
@@ -167,18 +171,11 @@ class DrawerDragRecognizer extends OneSequenceGestureRecognizer {
   }
 
   @override
-  void didStopTrackingLastPointer(int pointer) {}
+  void didStopTrackingLastPointer(int pointer) => _velocity = null;
 }
 
 /// 右侧快捷入口面板的拖动:镜像抽屉,**向左**拉开、向右推回,同一根手指全程
 /// 归它,竖向让位和「绝不在 pointer down 表态」都一样。
-///
-/// 只有一处不同:关着时向左要滑过设备的 touch slop(严格大于)才表态。横向
-/// 滚动的代码块、表格,图表和卡片堆的横滑用的是同一个阈值和同一个比较,而
-/// 事件先发给更靠里的识别器,所以手指下只要有这样的内容,一定是它先赢:向左
-/// 滑一直是它们的,不能被面板抢走。识别器不用知道手指下是什么。Android 的
-/// slop 约 8dp,和抽屉的判定距离相同;[gestureSettings] 要和 `Scrollable`
-/// 一样取自 MediaQuery,否则两边阈值不一致。
 ///
 /// 系统把手指收走时(边缘返回手势)没有「甩」这回事:只看拉到了哪儿,否则向左
 /// 的速度会把面板甩开。
@@ -195,11 +192,58 @@ class QuickPanelDragRecognizer extends DrawerDragRecognizer {
   double get openingSign => -1;
 
   @override
-  bool opensAfter(double distance, PointerDeviceKind kind) => distance > computeHitSlop(kind, gestureSettings);
-
-  @override
   double endVelocity(PointerEvent event) => event is PointerCancelEvent ? 0 : super.endVelocity(event);
 
   @override
   String get debugDescription => 'quick panel drag';
+}
+
+/// 列表还在滚时,手指按在表格、代码块上横滑,也归那块内容。
+///
+/// 滚动中的 `Scrollable` 会用 `IgnorePointer` 挡住内容:按下那一刻的命中测试到不了
+/// 里面的横向滚动区,竞技场里只剩侧栏认横滑。轮到这里收到按下事件时,列表的识别器
+/// 已经先收到并让列表停住,内容重新可以命中;竞技场也还没关。此时再测一次,把横向
+/// 滚动区补进场,之后的胜负和静止时一样。
+///
+/// 只补横向滚动,不补里面的点按:按停列表的那一下不该点开链接。放在侧栏的
+/// `RawGestureDetector` 里面,横向滚动区才会先于侧栏入场,同时越线时由它赢。
+class SidewaysFirst extends SingleChildRenderObjectWidget {
+  const SidewaysFirst({super.key, required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderSidewaysFirst();
+}
+
+class _RenderSidewaysFirst extends RenderProxyBox {
+  HitTestResult? _hit;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    _hit = result;
+    return super.hitTest(result, position: position);
+  }
+
+  @override
+  void handleEvent(PointerEvent event, HitTestEntry entry) {
+    if (event is! PointerDownEvent) return;
+    final reached = {for (final e in _hit!.path) e.target};
+    final now = HitTestResult();
+    RendererBinding.instance.hitTestInView(now, event.position, event.viewId);
+    _hit = null;
+    final path = now.path.toList();
+    // 两端有淡出,就是横向放不下。
+    final wide = path.indexWhere(
+      (e) => switch (e.target) {
+        final RenderHorizontalEdgeFade fade => fade.axis == Axis.horizontal && fade.alwaysNeedsCompositing,
+        _ => false,
+      },
+    );
+    if (wide < 0 || reached.contains(path[wide].target)) return;
+    final down = event.original ?? event;
+    // 路径由内到外;滚动区自己的 `IgnorePointer` 以内是内容。
+    for (final e in path.take(wide).toList().reversed) {
+      if (e.target is RenderIgnorePointer) break;
+      if (e.target is RenderPointerListener) e.target.handleEvent(down.transformed(e.transform), e);
+    }
+  }
 }

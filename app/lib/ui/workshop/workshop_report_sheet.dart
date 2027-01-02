@@ -19,6 +19,7 @@ import '../../state/workshop_report_state.dart';
 import '../../workshop/workshop_models.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/discard_guard.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'workshop_mine_access.dart';
@@ -32,7 +33,6 @@ Future<void> showWorkshopReportSheet(BuildContext context, WorkshopEntry entry) 
   return showAppSheet<void>(
     context,
     isScrollControlled: true,
-    // Typed text is not lost to a stray drag.
     dismissal: SheetDismissal.button,
     builder: (_) => WorkshopReportSheet(entry: entry),
   );
@@ -140,120 +140,124 @@ class _WorkshopReportSheetState extends ConsumerState<WorkshopReportSheet> {
     final failure = report.phase == WorkshopReportPhase.failed && mine && !_edited ? report.error : null;
     final refused = failure?.code == 'workshop_bad_reason';
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SheetHeader(l10n.workshopReport),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-                child: Text(
-                  l10n.workshopReportTarget(title, meta.version),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.textTertiary),
+    return DiscardGuard(
+      listenable: _reason,
+      isDirty: () => !report.busy && _reason.text.trim().isNotEmpty,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SheetHeader(l10n.workshopReport),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: Text(
+                    l10n.workshopReportTarget(title, meta.version),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: colors.textTertiary),
+                  ),
                 ),
-              ),
-              if (gate != WorkshopAuthorGate.open)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 28, 0, 28),
-                  child: WorkshopAuthorGateView(
-                    compact: true,
-                    signInTitle: l10n.workshopReportSignInTitle,
-                    signInMessage: l10n.workshopReportSignInMessage,
-                    consentMessage: l10n.workshopReportConsentMessage,
-                  ),
-                )
-              else if (report.attempt case final shown? when report.phase == WorkshopReportPhase.unknown)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(AppIcons.warning, size: 18, color: colors.warning),
-                          const SizedBox(width: 8),
-                          Expanded(child: Text(l10n.workshopReportUnknownTitle, style: theme.textTheme.titleSmall)),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        [
-                          l10n.workshopReportUnknownMessage,
-                          if (!mine) l10n.workshopReportUnknownOther(shown.id, shown.version),
-                        ].join(' '),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          height: 1.6,
+                if (gate != WorkshopAuthorGate.open)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 28, 0, 28),
+                    child: WorkshopAuthorGateView(
+                      compact: true,
+                      signInTitle: l10n.workshopReportSignInTitle,
+                      signInMessage: l10n.workshopReportSignInMessage,
+                      consentMessage: l10n.workshopReportConsentMessage,
+                    ),
+                  )
+                else if (report.attempt case final shown? when report.phase == WorkshopReportPhase.unknown)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(AppIcons.warning, size: 18, color: colors.warning),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text(l10n.workshopReportUnknownTitle, style: theme.textTheme.titleSmall)),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: 20),
-                      OutlinedButton(
-                        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                        onPressed: () => _writeAgain(shown),
-                        child: Text(l10n.workshopReportUnknownAgain, textAlign: TextAlign.center),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(kSheetGutter, 16, kSheetGutter, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      WorkshopReasonField(
-                        controller: _reason,
-                        label: l10n.workshopReportReason,
-                        hint: l10n.workshopReportReasonHint,
-                        error: _reasonError ?? (refused ? l10n.workshopMineReasonRejected : null),
-                        enabled: !report.busy,
-                        onChanged: (_) {
-                          if (_reasonError != null || !_edited) {
-                            setState(() {
-                              _reasonError = null;
-                              _edited = true;
-                            });
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        l10n.workshopReportNote,
-                        style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.5),
-                      ),
-                      const SizedBox(height: 16),
-                      if (failure != null && !refused)
-                        WorkshopNote(
-                          workshopExceptionText(l10n, failure),
-                          tone: WorkshopNoteTone.danger,
-                          padding: const EdgeInsets.only(bottom: 10),
-                        ),
-                      FilledButton(
-                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                        onPressed: report.busy ? null : () => unawaited(_submit()),
-                        child: AnimatedSwitcher(
-                          duration: AppMotion.of(context, AppMotion.quick),
-                          child: Text(
-                            report.busy ? l10n.workshopReportSending : l10n.workshopReportSubmit,
-                            key: ValueKey(report.busy),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        const SizedBox(height: 8),
+                        Text(
+                          [
+                            l10n.workshopReportUnknownMessage,
+                            if (!mine) l10n.workshopReportUnknownOther(shown.id, shown.version),
+                          ].join(' '),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.6,
                           ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 20),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                          onPressed: () => _writeAgain(shown),
+                          child: Text(l10n.workshopReportUnknownAgain, textAlign: TextAlign.center),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(kSheetGutter, 16, kSheetGutter, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        WorkshopReasonField(
+                          controller: _reason,
+                          label: l10n.workshopReportReason,
+                          hint: l10n.workshopReportReasonHint,
+                          error: _reasonError ?? (refused ? l10n.workshopMineReasonRejected : null),
+                          enabled: !report.busy,
+                          onChanged: (_) {
+                            if (_reasonError != null || !_edited) {
+                              setState(() {
+                                _reasonError = null;
+                                _edited = true;
+                              });
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          l10n.workshopReportNote,
+                          style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.5),
+                        ),
+                        const SizedBox(height: 16),
+                        if (failure != null && !refused)
+                          WorkshopNote(
+                            workshopExceptionText(l10n, failure),
+                            tone: WorkshopNoteTone.danger,
+                            padding: const EdgeInsets.only(bottom: 10),
+                          ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                          onPressed: report.busy ? null : () => unawaited(_submit()),
+                          child: AnimatedSwitcher(
+                            duration: AppMotion.of(context, AppMotion.quick),
+                            child: Text(
+                              report.busy ? l10n.workshopReportSending : l10n.workshopReportSubmit,
+                              key: ValueKey(report.busy),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

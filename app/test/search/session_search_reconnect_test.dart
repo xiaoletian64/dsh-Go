@@ -72,6 +72,18 @@ class _Client extends DshClient {
 
 const _remoteHost = HostRef.relay('metadata-fixture');
 
+// The connection follows the server's name. The local nickname is UI-only.
+class _Account extends RelayAccountController {
+  RelayAccountState _named(String name) => RelayAccountState(
+    hosts: [RelayHost(id: _remoteHost.id, name: name, online: true)],
+  );
+
+  @override
+  Future<RelayAccountState> build() async => _named('first');
+
+  void rename(String name) => state = AsyncData(_named(name));
+}
+
 class _RemoteHost extends ActiveHostController {
   @override
   HostRef build() => _remoteHost;
@@ -252,12 +264,15 @@ void main() {
   testWidgets('remote name update preserves the pending same-client search', (tester) async {
     final client = _Client();
     final link = _Link(client);
-    overrides(String name) => [
-      activeHostProvider.overrideWith(_RemoteHost.new),
-      hostLinkProvider(_remoteHost).overrideWithValue(link),
-      hostNameProvider(_remoteHost).overrideWithValue(name),
-    ];
-    final c = ProviderContainer(overrides: overrides('first'));
+    final account = _Account();
+    final c = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(_RemoteHost.new),
+        hostLinkProvider(_remoteHost).overrideWithValue(link),
+        relayAccountProvider.overrideWith(() => account),
+        hostNameProvider(_remoteHost).overrideWithValue('local nickname'),
+      ],
+    );
     addTearDown(() async {
       if (!client.response.isCompleted) client.response.complete((items: <ContentHit>[], hasMore: false));
       c.dispose();
@@ -268,7 +283,7 @@ void main() {
     final backend = c.read(sessionContentSearchProvider);
     c.read(sessionSearchProvider.notifier).setInput(const TextEditingValue(text: 'same client'));
     await tester.pump(SessionSearchController.debounce);
-    c.updateOverrides(overrides('renamed'));
+    account.rename('renamed');
     // Read immediately, including any async rebuild caused solely by the name.
     expect(c.read(sessionContentSearchProvider), same(backend));
     await tester.pump(SessionSearchController.debounce);
@@ -283,12 +298,15 @@ void main() {
     final client = _Client();
     final opening = Completer<DshClient>();
     final link = _Link(client, openGate: opening);
-    overrides(String name) => [
-      activeHostProvider.overrideWith(_RemoteHost.new),
-      hostLinkProvider(_remoteHost).overrideWithValue(link),
-      hostNameProvider(_remoteHost).overrideWithValue(name),
-    ];
-    final c = ProviderContainer(overrides: overrides('first'));
+    final account = _Account();
+    final c = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(_RemoteHost.new),
+        hostLinkProvider(_remoteHost).overrideWithValue(link),
+        relayAccountProvider.overrideWith(() => account),
+        hostNameProvider(_remoteHost).overrideWithValue('local nickname'),
+      ],
+    );
     addTearDown(() async {
       if (!opening.isCompleted) opening.complete(client);
       c.dispose();
@@ -298,7 +316,7 @@ void main() {
     await tester.pump(Duration.zero);
     expect(c.read(activeConnectionProvider).isLoading, isTrue);
     expect(c.read(activeConnectionProvider).value, isNull);
-    c.updateOverrides(overrides('renamed while opening'));
+    account.rename('renamed while opening');
     await tester.pump(Duration.zero);
     expect(c.read(activeConnectionProvider).isLoading, isTrue);
     expect(c.read(activeConnectionProvider).value, isNull);
@@ -320,7 +338,7 @@ void main() {
       HostLink selectedLink = withPrevious ? initialLink : retryLink;
       final overrides = [
         activeHostProvider.overrideWith(_RemoteHost.new),
-        hostNameProvider(_remoteHost).overrideWithValue('retry fixture'),
+        relayAccountProvider.overrideWith(_Account.new),
         hostLinkProvider(_remoteHost).overrideWith((ref) {
           final link = selectedLink;
           ref.onDispose(() => unawaited(link.close()));

@@ -4,17 +4,20 @@
 // way its official install.sh does, in Node because a phone has no curl. No
 // login, session or input here.
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { installClaudeSdk } from './claude-sdk.js';
 import { cleanAgentDiagnostic } from './diagnostics.js';
-import { installPackages, runManager } from './package-install.js';
+import { writeJson } from './api-keys.js';
+import { AgentError } from './errors.js';
+import { installPackages, managerCommand, runManager } from './package-install.js';
 
 const CODEX_VERSION = '0.177.4';
 const PI_VERSION = '1.10.0';
+const MINIMAX_VERSION = '0.9.4';
 const PI_ACP_VERSION = '0.0.36';
 const MB = 1 << 20;
 
@@ -35,12 +38,15 @@ export const agyRelease = {
 };
 
 /** What installing `id` puts on this host, when the bridge can install it. */
-export function installationOf(id, module) {
+export function installationOf(id, module, piInstalled = false) {
   if (id === 'claude') return { kind: 'claude-sdk', version: module.CLAUDE_SDK_VERSION };
   if (id === 'codex') return { kind: 'npm-global', version: CODEX_VERSION, packages: [{ name: '@openai/codex', version: CODEX_VERSION }] };
+  if (id === 'acp:minimax') return { kind: 'npm-global', version: MINIMAX_VERSION, packages: [{ name: '@minimax-ai/code', version: MINIMAX_VERSION }] };
   if (id === 'acp:pi') {
+    const adapter = { name: 'pi-acp', version: PI_ACP_VERSION };
+    if (piInstalled) return { kind: 'npm-global', version: adapter.version, packages: [adapter] };
     return { kind: 'npm-global', version: PI_VERSION,
-      packages: [{ name: '@earendil-works/pi-coding-agent', version: PI_VERSION }, { name: 'pi-acp', version: PI_ACP_VERSION }] };
+      packages: [{ name: '@earendil-works/pi-coding-agent', version: PI_VERSION }, adapter] };
   }
   // The release manifest names the version, so there is none to pin.
   if (id === 'acp:agy' && agyRelease.platform) return { kind: 'agy-release', version: 'latest' };
@@ -53,8 +59,91 @@ async function download(url, signal) {
   return response;
 }
 
-/** Fetch the manifest, check the payload's SHA-512, take `antigravity` out of a .tar.gz, rename it into place. */
-async function installAgy({ signal, onProgress }) {
+// Both npm globals and agy can also be installed outside the app.
+// A receipt identifies our file, never a path supplied by the request.
+function fileIdentity(file) {
+  const stat = lstatSync(file, { bigint: true });
+  return stat.isFile() ? [stat.dev, stat.ino, stat.mtimeNs, stat.size].join(':') : undefined;
+}
+
+// A Pi installation may add just the adapter to an existing CLI. Record
+// ownership per package and only for an initially absent or still-owned copy.
+const npmReceipt = (dataRoot, name) => join(dataRoot, 'npm-install', name + '.json');
+
+async function npmRoot(manager, { signal, env }) {
+  if (!manager) return;
+  const { code, stdout } = await runManager(manager, ['root', '--global'], { signal, env });
+  if (code === 0 && stdout && isAbsolute(stdout)) return stdout;
+}
+
+function npmIdentity(root, name, version) {
+  const dir = join(root, name);
+  if (!lstatSync(dir).isDirectory()) return;
+  const file = join(dir, 'package.json');
+  const identity = fileIdentity(file);
+  if (!identity) return;
+  const pkg = JSON.parse(readFileSync(file, 'utf8'));
+  if (pkg.name === name && (!version || pkg.version === version)) return identity;
+}
+
+function ownsPackage(dataRoot, name, currentRoot) {
+  try {
+    const { root, identity } = JSON.parse(readFileSync(npmReceipt(dataRoot, name), 'utf8'));
+    return !!identity && (!currentRoot || currentRoot === root) && npmIdentity(root, name) === identity;
+  } catch { return false; }
+}
+
+async function installNpm(dataRoot, packages, options) {
+  const root = await npmRoot(managerCommand('npm', options), options);
+  const eligible = root ? packages.filter(({ name }) => {
+    try { return !lstatSync(join(root, name), { throwIfNoEntry: false }) || ownsPackage(dataRoot, name, root); }
+    catch { return false; }
+  }) : [];
+  const result = await installPackages(packages, { global: true, ...options });
+  if (result.code === 0) for (const { name, version } of eligible) {
+    try {
+      const identity = npmIdentity(root, name, version);
+      if (identity) writeJson(npmReceipt(dataRoot, name), { root, identity });
+    } catch { /* A missing package or receipt cannot be uninstalled from the app. */ }
+  }
+  return result;
+}
+
+export function hasManagedNpm(dataRoot, id) {
+  return installationOf(id, {})?.packages?.some(({ name }) => ownsPackage(dataRoot, name));
+}
+
+export async function removeManagedNpm(dataRoot, id, options) {
+  const manager = managerCommand('npm', options);
+  const root = await npmRoot(manager, options);
+  if (!root) return false;
+  // Only the host's fixed package names reach npm. Recheck its current
+  // global root and package files after the user's confirmation.
+  const names = installationOf(id, {}).packages.map(pkg => pkg.name).filter(name => ownsPackage(dataRoot, name, root));
+  if (!names.length) return false;
+  const result = await runManager(manager, ['uninstall', '--global', '--ignore-scripts', '--no-audit', '--no-fund', ...names], options);
+  if (result.code !== 0) throw new AgentError('remove-failed', result.tail.at(-1) || 'npm uninstall failed');
+  if (names.some(name => ownsPackage(dataRoot, name, root))) {
+    throw new AgentError('remove-failed', 'npm did not remove the installed component');
+  }
+  for (const name of names) rmSync(npmReceipt(dataRoot, name), { force: true });
+  return true;
+}
+
+export function hasManagedAgy(dataRoot) {
+  try {
+    return readFileSync(join(dataRoot, 'agy-install'), 'utf8') === fileIdentity(join(agyRelease.dir, 'agy'));
+  } catch { return false; }
+}
+
+export function removeManagedAgy(dataRoot) {
+  if (!hasManagedAgy(dataRoot)) return false;
+  rmSync(join(agyRelease.dir, 'agy'));
+  rmSync(join(dataRoot, 'agy-install'), { force: true });
+  return true;
+}
+
+async function installAgy(dataRoot, { signal, onProgress }) {
   const tail = [];
   const line = text => {
     tail.push(text);
@@ -72,14 +161,19 @@ async function installAgy({ signal, onProgress }) {
     const payload = join(dir, 'payload');
     const hash = createHash('sha512');
     let received = 0, reported = 0;
-    await pipeline(Readable.fromWeb(response.body), async function* (chunks) {
+    const input = Readable.fromWeb(response.body);
+    const output = createWriteStream(payload);
+    // Abort can reject pipeline before the pending file open completes.
+    // Wait for close so cleanup cannot race a newly created payload.
+    const closed = new Promise(resolve => output.once('close', resolve));
+    await pipeline(input, async function* (chunks) {
       for await (const chunk of chunks) {
         hash.update(chunk);
         received += chunk.length;
         if (received - reported >= 8 * MB) line(`Downloaded ${size(reported = received)}`);
         yield chunk;
       }
-    }, createWriteStream(payload), { signal });
+    }, output, { signal }).finally(() => closed);
     if (hash.digest('hex') !== sha512.toLowerCase()) {
       line('The download does not match the release checksum; nothing was installed.');
       return { code: 1, tail };
@@ -96,7 +190,12 @@ async function installAgy({ signal, onProgress }) {
     try {
       copyFileSync(binary, staged);
       chmodSync(staged, 0o755);
+      const identity = fileIdentity(staged);
       renameSync(staged, join(agyRelease.dir, 'agy'));
+      mkdirSync(dataRoot, { recursive: true });
+      const receipt = join(dataRoot, 'agy-install');
+      rmSync(receipt, { force: true });
+      writeFileSync(receipt, identity, { flag: 'wx' });
     } finally {
       rmSync(staged, { force: true });
     }
@@ -121,13 +220,13 @@ async function verifyUntilStopped(verify, signal) {
 }
 
 /** `verify()` detects the backend again; an install only counts once detection finds it. */
-export async function installAgent(id, module, dataRoot, { signal: shutdown, installTimeoutMs = 10 * 60_000, onProgress, verify, env } = {}) {
+export async function installAgent(id, module, dataRoot, { signal: shutdown, installTimeoutMs = 10 * 60_000, onProgress, verify, env, piInstalled, hasClaudeCli } = {}) {
   // Registry checks, retries, downloads and verification share one deadline per job.
   const deadline = AbortSignal.timeout(installTimeoutMs);
   const signal = shutdown ? AbortSignal.any([shutdown, deadline]) : deadline;
-  const spec = installationOf(id, module);
+  const spec = installationOf(id, module, piInstalled);
   if (id === 'claude') {
-    const result = await installClaudeSdk(dataRoot, spec.version, { signal, onProgress, env });
+    const result = await installClaudeSdk(dataRoot, spec.version, { signal, onProgress, env, hasClaudeCli });
     // The SDK reports every abort as cancellation in the final diagnostic.
     if (signal.reason?.name === 'TimeoutError' && !result.ok && Array.isArray(result.tail) && result.tail.length > 0) {
       result.tail[result.tail.length - 1] = 'SDK installation timed out.';
@@ -137,8 +236,8 @@ export async function installAgent(id, module, dataRoot, { signal: shutdown, ins
   const manager = spec.kind === 'agy-release' ? 'agy' : 'npm';
   try {
     const result = spec.kind === 'agy-release'
-      ? await installAgy({ signal, onProgress })
-      : await installPackages(spec.packages, { global: true, signal, onProgress, env });
+      ? await installAgy(dataRoot, { signal, onProgress })
+      : await installNpm(dataRoot, spec.packages, { signal, onProgress, env });
     let ok = result.code === 0 && !signal.aborted;
     if (ok) {
       const detected = await verifyUntilStopped(verify, signal);

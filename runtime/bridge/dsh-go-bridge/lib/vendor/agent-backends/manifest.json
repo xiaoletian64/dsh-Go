@@ -3,10 +3,11 @@
   "source": "https://github.com/ccch1mneyyy/dsh-TUI",
   "version": "0.21.2",
   "commit": "fefdbe9c4cb0f621e82a9ca26359c7c3082472c5",
+  "patch": "runtime/lib/agent-backends.patch",
   "files": {
     "agent-backends.mjs": {
-      "bytes": 1226874,
-      "sha256": "9b6a039165710660e94abd19856fede739541d068c9375d76c76a293c7a5bcb8"
+      "bytes": 1252115,
+      "sha256": "c473f849313990d6c4ece7bda21315893074e1d1c034de8a0059f1b69e0e4cc6"
     }
   }
 }

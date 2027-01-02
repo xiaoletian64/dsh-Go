@@ -36,11 +36,28 @@ extension DshSessionExport on DshClient {
       query: {'sessionId': sessionId, 'includeDescendants': 'true'},
       timeout: const Duration(minutes: 5),
     );
-    if (response.statusCode == 200) return response.body;
+    if (response.statusCode == 200) {
+      if (!_hasZipEnd(response.body)) throw const DshProtocolException('session.export: incomplete ZIP');
+      return response.body;
+    }
     throw DshRemoteException(
       'session-export/http-${response.statusCode}',
       'session.export: HTTP ${response.statusCode} ${response.text}'.trim(),
       {'sessionId': sessionId},
     );
   }
+}
+
+// A login page or a stream that ended early can still be a successful GET.
+// Every ZIP, including ZIP64, ends in a 22-byte record and its optional
+// 16-bit-length comment. Check that boundary without inflating any entries.
+bool _hasZipEnd(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  final last = bytes.length - 22;
+  for (var at = last; at >= 0 && last - at <= 0xffff; at--) {
+    if (data.getUint32(at, Endian.little) == 0x06054b50 && data.getUint16(at + 20, Endian.little) == last - at) {
+      return true;
+    }
+  }
+  return false;
 }

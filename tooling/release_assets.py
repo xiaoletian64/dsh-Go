@@ -188,6 +188,16 @@ def published_apk(tag: str, cache: pathlib.Path) -> pathlib.Path:
     return apk
 
 
+def apk_runtime(apk: zipfile.ZipFile) -> str | None:
+    """Read the packaged identity, including the ABI-specific recipe hash."""
+    try:
+        raw = apk.read("assets/runtime/manifest.json")
+    except KeyError:
+        return None  # Older APKs do not carry the manifest.
+    version = json.loads(raw).get("runtimeVersion")
+    return version.strip() if isinstance(version, str) and version.strip() else None
+
+
 def base_layer_sha256(path: pathlib.Path) -> str | None:
     """The actual base archive digest; legacy APKs have no separate base to compare."""
     with zipfile.ZipFile(path) as apk:
@@ -391,8 +401,11 @@ def main() -> None:
         for flavor, (pkg, _, _) in badgings.items():
             check_package(channel, flavor, pkg)
         build = release_build(name, expected, {flavor: (ver, code) for flavor, (_, ver, code) in badgings.items()})
+        runtimes = {}
         for flavor, path in sources.items():
             with zipfile.ZipFile(path) as apk:
+                if runtime := apk_runtime(apk):
+                    runtimes[flavor] = runtime
                 check_abis(flavor, apk.namelist())
             check_apk_jni(path)
     except (ReleaseError, ApkJniError) as e:
@@ -410,6 +423,8 @@ def main() -> None:
         entry = {"name": asset, "size": target.stat().st_size, "sha256": digest}
         if args.base_url:
             entry["url"] = args.base_url.rstrip("/") + "/" + asset
+        if len(sources) > 1 and flavor in runtimes:
+            entry["runtime"] = runtimes[flavor]
         assets[flavor] = entry
 
     if args.desktop_setup is not None:
@@ -483,6 +498,8 @@ def main() -> None:
         "notes": args.notes.read_text(encoding="utf-8").strip() if args.notes else "",
         "assets": assets,
     }
+    if len(sources) == 1 and runtimes:
+        manifest["runtime"] = next(iter(runtimes.values()))
     if channel == "run":
         manifest["channel"] = "run"
         if args.base_url and "arm64" in assets:

@@ -189,15 +189,43 @@ def verify_runtime_archive(bundle, native_libraries):
     return receipt(manifest, data)
 
 
+def extract_bootstrap(hap, native):
+    """Reuse only the Linux pair from the runner's digest-verified HAP."""
+    library = 'libdsh_linux.so'
+    module = 'libs/arm64-v8a/' + library
+    runtime = 'resources/rawfile/dsh-runtime/runtime.zip'
+    with zipfile.ZipFile(hap) as source:
+        for path in (module, runtime):
+            if source.namelist().count(path) != 1 or not source.getinfo(path).file_size:
+                raise ValueError(f'Expected one non-empty {path} in Linux bootstrap HAP')
+        with source.open(runtime) as stream, zipfile.ZipFile(stream) as bundle:
+            result = verify_runtime_archive(bundle, {library})
+            if not result:
+                raise ValueError('Linux bootstrap HAP lacks installation assets')
+            assets = native / 'linux-assets'
+            assets.mkdir()
+            for name in NAMES:
+                with bundle.open(f'files/{DIRECTORY}/{name}') as data, (assets / name).open('xb') as target:
+                    shutil.copyfileobj(data, target, CHUNK)
+        with source.open(module) as data, (native / library).open('xb') as target:
+            shutil.copyfileobj(data, target, CHUNK)
+        return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runtime-zip', type=Path, required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--runtime-zip', type=Path)
+    inputs.add_argument('--bootstrap-hap', type=Path, help='Extract Linux components from a verified release HAP')
     parser.add_argument('--native-directory', type=Path, required=True)
     args = parser.parse_args()
-    libraries = {'libdsh_linux.so'} if (args.native_directory / 'libdsh_linux.so').is_file() else set()
     try:
-        with zipfile.ZipFile(args.runtime_zip) as bundle:
-            result = verify_runtime_archive(bundle, libraries)
+        if args.bootstrap_hap:
+            result = extract_bootstrap(args.bootstrap_hap, args.native_directory)
+        else:
+            libraries = {'libdsh_linux.so'} if (args.native_directory / 'libdsh_linux.so').is_file() else set()
+            with zipfile.ZipFile(args.runtime_zip) as bundle:
+                result = verify_runtime_archive(bundle, libraries)
     except (ValueError, OSError, zipfile.BadZipFile) as error:
         parser.exit(1, f'Linux assets validation failed: {error}\n')
     print(json.dumps({'linuxAssets': result}, sort_keys=True))

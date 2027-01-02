@@ -181,8 +181,8 @@ void main() {
     ('RATE_LIMIT', false, 'provider_error', false, SocialFailure.rateLimited),
     ('companion/auxiliary-request-used', false, 'http_error', false, SocialFailure.offline),
     // The same preflight terminal can accompany proven false or unknown dispatch.
-    ('INVALID_CREDENTIAL', true, 'preflight_error', true, SocialFailure.noModel),
-    ('INVALID_CREDENTIAL', false, 'preflight_error', true, SocialFailure.noModel),
+    ('INVALID_CREDENTIAL', true, 'preflight_error', true, SocialFailure.modelRequestFailed),
+    ('INVALID_CREDENTIAL', false, 'preflight_error', true, SocialFailure.modelRequestFailed),
     // A cancelled receipt is not itself evidence that no model request was sent.
     ('cancelled', true, 'cancelled', false, SocialFailure.offline),
     ('cancelled', false, 'cancelled', false, SocialFailure.offline),
@@ -345,8 +345,10 @@ void main() {
     for (final (status, failure) in [
       (200, SocialFailure.visitFailed),
       (413, SocialFailure.visitFailed),
-      (401, SocialFailure.noModel),
-      (403, SocialFailure.noModel),
+      (400, SocialFailure.modelRequestFailed),
+      (401, SocialFailure.modelRequestFailed),
+      (403, SocialFailure.modelRequestFailed),
+      (422, SocialFailure.modelRequestFailed),
     ]) {
       final usage = _Usage();
       var calls = 0;

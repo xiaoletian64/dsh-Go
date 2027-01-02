@@ -79,6 +79,36 @@ function fixture(t, [, Hub, vendor], { native = false, holdLoad = false } = {}) 
 
 for (const implementation of implementations) {
   const [name] = implementation;
+  test(`${name}: ACP effort accepts explicit choices and leaves the current value alone on default`, async t => {
+    const f = fixture(t, implementation);
+    const key = await f.hub.start({ backendId: 'acp:catalog-fixture', target: { kind: 'create', cwd: f.root } });
+    await f.hub.setEffort(key, 'high');
+    await f.hub.setEffort(key, null);
+    assert.equal((await f.hub.capabilities(key)).effort.current, 'high');
+    await f.hub.setEffort(key, 'low');
+    assert.equal((await f.hub.capabilities(key)).effort.current, 'low');
+  });
+
+  test(`${name}: ACP discovery allows a slow cold list and reuses a session after detection refresh`, { timeout: 15_000 }, async t => {
+    const f = fixture(t, implementation);
+    await f.prepare();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const cold = f.query(f.root);
+    const first = await f.listing(f.root, cold);
+    t.mock.timers.tick(21_000);
+    f.release(first.pid);
+    assert.deepEqual(await cold, []);
+    t.mock.timers.reset();
+    const key = await f.hub.start({ backendId: 'acp:catalog-fixture', target: { kind: 'create', cwd: f.root } });
+    await f.hub.list({ refresh: true });
+    const cwd = join(f.root, 'other');
+    const warm = f.query(cwd);
+    const row = await f.listing(cwd, warm);
+    f.release(row.pid);
+    assert.deepEqual(await warm, []);
+    assert.equal(key, `acp:catalog-fixture/${row.pid}`);
+  });
+
   test(`${name}: dispose waits for an ACP catalog query and its process close`, { timeout: 15_000 }, async t => {
     const f = fixture(t, implementation);
     await f.prepare();

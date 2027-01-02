@@ -38,7 +38,7 @@ def plan(aot, native):
     # A bundled ("absolute") asset the Dart side dlopens by name has to be among them.
     manifest = aot / MANIFEST
     if manifest.is_file():
-        mapping = json.loads(manifest.read_text()).get('native-assets', {}).get('ohos_arm64', {})
+        mapping = json.loads(manifest.read_text(encoding='utf-8')).get('native-assets', {}).get('ohos_arm64', {})
         bundled = {entry.name for entry in entries}
         for asset, (kind, *where) in sorted(mapping.items()):
             if kind == 'absolute' and (len(where) != 1 or where[0] not in bundled):

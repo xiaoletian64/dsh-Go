@@ -24,6 +24,7 @@ import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/chat/dock/dock_stack.dart' show DockStackMetrics;
 import 'package:dsh_app/ui/chat/widgets/auto_approve_pill.dart';
 import 'package:dsh_app/ui/chat/widgets/permission_pill.dart' show StripRiskChip;
+import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -55,9 +56,27 @@ class _RemoteHost extends ActiveHostController {
   HostRef build() => host;
 }
 
+class _RetryRemote extends RemoteConnectionController {
+  _RetryRemote() : super(_RemoteHost.host);
+  int retries = 0;
+
+  @override
+  Future<HostConnection?> build() async => null;
+
+  @override
+  void retry() => retries++;
+}
+
 class _StartingRuntime extends LocalRuntimeController {
   @override
   LocalRuntimeState build() => const LocalRuntimeState(status: RuntimeStatus(phase: RuntimePhase.starting));
+
+  void spawned({String? failure}) {
+    state = LocalRuntimeState(
+      loaded: true,
+      status: RuntimeStatus(phase: RuntimePhase.starting, launchSpawned: true, launchFailureReason: failure),
+    );
+  }
 }
 
 class _InteractionChat extends FakeChatController {
@@ -74,6 +93,8 @@ class _InteractionChat extends FakeChatController {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   testWidgets('interaction follows selection, foreground resume, and screen disposal', (tester) async {
     usePhoneView(tester);
     final harness = ChatHarness(session: 'a');
@@ -165,6 +186,45 @@ void main() {
     expect(find.text('对话同步中断'), findsOneWidget);
   });
 
+  testWidgets('the local header clears the old disconnect and still shows a real loss', (tester) async {
+    final harness = ChatHarness(session: 's1');
+    await pumpScreen(tester, harness);
+    for (final state in [DshConnectionState.closed, DshConnectionState.connected, DshConnectionState.closed]) {
+      harness.controllers['s1']!.emit(ChatState(loading: false, connection: state));
+      await pumpFrames(tester);
+      expect(find.text('连接已断开'), state == DshConnectionState.connected ? findsNothing : findsOneWidget);
+    }
+  });
+
+  for (final connected in [false, true]) {
+    testWidgets('chat can retry the host before conversation sync (retained client: $connected)', (tester) async {
+      final changes = StreamController<HostLinkStatus>.broadcast(sync: true);
+      addTearDown(changes.close);
+      final link = _RetryRemote();
+      final harness = ChatHarness(
+        session: 's1',
+        connected: connected,
+        states: {'s1': const ChatState(loading: false, syncing: true, streamLost: true)},
+        extra: [
+          activeHostProvider.overrideWith(_RemoteHost.new),
+          remoteConnectionProvider(_RemoteHost.host).overrideWith(() => link),
+          hostLinkStatusProvider(_RemoteHost.host).overrideWith((ref) => changes.stream),
+          hostNameProvider.overrideWith((ref, host) => 'Workstation'),
+        ],
+      );
+      await pumpScreen(tester, harness);
+      changes.add(const HostLinkStatus(HostLinkPhase.reconnecting));
+      await pumpFrames(tester);
+      expect(find.text(appL10n.stateChatSyncRetry), findsNothing);
+      await tester.tap(find.text(appL10n.remoteReconnect));
+      expect(link.retries, 1);
+      changes.add(const HostLinkStatus(HostLinkPhase.connected));
+      await pumpFrames(tester);
+      expect(find.text(appL10n.remoteReconnect), findsNothing);
+      if (connected) expect(find.text(appL10n.stateChatSyncRetry), findsOneWidget);
+    });
+  }
+
   testWidgets('header and drawer recover the same remote host independently of chat sync', (tester) async {
     final changes = StreamController<HostLinkStatus>.broadcast(sync: true);
     addTearDown(changes.close);
@@ -223,21 +283,43 @@ void main() {
     await pumpFrames(tester);
     expectLinkLabel(appL10n.remoteConnected);
     expect(header().sessionStatus?.label, appL10n.stateChatSynchronizing);
+    final composer = find.byType(Composer);
+    expect(tester.widget<Composer>(composer).sessionReady, isFalse);
+    final field = find.descendant(of: composer, matching: find.byType(TextField));
+    expect(tester.widget<TextField>(field).decoration!.hintText, appL10n.chatComposerHint);
+    expect(find.textContaining(appL10n.stateChatSynchronizing), findsOneWidget);
+    expect(find.text(appL10n.stateChatSyncRetry), findsNothing);
+    await tester.pump(const Duration(seconds: 11));
+    await pumpFrames(tester);
+    expect(find.text(appL10n.stateChatSyncRetry), findsOneWidget);
 
     chat.emit(chat.state.copyWith(syncing: false));
     await pumpFrames(tester);
+    expect(find.text(appL10n.stateChatSyncRetry), findsNothing);
     expectLinkLabel(appL10n.remoteConnected);
     expect(header().sessionStatus, isNull);
   });
 
-  testWidgets('local startup has its own header and empty-state copy', (tester) async {
+  testWidgets('#38 local startup has its own header and empty-state copy', (tester) async {
     usePhoneView(tester);
-    final harness = ChatHarness(connected: false, runtime: _StartingRuntime.new);
+    final runtime = _StartingRuntime();
+    final harness = ChatHarness(connected: false, runtime: () => runtime);
     await tester.pumpWidget(testApp(const ChatScreen(), overrides: [...harness.overrides]));
     await pumpFrames(tester);
     expect(find.text('正在启动'), findsOneWidget);
     expect(find.text('正在启动引擎…'), findsOneWidget);
     expect(find.text('未连接'), findsNothing);
+
+    runtime.spawned();
+    await pumpFrames(tester);
+    expect(find.text('进程已启动，正在等待本机引擎就绪…'), findsOneWidget);
+    expect(find.text('正在启动引擎…'), findsNothing);
+    expect(find.text('正在启动'), findsOneWidget);
+
+    runtime.spawned(failure: 'exit:1');
+    await pumpFrames(tester);
+    expect(find.text('进程已启动，正在等待本机引擎就绪…'), findsNothing);
+    expect(find.text('正在启动引擎…'), findsOneWidget);
   });
 
   testWidgets('a failed local connection offers reconnect', (tester) async {
@@ -328,7 +410,7 @@ void main() {
         await pumpScreen(tester, harness);
         expect(tester.widget<TextField>(field).decoration!.hintText, count == 1 ? '输入回答…' : '等你回答');
         await tester.enterText(field, '蓝色');
-        await tester.pump();
+        await pumpFrames(tester);
         expect(find.text(count == 1 ? '发送文字将回答待答问题' : '发送新消息'), findsOneWidget);
         expect(tester.widget<ChatHeader>(find.byType(ChatHeader)).status.label, '等你回答');
         await tester.tap(find.byIcon(AppIcons.send));
@@ -364,7 +446,7 @@ void main() {
       await pumpScreen(tester, harness);
       harness.controllers['s1']!.answerSucceeds = false;
       await tester.enterText(field, '蓝色');
-      await tester.pump();
+      await pumpFrames(tester);
       await tester.tap(find.byIcon(AppIcons.send));
       await pumpFrames(tester);
       expect(tester.widget<TextField>(field).controller!.text, '蓝色');
@@ -396,7 +478,7 @@ void main() {
           .insertContent(KeyboardInsertedContent(mimeType: 'image/png', uri: 'content://test/image', data: tinyPng));
       await tester.pump();
       await tester.enterText(field, '看图');
-      await tester.pump();
+      await pumpFrames(tester);
       expect(find.text('发送新消息'), findsOneWidget);
       expect(find.text('发送文字将回答待答问题'), findsNothing);
       await tester.tap(find.byIcon(AppIcons.send));
@@ -426,7 +508,7 @@ void main() {
       await pumpScreen(tester, harness);
       containerOf(tester).read(composerQuoteProvider.notifier).set('s1', '引用原文');
       await tester.enterText(field, '另外说一句');
-      await tester.pump();
+      await pumpFrames(tester);
       expect(find.text('发送新消息'), findsOneWidget);
       expect(find.text('发送文字将回答待答问题'), findsNothing);
       await tester.tap(find.byIcon(AppIcons.send));
@@ -436,21 +518,83 @@ void main() {
     });
   });
 
-  testWidgets('keyboard images enter the tray, stop at nine, and never send automatically', (tester) async {
+  testWidgets('keyboard JPG content keeps the JPEG bytes and canonical media type through send', (tester) async {
+    final harness = ChatHarness(session: 's1');
+    await pumpScreen(tester, harness);
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    final jpeg = bytesOf('test/wallpaper/fixtures/bright.jpg');
+    editable.insertContent(KeyboardInsertedContent(mimeType: 'image/jpg', uri: 'content://test/PHOTO.JPG', data: jpeg));
+    await pumpFrames(tester);
+    final image = tester.widget<ComposerTray>(find.byType(ComposerTray)).items.single;
+    expect(image.mediaType, 'image/jpeg');
+    expect(image.name, endsWith('.jpg'));
+    await tester.tap(find.byIcon(AppIcons.send));
+    await pumpFrames(tester);
+    expect(harness.controllers['s1']!.sentAttachments.single.single.bytes, jpeg);
+  });
+
+  testWidgets('keyboard images enter the tray, stop at twenty, and never send automatically', (tester) async {
     final harness = ChatHarness(session: 's1');
     await pumpScreen(tester, harness);
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
     final content = KeyboardInsertedContent(mimeType: 'image/png', uri: 'content://test/image', data: tinyPng);
+    expect(maxAttachments, 20);
     for (var i = 0; i < maxAttachments; i++) {
       editable.insertContent(content);
       await tester.pump();
     }
-    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items, hasLength(9));
+    expect(find.text('20/20'), findsOneWidget);
+    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items, hasLength(maxAttachments));
     expect(harness.controllers['s1']!.sent, isEmpty);
     editable.insertContent(content);
     await tester.pump();
-    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items, hasLength(9));
-    expect(find.text('每条消息最多 9 个附件'), findsOneWidget);
+    expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items, hasLength(maxAttachments));
+    expect(find.text(appL10n.chatAttachmentLimit(maxAttachments)), findsOneWidget);
+    // Repeated rejections must not stack identical notices for each item.
+    for (var i = 0; i < 3; i++) {
+      editable.insertContent(content);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    // Give the entrance animation and the timeout separate frames.
+    await pumpFrames(tester, 40);
+    expect(find.text(appL10n.chatAttachmentLimit(maxAttachments)), findsNothing);
+    editable.insertContent(content);
+    await pumpFrames(tester);
+    await tester.tap(find.text(appL10n.chatAttachmentLimit(maxAttachments)));
+    await pumpFrames(tester, 4);
+    expect(find.text(appL10n.chatAttachmentLimit(maxAttachments)), findsNothing);
+  });
+
+  testWidgets('stop and resume do not fork or submit the next draft', (tester) async {
+    final items = [user(1, '第一条'), assistant(2, '回答'), user(3, '下一条')];
+    final harness = ChatHarness(
+      session: 's1',
+      states: {'s1': ChatState(items: items, running: true, loading: false)},
+    );
+    await pumpScreen(tester, harness);
+    final chat = harness.controllers['s1']!;
+    chat.canBranchCurrent = true;
+    chat.branchPoints[2] = 2;
+    await tester.tap(find.byIcon(AppIcons.stopGenerating));
+    await tester.pump();
+    expect(chat.cancels, 1);
+    chat.emit(ChatState(items: items, loading: false));
+    await tester.enterText(find.byType(TextField), '保留草稿');
+    await pumpFrames(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 15));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpFrames(tester);
+    expect(chat.currentBranchRequests, 0);
+    expect(chat.branched, isEmpty);
+    expect(chat.edited, isEmpty);
+    expect(chat.sent, isEmpty);
+    expect(containerOf(tester).read(currentSessionProvider), 's1');
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '保留草稿');
   });
 
   testWidgets('new conversation header action clears the selection', (tester) async {
@@ -508,6 +652,13 @@ void main() {
       await tester.pump();
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.controller!.text, defaultSuggestions.first.prompt);
+
+      await tester.enterText(find.byType(TextField), '未发出的草稿');
+      await tester.pump();
+      await tester.tap(find.text(defaultSuggestions.last.label));
+      await tester.pump();
+      expect(field.controller!.text, '未发出的草稿\n${defaultSuggestions.last.prompt}');
+      expect(field.controller!.selection.baseOffset, field.controller!.text.length);
     });
 
     testWidgets('first send creates, selects, then sends', (tester) async {
@@ -594,8 +745,6 @@ void main() {
     });
 
     testWidgets('本对话都允许 allows this request and turns on auto mode', (tester) async {
-      // The first-time notice reads whether it was silenced.
-      SharedPreferences.setMockInitialValues({});
       final harness = ChatHarness(session: 's1', states: {'s1': conversationState()});
       await pumpScreen(tester, harness);
       expect(find.text('自动允许中'), findsNothing);
@@ -623,7 +772,6 @@ void main() {
     });
 
     testWidgets('本对话都允许 › 问 AI leaves the request waiting and asks in a new chat', (tester) async {
-      SharedPreferences.setMockInitialValues({});
       final harness = ChatHarness(session: 's1', states: {'s1': conversationState()});
       await pumpScreen(tester, harness);
       await tester.tap(find.text('本对话都允许'));
@@ -665,11 +813,16 @@ void main() {
       expect(find.text('生成中'), findsOneWidget);
     });
 
-    testWidgets('sandbox refusal reads as a neutral authorisation step', (tester) async {
+    testWidgets('sandbox refusal never suggests that approval alone can start a command', (tester) async {
       final harness = ChatHarness(session: 's1', states: {'s1': conversationState()});
       await pumpScreen(tester, harness);
-      expect(find.text('需要授权后才能执行'), findsOneWidget);
+      expect(find.text('需要授权后才能执行'), findsNothing);
+      expect(find.text('沙箱不可用，命令未执行'), findsOneWidget);
       expect(find.byIcon(AppIcons.lock), findsOneWidget);
+      await tester.tap(find.text('沙箱不可用，命令未执行'));
+      await pumpFrames(tester, 6);
+      expect(find.text('沙箱不可用，命令未执行'), findsOneWidget);
+      expect(find.textContaining('批准也不行'), findsOneWidget);
       expect(find.textContaining('no sandbox backend'), findsNothing);
     });
 
@@ -730,6 +883,28 @@ void main() {
       expect(request.eventId, 'q1');
       expect(answers.single.id, 'db');
       expect(answers.single.selected, ['PostgreSQL']);
+    });
+
+    testWidgets('a command description starting with the verb is read only once', (tester) async {
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': ChatState(
+            items: [
+              user(1, '检查'),
+              tool('check', 'bash', {'command': 'flutter test', 'description': '运行全部测试'}, result: 'ok'),
+            ],
+            loading: false,
+          ),
+        },
+      );
+      await pumpScreen(tester, harness);
+      expect(find.text('运行全部测试'), findsOneWidget);
+      expect(find.text('运行'), findsNothing);
+      await tester.tap(find.text('运行全部测试'));
+      await pumpFrames(tester, 6);
+      expect(find.text('运行'), findsOneWidget);
+      expect(find.text('flutter test'), findsOneWidget);
     });
 
     testWidgets('tool row expands to arguments and output', (tester) async {
@@ -804,6 +979,74 @@ void main() {
       expect(position.pixels, closeTo(position.maxScrollExtent, 1));
     });
 
+    testWidgets('a restored inbox and a failed draft leave the reader in history, sending still follows', (
+      tester,
+    ) async {
+      final done = longChat(tail: '已经结束', running: false);
+      final harness = ChatHarness(session: 's4', states: {'s4': done});
+      await pumpScreen(tester, harness);
+      final chat = harness.controllers['s4']!;
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 640));
+      await pumpFrames(tester);
+      final held = listPosition(tester).pixels;
+      final inbox = PendingPrompt(
+        requestId: 'remote',
+        text: '另一台设备已排队',
+        time: DateTime(2026),
+        mode: SendMode.queue,
+        inboxId: 'queued',
+        slot: InboxSlot.nextTurn,
+      );
+      final failed = PendingPrompt(requestId: 'failed', text: '保留的草稿', time: DateTime(2026), failureSeq: 100);
+      final notice = PendingPrompt(requestId: 'job', text: '任务已完成', time: DateTime(2026), sourceKind: 'tool-jobs');
+      for (final restored in [inbox, notice, failed]) {
+        chat.emit(done);
+        await pumpFrames(tester);
+        chat.emit(done.copyWith(pending: [restored]));
+        await pumpFrames(tester);
+        expect(listPosition(tester).pixels, closeTo(held, 1));
+        expect(find.byIcon(AppIcons.scrollToBottom), findsOneWidget);
+      }
+      chat.emit(
+        done.copyWith(
+          pending: [PendingPrompt(requestId: 'new', text: '新消息', time: DateTime(2026))],
+        ),
+      );
+      await pumpFrames(tester);
+      expect(listPosition(tester).extentAfter, closeTo(0, 1));
+    });
+
+    testWidgets('ending a reply keeps the active keyboard and composition while reading earlier messages', (
+      tester,
+    ) async {
+      final harness = ChatHarness(
+        session: 's4',
+        states: {'s4': longChat(tail: '回答中')},
+      );
+      await pumpScreen(tester, harness);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 640));
+      await pumpFrames(tester);
+      final field = find.byType(TextField);
+      await tester.showKeyboard(field);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 540);
+      const composing = TextEditingValue(
+        text: '继续shu',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 2, end: 5),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await pumpFrames(tester);
+      final text = tester.widget<UserBubble>(find.byType(UserBubble).first).text;
+      final anchor = find.byWidgetPredicate((widget) => widget is UserBubble && widget.text == text);
+      final before = tester.getTopLeft(anchor).dy;
+      harness.controllers['s4']!.emit(longChat(tail: '回答结束', running: false));
+      await pumpFrames(tester);
+      expect(tester.getTopLeft(anchor).dy, closeTo(before, 1));
+      expect(tester.widget<TextField>(field).controller!.value, composing);
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+    });
+
     testWidgets('older history loads at the top without moving the view', (tester) async {
       ChatState page(int from) => ChatState(
         items: [for (var i = from; i < 24; i++) user(i, '第 $i 条消息${'。' * 30}')],
@@ -847,6 +1090,12 @@ void main() {
       );
       await pumpScreen(tester, harness);
       expect(find.text(transcript.title!), findsOneWidget);
+      final description = find.text('Echo hi for approval UI test');
+      expect(description, findsOneWidget);
+      await tester.ensureVisible(description);
+      await tester.pump();
+      await tester.tap(description);
+      await pumpFrames(tester, 6);
       expect(find.text('echo hi'), findsOneWidget);
     });
   });

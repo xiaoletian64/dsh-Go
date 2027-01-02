@@ -348,6 +348,42 @@ void main() {
     expect(events.last['step'], 'connect');
   });
 
+  test('direct attempt timings survive Relay fallback and export without invented stages', () async {
+    final link = _ManualLink();
+    final f = _Fixture(link, host: _relay);
+    await f.container.pump();
+    const timing = remote.RemoteDirectTiming(
+      requestAtEpochMs: 1800000000000,
+      acceptedAtEpochMs: 1800000000030,
+      iceLookupMs: 910,
+      budgetMs: 8000,
+      offerAtEpochMs: 1800000000960,
+      localHostCandidateAtEpochMs: 1800000000968,
+    );
+    link.emit(
+      const HostLinkStatus(
+        HostLinkPhase.connected,
+        path: RelayPath.relay,
+        network: RemoteNetworkStatus(path: RelayPath.relay, fallbackReason: 'directTimeout', directTiming: timing),
+      ),
+    );
+    final snapshot = f.snapshot;
+    final stages = (snapshot['link'] as Map)['directTiming'] as Map;
+    expect(stages, timing.toJson());
+    expect(() => stages['iceLookupMs'] = 0, throwsUnsupportedError);
+    link.emit(const HostLinkStatus(HostLinkPhase.reconnecting, attempt: 1));
+    final report = _report(f.snapshot);
+    final history = _events(_zipConnection(report));
+    expect(history.last, isNot(contains('directTiming')));
+    expect(history[history.length - 2]['directTiming'], timing.toJson());
+    final markdown = diagnosticsMarkdown(report);
+    expect(markdown, contains('direct.offerAtEpochMs=1800000000960'));
+    expect(markdown, contains('direct.iceLookupMs=910'));
+    expect(markdown, contains('direct.localHostCandidateAtEpochMs=1800000000968'));
+    expect(markdown, isNot(contains('direct.remoteHostCandidateAtEpochMs')));
+    expect(markdown, isNot(contains('direct.answerAtEpochMs')));
+  });
+
   test('identical notifications and RTT-only updates do not evict stages', () async {
     final link = _ManualLink();
     final f = _Fixture(link);
@@ -606,11 +642,68 @@ void main() {
     expect(link.kicks + link.retries, 0);
   });
 
+  test('Remote history distinguishes ICE, peer, data and control failures without exporting their messages', () async {
+    final link = _ManualLink();
+    final f = _Fixture(link, host: _relay);
+    await f.container.pump();
+    const causes = {
+      'The direct connection closed: ICE RTCIceConnectionStateFailed': 'remoteIceFailed',
+      'The direct connection closed: ICE RTCIceConnectionStateClosed': 'remoteIceClosed',
+      'The direct connection closed: connection RTCPeerConnectionStateFailed': 'remotePeerFailed',
+      'The direct connection closed: connection RTCPeerConnectionStateClosed': 'remotePeerClosed',
+      'The direct connection closed: DataChannel closed': 'remoteDataChannelClosed',
+      'Control socket failed.': 'remoteControlSocketFailed',
+      'Control authorization lease expired.': 'remoteControlLeaseExpired',
+      'Relay data socket failed.': 'remoteRelaySocketFailed',
+      'Relay data socket closed.': 'remoteRelaySocketClosed',
+      'The Host detached from the Relay node.': 'remoteRelayHostDetached',
+      'The direct connection closed: ICE RTCIceConnectionStateFailed private-address': 'remoteConnectionFailed',
+    };
+    for (final cause in causes.entries) {
+      final error = DshRemoteRelayBackend.describe(
+        remote.RemoteFailure('CONNECTION_FAILED', cause.key, retryable: true),
+      );
+      expect(error.retryable, isTrue);
+      expect(error.kind, HostLinkErrorKind.unreachable);
+      link.emit(HostLinkStatus(HostLinkPhase.reconnecting, error: error));
+      expect(_events(f.snapshot).last['reasonCode'], cause.value);
+    }
+    final report = _report(f.snapshot);
+    final exported = _zipConnection(report);
+    expect(_events(exported).map((e) => e['reasonCode']).whereType<String>(), causes.values);
+    final text = '${jsonEncode(exported)}\n${diagnosticsMarkdown(report)}';
+    expect(text, contains('remoteIceFailed'));
+    expect(text, isNot(contains('private-address')));
+    expect(text, isNot(contains('The direct connection closed')));
+  });
+
+  test('relay history preserves numeric close statuses without raw messages', () async {
+    final link = _ManualLink();
+    final f = _Fixture(link, host: _relay);
+    await f.container.pump();
+    for (final code in [4001, 4001, 4009]) {
+      final error = DshRemoteRelayBackend.describe(
+        remote.RemoteFailure('CONNECTION_FAILED', 'private-server-detail', retryable: true, closeCode: code),
+        'private-host',
+      );
+      link.emit(HostLinkStatus(HostLinkPhase.reconnecting, error: error));
+    }
+    final report = _report(f.snapshot);
+    final connection = _zipConnection(report);
+    expect((connection['link'] as Map)['closeCode'], 4009);
+    expect(_events(connection).map((e) => e['closeCode']).whereType<int>(), [4001, 4009]);
+    expect(diagnosticsMarkdown(report), contains('ws=4009'));
+    expect(jsonEncode(connection), isNot(contains('private-')));
+    expect(diagnosticsMarkdown(report), isNot(contains('private-')));
+  });
+
   for (final (code, expected, kind, retryable) in [
     ('HARNESS_VERSION_INCOMPATIBLE', 'remoteHarnessVersionIncompatible', HostLinkErrorKind.other, false),
     ('PROTOCOL_MISMATCH', 'remoteProtocolMismatch', HostLinkErrorKind.other, false),
     ('PEER_IDENTITY_MISMATCH', 'remotePeerIdentityMismatch', HostLinkErrorKind.hostKeyMismatch, false),
     ('RPC_TIMEOUT', 'remoteRpcTimeout', HostLinkErrorKind.unreachable, true),
+    ('HEARTBEAT_TIMEOUT', 'remoteHeartbeatTimeout', HostLinkErrorKind.unreachable, true),
+    ('SERVER_SHUTDOWN', 'remoteServerShutdown', HostLinkErrorKind.unreachable, true),
     ('TOKEN_EXPIRED', 'remoteTokenExpired', HostLinkErrorKind.notLoggedIn, false),
     ('private-protocol-code token=private-token', 'unknown', HostLinkErrorKind.other, false),
   ]) {

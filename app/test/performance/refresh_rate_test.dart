@@ -4,8 +4,13 @@ import 'dart:io' show Platform;
 import 'package:dsh_app/performance/performance_state.dart';
 import 'package:dsh_app/performance/refresh_rate.dart';
 import 'package:dsh_app/state/android_features.dart';
+import 'package:dsh_app/ui/chat/dock/timeline_bar.dart';
+import 'package:dsh_app/ui/common/fluid_bits.dart';
+import 'package:dsh_app/ui/common/progress_halo.dart';
 import 'package:dsh_app/ui/common/status_dot.dart';
 import 'package:dsh_app/ui/common/streaming_cursor.dart';
+import 'package:dsh_app/ui/engine/engine_status.dart';
+import 'package:dsh_app/ui/shell/drawer/agent_session_list.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -221,6 +226,50 @@ void main() {
       expect(calls, ['setRefreshRateMode auto', 'setRefreshRateMode max', 'setRefreshRateMode system']);
     });
 
+    for (final mode in [RefreshRateMode.max, RefreshRateMode.system]) {
+      testWidgets('leaving auto for ${mode.name} releases the Android motion vote before returning', (tester) async {
+        final calls = record();
+        final service = RefreshRateService.instance;
+        service.start();
+        frames(10, cadence, from: blink);
+        await service.setMode(mode);
+        await service.setMode(RefreshRateMode.auto);
+        await tester.pump(RefreshRateService.idleAfter);
+        expect(calls, [
+          'setRefreshRateMode auto',
+          'setFrameActive true',
+          'setRefreshRateMode ${mode.name}',
+          'setFrameActive false',
+          'setRefreshRateMode auto',
+        ]);
+      });
+    }
+
+    testWidgets('a replacement Android activity gets the current mode and motion vote', (tester) async {
+      final calls = record();
+      final service = RefreshRateService.instance;
+      service.start();
+      await play(tester, 10, cadence, from: blink);
+      await tester.pump();
+      calls.clear();
+      service.restoreAndroidVote();
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
+
+      await tester.pump(RefreshRateService.idleAfter);
+      calls.clear();
+      service.restoreAndroidVote();
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode auto', 'setFrameActive false']);
+
+      await service.setMode(RefreshRateMode.max);
+      await tester.pump();
+      calls.clear();
+      service.restoreAndroidVote();
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode max']);
+    });
+
     testWidgets('passive-only tickers and passive wallpaper frames never activate 120 Hz', (tester) async {
       final calls = record();
       final service = RefreshRateService.instance..start();
@@ -266,6 +315,121 @@ void main() {
       expect(calls.last, 'setFrameActive true');
       await tester.pump(RefreshRateService.idleAfter);
       expect(calls.last, 'setFrameActive false');
+    });
+
+    testWidgets('idle engine and session placeholders yield to actual scrolling', (tester) async {
+      final calls = record();
+      final service = RefreshRateService.instance..start();
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      Widget tree({bool enabled = true, bool reduced = false, StatusTone tone = StatusTone.ok}) => MaterialApp(
+        theme: buildLightTheme(),
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: AppMotionScope(
+            fluid: true,
+            child: TickerMode(
+              enabled: enabled,
+              child: Column(
+                children: [
+                  EngineRing(tone: tone),
+                  const Expanded(child: AgentSessionSkeleton()),
+                  Expanded(
+                    child: ListView(controller: scroll, children: const [SizedBox(height: 1500)]),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(tree());
+      await tester.pump(blink);
+      var at = await play(tester, 8, cadence, from: blink);
+      expect(calls, ['setRefreshRateMode auto']);
+      expect(service.passiveTickerCount, 2);
+      unawaited(scroll.animateTo(200, duration: blink, curve: Curves.linear));
+      at = await play(tester, 8, cadence, from: at);
+      expect(scroll.offset, greaterThan(0));
+      expect(calls.last, 'setFrameActive true');
+      await tester.pump(RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+      await play(tester, 8, cadence, from: at + RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+      await tester.pumpWidget(tree(tone: StatusTone.idle));
+      expect(service.passiveTickerCount, 1);
+      await tester.pumpWidget(tree(tone: StatusTone.busy));
+      expect(service.passiveTickerCount, 2);
+      await tester.pumpWidget(tree(enabled: false));
+      expect(service.passiveTickerCount, 0);
+      await tester.pumpWidget(tree(reduced: true));
+      expect(service.passiveTickerCount, 0);
+      await tester.pumpWidget(tree());
+      expect(service.passiveTickerCount, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(service.passiveTickerCount, 0);
+    });
+
+    testWidgets('ambient progress loops yield to movement and release the refresh vote again', (tester) async {
+      final calls = record();
+      final service = RefreshRateService.instance..start();
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      Widget tree({bool enabled = true, bool reduced = false, double? progress}) => MaterialApp(
+        theme: buildLightTheme(),
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: AppMotionScope(
+            fluid: true,
+            child: TickerMode(
+              enabled: enabled,
+              child: Column(
+                children: [
+                  const QuietArc(color: Colors.blue),
+                  const TimelineSegments(parts: {'active': 1}, width: 100, breathe: true),
+                  ProgressHalo(value: progress),
+                  Expanded(
+                    child: ListView(controller: scroll, children: const [SizedBox(height: 1500)]),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(tree());
+      await tester.pump(blink);
+      var at = await play(tester, 8, cadence, from: blink);
+      expect(calls, ['setRefreshRateMode auto']);
+      expect(service.passiveTickerCount, 4);
+
+      // Follow actual moving content while all four loops are running.
+      unawaited(scroll.animateTo(200, duration: blink, curve: Curves.linear));
+      at = await play(tester, 8, cadence, from: at);
+      expect(scroll.offset, greaterThan(0));
+      expect(calls.last, 'setFrameActive true');
+      await tester.pump(RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+      at += RefreshRateService.idleAfter;
+
+      // A changing value has one passive breather, but its progress interpolation is active.
+      await tester.pumpWidget(tree(progress: 0.5));
+      expect(service.passiveTickerCount, 3);
+      await play(tester, 8, cadence, from: at);
+      expect(calls.last, 'setFrameActive true');
+      await tester.pump(RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+
+      await tester.pumpWidget(tree(enabled: false));
+      expect(service.passiveTickerCount, 0);
+      await tester.pumpWidget(tree());
+      expect(service.passiveTickerCount, 4);
+      await tester.pumpWidget(tree(reduced: true));
+      expect(service.passiveTickerCount, 0);
+      await tester.pumpWidget(tree());
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(service.passiveTickerCount, 0);
     });
 
     testWidgets('StreamingCursor and StatusDot(busy) register passive handles gated by TickerMode', (tester) async {
@@ -406,6 +570,7 @@ void main() {
       frames(10, cadence, from: blink);
       await service.setMode(RefreshRateMode.max);
       await service.setMode(RefreshRateMode.auto);
+      service.restoreAndroidVote();
       await tester.pump();
       expect(calls, [
         'setRefreshRateMode auto',

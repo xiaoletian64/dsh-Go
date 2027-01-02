@@ -11,6 +11,8 @@ import 'package:dsh_app/pets/pet_pack.dart';
 import 'package:dsh_app/pets/pet_sheets.dart';
 import 'package:dsh_app/state/locale_state.dart';
 import 'package:dsh_app/state/ui_mode_state.dart';
+import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui.dart';
+import 'package:dsh_app/ui/chat/render/code_block.dart' show highlightCode;
 import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/common/display_image.dart';
 import 'package:dsh_app/ui/onboarding/runtime_choice.dart';
@@ -113,6 +115,58 @@ class _SheetBundle extends CachingAssetBundle {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('memory pressure drops rendered chat caches without clearing a card selection', (tester) async {
+    window(tester);
+    final source = jsonEncode({
+      'type': 'options',
+      'multi': true,
+      'options': ['第一项', '第二项'],
+    });
+    final replies = <String>[];
+    final rebuild = ValueNotifier(0);
+    addTearDown(rebuild.dispose);
+    await mount(
+      tester,
+      Scaffold(
+        body: ValueListenableBuilder(
+          valueListenable: rebuild,
+          builder: (_, _, _) => DshUiScope(
+            sessionId: 'session',
+            messageId: 'message',
+            state: DshUiState.live,
+            onReply: (text) async {
+              replies.add(text);
+              return true;
+            },
+            child: DshUiBlock(source: source),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第二项'));
+    await tester.pump();
+    TextSpan highlight() => highlightCode('final answer = 42;', 'dart', Brightness.light);
+    final block = highlight();
+    final card = parseDshUi(source);
+    expect(highlight(), same(block));
+    expect(parseDshUi(source), same(card));
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.system.name,
+      SystemChannels.system.codec.encodeMessage({'type': 'memoryPressure'}),
+      null,
+    );
+    expect(highlight(), isNot(same(block)));
+    expect(highlight().toPlainText(), block.toPlainText());
+    expect(parseDshUi(source), isNot(same(card)));
+    rebuild.value++;
+    await tester.pumpAndSettle();
+    expect(replies, isEmpty);
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(replies.single, contains('第二项'));
+  });
 
   testWidgets('an unavailable native plugin never activates an event channel', (tester) async {
     final channel = PerformanceChannel();
@@ -338,6 +392,30 @@ void main() {
       expect(scoped(tester), isFalse);
       expect(FrameClock.instance.enabled, isFalse);
       expect(Theme.of(tester.element(fluid)).splashFactory, isNot(AppInkGlow.splashFactory));
+    });
+
+    testWidgets('the motion switch keeps responding during repeated changes with blur off', (tester) async {
+      window(tester);
+      final c = await mount(tester, const PerformancePage(), tier: DeviceTier.medium);
+      await tester.pumpAndSettle();
+      final prefs = c.read(performancePrefsProvider.notifier);
+      await prefs.setBlur(false);
+      await prefs.setAnimations(false);
+      await tester.pumpAndSettle();
+      final animations = find.byKey(const ValueKey('performance-animations'));
+      await tester.ensureVisible(animations);
+      for (var i = 0; i < 24; i++) {
+        await tester.tap(animations);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(c.read(performancePrefsProvider).animations, i.isEven);
+        expect(tester.widget<SettingsSwitchTile>(animations).value, i.isEven);
+      }
+      await tester.pumpAndSettle();
+      expect(c.read(performancePrefsProvider).blur, isFalse);
+      expect(FrameClock.instance.enabled, isFalse);
+      expect(tester.hasRunningAnimations, isFalse);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('with animations off in the system there is no switch to offer', (tester) async {

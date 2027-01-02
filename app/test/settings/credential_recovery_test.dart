@@ -16,6 +16,7 @@ import 'package:dsh_app/state/credential_recovery.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/provider_keys.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/onboarding/api_key_page.dart';
 import 'package:dsh_app/ui/remote/ssh_host_form.dart';
 import 'package:dsh_app/ui/settings/privacy_page.dart';
@@ -201,11 +202,11 @@ void main() {
       vault.failure = 'secrets_unreadable';
       await pumpPrivacy(tester, 'ohos');
       await openDialog(tester);
-      for (final words in ['API Key', 'DSH Remote 登录', 'SSH 密码', '重填', '对话与主机列表保留']) {
+      for (final words in ['API Key', 'DSH Remote 登录', 'SSH 密码', '无法撤销', '对话和主机列表保留']) {
         expect(_zh.harmonyCredentialsClearBody, contains(words));
       }
       final button = tester.widget<FilledButton>(find.widgetWithText(FilledButton, _zh.harmonyCredentialsClearAction));
-      expect(button.style!.backgroundColor!.resolve({}), DshColors.of(tester.element(find.byType(AlertDialog))).danger);
+      expect(button.style!.backgroundColor!.resolve({}), DshColors.of(tester.element(find.byType(ConfirmDialog))).danger);
     });
 
     testWidgets('cancel leaves the vault alone', (tester) async {
@@ -290,6 +291,23 @@ void main() {
       expect(find.text(_zh.harmonyCredentialsClearBody), findsNothing);
     });
 
+    for (final (os, code, expected) in [
+      ('linux', 'Libsecret error', _zh.shellLinuxKeyringUnavailable),
+      ('linux', 'KeyringLocked', _zh.shellLinuxKeyringLocked),
+      ('linux', 'StorageError', _zh.shellSaveTryAgain),
+      ('android', 'Libsecret error', _zh.shellSaveTryAgain),
+    ]) {
+      testWidgets('API key on $os: $code keeps the draft and offers the relevant next step', (tester) async {
+        final settings = _FailingSettings(code);
+        await saveKey(tester, os, settings);
+        expect(find.text(expected), findsOneWidget);
+        expect(find.text(_zh.harmonyCredentialsClearBody), findsNothing);
+        expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'sk-new');
+        expect(settings.saves, 1);
+        expect(vault.calls, isEmpty);
+      });
+    }
+
     testWidgets('on Android: the same words as ever, whatever the code', (tester) async {
       await saveKey(tester, 'android', _FailingSettings('secrets_unreadable'));
       expect(find.text(_zh.shellSaveTryAgain), findsOneWidget);
@@ -305,17 +323,12 @@ void main() {
             existing: SshHostConfig(id: 'h1', name: 'Mac', host: 'example.invalid', user: 'me'),
           ),
           brightness: Brightness.light,
-          overrides: [
-            secretStoreProvider.overrideWithValue(secrets),
-            operatingSystemProvider.overrideWithValue(os),
-          ],
+          overrides: [secretStoreProvider.overrideWithValue(secrets), operatingSystemProvider.overrideWithValue(os)],
         ),
       );
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.byWidgetPredicate(
-          (widget) => widget is TextField && widget.keyboardType == TextInputType.visiblePassword,
-        ),
+        find.byWidgetPredicate((widget) => widget is TextField && widget.keyboardType == TextInputType.visiblePassword),
         'new-password',
       );
       await tester.pump();
@@ -333,6 +346,15 @@ void main() {
       expect(find.byType(SshHostFormPage), findsOneWidget);
       expect(secrets.writes, 1, reason: 'not tried again by itself');
       expect(vault.recovers, isEmpty);
+    });
+
+    testWidgets('SSH host on Linux: a locked keyring leaves the form open', (tester) async {
+      final secrets = _UnwritableSecrets('KeyringLocked');
+      await saveHost(tester, 'linux', secrets);
+      expect(find.text(_zh.shellLinuxKeyringLocked), findsOneWidget);
+      expect(find.byType(SshHostFormPage), findsOneWidget);
+      expect(secrets.writes, 1);
+      expect(vault.calls, isEmpty);
     });
 
     testWidgets('SSH host on Android: only that it didn\'t save', (tester) async {

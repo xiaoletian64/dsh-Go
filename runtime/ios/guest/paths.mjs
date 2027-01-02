@@ -85,7 +85,10 @@ export class GuestPaths {
 
 export function guestEnvironment(input = {}, cwd) {
   const env = { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/tmp', TMPDIR: '/tmp', LANG: 'C.UTF-8', PWD: cwd };
-  for (const name of ['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'COLORTERM', 'NO_COLOR', 'COLUMNS', 'LINES']) {
+  // pip's HTTP cache mmaps the completed download from /tmp with MAP_SHARED.
+  // Bound files support only private mappings, so that fails after the transfer.
+  env.PIP_NO_CACHE_DIR = '1';
+  for (const name of ['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'COLORTERM', 'NO_COLOR', 'COLUMNS', 'LINES', 'PIP_NO_CACHE_DIR']) {
     if (typeof input[name] === 'string' && !input[name].includes('\0')) env[name] = input[name];
   }
   return Object.freeze(env);

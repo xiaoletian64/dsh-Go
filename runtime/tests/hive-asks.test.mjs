@@ -227,6 +227,36 @@ test('DSH on a phone: an approval waits in the chain, shows what the tool does, 
   assert.deepEqual(await p.asks(), []);
 });
 
+test('a room answer retracts only its own gateway event, including multipart questions', async () => {
+  const p = phone(), agent = p.agent('s1'), turn = new AbortController();
+  const pending = new Set();
+  // As in the gateway, cancellation of the projected signal withdraws the
+  // event for every conversation client and rejects this branch of the chain.
+  function deliver({ signal, toolName = 'questions' }) {
+    pending.add(toolName);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => {
+      pending.delete(toolName);
+      reject(signal.reason);
+    }, { once: true }));
+  }
+  p.ctx.on('user-questions/request', deliver);
+  p.ctx.on('approval/request', deliver);
+  const question = p.ctx.waterfall('user-questions/request', { agent, signal: turn.signal, questions: [
+    { id: 'a', question: 'Pick', options: [{ label: 'Yes' }] },
+    { id: 'b', question: 'Why?', options: [] },
+  ] }, never);
+  const approval = p.ctx.waterfall('approval/request', { agent, signal: turn.signal, toolName: 'edit' }, never);
+  await p.dsh.driver.answer('dsh/s1', 'r1#0', { option: '0' });
+  assert.deepEqual([...pending], ['questions', 'edit']);
+  await p.dsh.driver.answer('dsh/s1', 'r1#1', { text: 'ready' });
+  assert.deepEqual(await question, { answers: [{ id: 'a', selected: ['Yes'] }, { id: 'b', selected: [], custom: 'ready' }] });
+  assert.deepEqual([...pending], ['edit']);
+  await p.dsh.driver.answer('dsh/s1', 'r2', { option: 'rejected' });
+  assert.equal(await approval, 'rejected');
+  assert.equal(pending.size, 0);
+  assert.equal(turn.signal.aborted, false);
+});
+
 test('DSH on a phone: the app answers first, or the turn is cancelled, and the ask goes with it', async t => {
   const p = phone(), agent = p.agent('s1');
   const answered = Promise.withResolvers();

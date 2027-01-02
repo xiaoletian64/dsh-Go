@@ -7,6 +7,11 @@ internal class BackgroundGateState {
     @Volatile var snapshot = Snapshot()
         private set
 
+    fun failureResource(alive: Boolean, keep: PrivilegedKeepState, notReady: Int): Int? {
+        if (alive) return null
+        return snapshot.connectionError ?: notReady.takeIf { keep.connectionUnavailable(false) }
+    }
+
     @Synchronized fun reset() { snapshot = Snapshot() }
 
     /** A connect that failed. Cleared by the next connection, or a reset. */

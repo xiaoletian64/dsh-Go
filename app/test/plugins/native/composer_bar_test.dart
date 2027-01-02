@@ -364,6 +364,13 @@ void main() {
     final first = tester.getRect(find.byType(ComposerCapsule).first);
     final composer = tester.getRect(find.byKey(const ValueKey('composer')));
     expect(row.height, CapsuleMetrics.height + CapsuleMetrics.below);
+    final band = tester.getRect(find.byType(SingleChildScrollView));
+    final shadows = DshSurfaces.of(tester.element(find.byType(ComposerCapsule).first)).chrome.shadows;
+    for (final shadow in shadows) {
+      final extent = shadow.blurRadius * 2 + shadow.spreadRadius.abs() + shadow.offset.distance;
+      expect(first.top - band.top, greaterThanOrEqualTo(extent));
+      expect(band.bottom - first.bottom, greaterThanOrEqualTo(extent));
+    }
     expect(lead.left, composer.left);
     expect(lead.top, first.top);
     expect(first.left - lead.right, CapsuleMetrics.gap);
@@ -437,6 +444,158 @@ void main() {
     expect(tester.getSize(find.byType(NativeComposerBar)).height, 0);
   });
 
+  testWidgets('long press reveals an ellipsized status without activating its panel', (tester) async {
+    usePhoneView(tester);
+    final bridge = FakeBridge(contributions([usagePlugin()]));
+    await tester.pumpWidget(bar(bridge));
+    await pumpFrames(tester);
+    const line = '本对话已使用一万二千个令牌，今日累计使用三万六千个令牌，剩余额度还可以继续使用';
+    bridge.socket.push({
+      't': 'data',
+      'sub': bridge.socket.subOf('cost')!['sub'],
+      'rev': '1',
+      'data': {'text': line},
+    });
+    await pumpFrames(tester);
+    final strip = find.byType(ComposerStrip);
+    expect(find.descendant(of: strip, matching: find.byTooltip(line)), findsOneWidget);
+    await tester.longPress(strip);
+    await pumpFrames(tester);
+    expect(find.text(line, findRichText: true), findsNWidgets(2));
+    expect(find.byType(NativePanelPage), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('static and live status segments keep the trailing value readable at narrow widths', (tester) async {
+    usePhoneView(tester);
+    tester.view.physicalSize = const Size(480, 1688);
+    final label = '很长的用量标签' * 5;
+    final bridge = FakeBridge(
+      contributions([
+        plugin(
+          'balance',
+          title: '余额',
+          strip: [
+            {
+              'id': 'cost',
+              'text': '旧版兜底',
+              'live': true,
+              'segments': [
+                {'text': label},
+                {'text': '22:30', 'tone': 'warn'},
+              ],
+            },
+          ],
+        ),
+      ]),
+    );
+    await tester.pumpWidget(bar(bridge));
+    await pumpFrames(tester);
+    final line = find.byType(ComposerStrip);
+    final rect = tester.getRect(line);
+    expect(rect.height, StripMetrics.height);
+    expect(find.byTooltip('$label · 22:30'), findsOneWidget);
+    expect(find.text('旧版兜底'), findsNothing);
+    final time = tester.getRect(find.text('22:30'));
+    expect(time.right, closeTo(rect.right - StripMetrics.end, 0.1));
+    expect(tester.getRect(find.text(label)).right, lessThan(time.left));
+    expect(tester.widget<Text>(find.text(label)).overflow, TextOverflow.ellipsis);
+    expect(
+      tester.widget<Text>(find.text(label)).style!.color,
+      isNot(tester.widget<Text>(find.text('22:30')).style!.color),
+    );
+
+    final sub = bridge.socket.subOf('cost')!;
+    Future<void> update(String rev, Map<String, Object?> data) async {
+      bridge.socket.push({'t': 'data', 'sub': sub['sub'], 'rev': rev, 'data': data});
+      await pumpFrames(tester);
+      expect(tester.getRect(line), rect);
+      expect(tester.takeException(), isNull);
+    }
+
+    await update('1', {
+      'segments': [
+        {'text': '本对话'},
+        {'text': '¥0.42', 'align': 'right'},
+        {'text': '今日\n¥3.1'},
+      ],
+    });
+    expect(find.text('22:30'), findsNothing);
+    expect(tester.widget<Text>(find.text('¥0.42')).textAlign, TextAlign.right);
+    expect(find.byTooltip('本对话 · ¥0.42 · 今日 ¥3.1'), findsOneWidget);
+    await update('2', {
+      'text': '纯文字',
+      'segments': [
+        {'text': '非法单段'},
+      ],
+    });
+    expect(find.text('本对话'), findsNothing);
+    expect(find.text('纯文字'), findsOneWidget);
+  });
+
+  testWidgets('ring strips keep the tap target, update to zero and still open the panel', (tester) async {
+    usePhoneView(tester);
+    final bridge = FakeBridge(
+      contributions([
+        plugin(
+          'budget',
+          title: '预算',
+          strip: [
+            {
+              'id': 'cost',
+              'text': '¥0.66',
+              'live': true,
+              'panel': 'usage',
+              'shape': 'ring',
+              'progress': .62,
+              'tone': 'good',
+            },
+          ],
+          panels: [
+            {'id': 'usage', 'title': '预算'},
+          ],
+        ),
+      ]),
+    );
+    bridge.views['budget/usage'] = const DshGoView(
+      pkg: 'budget',
+      id: 'usage',
+      title: '预算',
+      view: {'type': 'metric', 'label': '本对话', 'value': '¥0.42'},
+    );
+    await tester.pumpWidget(bar(bridge));
+    await pumpFrames(tester);
+    final ring = find.byKey(const ValueKey('strip-ring'));
+    double? arc() => tester
+        .widget<CircularProgressIndicator>(find.descendant(of: ring, matching: find.byType(CircularProgressIndicator)))
+        .value;
+    expect(tester.getSize(ring), const Size.square(52));
+    expect(arc(), .62);
+    expect(find.byTooltip('预算 · ¥0.66 · 62%'), findsOneWidget);
+    final sub = bridge.socket.subOf('cost')!;
+    bridge.socket.push({
+      't': 'data',
+      'sub': sub['sub'],
+      'rev': '1',
+      'data': {'text': '今日费用为零', 'progress': 0, 'tone': 'warn'},
+    });
+    await pumpFrames(tester);
+    expect(arc(), 0);
+    expect(find.byTooltip('预算 · 今日费用为零 · 0%'), findsOneWidget);
+    expect(tester.widget<ComposerStrip>(find.byType(ComposerStrip)).tone, 'warn');
+    await tester.tap(ring);
+    await pumpFrames(tester);
+    expect(find.byType(NativePanelPage), findsOneWidget);
+    expect(find.text('¥0.42'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('only opted-in rings render progress', () {
+    expect(DshGoStrip.fromJson({'id': 'test', 'progress': .5})!.ringProgress, isNull);
+    expect(DshGoStrip.fromJson({'id': 'test', 'shape': 'ring'})!.ringProgress, 1);
+    expect(DshGoStrip.fromJson({'id': 'test', 'shape': 'ring', 'progress': .7})!.ringProgress, .7);
+  });
+
   testWidgets('the status line shows the plugin data in its tone, and opens its panel', (tester) async {
     usePhoneView(tester);
     final bridge = FakeBridge(contributions([usagePlugin()]));
@@ -474,7 +633,7 @@ void main() {
     expect(find.text('¥0.42'), findsOneWidget);
   });
 
-  testWidgets('two plugins with a status line take turns', (tester) async {
+  testWidgets('two ready lines only change on request, and their text refreshes in place', (tester) async {
     usePhoneView(tester);
     final bridge = FakeBridge(
       contributions([
@@ -499,9 +658,23 @@ void main() {
     }
     await pumpFrames(tester);
     expect(find.text('本对话 ¥0.42'), findsOneWidget);
-    await tester.pump(StripMetrics.turn);
+    await tester.pump(const Duration(seconds: 7));
     await pumpFrames(tester, 4);
+    expect(find.text('本对话 ¥0.42'), findsOneWidget);
+    await tester.tap(find.text('1/2'));
+    await tester.pump();
     expect(find.text('余额 ¥12.00'), findsOneWidget);
+    final element = tester.element(find.byType(ComposerStrip));
+    bridge.socket.push({
+      't': 'data',
+      'sub': bridge.socket.subOf('left')!['sub'],
+      'rev': '2',
+      'data': {'text': '余额 ¥11.00'},
+    });
+    await pumpFrames(tester);
+    expect(tester.element(find.byType(ComposerStrip)), same(element));
+    expect(find.text('余额 ¥11.00'), findsOneWidget);
+    expect(find.text('2/2'), findsOneWidget);
     expect(find.text('本对话 ¥0.42'), findsNothing);
     expect(find.byType(ComposerStrip), findsOneWidget, reason: 'one line at a time');
   });

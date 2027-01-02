@@ -2,7 +2,7 @@
 # The direct path on a real WebRTC stack: the app's flutter_webrtc on an
 # Android emulator against the Host on this machine. Start the stack first:
 #
-#   WEBRTC=1 SERVE=1 PLUGIN_SPEC=<0.6.0 tarball> tool/e2e/run_e2e.sh
+#   WEBRTC=1 SERVE=1 tool/e2e/run_e2e.sh
 #   tooling/build-apk.sh --debug -f x64 -t lib/dev/remote_p2p_probe_main.dart
 #   tool/e2e/p2p_emulator.sh <WORK>/serve.env app/build/app/outputs/flutter-apk/app-x64-debug.apk
 #

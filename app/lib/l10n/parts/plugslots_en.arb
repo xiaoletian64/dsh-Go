@@ -78,6 +78,8 @@
       }
     }
   },
+  "plugslotsNewCommandTitle": "Run this command in a new chat?",
+  "plugslotsNewCommandRun": "Create and run",
   "plugslotsNeedsChat": "Open a chat first",
   "plugslotsFromPlugin": "From {plugin}",
   "@plugslotsFromPlugin": {
@@ -88,14 +90,6 @@
     }
   },
   "plugslotsPanelOffline": "Can't reach the plugin",
-  "plugslotsIssueTooMany": "Up to {max}; the rest are hidden",
-  "@plugslotsIssueTooMany": {
-    "placeholders": {
-      "max": {
-        "type": "int"
-      }
-    }
-  },
   "plugslotsIssueTrimmed": "Over {max} characters; shortened",
   "@plugslotsIssueTrimmed": {
     "placeholders": {
@@ -104,16 +98,7 @@
       }
     }
   },
-  "plugslotsIssueNeedsApp": "Needs DSH Go {version} or later",
-  "@plugslotsIssueNeedsApp": {
-    "placeholders": {
-      "version": {
-        "type": "String"
-      }
-    }
-  },
   "plugslotsIssueNewerProtocol": "Needs a newer app",
-  "plugslotsIssueUnknownIcon": "Unknown icon; using the default",
   "plugslotsIssueUnknownEffect": "Unsupported effect \"{name}\"",
   "@plugslotsIssueUnknownEffect": {
     "placeholders": {
@@ -133,25 +118,8 @@
     }
   },
   "plugslotsIssueThrottled": "Notices too frequent; skipped",
-  "plugslotsIssueInvoke": "Call failed: {message}",
-  "@plugslotsIssueInvoke": {
-    "placeholders": {
-      "message": {
-        "type": "String"
-      }
-    }
-  },
-  "plugslotsIssueStream": "Data failed: {message}",
-  "@plugslotsIssueStream": {
-    "placeholders": {
-      "message": {
-        "type": "String"
-      }
-    }
-  },
   "plugslotsIssueMissing": "Missing a required field",
   "plugslotsIssueDuplicate": "Duplicate id; skipped",
-  "plugslotsIssueNoPlacement": "Nowhere to show it",
   "plugslotsWantsMessage": "{plugin} wants to read this reply",
   "@plugslotsWantsMessage": {
     "placeholders": {
@@ -200,7 +168,7 @@
       }
     }
   },
-  "plugslotsVoiceWhen": "Reading stops the moment you speak. Your voice is checked on this phone, never saved or sent",
+  "plugslotsVoiceWhen": "Stops reading when you speak. Your voice is checked on this phone only.",
   "plugslotsVoiceDeny": "Don't allow",
   "plugslotsVoiceSwitch": "Hear you speak",
   "plugslotsPickerUnavailable": "File selection is unavailable on this device",
@@ -228,5 +196,6 @@
   "plugslotsPlaceElsewhere": "Elsewhere",
   "plugslotsPlaceUnknown": "Its web interface",
   "plugslotsChatEntry": "Plugins",
-  "plugslotsChatWebFrom": "Web plugins · {names}"
+  "plugslotsChatWebFrom": "Web plugins · {names}",
+  "plugslotsDraftPreserved": "Kept your current draft without replacing it."
 }

@@ -56,7 +56,7 @@ void main() {
     testWidgets('settings_hub_full ($mode)', (tester) async {
       await tester.runAsync(loadGoldenFonts);
       tester.view.devicePixelRatio = 2;
-      tester.view.physicalSize = const Size(390 * 2, 2420 * 2);
+      tester.view.physicalSize = const Size(390 * 2, 2540 * 2);
       tester.view.padding = const FakeViewPadding(top: 32 * 2, bottom: 24 * 2);
       tester.view.viewPadding = const FakeViewPadding(top: 32 * 2, bottom: 24 * 2);
       addTearDown(tester.view.reset);
@@ -80,6 +80,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
+      expect(tester.getBottomLeft(find.text('关于 DSH Go')).dy, lessThan(2480 - 24));
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/settings_hub_full_$mode.png'));
     });
   }
@@ -107,7 +108,7 @@ void main() {
           page,
           overrides: engine.engineOverrides(DshClient.withCarrier(engine.FakeSettingsHost())),
           brightness: brightness,
-          height: name == 'interface' ? 1500 : 844,
+          height: name == 'interface' ? 2048 : 844,
           fonts: true,
         );
         await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/${name}_$mode.png'));

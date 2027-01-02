@@ -7,6 +7,21 @@ class SafDocumentsUiPolicyTest {
     private fun candidate(name: String, exported: Boolean = true, system: Boolean = true) =
         SafDocumentsUiPolicy.Candidate("example.$name", "example.$name.Documents", exported, system)
 
+    @Test fun preferDocumentsUiThenFallBackToTheOriginalSystemOrder() {
+        val vendor = candidate("vendor").copy(packageName = "com.android.fileexplorer")
+        val aosp = candidate("aosp").copy(packageName = "com.android.documentsui")
+        val google = candidate("google").copy(packageName = "com.google.android.documentsui")
+        val attempts = mutableListOf<SafDocumentsUiPolicy.Candidate>()
+        assertTrue(SafDocumentsUiPolicy.open(
+            query = { listOf(vendor, aosp, google.copy(system = false), aosp.copy(exported = false), google, candidate("last")) },
+            openRoot = {
+                attempts += it
+                if (it != vendor) throw SecurityException("Unavailable")
+            },
+        ))
+        assertEquals(listOf(google, aosp, vendor), attempts)
+    }
+
     @Test fun onlyExportedSystemCandidatesReceiveRootRequests() {
         val hidden = candidate("hidden", exported = false)
         val thirdParty = candidate("thirdparty", system = false)

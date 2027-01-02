@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../chat/render/markdown_body.dart';
+import '../chat/render/markdown_image.dart';
 import '../theme/theme.dart';
 import 'bot_text_count.dart';
 
@@ -27,7 +28,7 @@ class BotFileTextBody extends StatelessWidget {
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
           ),
         ),
-      MarkdownBody(text: value.text),
+      MarkdownImageScope(sessionId: null, child: MarkdownBody(text: value.text)),
     ],
   );
 }

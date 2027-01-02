@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/dsh_presence.dart';
 import '../../l10n/l10n.dart';
+import '../../state/account_state.dart' show accountEngineStarterProvider;
 import '../../state/connection_state.dart';
+import '../../state/engine_error_text.dart' show engineErrorReason;
 import '../../state/hosts_state.dart';
 import '../../state/sessions_state.dart';
 import '../common/feature_tile.dart';
@@ -81,6 +84,70 @@ class FeatureOffline extends ConsumerWidget {
           : QuietSpinner(label: l10n.featuresHostConnecting(name ?? l10n.commonRemoteHost));
     }
     return FeatureMessage(icon: AppIcons.offline, title: l10n.commonEngineUnreachable);
+  }
+}
+
+/// A desktop Agent Host can be connected while DSH itself is stopped.
+/// Offer an explicit start only on screens that actually require DSH.
+class DshFeatureOffline extends ConsumerStatefulWidget {
+  const DshFeatureOffline({super.key, this.fallback = const FeatureOffline()});
+
+  final Widget fallback;
+
+  @override
+  ConsumerState<DshFeatureOffline> createState() => _DshFeatureOfflineState();
+}
+
+class _DshFeatureOfflineState extends ConsumerState<DshFeatureOffline> {
+  bool _starting = false;
+  String? _error;
+
+  Future<void> _start() async {
+    if (_starting) return;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      // useDsh() reuses a running engine or starts it, never installs one.
+      await ref.read(accountEngineStarterProvider)();
+      if (mounted) ref.invalidate(dshPresenceProvider);
+    } catch (error) {
+      if (mounted) {
+        final l10n = context.l10n;
+        _error = error is HostLinkError
+            ? error.message
+            : engineErrorReason(error) ?? computerDshFailureReason(l10n, error) ?? l10n.commonFailedTryAgain;
+      }
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!ref.watch(activeHostProvider).isThisComputer) return widget.fallback;
+    final connection = ref.watch(activeConnectionProvider);
+    if (connection.isLoading || connection.hasError || connection.value?.hasDsh != false) return widget.fallback;
+
+    final l10n = context.l10n;
+    final async = ref.watch(dshPresenceProvider);
+    if (_starting || (async.isLoading && !async.hasValue)) return const QuietSpinner();
+    final dsh = async.value;
+    if (async.hasError || dsh == null || !dsh.installed) {
+      return FeatureMessage(
+        icon: AppIcons.offline,
+        title: !async.hasError && dsh != null ? l10n.computerNoDshTitle : l10n.commonEngineUnreachable,
+        body: async.hasError ? engineErrorReason(async.error!) : null,
+        action: (l10n.commonRetry, () => ref.invalidate(dshPresenceProvider)),
+      );
+    }
+    return FeatureMessage(
+      icon: AppIcons.offline,
+      title: dsh.running ? l10n.commonEngineUnreachable : l10n.computerDshIdleTitle,
+      body: _error,
+      action: (dsh.running ? l10n.remoteReconnect : l10n.computerStartDsh, _start),
+    );
   }
 }
 

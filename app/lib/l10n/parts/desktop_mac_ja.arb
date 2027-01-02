@@ -1,7 +1,7 @@
 {
-  "macAutoStartHint": "ログイン時にウインドウを開かずに起動し、このホストをいつでも使える状態に保ちます",
+  "macAutoStartHint": "ログイン時にバックグラウンドで起動",
   "macCloseToMenuBar": "ウインドウを閉じても実行を続ける",
-  "macCloseToMenuBarHint": "ホストはバックグラウンドで動き続け、Dockやメニューバーから開き直せます。オフにすると、ウインドウを閉じたときに終了します",
+  "macCloseToMenuBarHint": "ウインドウを閉じてもメニューバーに残ります。オフなら終了",
   "macMenuAbout": "DSH Goについて",
   "macMenuBringAllToFront": "すべてを手前に移動",
   "macMenuCloseWindow": "ウインドウを閉じる",

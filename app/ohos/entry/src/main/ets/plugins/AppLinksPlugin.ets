@@ -116,8 +116,11 @@ export default class AppLinksPlugin implements FlutterPlugin, AbilityAware, Meth
   }
 
   private take(want: Want): boolean {
-    if (want.action !== 'ohos.want.action.viewData') return false;
     const uri = want.uri ?? '';
+    // The companion card's router and the "Open with" picker can omit the
+    // action. Other deep links still require viewData.
+    const implicit = !want.action && (uri === 'dshgo://open/companion' || uri.startsWith('file://'));
+    if (want.action !== 'ohos.want.action.viewData' && !implicit) return false;
     if (uri.length === 0 || uri.length > 64 * 1024) return false;
     const colon = uri.indexOf(':');
     if (colon < 1) return false;
@@ -262,13 +265,16 @@ export default class AppLinksPlugin implements FlutterPlugin, AbilityAware, Meth
   // Scan Kit loads on the first scan only: a device without it answers 'unavailable'
   // and nothing else on dsh/app depends on it.
   private static async scan(context: common.UIAbilityContext): Promise<string | null> {
-    if (!canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) throw new ScanFailure('unavailable', '这台设备没有系统扫码。');
     let kit: ScanKit;
     try {
       kit = await import('./HmsKits').then((kits: ESObject): Promise<ScanKit> => kits.loadScanKit());
     } catch (_error) {
       throw new ScanFailure('unavailable', '这台设备没有系统扫码。');
     }
+    // API 26 can report support for this page specifically. Older Kits
+    // expose only the broader ScanBarcode capability.
+    const supported = kit.supportsDefault?.() ?? canIUse('SystemCapability.Multimedia.Scan.ScanBarcode');
+    if (!supported) throw new ScanFailure('unavailable', '这台设备没有系统扫码。');
     let scanned: scanBarcode.ScanResult;
     try {
       scanned = await kit.startScan(context, { scanTypes: [kit.qrCode], enableMultiMode: false, enableAlbum: true });

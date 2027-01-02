@@ -111,6 +111,8 @@ void main() {
       final created = await client.createSession(cwd: l.resolvedWorkingDirectory);
       expect(l.resolvedWorkingDirectory, '${home.path}/work');
       final after = await client.listSessions();
+      expect(client.backgroundSessionLists, !const bool.fromEnvironment('DSH_OHOS_BUILD'));
+      expect(client.backgroundLists, isFalse);
       expect(after.map((s) => s.sessionId), contains(created.sessionId));
       expect(after.length, before.length + 1);
       // ignore: avoid_print
@@ -150,6 +152,27 @@ void main() {
       final l = link(config);
       final client = await l.open().timeout(const Duration(seconds: 60));
       expect(l.endpoint!.reused, isTrue);
+      expect(await client.listSessions(), isNotEmpty);
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'attach forwards to the configured hostname through sshd and signs in to the same DSH',
+    () async {
+      final endpoint = await RemoteDshBootstrap(LocalProcessShell(), environment: remoteEnv).ensureRunning();
+      final attached = SshHostLink(
+        config: config.copyWith(
+          dshMode: SshDshMode.attachOnly,
+          remoteHost: 'localhost',
+          remotePort: endpoint.port,
+        ),
+        loadSecrets: () async => SshSecrets(privateKey: secrets.privateKey, attachToken: endpoint.token),
+      );
+      addTearDown(attached.close);
+      final client = await attached.open().timeout(const Duration(seconds: 60));
+      expect(attached.endpoint!.authority, 'localhost:${endpoint.port}');
       expect(await client.listSessions(), isNotEmpty);
     },
     skip: skip,
@@ -210,6 +233,19 @@ void main() {
     skip: skip,
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test('a key-only server rejects none without falling back to a saved key', () async {
+    final params = SshConnectParams.of(config.copyWith(auth: SshAuthMethod.none), secrets);
+    var verified = false;
+    await expectLater(
+      DartSshTransport.connect(params, (_) {
+        verified = true;
+        return true;
+      }),
+      throwsA(isA<HostLinkError>().having((e) => e.kind, 'kind', HostLinkErrorKind.authFailed)),
+    );
+    expect(verified, isTrue);
+  }, skip: skip);
 
   test('a rejected key is a clear auth error', () async {
     final other = Directory.systemTemp.createTempSync('dsh-app-live-key-');

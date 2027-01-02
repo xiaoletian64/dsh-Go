@@ -241,6 +241,8 @@ def collect_one(obj, store, mirror_base=None):
         try:
             response = urllib.request.urlopen(request, timeout=30)
         except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
             failures.append(type(error).__name__)
             continue
         with response:

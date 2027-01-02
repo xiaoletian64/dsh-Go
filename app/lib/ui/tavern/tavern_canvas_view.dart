@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dsh_client/dsh_client.dart' show jsonEquals;
 import 'package:dsh_tavern/dsh_tavern.dart' show TavernPersona, TavernSPresetPageLifecycle;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -31,6 +32,7 @@ import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_settings.dart';
 import '../../tavern/tavern_st_theme.dart';
 import '../common/brief_notice.dart';
+import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/web_view_background.dart';
 import '../web/web_view_guard.dart';
@@ -46,6 +48,7 @@ typedef TavernCanvasBuilder = Widget Function({
   required ValueListenable<(String, String)?> streaming,
   required void Function(String nodeId) onMenu,
   double topInset,
+  String? jumpTarget,
   Future<void> Function()? onOlder,
   TavernCanvasCalls? calls,
 });
@@ -89,8 +92,16 @@ final tavernCanvasAssetsProvider = Provider<List<String>?>((ref) {
 /// Builds the canvas. Tests swap it.
 final tavernCanvasBuilderProvider = Provider<TavernCanvasBuilder>(
   (ref) =>
-      ({required entries, required streaming, required onMenu, double topInset = 0, onOlder, calls}) =>
-          TavernCanvasView(entries: entries, streaming: streaming, onMenu: onMenu, topInset: topInset, onOlder: onOlder, calls: calls),
+      ({required entries, required streaming, required onMenu, double topInset = 0, jumpTarget, onOlder, calls}) =>
+          TavernCanvasView(
+            entries: entries,
+            streaming: streaming,
+            onMenu: onMenu,
+            topInset: topInset,
+            jumpTarget: jumpTarget,
+            onOlder: onOlder,
+            calls: calls,
+          ),
 );
 
 class TavernCanvasView extends StatelessWidget {
@@ -100,6 +111,7 @@ class TavernCanvasView extends StatelessWidget {
     required this.streaming,
     required this.onMenu,
     this.topInset = 0,
+    this.jumpTarget,
     this.onOlder,
     this.calls,
   });
@@ -108,6 +120,7 @@ class TavernCanvasView extends StatelessWidget {
   final ValueListenable<(String, String)?> streaming;
   final void Function(String nodeId) onMenu;
   final double topInset;
+  final String? jumpTarget;
   final Future<void> Function()? onOlder;
   final TavernCanvasCalls? calls;
 
@@ -144,8 +157,10 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
   /// answered into the new one (its call ids start again).
   int _document = 0;
   List<TavernCanvasEntry>? _rendered;
+  List<Map<String, Object?>>? _sentScripts;
   bool _rendering = false;
   Map<String, Object>? _reading, _resumeReading;
+  String? _pendingJump;
   Timer? _streamTimer;
   (String, String)? _streamSent;
   final _toasts = TavernToasts();
@@ -158,6 +173,7 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
       _ => null,
     };
     widget.streaming.addListener(_onStream);
+    _pendingJump = widget.view.jumpTarget;
     widget.calls?.deliver = _deliver;
     _audioLifecycle = TavernCanvasAudioLifecycle(_suspendAudio);
     if (widget.calls?.chatId case final chat?) {
@@ -436,6 +452,9 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
   @override
   void didUpdateWidget(_ChatCanvas old) {
     super.didUpdateWidget(old);
+    if (widget.view.jumpTarget != null && widget.view.jumpTarget != old.view.jumpTarget) {
+      _pendingJump = widget.view.jumpTarget;
+    }
     if (old.calls?.chatId != widget.calls?.chatId) _reading = _resumeReading = null;
     if (!identical(old.calls, widget.calls)) {
       if (old.calls?.deliver == _deliver) old.calls?.deliver = null;
@@ -556,6 +575,7 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     if (_controller != null) _resumeReading = null;
     _reading = null;
     _document++;
+    _sentScripts = null;
     _ready = false;
     _rendering = false;
     _rendered = null;
@@ -622,7 +642,12 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
           controller.setJavaScriptMode(JavaScriptMode.unrestricted),
           controller.setBackdrop(Colors.transparent),
           controller.addJavaScriptChannel('DshTavern', onMessageReceived: (m) => _onMessage(controller, m.message)),
-          controller.setNavigationDelegate(NavigationDelegate(onNavigationRequest: _onNavigation)),
+          controller.setNavigationDelegate(
+            NavigationDelegate(
+              onNavigationRequest: _onNavigation,
+              onPageFinished: (_) => _checkReady(controller, generation),
+            ),
+          ),
           // A card's music starts when its script says, as in a browser tab
           // the page is already playing in.
           if (controller.platform case final AndroidWebViewController android)
@@ -687,11 +712,13 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
         }
       case 'reading':
         if (!_ready || _controller == null) return;
+        final wasReading = _reading != null;
         if (data['node'] == null) {
           _reading = _resumeReading = null;
         } else if (data case {'node': final String node, 'top': final num top} when node.isNotEmpty && top.isFinite) {
           _reading = {'node': node, 'top': top};
         }
+        if (wasReading != (_reading != null)) setState(() {});
       case 'menu':
         if (data['node'] case final String node when node.isNotEmpty) widget.onMenu(node);
       case 'call':
@@ -753,6 +780,18 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     }
   }
 
+  // A document can finish with the bridge installed but its one startup
+  // message lost. Check that this is our page before starting its first draw.
+  Future<void> _checkReady(WebViewController controller, int page) async {
+    bool waiting() =>
+        mounted && identical(controller, _controller) && page == _document && !_ready && _starting != page;
+    if (!waiting()) return;
+    final installed = await controller
+        .runJavaScriptReturningResult('!!window.dsh&&dsh.page===$page')
+        .catchError((_) => false);
+    if (waiting() && tavernCanvasAcknowledged(installed)) await _startPage();
+  }
+
   /// Apply the saved players before drawing a card that can immediately read
   /// them or save its own changes to this chat.
   Future<void> _startPage() async {
@@ -788,6 +827,7 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
       _audioWritable = restored;
     }
     // A real reload can announce the same document again after startup.
+    _sentScripts = null;
     _starting = null;
     _ready = true;
     _pushed = null;
@@ -817,8 +857,17 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     calls.setScripts(chosen);
     final controller = _controller;
     if (!_ready || controller == null) return;
-    final json = jsonEncode([for (final s in chosen.scripts) tavernScriptJson(s)]);
-    unawaited(controller.runJavaScript('window.dsh&&dsh.setScripts($json)').catchError((_) {}));
+    // A catalog refresh can repeat megabytes of unchanged source. Compare
+    // the wire fields before encoding or sending them across the WebView.
+    final scripts = [for (final s in chosen.scripts) tavernScriptJson(s)];
+    if (jsonEquals(_sentScripts, scripts)) return;
+    _sentScripts = scripts;
+    final json = jsonEncode(scripts);
+    unawaited(
+      controller.runJavaScript('window.dsh&&dsh.page===$_document&&dsh.setScripts($json)').catchError((_) {
+        if (identical(_sentScripts, scripts)) _sentScripts = null;
+      }),
+    );
   }
 
   /// A dsh.call from the page, answered to the page that asked (not to one
@@ -840,7 +889,22 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
       if (!mounted || controller == null || !identical(controller, _controller) || document != _document) return;
       await _ensureResumed();
       if (!mounted || !identical(controller, _controller) || document != _document) return;
-      await controller.runJavaScript(tavernCanvasAnswerJs(method, reply)).catchError((_) {});
+      final command = tavernCanvasAnswerJs(document, method, reply);
+      if (method != 'snapshot') {
+        await controller.runJavaScript(command).catchError((_) {});
+        return;
+      }
+      // Front-end messages wait for the initial snapshot. If its payload
+      // could not cross the bridge, settle the same promise via its error
+      // path so the HTML can mount. Never re-run a script request.
+      final delivered = await controller.runJavaScriptReturningResult(command).catchError((_) => false);
+      if (tavernCanvasAcknowledged(delivered) || !mounted || controller != _controller || document != _document) return;
+      final failure = tavernCanvasAnswerJs(document, method, {
+        'id': request['id'],
+        'ok': false,
+        'error': {'code': 'internal', 'message': 'Snapshot delivery failed', 'committed': false},
+      });
+      await controller.runJavaScript(failure).catchError((_) {});
     } finally {
       _inFlightAnswers--;
       if (mounted) _syncPause();
@@ -901,15 +965,28 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     }
   }
 
+  void _jump(WebViewController controller, String? node) {
+    final script = 'window.dsh&&dsh.page===$_document&&dsh.jumpTo(${jsonEncode(node)})';
+    unawaited(controller.runJavaScript(script).catchError((_) {}));
+  }
+
+  // The hit may be in a page of older messages still crossing the bridge.
+  void _jumpAfterDraw(WebViewController controller) {
+    final node = _pendingJump;
+    if (node == null || _rendered?.any((e) => e.nodeId == node) != true) return;
+    _pendingJump = null;
+    _jump(controller, node);
+  }
+
   /// The last successful draw is the base for the next patch. While the
   /// bridge is busy, the widget holds the latest list we still need to send.
-  Future<void> _render() async {
+  Future<void> _render({bool retry = true}) async {
     final controller = _controller;
     if (!_ready || controller == null || _rendering || _guardPaused) return;
     final entries = widget.entries;
     final previous = _rendered;
     final json = tavernCanvasUpdate(previous, entries);
-    if (json == null) return;
+    if (json == null) return _jumpAfterDraw(controller);
     final document = _document;
     bool current() => mounted && document == _document && identical(controller, _controller);
     _rendering = true;
@@ -922,7 +999,10 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
       );
       if (!current()) return;
       _rendered = tavernCanvasAcknowledged(applied) ? entries : null;
-      if (_rendered != null && entries.isNotEmpty) _resumeReading = null;
+      if (_rendered != null && entries.isNotEmpty) {
+        _resumeReading = null;
+        _jumpAfterDraw(controller);
+      }
     } catch (_) {
       if (!current()) return;
       // The page may have applied part of a draw. Recover with a full list.
@@ -930,8 +1010,12 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     } finally {
       if (current()) {
         _rendering = false;
-        if (!identical(entries, widget.entries) || (previous != null && _rendered == null)) {
+        if (!identical(entries, widget.entries)) {
           unawaited(_render());
+        } else if (retry && _rendered == null) {
+          // A first draw can fail just like a delta. Redraw once in full
+          // without reloading the page or restarting the card's scripts.
+          unawaited(_render(retry: false));
         }
         if (widget.streaming.value != null) _onStream();
         _syncPause();
@@ -1060,6 +1144,21 @@ class _TavernCanvasViewState extends ConsumerState<_ChatCanvas> {
     });
     final controller = _controller;
     if (controller == null) return const SizedBox.expand();
-    return WebViewWidget(key: const ValueKey('tavern-canvas'), controller: controller);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        WebViewWidget(key: const ValueKey('tavern-canvas'), controller: controller),
+        if (_reading != null)
+          PositionedDirectional(
+            end: 12,
+            bottom: 12,
+            child: IconButton.filledTonal(
+              tooltip: context.l10n.chatBackToBottom,
+              icon: const Icon(AppIcons.scrollToBottom, size: 20),
+              onPressed: () => _jump(controller, null),
+            ),
+          ),
+      ],
+    );
   }
 }

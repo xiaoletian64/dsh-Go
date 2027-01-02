@@ -118,8 +118,9 @@ function signInAs(oauth, inspect, fields = { client_id: CLIENT }, newAccount = f
 }
 
 test('dynamic signup sends exact callback/PKCE and rejects unrelated callbacks', async () => {
-  let auth
+  let auth, callbacks = 0
   const f = fixture({ exchange: (form) => {
+    assert.equal(callbacks, 1)
     assert.deepEqual(form, {
       client_id: CLIENT, code: 'mock-code', code_verifier: form.code_verifier,
       grant_type: 'authorization_code', redirect_uri: auth.searchParams.get('redirect_uri'), resource: RESOURCE,
@@ -129,7 +130,7 @@ test('dynamic signup sends exact callback/PKCE and rejects unrelated callbacks',
     return Response.json(tokens(auth.searchParams.get('nonce')))
   } })
   assert.deepEqual(await f.oauth.status(), OUT)
-  assert.deepEqual(await f.oauth.signIn({ notify: async (url) => {
+  assert.deepEqual(await f.oauth.signIn({ onCallback: () => callbacks++, notify: async (url) => {
     auth = new URL(url)
     const q = auth.searchParams
     assert.equal(auth.origin + auth.pathname, AUTHORIZE)
@@ -155,6 +156,7 @@ test('dynamic signup sends exact callback/PKCE and rejects unrelated callbacks',
     duplicate.searchParams.append('state', q.get('state'))
     assert.equal((await hit(duplicate)).status, 400)
     assert.equal(f.calls.length, 0)
+    assert.equal(callbacks, 0)
     const reply = await hit(callback)
     assert.equal(reply.status, 200)
     assert.equal(reply.headers['cache-control'], 'no-store')
@@ -259,6 +261,7 @@ test('invalid_grant restarts only once with the issued client and a new verifier
 
 test('incomplete or denied registration never exchanges a code or echoes provider data', async (t) => {
   for (const [name, fields, code] of [
+    ['expired challenge', { code: null, error: 'login_challenge_not_found_in_session' }, 'siwc_challenge_expired'],
     ['missing client', {}, 'siwc_invalid_callback'],
     ['dynamic sentinel', { client_id: 'dynamic_agent_client' }, 'siwc_invalid_callback'],
     ['denied', { code: null, error: 'access_denied', error_description: 'mock-private-detail' }, 'siwc_access_denied'],

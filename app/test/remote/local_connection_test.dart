@@ -16,12 +16,27 @@ class _Runtime extends LocalRuntimeController {
   @override
   LocalRuntimeState build() => _running('first');
 
-  static LocalRuntimeState _running(String token) => LocalRuntimeState(
+  static LocalRuntimeState _running(String token, {int port = 9}) => LocalRuntimeState(
     loaded: true,
-    status: RuntimeStatus.fromMap({'phase': 'running', 'baseUrl': 'http://127.0.0.1:9', 'token': token}),
+    status: RuntimeStatus.fromMap({'phase': 'running', 'baseUrl': 'http://127.0.0.1:$port', 'token': token}),
   );
 
   void replace(String token) => state = _running(token);
+}
+
+class _Bridge extends RuntimeBridge {
+  final changes = StreamController<RuntimeEvent>.broadcast(sync: true);
+  final pending = Completer<RuntimeStatus>();
+  int reads = 0;
+
+  @override
+  Stream<RuntimeEvent> get events => changes.stream;
+
+  @override
+  Future<RuntimeLogSnapshot> logSnapshot({int lines = 300}) async => const RuntimeLogSnapshot([], 0);
+
+  @override
+  Future<RuntimeStatus> status() => ++reads == 1 ? Future.value(_Runtime._running('first').status) : pending.future;
 }
 
 class _Settings extends SettingsController {
@@ -33,6 +48,8 @@ class _Settings extends SettingsController {
 class _BackoffMux extends ReadyMux {
   var current = DshConnectionState.connected;
   var reconnects = 0;
+  @override
+  bool waitingToRetry = false;
 
   @override
   DshConnectionState get state => current;
@@ -117,6 +134,71 @@ void main() {
     expect(attempts, 2);
   });
 
+  for (final (stale, update) in [
+    (DshConnectionState.reconnecting, 'new port'),
+    (DshConnectionState.unauthorized, 'unchanged'),
+    (DshConnectionState.unauthorized, 'restarted'),
+    (DshConnectionState.unauthorized, 'newer event'),
+    (DshConnectionState.reconnecting, 'stopped'),
+  ]) {
+    test('#2079 resume reconciles the local endpoint while ${stale.name} ($update)', () async {
+      final kicks = StreamController<void>.broadcast(sync: true);
+      final bridge = _Bridge();
+      addTearDown(kicks.close);
+      addTearDown(bridge.changes.close);
+      final mux = _BackoffMux();
+      final first = _Client(mux);
+      final next = _Client();
+      final endpoints = <(int, String)>[];
+      final c = ProviderContainer(
+        overrides: [
+          settingsProvider.overrideWith(_Settings.new),
+          runtimeBridgeProvider.overrideWithValue(bridge),
+          networkKicksProvider.overrideWithValue(kicks.stream),
+          localClientConnectorProvider.overrideWithValue(({required baseUri, required token}) async {
+            endpoints.add((baseUri.port, token));
+            return endpoints.length == 1 ? first : next;
+          }),
+        ],
+      );
+      addTearDown(c.dispose);
+      final sub = c.listen(localConnectionProvider, (_, _) {});
+      addTearDown(sub.close);
+      await until(c, localConnectionProvider, (s) => s.value?.client == first, what: 'first connection');
+      kicks.add(null);
+      expect(bridge.reads, 1);
+
+      mux.current = stale;
+      mux.waitingToRetry = stale == DshConnectionState.reconnecting;
+      kicks.add(null);
+      expect(bridge.reads, 2);
+      expect(mux.reconnects, stale == DshConnectionState.unauthorized ? 0 : 1);
+      if (update == 'unchanged') {
+        bridge.pending.complete(_Runtime._running('first').status);
+        await Future<void>.delayed(Duration.zero);
+        expect(endpoints, [(9, 'first')]);
+        expect(first.closed, isFalse);
+        expect(mux.reconnects, 0);
+        return;
+      }
+      if (update == 'stopped') {
+        bridge.pending.complete(const RuntimeStatus(phase: RuntimePhase.installed));
+        await until(c, localConnectionProvider, (s) => !s.isLoading && s.value == null, what: 'stopped local engine');
+        expect(endpoints, [(9, 'first')]);
+        expect(first.closed, isTrue);
+        return;
+      }
+      if (update == 'newer event') bridge.changes.add(RuntimeStatusEvent(_Runtime._running('current').status));
+      final moved = update == 'new port';
+      bridge.pending.complete(_Runtime._running(moved ? 'first' : 'second', port: moved ? 10 : 9).status);
+      await until(c, localConnectionProvider, (s) => s.value?.client == next, what: 'current local endpoint');
+      final expected = moved ? (10, 'first') : (9, update == 'newer event' ? 'current' : 'second');
+      expect(endpoints, [(9, 'first'), expected]);
+      expect(first.closed, isTrue);
+      expect(next.closed, isFalse);
+    });
+  }
+
   test('back on screen, a link waiting out its backoff tries again now on the same client', () async {
     final kicks = StreamController<void>.broadcast(sync: true);
     addTearDown(kicks.close);
@@ -137,6 +219,11 @@ void main() {
     kicks.add(null);
     expect(mux.reconnects, 0);
     mux.current = DshConnectionState.reconnecting;
+    mux.waitingToRetry = true;
+    kicks.add(null);
+    mux.waitingToRetry = false;
+    // Network and resume notifications can overlap while the new link awaits ready.
+    kicks.add(null);
     kicks.add(null);
     expect(mux.reconnects, 1);
     expect(c.read(localConnectionProvider).value!.client, same(client));

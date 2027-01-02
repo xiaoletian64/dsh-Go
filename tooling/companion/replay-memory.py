@@ -525,6 +525,7 @@ def run_suite(root, key, suite, cases, output):
 def run_suites(root, data, output, engine_report=None):
     exits = {}
     others = {}
+    engine_suite = None
     for key, suite in data['suites'].items():
         if key != 'engine':
             others[key] = suite
@@ -537,20 +538,28 @@ def run_suites(root, data, output, engine_report=None):
                     target.write_bytes(engine_report.read_bytes())
             exits[key] = None
         else:
-            with target.open('w', encoding='utf-8') as report, (output / 'engine.log').open('w', encoding='utf-8') as log:
-                try:
-                    exits[key] = subprocess.run(suite['command'], cwd=root, stdout=report,
-                        stderr=log, check=False).returncode
-                except OSError as error:
-                    exits[key] = None
-                    log.write(f'NOT_RUN: {error}\n')
-    # The SDK and app suites share nothing but the checkout, each writes its own report
-    # and log, and each costs a compile: side by side the replay takes the longer one.
+            engine_suite = (target, suite)
+
+    def run_engine():
+        target, suite = engine_suite
+        with target.open('w', encoding='utf-8') as report, (output / 'engine.log').open('w', encoding='utf-8') as log:
+            try:
+                return subprocess.run(suite['command'], cwd=root, stdout=report,
+                    stderr=log, check=False).returncode
+            except OSError as error:
+                log.write(f'NOT_RUN: {error}\n')
+                return None
+
+    # The engine, SDK and app suites share nothing but the checkout, each writes its own
+    # report and log: side by side the replay takes the longest one.
     # Windows keeps them in turn, as its batched launches always did.
-    workers = 1 if os.name == 'nt' else max(1, len(others))
+    tasks = len(others) + (1 if engine_suite else 0)
+    workers = 1 if os.name == 'nt' else max(1, tasks)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         launched = {key: pool.submit(run_suite, root, key, suite, data['cases'], output)
                     for key, suite in others.items()}
+        if engine_suite:
+            launched['engine'] = pool.submit(run_engine)
     exits.update((key, future.result()) for key, future in launched.items())
     return exits
 

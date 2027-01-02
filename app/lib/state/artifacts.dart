@@ -181,7 +181,7 @@ enum ArtifactOrigin {
   /// Linked from the turn's final reply, and named by its tool calls.
   linked,
 
-  /// Appeared in `/sdcard/Download/DSH-Go` (or the old `DSH`) while the turn ran (local engine).
+  /// A successful tool named a file that appeared in the shared phone output folder.
   phoneOutput,
 }
 
@@ -272,10 +272,41 @@ class PhoneOutput {
   final int? bytes;
 }
 
-/// Markdown link destinations: `](<path with spaces>)` or `](path "title")`.
-final _linkTarget = RegExp(r'\]\(\s*(?:<([^>\n]+)>|([^)\s]+))');
+// Angle brackets and simple destinations need no balancing.
+final _linkTarget = RegExp(r'\]\(\s*(<[^>\n]+>|[^()\s]+(?=\)))?');
+final _linkTitle = RegExp(r'''\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))\s*\)''');
+
+/// The renderer also accepts `[report](My Report (2).pdf)`. Stop at the
+/// matching parenthesis, not at a space or the end of an inner group.
+String? _balancedTarget(String text, int start) {
+  var depth = 0;
+  var previousSpace = false;
+  for (var end = start; end < text.length; end++) {
+    final c = text.codeUnitAt(end);
+    // A title match consumes the entire whitespace prefix. Retrying at each
+    // space would rescan a long run of blanks once per remaining character.
+    final space = c == 32 || (c >= 9 && c <= 13);
+    if (depth == 0 && space && !previousSpace && _linkTitle.matchAsPrefix(text, end) != null) {
+      return text.substring(start, end);
+    }
+    previousSpace = space;
+    switch (c) {
+      case 10 || 13:
+      case 93 when text.startsWith('](', end):
+        return null;
+      case 40:
+        depth++;
+      case 41:
+        if (depth == 0) return text.substring(start, end);
+        depth--;
+    }
+  }
+  return null;
+}
+
 final _scheme = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:');
 final _drive = RegExp(r'^[A-Za-z]:[\\/]');
+final _uriDrive = RegExp(r'^/[A-Za-z]:[\\/]');
 
 /// A local Markdown destination, shared by artifact cards and inline links.
 /// Decode the URI path once; query strings and fragments are not filenames.
@@ -288,7 +319,10 @@ String? resolveWorkspaceLink(String url, {String? baseDir}) {
   if (target.isEmpty || target.startsWith('#') || target.startsWith('?') || target.startsWith('//')) return null;
   final uri = Uri.tryParse(target);
   if (uri == null) return null;
-  if (uri.hasScheme) {
+  final sandbox = uri.scheme == 'sandbox';
+  if (sandbox) {
+    if (uri.hasAuthority || !uri.path.startsWith('/mnt/data/')) return null;
+  } else if (uri.hasScheme) {
     if (uri.scheme.toLowerCase() != 'file' ||
         (uri.host.isNotEmpty && uri.host.toLowerCase() != 'localhost') ||
         uri.userInfo.isNotEmpty ||
@@ -307,8 +341,26 @@ String? resolveWorkspaceLink(String url, {String? baseDir}) {
   // resolveSessionPath also accepts file:// input. Do not feed it a decoded
   // scheme and accidentally decode a literal percent escape a second time.
   if (path.isEmpty || _scheme.hasMatch(path)) return null;
+  // sandbox:/mnt/data/... is an alias for a file on this session's Host
+  // (#3850). Check the decoded path too: escaped slashes can introduce '..'.
+  if (sandbox) {
+    final normalized = resolveSessionPath(path);
+    return normalized.startsWith('/mnt/data/') && !path.contains(r'\') ? normalized : null;
+  }
+  // Both file:///D:/... and Codex's /D:/... use a URI-style drive prefix.
+  if (_uriDrive.hasMatch(path)) return path.substring(1);
+  return resolveWorkspacePath(path, baseDir: baseDir);
+}
+
+/// Resolve an already decoded Markdown path without reinterpreting percent escapes.
+String resolveWorkspacePath(String path, {String? baseDir}) {
+  if (_drive.hasMatch(path)) return path;
   if (!path.startsWith('/') && baseDir != null && baseDir.isNotEmpty && !baseDir.startsWith('/')) {
-    return '$baseDir/$path';
+    if (!_drive.hasMatch(baseDir)) return '$baseDir/$path';
+    // Fold . and .. below the drive root, preserving the Host's separator.
+    final folder = baseDir.substring(2).replaceAll(r'\', '/');
+    final absolute = resolveSessionPath(path.replaceAll(r'\', '/'), cwd: folder);
+    return baseDir.substring(0, 2) + absolute.replaceAll('/', baseDir[2]);
   }
   return resolveSessionPath(path, cwd: baseDir);
 }
@@ -340,14 +392,57 @@ final _code = RegExp(r'^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1|(?![\s\S]))|`[^`
 List<String> linkedPaths(String text, {String? cwd}) {
   if (!text.contains('](')) return [];
   final out = <String>{};
-  for (final match in _linkTarget.allMatches(text.replaceAll(_code, ' '))) {
-    final target = (match.group(1) ?? match.group(2) ?? '').trim();
-    final path = _drive.hasMatch(target)
-        ? _drivePath(target, decode: match.group(1) == null, cwd: cwd)
-        : resolveWorkspaceLink(target, baseDir: cwd);
+  final source = text.replaceAll(_code, ' ');
+  for (final match in _linkTarget.allMatches(source)) {
+    final target = match[1] ?? _balancedTarget(source, match.end);
+    if (target == null) continue;
+    final path = resolveWorkspaceLink(target, baseDir: cwd);
     if (path != null) out.add(path);
   }
   return out.toList();
+}
+
+/// Bot and external replies may have no DSH deliverable events. Offer only
+/// named outputs in the current working folder, never web links or commands.
+List<String> workspaceReplyFiles(String text, String cwd, {Iterable<String> changed = const []}) {
+  final windows = _drive.hasMatch(cwd);
+  if (!windows && !cwd.startsWith('/')) return const [];
+  String normalized(String path) => windows ? path.replaceAll(r'\', '/').toLowerCase() : path;
+  final root = normalized(cwd).replaceFirst(RegExp(r'/+$'), '');
+  final files = <String, String>{};
+  void add(String path) {
+    final key = normalized(path);
+    if (!key.startsWith('$root/') || key.split('/').contains('..') || !isArtifactPath(path)) return;
+    files[key] = path;
+  }
+
+  // Tool paths and standalone filenames can contain literal # and % escapes.
+  void addFile(String path) {
+    final uri = path.startsWith('//') || _uriDrive.hasMatch(path) || (!_drive.hasMatch(path) && _scheme.hasMatch(path));
+    final local = uri ? resolveWorkspaceLink(path, baseDir: cwd) : resolveWorkspacePath(path, baseDir: cwd);
+    if (local != null) add(local);
+  }
+
+  for (final path in linkedPaths(text, cwd: cwd)) {
+    add(path);
+  }
+  for (final path in changed) {
+    addFile(path);
+  }
+  // A path alone on a line, optionally in inline code. Ignore fenced scripts.
+  var fenced = false;
+  for (final raw in text.split('\n')) {
+    var line = raw.trim();
+    if (line.startsWith('```') || line.startsWith('~~~')) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    if (line.length > 2 && line.startsWith('`') && line.endsWith('`')) line = line.substring(1, line.length - 1);
+    if (!line.startsWith('/') && !_drive.hasMatch(line)) continue;
+    addFile(line);
+  }
+  return files.values.toList();
 }
 
 class _TurnScan {
@@ -360,13 +455,43 @@ class _TurnScan {
   /// (checked only for the few files a reply links to).
   bool names(String name) =>
       calls.values.any((c) => c.arguments.contains(name)) || results.any((r) => r.message.text.contains(name));
+
+  // A plain listing can return absolute paths of every concurrent download.
+  static final _listing = RegExp(r'^\s*(?:ls|find|stat|cat)\b[^;&|>\n]*$');
+
+  late final _outputEvidence = results.expand((result) sync* {
+    final call = calls[result.callId];
+    if (call == null || call.name == 'read') return;
+    var args = call.arguments;
+    if (call.name == 'bash') {
+      if (call.decodedArguments?['command'] case final String command) args = command;
+      if (_listing.hasMatch(args)) return;
+    }
+    yield (args, result.message.text);
+  }).toList();
+
+  /// The download folder is shared by every session. A copy into a directory can
+  /// name the source file and destination folder separately in the same command.
+  bool namesPhoneOutput(String path) {
+    const start = r'''(?:^|[\s"'=>(:])''';
+    const end = r'''(?=$|[\s"'\\,;)\]，。])''';
+    final target = RegExp('$start${RegExp.escape(path)}$end');
+    final folder = RegExp('$start${RegExp.escape(path.substring(0, path.lastIndexOf('/')))}/?$end');
+    final source = RegExp(r'''(?:^|[/\s"'])''' + RegExp.escape(baseName(path)) + end);
+    return _outputEvidence.any((entry) {
+      final (args, text) = entry;
+      if (target.hasMatch(args) || target.hasMatch(text)) return true;
+      // Don't pair a directory listed by a command with names it merely saw.
+      return folder.hasMatch(args) && source.hasMatch(args);
+    });
+  }
 }
 
 /// Per finished turn: its deliverables, or else
 /// - files it created with `write` / `str_replace_editor create`,
 /// - files its final reply links to that its tool calls or results name
 ///   (the official prompt asks the model to link files it mentions),
-/// - files that appeared in [phoneOutputDir] while it ran ([phoneOutputs]),
+/// - files named by a successful tool that appeared in [phoneOutputDir] while it ran ([phoneOutputs]),
 /// kept only when [isArtifactPath] (phone outputs: always). Turns still
 /// running, or whose `turn/start` is not loaded, get nothing. Sorted by
 /// `turn/end`.
@@ -448,6 +573,7 @@ List<TurnArtifacts> deriveArtifacts({
         if (output.modified.isBefore(from) || output.modified.isAfter(to)) {
           continue;
         }
+        if (scan == null || !scan.namesPhoneOutput(output.path)) continue;
         files.putIfAbsent(
           output.path,
           () => Artifact(path: output.path, origin: ArtifactOrigin.phoneOutput, turn: turn, bytes: output.bytes),
@@ -666,7 +792,7 @@ String? _createdPath(ToolCallEvent call, Object? meta, String? cwd) {
       return null;
   }
   final recorded = meta is Map ? meta['path'] : null;
-  if (recorded is String && recorded.startsWith('/')) {
+  if (recorded is String && (recorded.startsWith('/') || _drive.hasMatch(recorded))) {
     return resolveSessionPath(recorded);
   }
   args ??= call.decodedArguments;
@@ -683,6 +809,9 @@ class FilesChannel {
   const FilesChannel([this.channel = const MethodChannel('dsh/files')]);
 
   final MethodChannel channel;
+
+  /// Android and iOS. Only call in response to an explicit image paste.
+  Future<Uint8List?> pasteImage(int maxBytes) => channel.invokeMethod<Uint8List>('pasteImage', {'maxBytes': maxBytes});
 
   /// Android path of a local-engine file; null when it is not there.
   Future<String?> resolveGuest(String path) => channel.invokeMethod<String>('resolveGuest', {'path': path});
@@ -711,9 +840,24 @@ class FilesChannel {
   /// returns where it landed (`Download/DSH-Go/report.pdf`). On HarmonyOS the
   /// system's save window asks where: see [savedInChosenPlace] and
   /// [saveWindowDismissed].
-  Future<String> saveToDownloads(String hostPath, {required String name, required String mime}) async =>
-      await channel.invokeMethod<String>('saveToDownloads', {'path': hostPath, 'name': name, 'mime': mime}) ??
-      'Download/DSH-Go/$name';
+  Future<String> saveToDownloads(String hostPath, {required String name, required String mime}) =>
+      _save(hostPath, name, mime, chooseLocation: false);
+
+  /// The same file, handed to a system destination picker on all three
+  /// mobile platforms. Only the cached path crosses the channel.
+  Future<String> saveToFile(String hostPath, {required String name, required String mime}) =>
+      _save(hostPath, name, mime, chooseLocation: true);
+
+  Future<String> _save(String path, String name, String mime, {required bool chooseLocation}) async {
+    final where = await channel.invokeMethod<String>('saveToDownloads', {
+      'path': path,
+      'name': name,
+      'mime': mime,
+      if (chooseLocation) 'chooseLocation': true,
+    });
+    if (where == null && chooseLocation) throw PlatformException(code: 'cancelled');
+    return where ?? 'Download/DSH-Go/$name';
+  }
 
   /// Page sizes (PDF points) of a PDF on this phone.
   Future<List<({int width, int height})>> pdfInfo(String hostPath) async {
@@ -735,14 +879,11 @@ class FilesChannel {
 
 final filesChannelProvider = Provider<FilesChannel>((ref) => const FilesChannel());
 
-/// Whether [where], from [FilesChannel.saveToDownloads], is the URI the system's
-/// save window answered with (HarmonyOS): the person chose the place, and a
-/// `file://…` means nothing to read, so a note only says it's saved.
+/// When the system picker returns a URI, acknowledge the save without
+/// displaying an opaque document URL.
 bool savedInChosenPlace(String where) => where.contains('://');
 
-/// Whether [error], from [FilesChannel.saveToDownloads], is the person backing
-/// out of the system's save window (HarmonyOS): nothing saved and nothing wrong,
-/// so nothing to say. Android has no such window and never answers this.
+/// Backing out of the system's save window needs no error or success notice.
 bool saveWindowDismissed(Object error) => error is PlatformException && error.code == 'cancelled';
 
 /// The local engine's output folder ([phoneOutputDir]); empty unless the

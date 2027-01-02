@@ -100,14 +100,17 @@
   "stateUnexpectedError": "Something went wrong",
   "stateGroupChat": "Group chat",
   "stateBotNewMessage": "New bot message",
+  "stateChatSubagentOwned": "A subagent manages this session. Use the parent session instead.",
   "stateChatAgentBusy": "AI is busy. Try again later.",
-  "stateChatWriterHeld": "This chat is in use elsewhere",
+  "stateChatWriterHeld": "Another DSH is using this chat. Wait for it to finish, close it there, then retry.",
+  "stateChatSubagentModelUnavailable": "This subagent can’t switch models right now",
+  "stateChatSubagentModelUnconfirmed": "The model may have changed. Reopen the child chat to check.",
   "stateChatModelUnavailable": "This model is unavailable",
   "stateChatAttachmentInvalid": "Can’t send this attachment",
   "stateChatForkUnavailable": "Can’t branch here",
   "stateChatPresetBroken": "A plugin in this preset didn’t load",
   "stateChatPresetMissing": "This preset can’t be found",
-  "stateChatPresetGone": "Preset “{preset}” isn’t available. The plugin that provides it may have been removed or may not work with this engine version",
+  "stateChatPresetGone": "Preset “{preset}” isn’t available. Its plugin may be removed or incompatible",
   "@stateChatPresetGone": {
     "placeholders": {
       "preset": {
@@ -119,14 +122,37 @@
   "stateChatSyncInterrupted": "Chat sync interrupted",
   "stateChatSynchronizing": "Syncing chat",
   "stateChatSyncRetry": "Sync again",
+  "stateChatSyncReceiving": "Receiving chat · {received}/{total} chunks",
+  "@stateChatSyncReceiving": {
+    "placeholders": {
+      "received": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "stateChatSyncPreparing": "Preparing chat",
+  "stateChatSyncCancelled": "Sync cancelled. Syncing again starts over.",
+  "stateChatSyncRetrying": "Retrying chat sync · attempt {attempt}",
+  "@stateChatSyncRetrying": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "stateChatSyncSlow": "Slow connection. Waiting for the next chunk.",
   "stateChatSyncRequired": "Chat is not synced yet. Sync again and retry.",
   "stateChatAutoApproveFailed": "Couldn’t allow automatically",
   "stateCommandMissing": "Command not found",
   "stateCommandFailed": "Command didn’t run",
   "stateChatStopSteered": "Couldn’t stop this turn. Sent as a steer.",
-  "stateChatTextOnlyModel": "Sent as files (model doesn’t declare vision). Switch models or set its Input to “Text + image”.",
+  "stateChatTextOnlyModel": "Sent as files: the model isn’t marked for images. Switch models or set its Input to “Text + image”",
   "stateAttachmentUploadFailed": "Couldn’t upload attachment",
-  "stateChatImageModelRequired": "Model doesn’t declare vision. Switch models or set its Input to “Text + image” to send.",
+  "stateChatImageModelRequired": "The model isn’t marked for images. Switch models or set its Input to “Text + image”",
+  "stateChatSendUnconfirmed": "Timed out, but the message may have arrived. Check the chat before retrying.",
   "stateSendFailed": "Couldn’t send",
   "stateChatStopFailed": "Couldn’t stop. Try again.",
   "stateChatTurnEnded": "This turn has ended. Your message will start a new turn.",
@@ -289,7 +315,7 @@
   "stateProviderConflict": "Provider changed. Go back and try again.",
   "stateProviderUnsupported": "This engine version doesn’t support this action",
   "stateProviderKeyRejected": "API key is invalid or lacks permission",
-  "stateProviderModelsMissing": "Model list not found. Check the Base URL, or add models manually if unsupported.",
+  "stateProviderModelsMissing": "No model list found. Check the Base URL or add models manually",
   "stateProviderRateLimited": "Too many requests. Try again later.",
   "stateProviderResponseTooLarge": "Response is too large",
   "stateProviderUnreachable": "Can’t reach this address. Check the Base URL and network.",
@@ -310,15 +336,15 @@
   "stateExportRelayUnsupported": "Export isn’t available over Relay yet",
   "stateExportChatMissing": "Chat not found",
   "stateExportFailed": "Couldn’t export",
-  "stateSizeExtraLarge": "Extra large",
   "stateSubscriptionUnsupported": "This engine doesn’t support subscription sign-in",
+  "stateSubscriptionAccessPolicy": "This workspace blocks the sign-in. Ask an admin to check ChatGPT’s external app policy.",
   "stateSubscriptionUnreachable": "Can’t reach the sign-in service. Check your network and try again.",
   "stateSubscriptionSignInFailed": "Couldn’t finish signing in. Try again.",
   "stateSubscriptionTimeout": "Request timed out. Check your network and try again.",
   "stateSubscriptionDisconnected": "Engine disconnected. Try again later.",
   "stateTerminalLimit": "Terminal limit reached",
   "stateTerminalStartFailed": "Couldn’t start terminal",
-  "stateTerminalDisabledOnHost": "Remote terminal is off on this computer. Enable “Terminal” in its Remote settings and retry.",
+  "stateTerminalDisabledOnHost": "Remote terminal is off. Turn on “Terminal” in the computer’s Remote settings",
   "stateTileDuotone": "Duotone",
   "stateTileGeometric": "Geometric",
   "stateTileGlassy": "Glass",
@@ -350,7 +376,7 @@
   "stateCommandPlanHint": "[off | request]",
   "stateCommandGoalHint": "[goal | clear | pause | resume]",
   "stateShareReadFailed": "Couldn’t read “{name}”",
-  "stateShareAttachmentLimit": "{count, plural, =1{Up to 1 attachment per message} other{Up to {count} attachments per message}}",
+  "stateShareAttachmentLimit": "{count, plural, =1{Up to 1 attachment per message} other{Up to {count} attachments per message}}. Split your selection across messages.",
   "stateShareNamedFileTooLarge": "“{name}” is too large and wasn’t added",
   "stateShareTextTruncated": "{count, plural, =1{Text is too long. Kept the first character.} other{Text is too long. Kept the first {count} characters.}}",
   "stateSettingsMinimum": "Must be at least {bound}",
@@ -389,5 +415,33 @@
   "statePasteEmpty": "No text on the clipboard to paste",
   "statePasteDenied": "Paste wasn’t allowed. Tap Paste again.",
   "statePasteBusy": "The paste prompt is still closing. Finish or cancel it, then retry.",
-  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in."
+  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in.",
+  "stateFileOutsideWorkspace": "This file is outside the conversation’s workspace.",
+  "stateFileAccessDenied": "The host denied access to this file.",
+  "stateAttachmentWriteFailed": "The engine couldn’t save the attachment. Check free space and write permissions on the host.",
+  "stateAttachmentCodecUnavailable": "The engine’s image codec is unavailable.",
+  "stateForumRefused": "The forum refused the connection. Try again later or switch networks.",
+  "stateForumTimedOut": "The forum timed out. Try again later or switch networks.",
+  "stateForumTlsFailed": "Couldn’t establish a secure connection to the forum.",
+  "stateCredentialWriteRejected": "The engine couldn’t save the credential. Check the credentials file and its write permissions.",
+  "stateMissingProviderCredential": "Missing API key (MISSING_CREDENTIAL)",
+  "stateProviderLanUnreachable": "Can’t reach the local network service. Check the Base URL, listen address, LAN access and VPN.",
+  "stateProviderWriteRejected": "The host couldn’t save the provider. Check the model, protocol and config folder permissions",
+  "stateProviderKeyServiceAccount": "Enter an API key. Configure service account JSON on the host.",
+  "statePluginStopProfile": "Disable the plugin in its details, restart the engine on this host, then try again.",
+  "statePluginPackageMismatch": "Incompatible plugin dependencies",
+  "statePluginPackageEngine": "The host’s Node.js or pnpm version doesn’t match. See Details for what’s needed.",
+  "statePluginPackagePlatform": "Doesn’t support this host’s system or processor. Try another version or host.",
+  "statePluginPackagePeers": "The host is missing a required package or has the wrong version. See Details.",
+  "stateChatCorrupt": "This chat’s history is damaged. Keep it, export diagnostics, and continue in a new chat.",
+  "stateChatSyncEta": "About {time} left",
+  "@stateChatSyncEta": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "stateChatSyncRestartHint": "Retrying will start the download over.",
+  "stateChatSyncRecent": "Load recent messages first"
 }

@@ -38,15 +38,12 @@ class ShizukuStarter(
         private set
     private val guard = Any()
     private class Binding(val mayStart: () -> Boolean, val args: Shizuku.UserServiceArgs) {
-        val latch = CountDownLatch(1)
+        val start = ShizukuServiceWait<IBinder>()
         var worker: Thread? = Thread.currentThread()
         var valid = true
-        var bound = false // main-thread bind was issued, even if the remote call failed
         var cleaning = false
         var cleanup: ShizukuCleanup? = null
-        var bindFailure: String? = null
         var whenAvailable: (() -> Unit)? = null
-        var binder: IBinder? = null
         lateinit var listener: ServiceConnection
     }
     private var binding: Binding? = null
@@ -105,9 +102,8 @@ class ShizukuStarter(
         }
     }
 
-    fun requestPermission(): Boolean {
-        if (!running()) return false
-        return runCatching { Shizuku.requestPermission(PERMISSION_REQUEST_CODE); true }.getOrDefault(false)
+    fun requestPermission(): Boolean = sendShizukuPermissionRequest(running()) {
+        Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
     }
 
     /** Asks for the permission; [then] runs (main thread) once the person allows it. */
@@ -179,34 +175,33 @@ class ShizukuStarter(
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 synchronized(guard) {
                     if (binding !== owner || !owner.valid) return
-                    owner.binder = binder
-                    owner.latch.countDown()
+                    owner.start.complete(binder)
                 }
             }
+            override fun onNullBinding(name: ComponentName?) = onServiceConnected(name, null)
+            override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
             override fun onServiceDisconnected(name: ComponentName?) {
-                synchronized(guard) { if (binding === owner) retire(owner) }
+                synchronized(guard) {
+                    if (binding !== owner || !owner.valid) return
+                    if (owner.start.disconnected()) retire(owner)
+                }
                 onChanged()
             }
         }
         var failureStage = "bindFailed"
         try {
             if (!main.post {
-                val bind = synchronized(guard) {
-                    if (!owner.valid || !owner.mayStart()) { owner.bindFailure = "cancelled"; false }
-                    else { owner.bound = true; true }
+                synchronized(guard) {
+                    if (!owner.valid || !owner.mayStart()) { owner.start.complete(null); return@post }
+                    owner.start.dispatched = true
                 }
-                if (bind) runCatching { Shizuku.bindUserService(owner.args, owner.listener) }
-                    .onFailure {
-                        synchronized(guard) { owner.bindFailure = "bindFailed" }
-                        owner.latch.countDown()
-                    }
-                else owner.latch.countDown()
+                runCatching { Shizuku.bindUserService(owner.args, owner.listener) }
+                    .onFailure { synchronized(guard) { owner.start.complete(null) } }
             }) return connectFailed("bindDispatchFailed")
-            if (!owner.latch.await(15, TimeUnit.SECONDS)) return connectFailed("bindTimeout")
+            val signalled = owner.start.await()
             val binder = synchronized(guard) {
-                if (!owner.valid || !owner.mayStart()) return connectFailed("cancelled")
-                owner.bindFailure?.let { return connectFailed(it) }
-                owner.binder
+                owner.start.failure(signalled, owner.valid && owner.mayStart())?.let { return connectFailed(it) }
+                owner.start.service
             }
             val remote = IPrivilegedDisplay.Stub.asInterface(binder) ?: return connectFailed("noBinder")
             failureStage = "probeFailed"
@@ -259,7 +254,7 @@ class ShizukuStarter(
         owner.valid = false
         channel?.close() // Memory-only admission retirement; physical unbind remains below.
         channel = null
-        owner.latch.countDown()
+        owner.start.complete(null)
         owner.worker?.interrupt()
         if (owner.worker != null || owner.cleaning) return
         owner.cleaning = true
@@ -267,7 +262,7 @@ class ShizukuStarter(
         if (!main.post {
             // API 13.1.5 remove=true leaves its local callback cache until a death callback.
             // Detach that cache first; both unbind calls must return before reusing the tag.
-            val failure = if (owner.bound) shizukuUnbind(
+            val failure = if (owner.start.dispatched) shizukuUnbind(
                 detach = { Shizuku.unbindUserService(owner.args, owner.listener, false) },
                 remove = { Shizuku.unbindUserService(owner.args, owner.listener, true) },
             ) else null
@@ -294,7 +289,8 @@ class ShizukuStarter(
 /** Completion belongs to one cleanup attempt, never to a later bind using the same tag. */
 internal class ShizukuCleanup {
     private val done = CountDownLatch(1)
-    private var failure: String? = null
+    @Volatile private var failure: String? = null
+    val failed: Boolean get() = failure != null
 
     fun complete(reasonCode: String?) {
         failure = reasonCode

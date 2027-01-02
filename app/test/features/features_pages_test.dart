@@ -8,11 +8,14 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/notify_state.dart';
 import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/schedule_editor_state.dart' show deviceTimeZoneProvider;
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/common/app_sheet.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
+import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:dsh_app/ui/settings/search/settings_search_page.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
@@ -30,6 +33,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
 import '../phone/support.dart' show FixedActiveHost;
@@ -242,6 +246,47 @@ void main() {
   });
 
   group('全部功能', () {
+    testWidgets('feature search finds translated labels and stable ids, and respects an unavailable session', (
+      tester,
+    ) async {
+      await _pump(tester, const AllFeaturesPage(), overrides: _fixed(current: null));
+      final toggle = find.byKey(const ValueKey('all-features-search'));
+      await tester.tap(toggle);
+      await pumpFrames(tester);
+      for (final entry in {
+        'TeRMinAL': '终端',
+        '技能': '技能',
+        'Output files': '产出的文件',
+        'artifacts': '产出的文件',
+        '产物': '产出的文件',
+      }.entries) {
+        await tester.enterText(find.byType(TextField), entry.key);
+        await tester.pump();
+        expect(find.descendant(of: find.byType(FeatureTileFor), matching: find.text(entry.value)), findsOneWidget);
+        if (entry.value == '终端') {
+          expect(find.text('先打开一个对话'), findsOneWidget);
+        }
+      }
+      await tester.enterText(find.byType(TextField), 'no-such-feature');
+      await tester.pump();
+      expect(find.text('没有找到相关功能'), findsOneWidget);
+      await tester.tap(toggle);
+      await pumpFrames(tester);
+      expect(find.text('还没打开对话'), findsOneWidget);
+    });
+
+    testWidgets('an empty result carries the query to settings search', (tester) async {
+      await _pump(tester, const AllFeaturesPage(), overrides: _fixed());
+      await tester.tap(find.byKey(const ValueKey('all-features-search')));
+      await pumpFrames(tester);
+      await tester.enterText(find.byType(TextField), '深色');
+      await tester.pump();
+      await tester.tap(find.text('搜索设置'));
+      await pumpFrames(tester, 6);
+      expect(find.byType(SettingsSearchPage), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, '深色');
+    });
+
     testWidgets('native items push their page; web items deep-link', (tester) async {
       final opened = <DshWebTarget>[];
       await _pump(
@@ -285,6 +330,32 @@ void main() {
       await tester.tap(find.text('网页版'));
       await pumpFrames(tester);
       expect(opened.last, const DshWebTarget());
+    });
+
+    testWidgets('collapse, pin and restore sections on the same host without changing the catalog', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      Future<void> open() => _pump(tester, const AllFeaturesPage());
+      await open();
+      expect(find.text('对话详情'), findsOneWidget);
+      await tester.tap(find.text('当前对话'));
+      await pumpFrames(tester);
+      expect(find.text('对话详情'), findsNothing);
+      final pin = find.byTooltip('置顶 · 社区与分享');
+      await _reveal(tester, pin);
+      await tester.tap(pin);
+      await pumpFrames(tester);
+      expect(tester.widget<FeatureGroupLabel>(find.byType(FeatureGroupLabel).first).text, '社区与分享');
+      expect(find.text('论坛'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await open();
+      expect(tester.widget<FeatureGroupLabel>(find.byType(FeatureGroupLabel).first).text, '社区与分享');
+      await tester.tap(find.byTooltip('取消置顶 · 社区与分享'));
+      await pumpFrames(tester);
+      expect(tester.widget<FeatureGroupLabel>(find.byType(FeatureGroupLabel).first).text, '当前对话');
+      expect(find.text('对话详情'), findsNothing);
+      await tester.tap(find.text('当前对话'));
+      await pumpFrames(tester);
+      expect(find.text('对话详情'), findsOneWidget);
     });
 
     testWidgets('settings shortcuts last, then all-settings spanning the grid', (tester) async {
@@ -385,6 +456,35 @@ void main() {
       settingsProvider.overrideWith(() => _Settings(const AppSettings(loaded: true))),
     ];
 
+    testWidgets('refresh picks up another session after a missed schedule change on SSH', (tester) async {
+      carrier.handlers['schedule/catalog'] = (_) => <Object?>[];
+      await _pump(
+        tester,
+        const SchedulesPage(),
+        overrides: [
+          ...live().where((o) => o.origin != activeConnectionProvider),
+          activeConnectionProvider.overrideWithValue(AsyncData(fakeHost(client, kind: HostKind.ssh))),
+        ],
+      );
+      expect(find.text('还没有自动化任务'), findsOneWidget);
+      carrier.handlers['schedule/catalog'] = (_) => [
+        {
+          'id': 'sch-remote',
+          'kind': 'daily',
+          'title': '远端日报',
+          'time': '09:00',
+          'timeZone': 'Asia/Shanghai',
+          'sessionId': 's2',
+          'status': 'active',
+        },
+      ];
+      await tester.tap(find.byTooltip('刷新自动化任务'));
+      await tester.pumpAndSettle();
+      expect(carrier.argsOf('schedule/catalog'), hasLength(2));
+      expect(find.text('远端日报'), findsOneWidget);
+      expect(find.text('还没有自动化任务'), findsNothing);
+    });
+
     testWidgets('自动化任务: list from the catalog, filter, delete', (tester) async {
       carrier.handlers['schedule/catalog'] = (_) => [
         {
@@ -438,7 +538,7 @@ void main() {
       final delete = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '删除'));
       expect(
         delete.style?.foregroundColor?.resolve({}),
-        DshColors.of(tester.element(find.byType(AlertDialog))).onDanger,
+        DshColors.of(tester.element(find.byType(ConfirmDialog))).onDanger,
       );
       expect(find.text('sch-1'), findsNothing);
       await tester.tap(find.widgetWithText(FilledButton, '删除'));
@@ -449,6 +549,176 @@ void main() {
       expect(find.byType(ScheduleDetailPage), findsNothing);
       expect(find.text('任务已删除'), findsOneWidget);
     });
+
+    for (final change in ['host', 'revision', 'none']) {
+      testWidgets('schedule delete confirmation stays with the displayed task after a change: $change', (tester) async {
+        ScheduleTask task(String revision) => ScheduleTask.fromJson({
+          'id': 'shared-id',
+          'kind': 'daily',
+          'title': '日报提醒',
+          'prompt': '写日报',
+          'target': {'kind': 'session', 'sessionId': 's1'},
+          'time': '09:00',
+          'timeZone': 'Asia/Shanghai',
+          'status': 'active',
+          'updatedAt': revision,
+        })!;
+        final original = task('2026-10-23T00:00:00Z');
+        var shown = original;
+        var connection = fakeHost(client);
+        final other = FakePluginCarrier();
+        final replacement = DshClient.withCarrier(other);
+        addTearDown(replacement.close);
+        carrier.handlers['schedule/edit'] = (args) {
+          final request = args['request'] as Map;
+          if (request['expectedUpdatedAt'] != shown.updatedAt) return {'code': 'schedule_conflict'};
+          return {'deleted': true};
+        };
+        other.handlers['schedule/edit'] = (_) => {'deleted': true};
+        await _pump(
+          tester,
+          const SchedulesPage(),
+          overrides: [
+            ...live().where((o) => o.origin != activeConnectionProvider),
+            activeConnectionProvider.overrideWith((ref) => AsyncData(connection)),
+            schedulesProvider.overrideWith((ref) async => [shown]),
+            scheduleHistoryProvider.overrideWith((ref, _) async => ScheduleHistory(runs: [])),
+          ],
+        );
+        await tester.tap(find.text('日报提醒'));
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(tester.element(find.byType(ScheduleDetailPage)), listen: false);
+        await _reveal(tester, find.text('删除任务'));
+        await tester.tap(find.text('删除任务'));
+        await tester.pumpAndSettle();
+        if (change == 'host') {
+          connection = fakeHost(replacement, kind: HostKind.ssh);
+          scope.invalidate(activeConnectionProvider);
+        } else if (change == 'revision') {
+          shown = task('2026-10-24T00:00:00Z');
+          scope.invalidate(schedulesProvider);
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '删除'));
+        await tester.pumpAndSettle();
+        expect(other.argsOf('schedule/edit'), isEmpty);
+        if (change == 'host') {
+          expect(carrier.argsOf('schedule/edit'), isEmpty);
+        } else {
+          expect(carrier.argsOf('schedule/edit').single, {
+            'request': {'id': original.id, 'action': 'delete', 'expectedUpdatedAt': original.updatedAt},
+          });
+        }
+        expect(find.byType(ScheduleDetailPage), change == 'none' ? findsNothing : findsOneWidget);
+        if (change == 'revision') expect(find.text('任务刚被改过，返回后再试'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a schedule can mute just the linked conversation and restore its reminders', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final task = _tasks.first;
+      await _pump(tester, ScheduleDetailPage(task: task, now: _now));
+      final scope = ProviderScope.containerOf(tester.element(find.byType(ScheduleDetailPage)), listen: false);
+      final key = resultMuteKey(scope.read(activeHostProvider), task.sessionId!);
+      await _reveal(tester, find.text('静音结果通知'));
+      await tester.tap(find.text('静音结果通知'));
+      await pumpFrames(tester);
+      expect(scope.read(notifyPrefsProvider).mutedResults, {key});
+      expect(find.text('恢复结果通知'), findsOneWidget);
+      await tester.tap(find.text('恢复结果通知'));
+      await pumpFrames(tester);
+      expect(scope.read(notifyPrefsProvider).mutedResults, isEmpty);
+    });
+
+    for (final legacy in [false, true]) {
+      testWidgets('#4356 a history row opens its delivery, not the latest one (legacy: $legacy)', (tester) async {
+        final task = ScheduleTask.fromJson({
+          'id': 'report',
+          'kind': 'daily',
+          'title': '日报提醒',
+          'prompt': '写日报',
+          'time': '09:00',
+          if (legacy) 'sessionId': 's2' else 'target': {'kind': 'new'},
+          'lastDelivery': {'targetSessionId': 's1'},
+          'status': 'active',
+        })!;
+        carrier.handlers['schedule/history'] = (_) => {
+          'records': [
+            {'deliveredAt': '2026-10-23T00:00:00Z', 'prompt': '已删除的目标', 'targetSessionId': 'gone'},
+            {'deliveredAt': '2026-10-22T00:00:00Z', 'prompt': '旧回执没记目标'},
+            {'deliveredAt': '2026-10-21T00:00:00Z', 'prompt': '星期三的日报', if (!legacy) 'targetSessionId': 's2'},
+          ],
+        };
+        await _pump(
+          tester,
+          ScheduleDetailPage(task: task, now: _now),
+          overrides: [
+            ...live(),
+            schedulesProvider.overrideWith((ref) async => [task]),
+            deviceTimeZoneProvider.overrideWith((ref) async => 'Asia/Shanghai'),
+          ],
+        );
+        final scope = ProviderScope.containerOf(tester.element(find.byType(ScheduleDetailPage)), listen: false);
+        await _reveal(tester, find.text('星期三的日报'));
+        ListPageRow row(String label) => tester.widget<ListPageRow>(find.widgetWithText(ListPageRow, label));
+        expect(row('已删除的目标').onTap, isNull);
+        expect(row('旧回执没记目标').onTap, legacy ? isNotNull : isNull);
+        expect(row('星期三的日报').onTap, isNotNull);
+        await tester.tap(find.text('星期三的日报'));
+        await pumpFrames(tester);
+        expect(scope.read(currentSessionProvider), 's2');
+        expect(carrier.argsOf('schedule/run'), isEmpty);
+        expect(carrier.argsOf('session/prompt'), isEmpty);
+      });
+    }
+
+    for (final target in ['new', 'new_once']) {
+      testWidgets('an uncreated $target chat is not deleted and opens the actual delivery', (tester) async {
+        final task = ScheduleTask.fromJson({
+          'id': 'job',
+          'kind': 'daily',
+          'title': '日报',
+          'prompt': '整理日报',
+          'time': '09:00',
+          'target': {'kind': target},
+          'status': 'active',
+        })!;
+        var catalog = task;
+        carrier.handlers['schedule/run'] = (_) {
+          final reply = {
+            ...task.record,
+            'status': 'active',
+            if (target == 'new_once') 'target': {'kind': 'session', 'sessionId': 's2'},
+            'lastDelivery': {'targetSessionId': 's2'},
+          };
+          catalog = ScheduleTask.fromJson(reply)!;
+          return reply;
+        };
+        await _pump(
+          tester,
+          ScheduleDetailPage(task: task, now: _now),
+          overrides: [
+            ...live(),
+            schedulesProvider.overrideWith((ref) async => [catalog]),
+            scheduleHistoryProvider.overrideWith((ref, _) async => ScheduleHistory(runs: [])),
+            deviceTimeZoneProvider.overrideWith((ref) async => 'Asia/Shanghai'),
+          ],
+        );
+        expect(find.text('对话已删除'), findsNothing);
+        expect(find.text(target == 'new' ? '每次运行都新建对话' : '首次运行时创建对话'), findsOneWidget);
+        expect(find.text('静音结果通知'), findsNothing);
+        final scope = ProviderScope.containerOf(tester.element(find.byType(ScheduleDetailPage)), listen: false);
+        await _reveal(tester, find.text('立即运行'));
+        await tester.tap(find.text('立即运行'));
+        await pumpFrames(tester);
+        expect(find.text('静音结果通知'), target == 'new_once' ? findsOneWidget : findsNothing);
+        await tester.tap(find.byType(SnackBarAction));
+        await pumpFrames(tester);
+        expect(scope.read(currentSessionProvider), 's2');
+        expect(carrier.argsOf('schedule/run'), hasLength(1));
+      });
+    }
 
     testWidgets('立即运行 uses schedule/run for a target-based task, never a second prompt', (tester) async {
       final task = ScheduleTask.fromJson({
@@ -482,6 +752,7 @@ void main() {
     });
 
     testWidgets('权限: current via /permission, default via settings', (tester) async {
+      SharedPreferences.setMockInitialValues({});
       carrier.handlers['permissionPresets/catalog'] = (_) => {
         'options': [
           {'value': 'read-only', 'name': 'read-only'},
@@ -551,6 +822,29 @@ void main() {
         ],
         'expectedRevision': 4,
       });
+    });
+
+    testWidgets('a dedicated host default is distinct from the preset used for ordinary new chats', (tester) async {
+      final labels = lookupL10n(AppLocale.zhCN);
+      carrier.handlers['agentPresets/list'] = (_) => {
+        'presets': [
+          {'id': 'dsh-go-companion-full', 'order': 1, 'isDefault': true},
+          {'id': 'standard', 'order': 2, 'isDefault': false},
+          {'id': 'dsh-go-diagnostics', 'order': 3, 'isDefault': false},
+        ],
+      };
+      await _pump(tester, const AgentPresetsPage(), overrides: live());
+      Finder badge(String title, String label) =>
+          find.descendant(of: find.widgetWithText(ListPageRow, title), matching: find.text(label));
+      expect(badge('dsh-go-companion-full', labels.featuresHostDefault), findsOneWidget);
+      expect(badge(labels.featuresPresetStandard, labels.featuresNewChatDefault), findsOneWidget);
+
+      await tester.tap(find.text('dsh-go-diagnostics'));
+      await tester.pumpAndSettle();
+      expect(find.text(labels.featuresPresetHostOnlyHint), findsOneWidget);
+      expect(find.text(labels.featuresPresetSetHostDefault), findsOneWidget);
+      expect(find.text(labels.featuresPresetSetDefault), findsNothing);
+      expect(carrier.argsOf('settings/update'), isEmpty);
     });
 
     testWidgets('Agent 预设: set the default for new conversations', (tester) async {

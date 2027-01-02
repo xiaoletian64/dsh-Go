@@ -15,9 +15,11 @@ import 'dev/frame_probe.dart';
 import 'diagnostics/app_error_log.dart';
 import 'feel/feel.dart';
 import 'launch/launch_state.dart';
+import 'launch/startup_trace.dart';
 import 'links/page_links.dart' show registerPageLink, tavernPageLink;
 import 'runtime/local_paths.dart';
 import 'state/agent_backend_state.dart' show AgentBackendChoiceController;
+import 'state/attachments.dart' show configureAndroidPhotoPicker;
 import 'state/hosts_state.dart' show HostRef;
 import 'state/locale_state.dart';
 import 'ui/common/third_party_licenses.dart';
@@ -33,16 +35,8 @@ Future<void> _startApp([List<String> args = const []]) async {
   if (!frameProbeEnabled) SteadyFrameBinding();
   WidgetsFlutterBinding.ensureInitialized();
   appErrorCapture.install();
-  // The first frame is already in the chosen language (设置 → 语言), and is the launch
-  // window's own picture (启动画面, lib/launch/launch_state.dart).
-  // Preload language, launch frame, local paths, and startup agent so frame 1
-  // enters the configured engine directly without flashing DSH.
-  await Future.wait([
-    AppLanguageController.load(),
-    LaunchController.begin(),
-    LocalPaths.load(),
-    AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
-  ]);
+  configureAndroidPhotoPicker();
+  await preloadFirstFrame();
   // MIT / OFL notices must ship with the APK, not just the sources.
   // 声音与触感: the stored choices and the launch sound first; the remaining 16 WAVs
   // and shader warmups defer until after the first frame / launch settles.
@@ -62,13 +56,27 @@ Future<void> _startApp([List<String> args = const []]) async {
     DesktopWindow.instance.onBeforeQuit = () => container.exists(thisComputerProvider)
         ? (container.read(thisComputerProvider.notifier) as LocalComputerController).stopForQuit()
         : container.read(localHostProvider).stop();
-    runApp(UncontrolledProviderScope(container: container, child: const DshApp()));
+    runApp(DesktopWindow.instance.withTickerMode(UncontrolledProviderScope(container: container, child: const DshApp())));
   } else {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(dshSystemOverlay(PlatformDispatcher.instance.platformBrightness));
     runApp(const ProviderScope(child: DshApp()));
   }
   _scheduleDeferredWarmup();
+}
+
+Future<void> preloadFirstFrame() async {
+  // Keep the first frame in the chosen language, host and launch theme.
+  // A late launch reply must never put an overlay back over a ready page.
+  await Future.wait([
+    StartupTrace.step('language', AppLanguageController.load),
+    StartupTrace.step('launch', LaunchController.begin, onLate: LaunchController.giveUp),
+    StartupTrace.step('paths', LocalPaths.load),
+    StartupTrace.step(
+      'agent',
+      () => AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
+    ),
+  ]);
 }
 
 void _scheduleDeferredWarmup() {

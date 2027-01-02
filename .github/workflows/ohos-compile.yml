@@ -137,13 +137,13 @@ jobs:
       - name: Compile to libapp.so
         working-directory: app
         run: |
-          # dDartDefines is ENABLE_FLEX_OVERFLOW=false in base64, see tooling/ohos/build-hap.sh.
+          # Base64 of ENABLE_FLEX_OVERFLOW=false and DSH_OHOS_BUILD=true, as in tooling/ohos/build-hap.sh.
           flutter assemble \
             -dTargetPlatform=ohos-arm64 \
             -dBuildMode=release \
             -dTargetFile=lib/main.dart \
             -dTreeShakeIcons=false \
-            -dDartDefines=RU5BQkxFX0ZMRVhfT1ZFUkZMT1c9ZmFsc2U= \
+            -dDartDefines=RU5BQkxFX0ZMRVhfT1ZFUkZMT1c9ZmFsc2U=,RFNIX09IT1NfQlVJTEQ9dHJ1ZQ== \
             --output=build/ohos-aot \
             ohos_aot_bundle_release_ohos-arm64
 

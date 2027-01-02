@@ -12,7 +12,7 @@
     <string name="phone_prompt_later">Позже</string>
     <string name="phone_prompt_stop">Остановить задачу</string>
     <string name="phone_prompt_continue">Продолжить</string>
-    <string name="phone_prompt_remaining">Осталось %1$d с · без ответа действие не разрешается</string>
+    <string name="phone_prompt_remaining">Закроется через %1$d с</string>
     <string name="phone_prompt_result_channel">Результаты управления телефоном</string>
     <string name="phone_prompt_result_title">DSH Go · Задача завершена</string>
     <string name="phone_prompt_result_text">Посмотреть результаты</string>

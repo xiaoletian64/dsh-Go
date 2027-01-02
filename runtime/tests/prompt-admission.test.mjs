@@ -122,3 +122,18 @@ test('a refused deletion cannot drop a queued prompt moved to steering', { timeo
   assert.deepEqual(agent.inbox.nextStep.map(item => item.id), [message.id]);
   modelRelease.resolve(); await agent.whenIdle();
 });
+
+test('a new conversation cannot reuse an archived blank or lose its first prompt to the archive gate', async t => {
+  const f = await fixture(t);
+  const { ctx, controller, submit, adapter } = await f.open();
+  await ctx.workspaceRegistry.archiveSession(f.id);
+  const { sessionId } = await controller.create({ sessionId: f.id });
+  assert.notEqual(sessionId, f.id);
+  const agent = ctx.agents.get(sessionId);
+  await submit('first', { sessionId });
+  await agent.whenIdle();
+  assert.deepEqual(userRequests(agent).map(e => e.requestId), ['first']);
+  assert.equal(events(agent).findLast(e => e.type === 'turn/end').data.reason.kind, 'completed');
+  assert.equal(adapter.requests.length, 1);
+  assert.deepEqual(ctx.workspaceRegistry.archivedSessionIds, [f.id]);
+});

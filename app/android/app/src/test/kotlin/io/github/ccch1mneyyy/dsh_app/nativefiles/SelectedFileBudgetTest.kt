@@ -47,11 +47,11 @@ class SelectedFileBudgetTest {
     }
 
     @Test fun theWallpapersPhotoPickIsTheAppsOwnToo() {
-        // lib/wallpaper/custom_wallpaper.dart: 15 MB, photos only. A plugin's budget refuses it.
-        val mb15 = 15 * 1024 * 1024
-        assertThrows(IllegalArgumentException::class.java) { SelectedFileBudget(1, mb15, mb15) }
-        val budget = SelectedFileBudget(1, mb15, mb15, own = true)
-        budget.metadata(listOf(mb15.toLong()))
-        assertThrows(IllegalArgumentException::class.java) { budget.metadata(listOf(mb15 + 1L)) }
+        // lib/wallpaper/custom_wallpaper.dart: 25 MB, photos only. A plugin's budget refuses it.
+        val mb25 = 25 * 1024 * 1024
+        assertThrows(IllegalArgumentException::class.java) { SelectedFileBudget(1, mb25, mb25) }
+        val budget = SelectedFileBudget(1, mb25, mb25, own = true)
+        budget.metadata(listOf(mb25.toLong()))
+        assertThrows(IllegalArgumentException::class.java) { budget.metadata(listOf(mb25 + 1L)) }
     }
 }

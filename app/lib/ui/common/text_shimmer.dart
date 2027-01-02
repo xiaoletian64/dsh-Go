@@ -58,7 +58,8 @@ class _TextShimmerState extends State<TextShimmer> with SingleTickerProviderStat
   bool _running = false;
 
   void _sync() {
-    final shouldRun = widget.active && AppMotion.textShimmer(context);
+    // 覆盖页面只会静音 ticker，周期计时器仍会唤醒并抢走可见条目的扫光权。
+    final shouldRun = widget.active && AppMotion.textShimmer(context) && TickerMode.valuesOf(context).enabled;
     if (shouldRun == _running) return;
     _running = shouldRun;
     if (shouldRun) {

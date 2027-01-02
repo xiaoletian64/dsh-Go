@@ -18,6 +18,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
 
+class _ConcurrentAdd extends FakeProviderBackend {
+  _ConcurrentAdd() : super(isLocal: false);
+
+  bool addWhileSaving = false;
+
+  @override
+  Future<ProviderSettings?> read() async {
+    final snapshot = await super.read();
+    if (addWhileSaving) {
+      addWhileSaving = false;
+      profiles.add(const ProviderProfile(route: 'custom-my-gateway', displayName: 'From another device'));
+      revision++;
+    }
+    return snapshot;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -125,6 +142,15 @@ void main() {
       });
     }
 
+    test('Vertex preserves a full regional collection, including gateway prefixes', () {
+      const region = 'https://gw.example.com/proxy/v1/projects/tenant/locations/asia-east1';
+      expect(normalizeBaseUrl('$region/', ProviderApi.googleVertex), region);
+      expect(
+        normalizeBaseUrl('tenant', ProviderApi.googleVertex),
+        'https://aiplatform.googleapis.com/v1beta1/projects/tenant/locations/global',
+      );
+    });
+
     test('Base URL endpoints do not consume authority or another protocol path', () {
       for (final api in ProviderApi.values) {
         for (final url in ['https://messages', 'https://v1', 'https://responses', 'https://chat/completions']) {
@@ -195,7 +221,7 @@ void main() {
 
     test('discovery failures name what to fix, in Chinese', () {
       expect(copy('https://gw.example.com/v1/models answered 401; check the API key'), 'API Key 无效或没有权限');
-      expect(copy('https://gw.example.com/models answered 404'), '未找到模型列表。请检查 Base URL，若服务不提供列表可手动添加');
+      expect(copy('https://gw.example.com/models answered 404'), '没找到模型列表，请检查 Base URL，或手动添加模型');
       expect(copy('https://gw.example.com/v1/models answered 429'), '请求太频繁，稍后再试');
       expect(copy('https://gw.example.com/v1/models answered 502'), '服务暂时不可用（502）');
       expect(copy('https://gw.example.com/v1/models answered 418'), '服务返回了 418');
@@ -209,6 +235,35 @@ void main() {
       expect(copy('shadowed', 'credential/rejected'), '该 Key 由引擎启动环境提供，此处不可修改');
       expect(copy('no such method', 'gateway/not-found'), '当前引擎版本不支持这个操作');
       expect(copy('llm-pi-ai: provider "x" names api "y"'), '引擎拒绝了这个配置，检查协议和模型');
+    });
+
+    test('a rejected profile does not echo the gateway response', () {
+      final reason = copy('bad schema: key=private-value', 'settings/rejected');
+      expect(reason, contains('渠道'));
+      expect(reason, isNot(contains('private-value')));
+      expect(copy('EACCES permission denied /private/path', 'settings/rejected'), '引擎配置目录不可写');
+      expect(copy('not implemented', 'METHOD_NOT_FOUND'), '当前引擎版本不支持这个操作');
+    });
+
+    test('LAN guidance uses the configured gateway, without exposing URLs or guessing a permission error', () {
+      const failure = DshRemoteException('gateway/internal', 'could not reach http://192.168.1.8/private');
+      for (final host in ['10.0.1.2', '172.16.0.1', '192.168.1.8', '[fd31::1]', 'model.local']) {
+        final text = describeProviderError(failure, baseUrl: 'http://$host:9000/api');
+        expect(text, contains('局域网'));
+        expect(text, isNot(contains(host)));
+        expect(text, isNot(contains('private')));
+      }
+      for (final host in ['127.0.0.1', '172.32.0.1', '192.168.1.8.example.org']) {
+        expect(describeProviderError(failure, baseUrl: 'http://$host'), '连不上这个地址，检查 Base URL 和网络');
+      }
+      const refused = DshRemoteException('gateway/internal', 'answered 403');
+      expect(describeProviderError(refused, baseUrl: 'http://10.0.0.1'), 'API Key 无效或没有权限');
+    });
+
+    test('a missing reference and a refused write give different safe guidance', () {
+      expect(copy('private-value', 'MISSING_CREDENTIAL'), '缺少 API Key（MISSING_CREDENTIAL）');
+      expect(copy('credentials-local: invalid file private-value', 'credential/rejected'), '引擎未能写入凭据，请检查凭据文件和写入权限');
+      expect(copy('supplied read-only by the launching environment', 'credential/rejected'), contains('启动环境'));
     });
 
     test('pipe failures', () {
@@ -249,6 +304,15 @@ void main() {
     test('an engine without the adapter reads as unsupported', () async {
       final snapshot = await read(FakeProviderBackend(supported: false));
       expect(snapshot.supported, isFalse);
+      expect(snapshot.providers, isEmpty);
+    });
+
+    test('a blank credential reference keeps a subscription under its own settings', () async {
+      final snapshot = await read(
+        FakeProviderBackend(
+          profiles: const [ProviderProfile(route: 'openai-codex', apiKeyEnv: '   ')],
+        ),
+      );
       expect(snapshot.providers, isEmpty);
     });
 
@@ -333,6 +397,73 @@ void main() {
       expect(container.read(settingsProvider).hasModelAccess, isTrue);
     });
 
+    test('credential reference for a new route leaves another route and its key untouched', () async {
+      final originalPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = originalPlatform);
+      final binding = _Binding()..fail = false;
+      container = start(
+        FakeProviderBackend(
+          profiles: const [
+            ProviderProfile(route: 'separate', apiKeyEnv: 'CUSTOM_MY_GATEWAY_API_KEY'),
+            ProviderProfile(route: 'staging', apiKeyEnv: 'CUSTOM_MY_GATEWAY_2_API_KEY'),
+          ],
+          credentials: const {'CUSTOM_MY_GATEWAY_API_KEY': 'first'},
+        ),
+        binding: binding,
+      );
+      await container.read(customProvidersProvider.future);
+      final id = await container.read(providerActionsProvider).save(draft);
+      final saved = backend.profiles.singleWhere((p) => p.route == id);
+      expect(saved.apiKeyEnv, 'CUSTOM_MY_GATEWAY_3_API_KEY');
+      expect(backend.stored, {'CUSTOM_MY_GATEWAY_API_KEY': 'first', saved.apiKeyEnv!: draft.apiKey});
+      expect(binding.boundRef, saved.apiKeyEnv);
+      expect(vault.data, {id: draft.apiKey});
+    });
+
+    for (final previous in ['', '   ']) {
+      test('credential reference is repaired when an imported route has a blank field ("$previous")', () async {
+        final profile = ProviderProfile(
+          route: 'custom-my-gateway',
+          displayName: draft.name,
+          api: draft.api.wire,
+          baseUrl: draft.baseUrl,
+          apiKeyEnv: previous,
+          models: draft.models,
+        );
+        container = start(FakeProviderBackend(isLocal: false, profiles: [profile]));
+        final current = (await container.read(customProvidersProvider.future))!.byId(profile.route)!;
+        await container.read(providerActionsProvider).save(draft, existing: current);
+        expect(backend.profiles.single.apiKeyEnv, 'CUSTOM_MY_GATEWAY_API_KEY');
+        expect(backend.stored, {'CUSTOM_MY_GATEWAY_API_KEY': draft.apiKey});
+        expect(vault.data, isEmpty);
+      });
+    }
+
+    test('a pushed credential reference cannot turn a first key into a replacement', () async {
+      const id = 'custom-my-gateway';
+      const ref = 'CUSTOM_MY_GATEWAY_API_KEY';
+      container = start(
+        FakeProviderBackend(
+          profiles: const [
+            ProviderProfile(route: id, displayName: 'My Gateway'),
+            ProviderProfile(route: 'other', apiKeyEnv: ref),
+          ],
+          credentials: const {ref: 'existing'},
+        ),
+      );
+      final original = (await container.read(customProvidersProvider.future))!.byId(id)!;
+      backend.profiles[0] = const ProviderProfile(route: id, displayName: 'My Gateway', apiKeyEnv: ref);
+      backend.revision++;
+      backend.notifyChanged();
+      await container.pump();
+      await container.read(customProvidersProvider.future);
+      final actions = container.read(providerActionsProvider);
+      await expectLater(actions.save(draft, existing: original), throwsA(isA<ProviderFailure>()));
+      expect(backend.stored, {ref: 'existing'});
+      expect(backend.callNames.where((op) => op != 'read'), isEmpty);
+    });
+
     test('create avoids an id already on the engine', () async {
       container = start(
         FakeProviderBackend(
@@ -375,6 +506,39 @@ void main() {
       expect(binding.boundRef, saved.keyRef);
     });
 
+    test('a concurrent remote creation cannot overwrite the route or its key', () async {
+      final remote = _ConcurrentAdd();
+      container = start(remote);
+      await container.read(customProvidersProvider.future);
+      remote.addWhileSaving = true;
+      final actions = container.read(providerActionsProvider);
+      await expectLater(
+        actions.save(draft),
+        throwsA(isA<DshRemoteException>().having((error) => error.code, 'code', 'settings/conflict')),
+      );
+      expect(remote.profiles.single.displayName, 'From another device');
+      expect(remote.stored, isEmpty);
+      expect(await actions.save(draft), 'custom-my-gateway-2');
+      expect(remote.profiles, hasLength(2));
+    });
+
+    test('a remote that became read-only or lost its provider plugin gets no write', () async {
+      container = start(FakeProviderBackend(isLocal: false));
+      await container.read(customProvidersProvider.future);
+      final actions = container.read(providerActionsProvider);
+      backend.writable = false;
+      await expectLater(
+        actions.save(draft),
+        throwsA(isA<ProviderFailure>().having((f) => f.message, 'message', contains('只读'))),
+      );
+      backend.supported = false;
+      await expectLater(
+        actions.save(draft),
+        throwsA(isA<ProviderFailure>().having((f) => f.message, 'message', contains('不支持'))),
+      );
+      expect(backend.callNames.toSet(), {'read'});
+    });
+
     test('a failed key write reports the id that was saved', () async {
       container = start(FakeProviderBackend()..storeKeyError = const DshRemoteException('credential/rejected', 'x'));
       await container.read(customProvidersProvider.future);
@@ -387,6 +551,94 @@ void main() {
         ),
       );
       expect(vault.data, isEmpty);
+    });
+
+    test('a pushed route deletion stops both stale model writes before any mutation', () async {
+      container = start(FakeProviderBackend(profiles: const [gateway]));
+      final original = (await container.read(customProvidersProvider.future))!.providers.single;
+      backend.profiles.clear();
+      backend.revision++;
+      backend.notifyChanged();
+      await container.pump();
+      expect((await container.read(customProvidersProvider.future))!.providers, isEmpty);
+      final actions = container.read(providerActionsProvider);
+      await expectLater(actions.save(draft, existing: original), throwsA(isA<ProviderFailure>()));
+      await expectLater(actions.saveModel(original, draft.models.first), throwsA(isA<ProviderFailure>()));
+      expect(backend.callNames.where((op) => op != 'read'), isEmpty);
+      expect(vault.data, isEmpty);
+    });
+
+    test('a newer retry count survives unrelated edits, and competing edits conflict', () async {
+      container = start(FakeProviderBackend(profiles: const [gateway]));
+      final original = (await container.read(customProvidersProvider.future))!.providers.single;
+      await backend.update(gateway.route, maxRetries: (value: 3));
+      backend.notifyChanged();
+      await container.pump();
+      await container.read(customProvidersProvider.future);
+      final actions = container.read(providerActionsProvider);
+      ProviderDraft edit({int? count}) => ProviderDraft(
+        name: original.displayName,
+        api: original.api!,
+        baseUrl: original.baseUrl,
+        models: original.models,
+        maxRetries: count == null ? null : (value: count),
+      );
+      await expectLater(actions.save(edit(count: 0), existing: original), throwsA(isA<ProviderFailure>()));
+      expect(backend.callNames.where((op) => op == 'update'), hasLength(1));
+      await actions.save(edit(), existing: original);
+      expect(backend.profiles.single.retryPolicy, {'mode': 'normal', 'maxRetries': 3});
+      expect(backend.calls.lastWhere((c) => c.$1 == 'update').$2, isNot(contains('maxRetries')));
+    });
+
+    test('a new unbounded retry policy cannot be overwritten by a stale count edit', () async {
+      container = start(FakeProviderBackend(profiles: const [gateway]));
+      final original = (await container.read(customProvidersProvider.future))!.providers.single;
+      backend.profiles[0] = ProviderProfile.fromJson(gateway.route, {
+        ...gateway.toJson(),
+        'retryPolicy': {'mode': 'always'},
+      });
+      backend.revision++;
+      backend.notifyChanged();
+      await container.pump();
+      await container.read(customProvidersProvider.future);
+      final draft = ProviderDraft(
+        name: original.displayName,
+        api: original.api!,
+        baseUrl: original.baseUrl,
+        models: original.models,
+        maxRetries: (value: 0),
+      );
+      await expectLater(
+        container.read(providerActionsProvider).save(draft, existing: original),
+        throwsA(isA<ProviderFailure>()),
+      );
+      expect(backend.callNames, isNot(contains('update')));
+      expect(backend.profiles.single.retryPolicy, {'mode': 'always'});
+    });
+
+    test('a newer channel name survives a limit-only edit while conflicting limit edits are rejected', () async {
+      container = start(FakeProviderBackend(profiles: const [gateway]));
+      final original = (await container.read(customProvidersProvider.future))!.providers.single;
+      await backend.update(gateway.route, displayName: 'Rename on server', defaultContextWindow: (value: 512000));
+      backend.notifyChanged();
+      await container.pump();
+      await container.read(customProvidersProvider.future);
+      final actions = container.read(providerActionsProvider);
+      ProviderDraft limits({int? context, int? output}) => ProviderDraft(
+        name: original.displayName,
+        api: original.api!,
+        baseUrl: original.baseUrl,
+        models: original.models,
+        defaultContextWindow: context == null ? null : (value: context),
+        defaultMaxTokens: output == null ? null : (value: output),
+      );
+      await expectLater(actions.save(limits(context: 256000), existing: original), throwsA(isA<ProviderFailure>()));
+      expect(backend.callNames.where((op) => op == 'update'), hasLength(1));
+      await actions.save(limits(output: 8192), existing: original);
+      final saved = backend.profiles.single;
+      expect(saved.displayName, 'Rename on server');
+      expect(saved.defaultContextWindow, 512000);
+      expect(saved.defaultMaxTokens, 8192);
     });
 
     test('edit writes fields with the revision; an empty key keeps the stored one', () async {
@@ -556,6 +808,18 @@ void main() {
       final written = await healProviderKeys(backend, vault);
       expect(written, ['CUSTOM_MYGW_API_KEY']);
       expect(backend.stored, {'CUSTOM_LAN_API_KEY': 'already-there', 'CUSTOM_MYGW_API_KEY': 'sk-gw'});
+    });
+
+    test('an imported blank reference does not prevent restoring another key', () async {
+      final backend = FakeProviderBackend(
+        profiles: const [
+          ProviderProfile(route: 'unbound', apiKeyEnv: '   '),
+          gateway,
+        ],
+      );
+      final vault = MemoryProviderKeyVault({'unbound': 'old-value', 'custom-mygw': 'restore'});
+      expect(await healProviderKeys(backend, vault), ['CUSTOM_MYGW_API_KEY']);
+      expect(backend.stored, {'CUSTOM_MYGW_API_KEY': 'restore'});
     });
 
     test('nothing saved, nothing read', () async {

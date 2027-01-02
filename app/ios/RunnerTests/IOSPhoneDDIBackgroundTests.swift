@@ -129,6 +129,15 @@ final class IOSPhoneDDIBackgroundTests: XCTestCase {
       try Data("x".utf8).write(to: variantDir.appendingPathComponent(asset.filename), options: .atomic)
     }
 
+    XCTAssertFalse(cache.hasCachedFiles(.cryptex))
+    XCTAssertNil(cache.nativeConfiguration()["cryptex"])
+    for asset in IOSPhoneDDICache.assets(.cryptex) {
+      let file = try FileHandle(forWritingTo: variantDir.appendingPathComponent(asset.filename))
+      try file.truncate(atOffset: UInt64(asset.bytes))
+      try file.close()
+    }
+    // Length is an availability hint only. The bytes have not passed verification.
+    XCTAssertEqual(cache.status(preferredVariant: .cryptex)["verifiedThisProcess"] as? [String], [])
     XCTAssertTrue(cache.hasCachedFiles(.cryptex))
     XCTAssertFalse(cache.hasCachedFiles(.personalized))
     let ready = cache.status(preferredVariant: .cryptex)
@@ -136,7 +145,15 @@ final class IOSPhoneDDIBackgroundTests: XCTestCase {
     XCTAssertEqual(ready["cachedVariants"] as? [String], ["cryptex"])
     XCTAssertEqual(cache.status(preferredVariant: .personalized)["readyToMount"] as? Bool, false)
 
+    let item = variantDir.appendingPathComponent(IOSPhoneDDICache.assets(.cryptex)[0].filename)
+    let target = root.appendingPathComponent("original")
+    try FileManager.default.moveItem(at: item, to: target)
+    try FileManager.default.createSymbolicLink(at: item, withDestinationURL: target)
+    XCTAssertFalse(cache.hasCachedFiles(.cryptex))
+    XCTAssertFalse(cache.status(preferredVariant: .cryptex)["readyToMount"] as? Bool ?? true)
+
     cache.discardCached(.cryptex)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
     XCTAssertFalse(cache.hasCachedFiles(.cryptex))
     XCTAssertEqual(cache.status(preferredVariant: .cryptex)["readyToMount"] as? Bool, false)
   }

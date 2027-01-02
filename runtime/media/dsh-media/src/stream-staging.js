@@ -22,7 +22,7 @@ function abortable(promise, signal) {
   });
 }
 
-// Classify only calls to the local file handle, not HTTP/response failures.
+// Classify local filesystem operations separately from HTTP/response failures.
 async function storageOperation(operation) {
   try {
     return await operation;
@@ -59,13 +59,14 @@ export function createStreamStager({ allowLoopback = false, lookup = dnsLookup }
     const active = () => { if (control.signal.aborted) throw control.signal.reason; };
     async function guardDirectory() {
       active();
-      const current = await lstat(directory, { bigint: true });
-      if (!current.isDirectory() || current.isSymbolicLink() || !same(current, dirIdentity) || await realpath(directory) !== directory) fail('permission');
+      const current = await storageOperation(lstat(directory, { bigint: true }));
+      if (!current.isDirectory() || current.isSymbolicLink() || !same(current, dirIdentity)
+        || await storageOperation(realpath(directory)) !== directory) fail('permission');
       active();
     }
     async function guardFile() {
       await guardDirectory();
-      const current = await lstat(path, { bigint: true });
+      const current = await storageOperation(lstat(path, { bigint: true }));
       if (!current.isFile() || current.isSymbolicLink() || !same(current, identity)) fail('storage');
       active();
     }
@@ -84,11 +85,11 @@ export function createStreamStager({ allowLoopback = false, lookup = dnsLookup }
       } catch (error) { return error?.code === 'ENOENT'; }
     }
     try {
-      dirIdentity = await lstat(directory, { bigint: true });
-      if (!dirIdentity.isDirectory() || dirIdentity.isSymbolicLink() || await realpath(directory) !== directory) fail('permission');
+      dirIdentity = await storageOperation(lstat(directory, { bigint: true }));
+      if (!dirIdentity.isDirectory() || dirIdentity.isSymbolicLink() || await storageOperation(realpath(directory)) !== directory) fail('permission');
       if (process.platform !== 'win32') {
-        directoryHandle = await open(directory, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
-        if (!same(await directoryHandle.stat({ bigint: true }), dirIdentity)) fail('permission');
+        directoryHandle = await storageOperation(open(directory, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0)));
+        if (!same(await storageOperation(directoryHandle.stat({ bigint: true })), dirIdentity)) fail('permission');
         // Probe/sync even an existing directory. Existence is not a durability receipt.
         await storageOperation(directoryHandle.sync());
         // The installed Direct root already has a durability barrier. Repair every
@@ -120,7 +121,7 @@ export function createStreamStager({ allowLoopback = false, lookup = dnsLookup }
       path = join(directory, '.media-download-' + randomUUID() + '.part');
       handle = await storageOperation(open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600));
       created = true;
-      identity = await handle.stat({ bigint: true });
+      identity = await storageOperation(handle.stat({ bigint: true }));
       await guardFile();
       response = await new Promise((resolve, reject) => {
         const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -160,7 +161,7 @@ export function createStreamStager({ allowLoopback = false, lookup = dnsLookup }
       const receipt = { kind: 'private-download', path, bytes, sha256: hash.digest('hex') };
       // Keep cleanup ownership and the directory handle until the store accepts
       // this download. Cancellation or a failed claim must not orphan its file.
-      await ownDownload?.(receipt);
+      if (ownDownload) await storageOperation(ownDownload(receipt));
       active();
       // Close failures are not silently turned into a successful receipt.
       if (directoryHandle) {

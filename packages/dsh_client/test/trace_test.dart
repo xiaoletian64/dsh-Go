@@ -26,6 +26,123 @@ List<SessionLogEvent> durable(String fixture) {
 int ms(Duration? d) => d!.inMilliseconds;
 
 void main() {
+  group('model output timing', () {
+    DateTime at(int ms) => DateTime.fromMillisecondsSinceEpoch(ms);
+
+    TraceSpan model(List<Object> records, {List<Object>? attempt}) => traceTurns([
+      TurnStartedEvent(1, at(0), const {}, turn: 1),
+      StepStartedEvent(2, at(0), const {}, turn: 1, step: 1),
+      if (attempt != null) AssistantAttemptEvent(3, at(800), {'stream': attempt}, turn: 1, step: 1),
+      AssistantMessageEvent(
+        4,
+        at(8000),
+        {'stream': records},
+        turn: 1,
+        step: 1,
+        message: Message.fromJson({'role': 'assistant'}),
+      ),
+      TurnEndedEvent(5, at(8100), const {}, turn: 1, reason: const TurnEndReason('completed')),
+    ]).single.spans.single;
+
+    test('empty deltas do not start a response or extend it after the last token', () {
+      final span = model([
+        {
+          'type': 'chunk',
+          'time': 11,
+          'chunk': {'type': 'text-delta', 'text': ''},
+        },
+        {
+          'type': 'reasoning-chunks',
+          'time0': 500,
+          'dt': [5000, 4],
+          'texts': ['', 'a', 'b'],
+        },
+        {
+          'type': 'text-chunks',
+          'time0': 5508,
+          'dt': [6, 2, 31],
+          'texts': ['', 'c', 'd', ''],
+        },
+      ]);
+      expect(ms(span.ttft), 5500);
+      expect(span.lastToken, at(5516));
+      expect(ms(span.decoding), 2500);
+      expect(span.streamTiming, (chunks: 4, first: at(5500), last: at(5516), firstText: at(5514)));
+    });
+
+    test('only the committed stream is measured after an earlier failed attempt', () {
+      final span = model(
+        [
+          {
+            'type': 'chunk',
+            'time': 5001,
+            'chunk': {'type': 'reasoning-delta', 'text': 'r'},
+          },
+          {
+            'type': 'text-chunks',
+            'time0': 5040,
+            'dt': [1],
+            'texts': [' ', 'answer'],
+          },
+          {
+            'type': 'chunk',
+            'time': 5041,
+            'chunk': {'type': 'text-delta', 'text': '!'},
+          },
+        ],
+        attempt: [
+          {
+            'type': 'chunk',
+            'time': 38,
+            'chunk': {'type': 'text-delta', 'text': 'partial'},
+          },
+        ],
+      );
+      expect(ms(span.ttft), 38);
+      expect(span.streamTiming, (chunks: 4, first: at(5001), last: at(5041), firstText: at(5041)));
+    });
+
+    test('argument fragments require content or a tool name', () {
+      final span = model([
+        {
+          'type': 'tool-call-chunks',
+          'time0': 48,
+          'dt': [28],
+          'args': ['', ''],
+        },
+        {
+          'type': 'chunk',
+          'time': 81,
+          'chunk': {'type': 'tool-call-delta', 'argumentsDelta': ''},
+        },
+      ]);
+      expect(span.ttft, isNull);
+      expect(span.lastToken, isNull);
+      expect(span.streamTiming, isNull);
+      expect(
+        model([
+          {
+            'type': 'tool-call-chunks',
+            'time0': 52,
+            'args': [''],
+            'name': 'read',
+          },
+        ]).ttft,
+        const Duration(milliseconds: 52),
+      );
+      expect(
+        model([
+          {
+            'type': 'chunk',
+            'time': 54,
+            'chunk': {'type': 'tool-call-delta', 'name': 'read', 'argumentsDelta': ''},
+          },
+        ]).ttft,
+        const Duration(milliseconds: 54),
+      );
+    });
+  });
+
   group('approval turn (captured)', () {
     late List<SessionLogEvent> events;
     late DateTime t0;

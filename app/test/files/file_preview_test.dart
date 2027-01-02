@@ -5,19 +5,43 @@
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:dsh_app/desktop/platform.dart';
+import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/ui/chat/artifact_preview.dart';
 import 'package:dsh_app/ui/chat/render/code_block.dart';
+import 'package:dsh_app/ui/common/edge_fade.dart';
+import 'package:dsh_app/ui/files/files_page.dart';
 import 'package:dsh_app/ui/files/table_view.dart';
 import 'package:dsh_app/ui/session/workspace_files.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
 import 'support/files_harness.dart';
 import 'support/xlsx_builder.dart';
+
+class _DesktopFiles extends ArtifactFiles {
+  _DesktopFiles() : super(connection: null, channel: const FilesChannel());
+
+  final opens = <(String, String, bool)>[];
+
+  @override
+  bool get canFetch => true;
+
+  @override
+  Future<void> open(
+    String sessionId,
+    Artifact artifact, {
+    bool chooser = false,
+    void Function(double?)? onProgress,
+  }) async {
+    opens.add((sessionId, artifact.path, chooser));
+  }
+}
 
 Future<MemoryWorkspace> _open(WidgetTester tester, String rel, {MemoryWorkspace? workspace}) async {
   usePhoneView(tester);
@@ -43,9 +67,62 @@ String _lines(int n) => [for (var i = 1; i <= n; i++) 'line $i'].join('\n');
 void main() {
   setUpAll(loadTestFonts);
 
+  testWidgets('a linked workspace directory hands off to the native file browser at that folder', (tester) async {
+    final ws = sampleWorkspace();
+    ws.failures['read lib'] = const DshRemoteException('workspace-file/not-regular-file', 'not a file', {
+      'kind': 'directory',
+    });
+    await _open(tester, 'lib', workspace: ws);
+    expect(tester.widget<WorkspaceFilesPage>(find.byType(WorkspaceFilesPage)).initialPath, 'lib');
+    expect(_count(ws, 'list lib'), 1);
+    expect(_count(ws, 'read lib'), 1);
+    expect(_text('main.dart'), findsOneWidget);
+    expect(_count(ws, 'list '), 0);
+  });
+
+  for (final (path, kind) in [
+    ('/root/work/lib', 'symlink'),
+    ('/root/work/lib', 'other'),
+    ('/root/work-not-here/lib', 'directory'),
+    ('/root/work/../other', 'directory'),
+  ]) {
+    testWidgets('no directory browsing from a $kind response for $path', (tester) async {
+      usePhoneView(tester);
+      final ws = sampleWorkspace();
+      ws.failures['read ${ws.rel(path)}'] = DshRemoteException('workspace-file/not-regular-file', 'not a file', {
+        'kind': kind,
+      });
+      await tester.pumpWidget(filesApp(FilePreviewPage(sessionId: 's1', path: path), ws));
+      await pumpFrames(tester, 8);
+      expect(find.byType(WorkspaceFilesPage), findsNothing);
+      expect(ws.calls.any((c) => c.startsWith('list ')), isFalse);
+    });
+  }
+
+  testWidgets('desktop opens the previewed file in its default app only on an explicit click', (tester) async {
+    final wasDesktop = debugDesktop;
+    addTearDown(() => debugDesktop = wasDesktop);
+    debugDesktop = true;
+    final ws = sampleWorkspace();
+    final files = _DesktopFiles();
+    await tester.pumpWidget(
+      filesApp(
+        const FilePreviewPage(sessionId: 's1', path: 'notes 2.txt'),
+        ws,
+        overrides: [artifactFilesProvider.overrideWithValue(files)],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    expect(files.opens, isEmpty);
+    await tester.tap(find.byTooltip('用默认应用打开'));
+    await pumpFrames(tester, 4);
+    expect(files.opens, [('s1', '${ws.root}/notes 2.txt', false)]);
+  });
+
   testWidgets('code: syntax colours, line numbers, pages as you scroll', (tester) async {
     final ws = sampleWorkspace()..write('big.log', _lines(1200));
     await _open(tester, 'big.log', workspace: ws);
+    expect(find.byTooltip('用默认应用打开'), findsNothing);
     expect(find.byType(CodeBlock), findsOneWidget);
     expect(_count(ws, 'read big.log'), 1);
     expect(_text('line 500'), findsWidgets);
@@ -103,6 +180,45 @@ void main() {
     await pumpFrames(tester, 4);
     expect(find.text('A3'), findsOneWidget);
     expect(find.text('华南'), findsNWidgets(2));
+  });
+
+  testWidgets('a table ends with its rows, and fades where columns are out of sight', (tester) async {
+    final wide = [for (var c = 0; c < 9; c++) '第 $c 列的标题'].join(',');
+    final ws = sampleWorkspace()..write('wide.csv', '$wide\n$wide\n$wide\n');
+    await _open(tester, 'wide.csv', workspace: ws);
+    expect(tester.getSize(find.byType(SheetTable)).height, SheetTable.rowHeight * 3);
+    List<(double, double)> fades() => [
+      for (final mask in tester.widgetList<EdgeFadeMask>(
+        find.descendant(of: find.byType(SheetTable), matching: find.byType(EdgeFadeMask)),
+      ))
+        (mask.start, mask.end),
+    ];
+    expect(fades(), [(0, 1), (0, 1)], reason: 'header and rows alike');
+    await tester.drag(find.text('第 1 列的标题').last, const Offset(-3000, 0));
+    await pumpFrames(tester, 40);
+    expect(fades(), [(1, 0), (1, 0)]);
+  });
+
+  testWidgets('a header without rows can still be dragged to its last column', (tester) async {
+    final ws = sampleWorkspace()..write('head.csv', '${[for (var c = 0; c < 9; c++) '第 $c 列的标题'].join(',')}\n');
+    await _open(tester, 'head.csv', workspace: ws);
+    await tester.drag(find.text('第 1 列的标题'), const Offset(-3000, 0));
+    await pumpFrames(tester, 40);
+    expect(tester.getRect(find.text('第 8 列的标题')).right, lessThan(tester.getRect(find.byType(SheetTable)).right));
+  });
+
+  testWidgets('line numbers stay beside lines that mix in Chinese; HTML is called html', (tester) async {
+    final lines = [for (var i = 0; i < 12; i++) i.isEven ? '<p>plain</p>' : '<p>中文</p>'];
+    final ws = sampleWorkspace()..write('page.html', lines.join('\n'));
+    await _open(tester, 'page.html', workspace: ws);
+    await tester.tap(find.byKey(const ValueKey('preview-source')));
+    await pumpFrames(tester, 12);
+    final block = find.byType(CodeBlock);
+    expect(tester.widget<CodeBlock>(block).language, 'html');
+    final texts = tester.renderObjectList<RenderParagraph>(find.descendant(of: block, matching: find.byType(RichText)));
+    final code = texts.firstWhere((each) => each.text.toPlainText().contains('plain'));
+    final numbers = texts.firstWhere((each) => each.text.toPlainText().startsWith('1\n2\n'));
+    expect(code.size.height, numbers.size.height);
   });
 
   testWidgets('a CSV that is not a table is shown as text', (tester) async {
@@ -233,7 +349,11 @@ void main() {
     expect(previewModeOf('site/index.HTML'), PreviewMode.web);
     expect(previewModeOf('saved.mhtml'), PreviewMode.text);
     expect(previewModeOf('r.pdf'), PreviewMode.pdf);
-    expect(previewModeOf('r.docx'), PreviewMode.unsupported);
+    expect(previewModeOf('r.docx'), PreviewMode.word);
+    expect(previewModeOf('r.doc'), PreviewMode.unsupported);
+    expect(previewModeOf('slides.PPTX'), PreviewMode.slides);
+    expect(previewModeOf('slides.ppt'), PreviewMode.unsupported);
+    expect(previewModeOf('slides.pptx', officeToPdf: true), PreviewMode.office);
     expect(previewModeOf('r.docx', officeToPdf: true), PreviewMode.office);
     expect(previewModeOf('r.xls', officeToPdf: true), PreviewMode.office);
     expect(previewModeOf('r.xlsx'), PreviewMode.workbook);
@@ -248,7 +368,7 @@ void main() {
     expect(previewModeOf('voice.m4a'), PreviewMode.audio);
     expect(previewModeOf('song.mid'), PreviewMode.unsupported);
     Artifact linked(String path) => Artifact(path: path, origin: ArtifactOrigin.linked, turn: 1);
-    for (final path in ['site/index.html', 'logo.svg', 'a.zip', 'a.mp4', 'voice.mp3']) {
+    for (final path in ['site/index.html', 'logo.svg', 'a.zip', 'a.mp4', 'voice.mp3', 'report.DOCX']) {
       expect(artifactPreviewable(linked(path)), isTrue, reason: path);
     }
     for (final path in ['saved.mhtml', 'a.rar', 'song.mid']) {

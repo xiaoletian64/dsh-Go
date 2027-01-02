@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_platform.dart';
 import '../remote/relay/webrtc_peer.dart';
 import 'android_features.dart';
 import 'hosts_state.dart';
@@ -112,7 +113,7 @@ final gatewayDeviceProvider = Provider<({String name, String platform})>((ref) {
   } on Object {
     name = '';
   }
-  return (name: name.isEmpty ? 'DSH Go' : name, platform: Platform.operatingSystem);
+  return (name: name.isEmpty ? 'DSH Go' : name, platform: appOperatingSystem);
 });
 
 typedef GatewayDialerFactory = GatewayDialer Function(
@@ -165,44 +166,38 @@ class ComputersController extends Notifier<ComputersState> {
     }
   }
 
-  Future<void> _persist(List<PairedComputer> computers, {Map<String, int>? relayRevisions}) async {
+  // Keep each list change and its token writes on the same queue. In particular,
+  // a slow deletion must finish before a new pairing can store its own token.
+  Future<void> _mutate(Future<void> Function(List<PairedComputer> current) apply) {
+    final op = _writeQueue.then((_) async {
+      await ready;
+      if (ref.mounted) await apply(state.computers);
+    });
+    _writeQueue = op.catchError((Object _) {});
+    return op;
+  }
+
+  Future<void> _persist(
+    List<PairedComputer> computers, {
+    String? bumpRelayRevisionId,
+    String? removeRelayRevisionId,
+  }) async {
     final saved = await (await SharedPreferences.getInstance()).setString(
       prefsKey,
       jsonEncode([for (final each in computers) each.toJson()]),
     );
     if (!saved) throw StateError('could not save paired computers');
-    if (ref.mounted) {
-      state = ComputersState(
-        computers: List.unmodifiable(computers),
-        loaded: true,
-        relayRevisions: Map.unmodifiable(relayRevisions ?? state.relayRevisions),
-      );
+    if (!ref.mounted) return;
+    final revisions = {...state.relayRevisions};
+    if (bumpRelayRevisionId != null) {
+      revisions[bumpRelayRevisionId] = state.relayRevision(bumpRelayRevisionId) + 1;
     }
-  }
-
-  Future<void> _mutate(
-    List<PairedComputer>? Function(List<PairedComputer> current) transform, {
-    String? bumpRelayRevisionId,
-    String? removeRelayRevisionId,
-  }) {
-    final op = _writeQueue.then((_) async {
-      await ready;
-      if (!ref.mounted) return;
-      final next = transform(state.computers);
-      if (next == null) return;
-      Map<String, int>? nextRevisions;
-      if (bumpRelayRevisionId != null) {
-        nextRevisions = {
-          ...state.relayRevisions,
-          bumpRelayRevisionId: (state.relayRevisions[bumpRelayRevisionId] ?? 0) + 1,
-        };
-      } else if (removeRelayRevisionId != null && state.relayRevisions.containsKey(removeRelayRevisionId)) {
-        nextRevisions = Map<String, int>.of(state.relayRevisions)..remove(removeRelayRevisionId);
-      }
-      await _persist(next, relayRevisions: nextRevisions);
-    });
-    _writeQueue = op.catchError((Object _) {});
-    return op;
+    if (removeRelayRevisionId != null) revisions.remove(removeRelayRevisionId);
+    state = ComputersState(
+      computers: List.unmodifiable(computers),
+      loaded: true,
+      relayRevisions: Map.unmodifiable(revisions),
+    );
   }
 
   /// This device's key; made the first time it is asked for.
@@ -239,20 +234,6 @@ class ComputersController extends Notifier<ComputersState> {
     final name = session.host.name.isNotEmpty ? session.host.name : link.name;
     await session.close();
     final id = gatewayKeyHash(link.key);
-    final previous = state.byId(id);
-    final secrets = ref.read(secretStoreProvider);
-    final prevTokenRaw = previous == null ? null : await secrets.read(relayTokenKey(id));
-    final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
-    String? nextToken = prevToken;
-    if (link.relay != null && effectiveToken != null) {
-      await secrets.write(relayTokenKey(id), effectiveToken);
-      nextToken = effectiveToken;
-    } else if (link.relay == null || (previous?.relay != null && previous!.relay != link.relay)) {
-      await secrets.delete(relayTokenKey(id));
-      nextToken = null;
-    }
-    final relayOrTokenChanged =
-        previous != null && (previous.relay != link.relay || nextToken != prevToken);
     final computer = PairedComputer(
       id: id,
       name: name.isEmpty ? (used ?? link.relay ?? id) : name,
@@ -264,14 +245,26 @@ class ComputersController extends Notifier<ComputersState> {
       ],
       relay: link.relay,
     );
-    await _mutate(
-      (computers) => [
+    await _mutate((computers) async {
+      final previous = state.byId(id);
+      final secrets = ref.read(secretStoreProvider);
+      final prevTokenRaw = previous == null ? null : await secrets.read(relayTokenKey(id));
+      final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
+      String? nextToken = prevToken;
+      if (link.relay != null && effectiveToken != null) {
+        await secrets.write(relayTokenKey(id), effectiveToken);
+        nextToken = effectiveToken;
+      } else if (link.relay == null || previous?.relay != link.relay) {
+        await secrets.delete(relayTokenKey(id));
+        nextToken = null;
+      }
+      final relayOrTokenChanged = previous != null && (previous.relay != link.relay || nextToken != prevToken);
+      await _persist([
         for (final each in computers)
           if (each.id != id) each,
         computer,
-      ],
-      bumpRelayRevisionId: relayOrTokenChanged ? id : null,
-    );
+      ], bumpRelayRevisionId: relayOrTokenChanged ? id : null);
+    });
     return computer;
   }
 
@@ -290,18 +283,27 @@ class ComputersController extends Notifier<ComputersState> {
     return session;
   }
 
+  Future<GatewaySession?> upgradeToLan(PairedComputer computer, GatewaySession session) async =>
+      (await _dialer()).tryUpgradeToLan(
+        session,
+        GatewayTarget(key: computer.key, addresses: computer.addresses),
+        onAddress: (address) {
+          if (ref.mounted) _seenAt(computer.id, address).ignore();
+        },
+      );
+
   /// Attempts an encrypted in-band WebRTC P2P upgrade for an active relay [session] with [computer].
   /// Returns `null` when WebRTC is unavailable or negotiation fails, leaving [session] untouched.
   Future<GatewaySession?> upgradeToP2p(PairedComputer computer, GatewaySession session) async =>
       (await _dialer()).tryUpgradeToP2p(session, hostKey: computer.key);
 
-  Future<void> _seenAt(String id, String address) => _mutate((computers) {
-    final computer = computers.where((each) => each.id == id).firstOrNull;
-    if (computer == null || computer.addresses.firstOrNull == address) return null;
-    return [
+  Future<void> _seenAt(String id, String address) => _mutate((computers) async {
+    final computer = state.byId(id);
+    if (computer == null || computer.addresses.firstOrNull == address) return;
+    await _persist([
       for (final each in computers)
         if (each.id == id) each.copyWith(addresses: [address, ...each.addresses.where((a) => a != address)]) else each,
-    ];
+    ]);
   });
 
   Future<bool> hasRelayToken(String id) async {
@@ -326,59 +328,57 @@ class ComputersController extends Notifier<ComputersState> {
       final trimmed = relay.trim();
       if (trimmed.isNotEmpty) normalized = normalizeGatewayRelayUrl(trimmed);
     }
-    await ready;
-    final existing = state.byId(id);
-    if (existing == null) return;
+    await _mutate((computers) async {
+      final existing = state.byId(id);
+      if (existing == null) return;
 
-    final nextRelay = clearRelay ? null : (normalized ?? existing.relay);
-    final relayChanged = nextRelay != existing.relay;
-    final trimmedToken = relayToken?.trim();
-    final newToken = trimmedToken != null && trimmedToken.isNotEmpty ? trimmedToken : null;
+      final nextRelay = clearRelay ? null : (normalized ?? existing.relay);
+      final relayChanged = nextRelay != existing.relay;
+      final trimmedToken = relayToken?.trim();
+      final newToken = trimmedToken != null && trimmedToken.isNotEmpty ? trimmedToken : null;
 
-    final secrets = ref.read(secretStoreProvider);
-    final prevTokenRaw = await secrets.read(relayTokenKey(id));
-    final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
-    String? effectiveNextToken = prevToken;
-    if (clearRelay || nextRelay == null) {
-      await secrets.delete(relayTokenKey(id));
-      effectiveNextToken = null;
-    } else if (newToken != null) {
-      await secrets.write(relayTokenKey(id), newToken);
-      effectiveNextToken = newToken;
-    } else if (clearToken || relayChanged) {
-      await secrets.delete(relayTokenKey(id));
-      effectiveNextToken = null;
-    }
-    final shouldBump = relayChanged || newToken != null || effectiveNextToken != prevToken;
+      final secrets = ref.read(secretStoreProvider);
+      final prevTokenRaw = await secrets.read(relayTokenKey(id));
+      final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
+      String? effectiveNextToken = prevToken;
+      if (clearRelay || nextRelay == null) {
+        await secrets.delete(relayTokenKey(id));
+        effectiveNextToken = null;
+      } else if (newToken != null) {
+        await secrets.write(relayTokenKey(id), newToken);
+        effectiveNextToken = newToken;
+      } else if (clearToken || relayChanged) {
+        await secrets.delete(relayTokenKey(id));
+        effectiveNextToken = null;
+      }
+      final shouldBump = relayChanged || newToken != null || effectiveNextToken != prevToken;
 
-    await _mutate(
-      (computers) => [
+      await _persist([
         for (final each in computers)
           if (each.id == id) each.copyWith(relay: nextRelay, clearRelay: clearRelay) else each,
-      ],
-      bumpRelayRevisionId: shouldBump ? id : null,
-    );
+      ], bumpRelayRevisionId: shouldBump ? id : null);
+    });
   }
 
   Future<void> rename(String id, String name) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
     await _mutate(
-      (computers) => [
+      (computers) => _persist([
         for (final each in computers)
           if (each.id == id) each.copyWith(name: trimmed) else each,
-      ],
+      ]),
     );
   }
 
-  Future<void> remove(String id) async {
-    await _mutate(
-      (computers) => [...computers.where((each) => each.id != id)],
-      removeRelayRevisionId: id,
-    );
-    await ref.read(secretStoreProvider).delete(relayTokenKey(id));
-    unawaited(ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.computer(id)));
-  }
+  Future<void> remove(String id) => _mutate((computers) async {
+    final secrets = ref.read(secretStoreProvider);
+    await _persist([...computers.where((each) => each.id != id)], removeRelayRevisionId: id);
+    if (ref.mounted) {
+      await ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.computer(id));
+    }
+    await secrets.delete(relayTokenKey(id));
+  });
 }
 
 final computersProvider = NotifierProvider<ComputersController, ComputersState>(ComputersController.new);

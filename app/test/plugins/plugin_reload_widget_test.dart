@@ -4,6 +4,7 @@ import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/plugin_reload.dart';
 import 'package:dsh_app/state/plugins_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/plugins/plugin_reload_action.dart';
 import 'package:dsh_app/ui/plugins/plugins_screen.dart';
@@ -135,11 +136,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('example'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('重启内核以重载'));
-    await tester.tap(find.text('重启内核以重载'));
+    await tester.ensureVisible(find.text('重启引擎并重载'));
+    await tester.tap(find.text('重启引擎并重载'));
     await pumpFrames(tester);
-    expect(find.byType(AlertDialog), findsOneWidget);
-    expect(find.text('将重启本机内核，重新加载插件。正在运行的任务会中断。'), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
+    expect(find.text('会重启引擎，正在运行的任务会中断。'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(runtime.stops, 0);
@@ -148,10 +149,10 @@ void main() {
 
   testWidgets('reload asks about interrupting tasks; cancel leaves the engine running', (tester) async {
     final f = await _pump(tester);
-    await tester.tap(find.text('重启内核以重载'));
+    await tester.tap(find.text('重启引擎并重载'));
     await pumpFrames(tester);
     expect(find.text('重载「示例」？'), findsOneWidget);
-    expect(find.text('将重启本机内核，重新加载插件。正在运行的任务会中断。'), findsOneWidget);
+    expect(find.text('会重启引擎，正在运行的任务会中断。'), findsOneWidget);
     expect(f.runtime.stops, 0);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
@@ -162,28 +163,28 @@ void main() {
 
   testWidgets('confirmation calls the existing restart and reports only a request', (tester) async {
     final f = await _pump(tester);
-    await tester.tap(find.text('重启内核以重载'));
+    await tester.tap(find.text('重启引擎并重载'));
     await pumpFrames(tester);
     await tester.tap(find.widgetWithText(FilledButton, '重启并重载'));
     await tester.pumpAndSettle();
     expect(f.runtime.stops, 1);
     expect(f.runtime.starts, ['start']);
-    expect(find.text('已请求重启内核'), findsOneWidget);
+    expect(find.text('正在重启引擎'), findsOneWidget);
   });
 
   testWidgets('every entry is disabled while one confirmation is open', (tester) async {
     await _pump(tester, copies: 2);
-    await tester.tap(find.text('重启内核以重载').first);
+    await tester.tap(find.text('重启引擎并重载').first);
     await pumpFrames(tester);
     for (final row in tester.widgetList<ListPageRow>(find.byType(ListPageRow))) {
       expect(row.onTap, isNull);
     }
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
   });
 
   testWidgets('switching hosts during confirmation cancels the local restart', (tester) async {
     final f = await _pump(tester);
-    await tester.tap(find.text('重启内核以重载'));
+    await tester.tap(find.text('重启引擎并重载'));
     await pumpFrames(tester);
     (f.container.read(activeHostProvider.notifier) as _Active).use(const HostRef.ssh('other'));
     await tester.pump();
@@ -196,18 +197,19 @@ void main() {
 
   testWidgets('restart failure is contained and the busy guard is released', (tester) async {
     final f = await _pump(tester, fail: true);
-    await tester.tap(find.text('重启内核以重载'));
+    await tester.tap(find.text('重启引擎并重载'));
     await pumpFrames(tester);
     await tester.tap(find.widgetWithText(FilledButton, '重启并重载'));
     await tester.pumpAndSettle();
-    expect(find.text('未能重启内核，请查看引擎日志'), findsOneWidget);
+    expect(find.text('引擎没能重启，请查看引擎日志'), findsOneWidget);
     expect(f.container.read(localPluginReloadProvider), isFalse);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('remote, safe, registry and stopped engines have no reload entry', (tester) async {
-    await _pump(tester, host: const HostRef.ssh('remote'));
+    final remote = await _pump(tester, host: const HostRef.ssh('remote'));
     expect(find.byType(ListPageRow), findsNothing);
+    expect(remote.container.exists(localRuntimeProvider), isFalse);
     await _pump(tester, safeMode: true);
     expect(find.byType(ListPageRow), findsNothing);
     await _pump(

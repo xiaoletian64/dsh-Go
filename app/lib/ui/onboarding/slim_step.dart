@@ -16,20 +16,6 @@ import '../theme/app_icons.dart';
 import 'onboarding_scaffold.dart';
 import 'runtime_choice.dart' show RuntimeOptionCard;
 
-/// ```
-///   ▣  要精简一点吗？                      ▣  哪些用不上？
-///      用不上的可以先收起来                    勾上的先收起来…
-///   ╭ ▣ 完整                  ◉ ╮        ╭──────────────────────────╮
-///   │   所有功能都在               │        │ ♡ 伙伴小屋            ☐ │
-///   ╰──────────────────────────╯        │ ▢ 酒馆                ☑ │
-///   ╭ ▣ 精简模式              ○ ╮   →    │ ☺ 桌宠                ☐ │
-///   │   挑掉用不上的               │        │ ⌂ 鲸屿卡片            ☐ │
-///   ╰──────────────────────────╯        │ ⚇ 社区                ☑ │
-///   (           继续           )         ╰──────────────────────────╯
-///                                        (         收起所选         )
-///                                                    返回
-/// ```
-///
 /// 完整 is chosen to begin with, so 继续 changes nothing; on the second page
 /// nothing is ticked until the person ticks it.
 class SlimStepPage extends ConsumerStatefulWidget {
@@ -69,7 +55,7 @@ class _SlimStepPageState extends ConsumerState<SlimStepPage> {
         key: const ValueKey('slim-pick'),
         children: [
           const Spacer(),
-          OnboardingHeader(icon: AppIcons.slimMode, title: l10n.slimPickTitle, message: l10n.slimPickMessage),
+          OnboardingHeader(title: l10n.slimPickTitle, message: l10n.slimPickMessage),
           const SizedBox(height: 28),
           SettingsSection(
             key: const ValueKey('slim-pick-card'),
@@ -90,8 +76,8 @@ class _SlimStepPageState extends ConsumerState<SlimStepPage> {
           const Spacer(flex: 2),
           const SizedBox(height: 24),
           AccessActions(
-            primary: l10n.slimPickConfirm,
-            onPrimary: _away.isEmpty ? null : _putAway,
+            primary: _away.isEmpty ? l10n.commonContinue : l10n.slimPickConfirm,
+            onPrimary: _putAway,
             secondary: [(l10n.commonBack, () => setState(() => _picking = false))],
           ),
         ],

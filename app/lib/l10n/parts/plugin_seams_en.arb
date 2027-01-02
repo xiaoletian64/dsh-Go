@@ -4,5 +4,8 @@
   "seamsOverlayNote": "Stays over the chat and yields when memory is tight",
   "seamsSidebarPage": "Sidebar entry",
   "seamsSettingsPage": "Plugin settings page",
-  "seamsDetailPage": "Plugin detail extension"
+  "seamsDetailPage": "Plugin detail extension",
+  "seamsChatPages": "Show web plugin in conversations",
+  "seamsChatPagesNote": "When off, chats hide plugin page links",
+  "seamsOpenPluginPages": "View plugin pages"
 }

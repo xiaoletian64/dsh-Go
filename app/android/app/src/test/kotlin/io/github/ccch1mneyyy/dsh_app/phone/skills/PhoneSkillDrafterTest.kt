@@ -70,6 +70,19 @@ class PhoneSkillDrafterTest {
         assertEquals("invalid", problem { request(false).parse(markdown(chinese).replace("## 步骤", "## 入口")) }.code)
     }
 
+    @Test fun unresolvedDraftMarkersSkipTheProposalWithoutRejectingNamedInputsOrOrdinaryDurations() {
+        val chinese = document.copy(name = "phone-query", english = false)
+        val draft = request(false)
+        assertNull(draft.parse(markdown(chinese.copy(description = "点过<参数>后等待"))))
+        assertNull(draft.parse(markdown(chinese.copy(whenToUse = "已输入<输入内容>时"))))
+        assertNull(draft.parse(markdown(chinese.copy(sections = sections + ("steps" to "等待 <等待秒数> 秒。")))))
+        assertNull(request().parse(markdown(document.copy(name = "phone-update", display = "Find <parameter>"), "S1")))
+        val useful = chinese.copy(sections = sections + ("steps" to "点继续后等待用户指定的时长，再核对结果。"))
+        assertEquals(useful, draft.parse(markdown(useful))!!.document)
+        assertNotNull(draft.parse(markdown(chinese.copy(sections = sections + ("steps" to "等待 30 秒后再核对结果。")))))
+        assertNotNull(request().parse(markdown(document.copy(name = "phone-find", description = "Search <keyword> in <b>notes</b>."))))
+    }
+
     @Test fun metadataAndBodyRedactionPreserveAppDigitsAndRealEdits() {
         val edited = document.copy(display = "Find “Mr Private” using com.example.app42", description = "Call +1 (415) 555-0123",
             whenToUse = "When the fee is ￥7", sections = sections + ("steps" to

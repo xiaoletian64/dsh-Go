@@ -174,6 +174,17 @@ test('missing fixed assets are discovered only by explicit enable and never load
   assert.equal(f.control.status().state, 'disabled'); assert.equal(f.calls().loads, 0);
   f.command('setEnabled', { enabled: true }); await until(() => f.control.status().state === 'unavailable');
   assert.equal(f.control.status().lastErrorCode, 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE');
+  await assert.rejects(f.control.spawnRouted({ argv: ['python3'] }), error => {
+    assert.equal(error.exitCode, 127);
+    assert.equal(error.code, 'ERR_OHOS_LINUX_UNAVAILABLE');
+    assert.match(error.message, /ERR_OHOS_LINUX_ASSETS_UNAVAILABLE.*安装包/);
+    assert.doesNotMatch(error.message, /重启|重新安装/);
+    return true;
+  });
+  f.command('setEnabled', { enabled: false });
+  await until(() => f.control.status().state === 'disabled');
+  assert.equal(f.control.status().enabled, false);
+  assert.equal(f.control.status().lastErrorCode, 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE');
   assert.equal(f.calls().owners, 0); assert.equal(f.counts().created, 0);
   await f.control.shutdown(); assert.equal(f.control.status().shutdownComplete, true);
 });
@@ -229,6 +240,18 @@ async function retained(t, f, mutate) {
   mutate?.(value); await writeFile(path, JSON.stringify(value) + '\n');
   return active;
 }
+
+test('a late reinstall confirmation preserves retained data when the package lacks Linux assets', async t => {
+  const f = await fixture(t, { assetsDirectory: '/no-such-fixed-linux-assets' });
+  const active = await retained(t, f);
+  const path = join(active.directory, 'instance.json'), original = await readFile(path);
+  f.command('setEnabled', { enabled: true }); await until(() => f.control.status().state === 'unavailable');
+  await assert.rejects(f.command('discardRetained'), { code: 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE' });
+  f.command('setEnabled', { enabled: false }); await until(() => f.control.status().state === 'disabled');
+  await assert.rejects(f.command('discardRetained'), { code: 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE' });
+  assert.equal(f.discards(), 0);
+  assert.deepEqual(await readFile(path), original);
+});
 
 test('discardRetained after a refused resume deletes the data, clears the error and the switch installs afresh in this process', async t => {
   const f = await fixture(t);

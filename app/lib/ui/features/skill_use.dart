@@ -34,8 +34,8 @@ class SkillUseActions extends ConsumerWidget {
 
   final SkillInfo skill;
 
-  /// The conversation whose skill list this is.
-  final String sessionId;
+  /// Null for the workspace preview before the first message.
+  final String? sessionId;
 
   static String get hereLabel => appL10n.featuresSkillUseHere;
   static String get freshLabel => appL10n.featuresSkillUseNew;
@@ -43,12 +43,12 @@ class SkillUseActions extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final subagent = ref.watch(hostSessionsProvider.select((all) => all[sessionId]?.isSubagent ?? false));
+    final id = sessionId;
     void use(SkillUse how) => useSkill(context, skill: skill, sessionId: sessionId, use: how);
 
     Widget label(String text) => Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
     final primaryStyle = FilledButton.styleFrom(minimumSize: const Size.fromHeight(SheetActions.height));
-    if (subagent) {
+    if (id == null || ref.watch(hostSessionsProvider.select((all) => all[id]?.isSubagent ?? false))) {
       return SheetActions(
         primary: FilledButton(
           style: primaryStyle,
@@ -73,7 +73,7 @@ class SkillUseActions extends ConsumerWidget {
     return Column(mainAxisSize: MainAxisSize.min, children: [
       actions,
       TextButton(onPressed: () async {
-        final prepared = await preparePhoneSkillUse(context, skillId: skill.name, sessionId: sessionId);
+        final prepared = await preparePhoneSkillUse(context, skillId: skill.name, sessionId: id);
         if (prepared == null) return;
         if (!context.mounted) { unawaited(prepared.discard()); return; }
         final container = ProviderScope.containerOf(context, listen: false);
@@ -89,10 +89,10 @@ class SkillUseActions extends ConsumerWidget {
 /// pages above the chat close). [SkillUse.fresh] opens the new-chat screen —
 /// in the conversation's workspace when the skill belongs to that workspace,
 /// so the new conversation can load it too.
-void useSkill(BuildContext context, {required SkillInfo skill, required String sessionId, required SkillUse use}) {
+void useSkill(BuildContext context, {required SkillInfo skill, required String? sessionId, required SkillUse use}) {
   final container = ProviderScope.containerOf(context, listen: false);
   Feel.tick();
-  if (use == SkillUse.fresh) {
+  if (use == SkillUse.fresh && sessionId != null) {
     final target = skillWorkspaceSwitch(
       skill: skill,
       sessionId: sessionId,

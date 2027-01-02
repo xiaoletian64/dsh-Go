@@ -338,6 +338,7 @@ class _Room {
       activeHostProvider.overrideWith(() => host),
       if (voice case final bridge?) voiceBridgeProvider.overrideWithValue(bridge),
       activeConnectionProvider.overrideWith((ref) => AsyncData(connections[ref.watch(activeHostProvider)])),
+      if (sessionPeer) networkKicksProvider.overrideWithValue(const Stream.empty()),
       companionSessionsProvider.overrideWith(() => sessions),
       if (!sessionPeer) chatProvider.overrideWith2((id) => chats.putIfAbsent(id, () => _Chat(id))),
       settingsProvider.overrideWith(_Settings.new),
@@ -533,23 +534,24 @@ void main() {
           await flush(tester);
           expect(room.container.read(activeConnectionProvider).value!.client, same(hostB));
           expect(tester.widget<TextField>(find.byType(TextField)).controller, same(field));
+          expect(field.text, isEmpty, reason: 'Partial dictation from A must not appear in B');
           await tester.enterText(find.byType(TextField), '新小屋未发送的草稿。');
         }
         voice.release.complete();
-        await settleMixed(tester, send);
+        // The real ChatController publishes follow events on a frame timer.
+        await settleMixed(tester, send, step: const Duration(milliseconds: 32));
         await flush(tester);
         final memory = room.container.read(companionMemoryOwnerProvider(room.root.absolute.path)).value!;
         expect(hostA.prompts.map((request) => request.text), switchHost ? isEmpty : [words]);
         expect(hostB.prompts, isEmpty);
         expect(memory.store.messages().where((row) => row['text'] == words), hasLength(switchHost ? 0 : 1));
         expect(room.lightAsked, isEmpty);
-        if (switchHost) expect(field.text, '新小屋未发送的草稿。');
+        expect(field.text, switchHost ? '新小屋未发送的草稿。' : '');
       } finally {
         if (!voice.release.isCompleted) voice.release.complete();
         await room.close(tester);
       }
-      // Hangs on CI (Pro A31) and leaves the room behind for every later test; back with Pro's fix.
-    }, skip: true);
+    });
   }
 
   testWidgets('switching host retires a pending send without restoring its draft into B', (tester) async {
@@ -566,7 +568,7 @@ void main() {
       if (!response.isCompleted) response.complete();
     });
     await tester.enterText(find.byType(TextField), '属于 A 的句子');
-    tester.widget<CompanionComposer>(find.byType(CompanionComposer)).onSend();
+    final send = (tester.widget<CompanionComposer>(find.byType(CompanionComposer)).onSend as Future<void> Function())();
     await settleMixed(tester, hostA.firstPrompt.future);
     final sent = hostA.prompts.single;
     expect(sent.session, room.sessions.of(HostRef.local)!.sessionId);
@@ -583,7 +585,7 @@ void main() {
 
     // A commits a real follow-frame reply after B owns the room.
     response.complete();
-    await settleMixed(tester, hostA.firstTurnEnded.future);
+    await settleMixed(tester, Future.wait([hostA.firstTurnEnded.future, send]), step: const Duration(milliseconds: 32));
     await flush(tester);
     final messages = hostA.records[sent.session]!.where((row) => row['type'] == 'assistant/message');
     expect(messages, hasLength(1));
@@ -595,8 +597,7 @@ void main() {
     expect(hostB.prompts, isEmpty);
     expect(room.lightAsked, isEmpty);
     await room.close(tester);
-    // Still fails on CI after A06hR2; back with Pro's fix.
-  }, skip: true);
+  });
 
   testWidgets('queued events become inert after the page is disposed', (tester) async {
     final room = _Room(temporary);

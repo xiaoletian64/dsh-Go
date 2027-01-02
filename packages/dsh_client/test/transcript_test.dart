@@ -76,6 +76,66 @@ void main() {
     expect(transcript.items.whereType<AssistantChatItem>().single.key, draft.key);
   });
 
+  test('a resync carrying an already committed attempt never replays the assistant draft', () {
+    final t = ChatTranscript();
+    final events = follow('follow_reply_ok.jsonl');
+    events.forEach(t.apply);
+    final snapshot = events.whereType<SessionSnapshotEvent>().first;
+    final reply = events.whereType<AssistantMessageEvent>().single;
+    t.apply(
+      SessionSnapshotEvent(
+        sessionId: snapshot.sessionId,
+        header: snapshot.header,
+        cursor: t.cursor,
+        events: const [],
+        hasMore: true,
+        projections: snapshot.projections,
+        assistantRevision: 2,
+        isResync: true,
+        activeAttempt: ActiveAttempt(
+          attemptId: 'old',
+          turn: reply.turn,
+          step: reply.step,
+          startedAfterSeq: reply.seq - 1,
+          nextIndex: 1,
+          chunks: [TimedChunk(reply.time, const TextDeltaChunk(0, 'OK'))],
+        ),
+      ),
+    );
+    expect(t.items.whereType<UserChatItem>(), hasLength(1));
+    expect(t.items.whereType<AssistantChatItem>().single.text, 'OK');
+    expect(
+      t.apply(AssistantChunkEvent('old', 3, index: 1, time: reply.time, chunk: const TextDeltaChunk(0, '!'))),
+      isFalse,
+    );
+  });
+
+  test('a stale stream start arriving after its commit cannot revive a draft', () {
+    final t = ChatTranscript();
+    final durable = follow('follow_reply_ok.jsonl').whereType<AssistantMessageEvent>().single;
+    t.apply(durable);
+    expect(t.apply(const AssistantStreamStarted('stale', 1, turn: 1, step: 1, startedAfterSeq: 15)), isFalse);
+    expect(t.items.whereType<AssistantChatItem>().single.text, 'OK');
+  });
+
+  test('a paged-in commit retires its old draft but leaves a later retry alone', () {
+    final log = follow('follow_reply_ok.jsonl').whereType<SessionLogEvent>().toList();
+    final reply = log.whereType<AssistantMessageEvent>().single;
+    final t = ChatTranscript();
+    log.where((e) => e.seq > reply.seq).forEach(t.apply);
+    for (final (attempt, after) in [('old', reply.seq - 1), ('retry', reply.seq)]) {
+      t.apply(AssistantStreamStarted(attempt, 1, turn: reply.turn, step: reply.step, startedAfterSeq: after));
+      t.apply(AssistantChunkEvent(attempt, 2, index: 0, time: reply.time, chunk: TextDeltaChunk(0, attempt)));
+    }
+    expect(t.items.whereType<AssistantChatItem>().map((i) => i.text), ['old', 'retry']);
+    t.prependHistory(HistoryPage(log.where((e) => e.seq <= reply.seq).toList(), false));
+    expect(t.items.whereType<AssistantChatItem>().map((i) => i.text), ['OK', 'retry']);
+    expect(
+      t.apply(AssistantChunkEvent('old', 3, index: 1, time: reply.time, chunk: const TextDeltaChunk(0, '!'))),
+      isFalse,
+    );
+  });
+
   test('only the latest draft for a step owns its shared row key', () {
     final t = ChatTranscript();
     for (final id in ['first', 'second']) {

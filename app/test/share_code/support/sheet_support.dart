@@ -119,7 +119,7 @@ class RecordingShareOut extends ShareOut {
   Future<void> shareFile(File file, {String? text}) async => sharedFiles.add(file.path);
 
   @override
-  Future<String> save(String name, String content) async {
+  Future<String> save(String name, String content, {String? mime}) async {
     final file = await write(name, content);
     saved.add(file.path);
     return 'Download/DSH-Go/$name';

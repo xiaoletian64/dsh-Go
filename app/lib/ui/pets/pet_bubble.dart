@@ -94,11 +94,20 @@ class PetBubbleView extends StatelessWidget {
                   const SizedBox(width: PetBubbleMetrics.dotGap),
                   if (title != null) ...[
                     Flexible(
+                      flex: 2,
                       child: Text(title, style: quiet, maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                     Text(' · ', style: quiet),
                   ],
-                  Text(bubble.verb, key: const ValueKey('pet-bubble-verb'), style: verb, maxLines: 1),
+                  Flexible(
+                    child: Text(
+                      bubble.verb,
+                      key: const ValueKey('pet-bubble-verb'),
+                      style: verb,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),

@@ -10,8 +10,10 @@ import 'package:flutter/material.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/host_text.dart';
 import '../../../l10n/l10n.dart';
+import '../../../l10n/phone_tools.dart';
 import '../../common/fluid_bits.dart';
 import '../../common/risk_notice.dart';
+import '../../common/scroll_edge_fade.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../tool_view.dart';
@@ -107,13 +109,15 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Future<void> _allowAll() async {
     final allowAll = widget.onAllowAll;
     if (_busy != null || allowAll == null) return;
+    final request = widget.request;
     Feel.tap();
     // The whole conversation stops asking: said once, then trusted.
     if (!await confirmRisk(context, RiskNotices.allowForChat, onRouteChanged: widget.onRiskRouteChanged) || !mounted) {
       return;
     }
+    if (!identical(request, widget.request)) return;
     setState(() => _busy = _ApprovalBusy.allowOnce);
-    await allowAll(widget.request);
+    await allowAll(request);
     if (mounted) setState(() => _busy = null);
   }
 
@@ -129,12 +133,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Future<void> _allowForSession() async {
     final allowForSession = widget.onAllowForSession;
     if (_busy != null || allowForSession == null) return;
+    final request = widget.request;
     Feel.tap();
     if (!await confirmRisk(context, RiskNotices.allowForChat, onRouteChanged: widget.onRiskRouteChanged) || !mounted) {
       return;
     }
+    if (!identical(request, widget.request)) return;
     setState(() => _busy = _ApprovalBusy.allowForSession);
-    final error = await allowForSession(widget.request);
+    final error = await allowForSession(request);
     if (!mounted) return;
     setState(() => _busy = null);
     if (error != null && error.trim().isNotEmpty) {
@@ -167,18 +173,25 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final code = view?.command ?? (view?.path == null ? null : view!.path);
     final description = view?.arg('description')?.trim();
     final reason = _reason(l10n.localeName);
+    final phoneLabel = phoneMcpLabel(widget.request.toolName);
     const button = Size(0, 44);
 
     return ChatCard(
       icon: AppIcons.approval,
-      title: _title,
+      title: phoneLabel == null ? _title : l10n.chatApproveTool(phoneLabel),
       tone: ChatCardTone.attention,
+      titleMaxLines: null,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(ChatCard.inset, 0, ChatCard.inset, ChatCard.inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (phoneLabel != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(widget.request.toolName, style: AppType.monoSmall(color: colors.onSurfaceVariant)),
+                ),
               if (description != null && description.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 4),
@@ -190,11 +203,15 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ],
               if (reason != null) ...[
                 const SizedBox(height: 8),
-                Text(
-                  reason,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 148),
+                  child: ScrollEdgeFade(
+                    child: SingleChildScrollView(
+                      key: ValueKey(widget.request.eventId),
+                      primary: false,
+                      child: Text(reason, style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary)),
+                    ),
+                  ),
                 ),
               ],
               const SizedBox(height: 16),
@@ -238,15 +255,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(double.infinity, 40),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     ),
                     child: _BusySwap(
                       busy: _busy == _ApprovalBusy.allowAlways,
                       color: colors.onSecondaryContainer,
                       child: Text(
                         formatAllowAlwaysLabel(l10n, widget.request.allowAlwaysLabel),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
                       ),
                     ),
                   ),

@@ -239,6 +239,7 @@ class CompanionMemoryWorker {
   Completer<void>? _finished;
   CompanionAgentModelRequest? _request;
   void Function()? _retryDrainedReceipt;
+  bool _maintaining = false;
   String? _maintenanceTurn;
   int? _maintenanceControl;
   int? _lastOrganizeClaimAtMs;
@@ -280,6 +281,12 @@ class CompanionMemoryWorker {
     } on DshClosedException {
       return (available: false, reason: 'route_changed');
     }
+  }
+
+  /// The same worker also words follow-ups. Changing the organization
+  /// preference leaves those requests and their own controls alone.
+  void cancelMaintenance() {
+    if (_maintaining) cancel();
   }
 
   /// Call on a control change or room exit. The queue is retained; a late
@@ -688,6 +695,7 @@ class CompanionMemoryWorker {
     if (createTools == null) return CompanionMemoryWork.configuration;
     // Discovery can await the Host. Acquire cancellation and the lane first;
     // neither a second opportunity nor a departed room can take over it.
+    _maintaining = true;
     final cancelled = _cancelled = Completer<void>();
     final finished = _finished = Completer<void>();
     String? ownedTurnId;
@@ -835,6 +843,7 @@ class CompanionMemoryWorker {
           tools?.close();
         } finally {
           if (!cancelled.isCompleted) cancelled.complete();
+          _maintaining = false;
           _maintenanceTurn = null;
           _maintenanceControl = null;
           _cancelled = null;

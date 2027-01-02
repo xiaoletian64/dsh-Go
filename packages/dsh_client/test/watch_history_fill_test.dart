@@ -63,6 +63,28 @@ void main() {
     expect(h.errors, isEmpty);
   });
 
+  test('default live repair reopens before publishing a page with an interior hole', () async {
+    final h = await HistoryFillHarness.start(
+      cursor: 4,
+      pages: {
+        4: [historyFrame(1), historyFrame(3)],
+      },
+      includeSyncEvents: false,
+    );
+    try {
+      h.replacementComplete = true;
+      h.emitLiveGap();
+      await h.guard(Future.any<Object>([h.liveLast.future, h.recovered.future]));
+      expect(h.logs, isEmpty);
+      expect(h.snapshots.last.events.map((e) => e.seq), [1, 2, 3, 4]);
+      expect(h.opens, 2);
+      expect(h.requests, hasLength(1));
+    } finally {
+      await h.close();
+    }
+    expect(h.errors, isEmpty);
+  });
+
   test('hasMore false stops non-sync snapshot repair at the supplied page', () async {
     final h = await HistoryFillHarness.start(
       cursor: 11,

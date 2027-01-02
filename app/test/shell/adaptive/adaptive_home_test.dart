@@ -6,12 +6,14 @@
 //   flutter test --update-goldens test/shell/adaptive/adaptive_home_test.dart
 
 import 'package:dsh_app/state/adaptive_layout_state.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/session/session_detail_page.dart';
 import 'package:dsh_app/ui/shell/adaptive/detail_sheet.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -62,6 +64,42 @@ void main() {
     freezeClocks();
   });
   tearDown(thawClocks);
+
+  testWidgets('#3725 short wide displays opt in to side-by-side chat without changing phones', (tester) async {
+    const wide = bool.fromEnvironment('DSH_WIDE_LANDSCAPE');
+    await _pumpHome(tester, size: const Size(1280, 400));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SessionDetailPage), wide ? findsOneWidget : findsNothing);
+    expect(find.byKey(const ValueKey('rail-menu')), wide ? findsOneWidget : findsNothing);
+    final composer = tester.getRect(find.byType(Composer));
+    expect(composer.top, greaterThan(_pill(tester).bottom));
+    expect(composer.bottom, lessThanOrEqualTo(400));
+    if (wide) {
+      expect(tester.getRect(find.byType(SessionDetailPage)).left, greaterThanOrEqualTo(composer.right));
+    }
+  });
+
+  testWidgets('a foldable can keep the list or the detail beside the chat at 813dp', (tester) async {
+    SharedPreferences.setMockInitialValues({'layout_compact_columns': true});
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await container.read(layoutPrefsProvider.notifier).setPanelOpen(false);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _pumpHome(tester, size: const Size(813, 819), prefs: container.read(layoutPrefsProvider));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SessionsDrawer), findsOneWidget);
+    expect(tester.getRect(find.byType(SessionsDrawer)).width, _near(320));
+    expect(_key(tester, 'chat-menu').left, _near(332));
+    await tester.tap(find.byKey(const ValueKey('chat-panel-key')));
+    await pumpFrames(tester, 12);
+    expect(find.byKey(const ValueKey('rail-menu')), findsOneWidget);
+    expect(tester.getRect(find.byType(SessionDetailPage)), const Rect.fromLTWH(468, 0, 345, 819));
+    await tester.tap(find.byKey(const ValueKey('panel-collapse')));
+    await pumpFrames(tester, 12);
+    expect(_key(tester, 'chat-menu').left, _near(332));
+    expect(tester.takeException(), isNull);
+  });
 
   group('1280 × 800, 对话详情 beside the chat', () {
     testWidgets('rail keys on the header line and the composer line', (tester) async {
@@ -132,6 +170,19 @@ void main() {
       await pumpFrames(tester, 8);
       expect(find.byType(SessionDetailPage), findsOneWidget);
       expect(_key(tester, 'panel-collapse'), open);
+    });
+
+    testWidgets('switching chats reapplies a fixed panel choice after a manual toggle', (tester) async {
+      await _pumpHome(tester, prefs: const LayoutPrefs(loaded: true, panelStart: DetailPanelStart.expanded));
+      final context = tester.element(find.byType(ChatScreen));
+      final container = ProviderScope.containerOf(context, listen: false);
+      SessionDetailPage.open(context, 's1', toggle: true);
+      await pumpFrames(tester, 8);
+      expect(find.byType(SessionDetailPage), findsNothing);
+      container.read(currentSessionProvider.notifier).select('s2');
+      await pumpFrames(tester, 8);
+      expect(find.byType(SessionDetailPage), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('the title pill folds and unfolds the panel', (tester) async {
@@ -213,6 +264,32 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('unfolding a compact layout promotes the sheet only after the detail fits', (tester) async {
+      await _pumpHome(
+        tester,
+        size: _medium,
+        prefs: const LayoutPrefs(loaded: true, panelOpen: false, compactColumns: true),
+      );
+      SessionDetailPage.open(tester.element(find.byType(ChatScreen)), 's1', tab: SessionTab.changes);
+      await pumpFrames(tester, 8);
+      expect(find.byType(DetailSheetScope), findsOneWidget);
+      final dialog = showDialog<void>(
+        context: tester.element(find.byType(DetailSheetScope)),
+        builder: (_) => const AlertDialog(title: Text('Above the detail')),
+      );
+      await pumpFrames(tester, 5);
+      useWindow(tester, const Size(813, 819));
+      await pumpFrames(tester, 10);
+      expect(find.text('Above the detail'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Above the detail'))).pop();
+      await dialog;
+      await pumpFrames(tester, 8);
+      expect(find.byType(DetailSheetScope), findsNothing);
+      final tabs = tester.widget<GlassSegments>(find.byType(GlassSegments));
+      expect(tabs.labels[tabs.controller.index], '改动');
+      expect(tester.getRect(find.byType(SessionDetailPage)).right, _near(813));
+    });
+
     testWidgets('turned wide, the sheet becomes the panel, same tab', (tester) async {
       await _pumpHome(tester, size: _medium, prefs: const LayoutPrefs(loaded: true, panelOpen: false));
       SessionDetailPage.open(tester.element(find.byType(ChatScreen)), 's1', tab: SessionTab.changes);
@@ -226,6 +303,28 @@ void main() {
       expect(tester.getRect(find.byType(SessionDetailPage)).right, _near(1280));
     });
   });
+
+  testWidgets('folding an iOS chat keeps the focused draft above the keyboard', (tester) async {
+    const compact = Size(390, 844);
+    await _pumpHome(tester, size: compact);
+    final chat = tester.state(find.byType(ChatScreen));
+    final edit = find.descendant(of: find.byType(Composer), matching: find.byType(EditableText));
+    await tester.enterText(edit, '还没发出的草稿');
+    final controller = tester.widget<EditableText>(edit).controller;
+    controller.selection = const TextSelection(baseOffset: 1, extentOffset: 3);
+    for (final size in [_medium, _wide, compact]) {
+      useWindow(tester, size);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 540);
+      await pumpFrames(tester, 8);
+      final field = tester.widget<EditableText>(edit);
+      expect(tester.state(find.byType(ChatScreen)), same(chat));
+      expect(field.focusNode.hasFocus, isTrue);
+      expect(field.controller.text, '还没发出的草稿');
+      expect(field.controller.selection, const TextSelection(baseOffset: 1, extentOffset: 3));
+      expect(tester.getRect(edit).bottom, lessThanOrEqualTo(size.height - 270));
+      expect(tester.takeException(), isNull);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('widening the window keeps the docked sidebar and chat state', (tester) async {
     await _pumpHome(tester, size: const Size(1312, 800));

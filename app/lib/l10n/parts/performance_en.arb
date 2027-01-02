@@ -13,7 +13,7 @@
   "performanceAnimations": "Interface animation",
   "performanceSystemMotion": "Also follows the system's remove animations setting",
   "performanceFluid": "Fluid motion",
-  "performanceFluidHint": "Springy releases, a soft glow under your finger, cards that open into pages. Costs almost no battery",
+  "performanceFluidHint": "Bounces, press glow and opening cards",
   "performanceMotionDetails": "Motion details",
   "performanceMotionDetailsHint": "Tune progressive blur, shimmer, and text reveal",
   "performanceProgressiveBlur": "Progressive edge blur",
@@ -29,9 +29,15 @@
   "performanceRefresh": "Refresh rate",
   "performanceRefreshMax": "Max",
   "performanceRefreshSystem": "System",
-  "performanceRefreshHint": "Auto: fastest while drawing, handed back when still; System: the system decides.",
-  "performanceRefreshHintOhos": "Auto: fastest while things move, handed back when still; Max: always fastest, more battery and heat; System: asks for nothing extra.",
+  "performanceRefreshHint": "Auto: highest while moving, then up to the system",
+  "performanceRefreshHintOhos": "Auto: highest while moving, then up to the system. Always highest uses more power and runs warmer.",
   "performanceFrameCache": "Frame cache",
   "performanceFrameCacheHint": "Smoother, with slightly more touch delay",
-  "searchKwRefreshRate": "refresh rate high refresh 120Hz 90Hz smooth"
+  "searchKwRefreshRate": "refresh rate high refresh 120Hz 90Hz smooth",
+  "performanceKeepScreenOn": "Keep screen on during a task",
+  "performanceKeepScreenOnHint": "Stays on while you watch a running chat or the background screen",
+  "performanceSlowConnect": "Give the local engine more time to connect",
+  "performanceSlowConnectHint": "For slow networks that keep retrying. Restart the engine to apply",
+  "performanceEngineHeapCap": "Local engine heap cap (MiB)",
+  "performanceEngineHeapHint": "Applies at the next start. Too low can break long chats."
 }

@@ -39,6 +39,7 @@ class ExpandReveal extends StatefulWidget {
     this.duration = AppMotion.collapse,
     this.curve = AppMotion.collapseCurve,
     this.clipWhenOpen = true,
+    this.onEnd,
   });
 
   final bool open;
@@ -51,6 +52,9 @@ class ExpandReveal extends StatefulWidget {
   /// 带外投影的控件设为 false:收展期间按 [RevealClipper] 裁,完全展开后不裁。
   final bool clipWhenOpen;
 
+  /// 完全展开或完全收起时。
+  final VoidCallback? onEnd;
+
   @override
   State<ExpandReveal> createState() => _ExpandRevealState();
 }
@@ -60,6 +64,7 @@ class _ExpandRevealState extends State<ExpandReveal> with SingleTickerProviderSt
       AnimationController(vsync: this, duration: widget.duration, value: widget.open ? 1 : 0)
         ..addStatusListener((status) {
           if (status == AnimationStatus.dismissed && mounted) setState(() {});
+          if (!status.isAnimating) widget.onEnd?.call();
         });
 
   // 收起也是先快后慢(不是展开倒放),和同时在动的东西同一节奏。

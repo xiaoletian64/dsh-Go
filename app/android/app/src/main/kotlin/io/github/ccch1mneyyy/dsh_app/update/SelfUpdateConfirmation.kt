@@ -1,9 +1,10 @@
 package io.github.ccch1mneyyy.dsh_app.update
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.os.Handler
+import android.widget.Button
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
+import io.github.ccch1mneyyy.dsh_app.prompt.PromptDialog
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -13,12 +14,15 @@ internal class SelfUpdateConfirmation(
     private val activity: () -> Activity?,
 ) {
     private class Request(val host: Activity, val answer: CompletableFuture<Boolean>) {
-        var dialog: AlertDialog? = null
+        var dialog: PromptDialog? = null
     }
     // Only the main thread owns the visible request.
     private var visible: Request? = null
 
-    fun ask(title: Int, message: String, positive: Int, allowed: () -> Boolean = { true }): Boolean {
+    /** [detail] is what exactly gets installed, in small print under [message]. */
+    fun ask(
+        title: Int, message: String, positive: Int, detail: String? = null, allowed: () -> Boolean = { true },
+    ): Boolean {
         val answer = CompletableFuture<Boolean>()
         var request: Request? = null
         main.post {
@@ -32,23 +36,34 @@ internal class SelfUpdateConfirmation(
             request = current
             visible = current
             try {
-                current.dialog = AlertDialog.Builder(host)
-                    .setTitle(AppStrings.get(host, title))
-                    .setMessage(message)
-                    .setPositiveButton(AppStrings.get(host, positive)) { dialog, _ ->
-                        val valid = allowed() && visible === current && activity() === host &&
-                            !host.isFinishing && !host.isDestroyed
-                        answer.complete(valid)
-                        dialog.dismiss()
-                    }
-                    .setNegativeButton(AppStrings.context(host).getString(android.R.string.cancel)) { _, _ -> answer.complete(false) }
-                    .setOnCancelListener { answer.complete(false) }
-                    .setOnDismissListener {
-                        answer.complete(false)
-                        if (visible === current) visible = null
-                    }
-                    .create()
-                current.dialog?.show()
+                val dialog = PromptDialog(host)
+                current.dialog = dialog
+                dialog.setOnCancelListener {
+                    answer.complete(false)
+                    // Answered: a next question needn't wait for this card to fade.
+                    if (visible === current) visible = null
+                }
+                dialog.setOnDismissListener {
+                    answer.complete(false)
+                    if (visible === current) visible = null
+                }
+                val confirm = Button(host)
+                confirm.setOnClickListener {
+                    val valid = allowed() && visible === current && activity() === host &&
+                        !host.isFinishing && !host.isDestroyed
+                    answer.complete(valid)
+                    if (visible === current) visible = null
+                    dialog.answered = true
+                    dialog.dismiss()
+                }
+                dialog.ask(
+                    title = AppStrings.get(host, title),
+                    body = message,
+                    confirm = confirm,
+                    confirmLabel = AppStrings.get(host, positive),
+                    cancelLabel = AppStrings.context(host).getString(android.R.string.cancel),
+                    detail = detail,
+                )
             } catch (_: RuntimeException) {
                 if (visible === current) visible = null
                 answer.complete(false)

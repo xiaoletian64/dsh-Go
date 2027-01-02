@@ -1,7 +1,7 @@
 {
   "tavernScripts": "스크립트 라이브러리",
   "tavernScriptsEmpty": "아직 전역 스크립트가 없어요",
-  "tavernScriptsEmptyMessage": "Tavern Helper에서 내보낸 스크립트 JSON을 가져올 수 있어요. 켠 스크립트는 전체 페이지 캔버스에서 실행돼요.",
+  "tavernScriptsEmptyMessage": "Tavern Helper 스크립트 JSON을 가져오면 전체 캔버스에서 실행돼요",
   "tavernScriptsImport": "스크립트 가져오기",
   "tavernScriptsImported": "스크립트 {count}개를 라이브러리에 추가했어요",
   "tavernScriptsExportAll": "전체 내보내기",

@@ -58,6 +58,106 @@ void main() {
     expect(log.snapshot(), hasLength(2));
   });
 
+  test('a repeating error leaves the earlier cause visible and writes one persistent record', () async {
+    final channel = _EvidenceChannel();
+    var now = DateTime.utc(2026, 12, 1);
+    final log = AppErrorLog(clock: () => now, diagnostics: channel);
+    final stack = StackTrace.fromString('#1 build (package:dsh_app/main.dart:5:3)');
+    log.record(AppErrorSource.flutter, 'root cause', stack);
+    log.record(AppErrorSource.flutter, 'temporary', stack);
+    final first = log.snapshot();
+    for (var i = 0; i < 89; i++) {
+      now = now.add(const Duration(milliseconds: 600));
+      log.record(AppErrorSource.flutter, 'temporary', stack);
+    }
+    await Future<void>.value();
+    expect(log.snapshot().map((row) => row.message), ['root cause', 'temporary']);
+    expect(log.snapshot().last.toJson()['count'], 90);
+    expect(log.snapshot().last.at, now);
+    expect(first.last.toJson(), isNot(contains('count')));
+    expect(channel.records, hasLength(2));
+    log.record(AppErrorSource.session, 'temporary', stack);
+    log.record(AppErrorSource.session, 'temporary', StackTrace.empty);
+    log.record(AppErrorSource.session, 'other', StackTrace.empty);
+    expect(log.snapshot(), hasLength(5));
+  });
+
+  test('#4508 split debug stacks keep symbolizable offsets without native process details', () {
+    final channel = _EvidenceChannel();
+    final log = AppErrorLog(diagnostics: channel);
+    for (final address in ['00007f70139ec92d', '00007f342ffc921a']) {
+      log.record(
+        AppErrorSource.flutter,
+        'Null check operator used on a null value',
+        StackTrace.fromString(
+          'pid: 234, tid: 9999, name DartWorker\n'
+          'isolate_dso_base: 7f7013983000, vm_dso_base: 0\n'
+          '    #00 abs $address virt 000000000006992d _kDartSnapshotText+0x3592d\n'
+          '    #01 abs 00007f70139f5b19 virt 0000000000072B19 _kDartSnapshotText+0x3eb19\n'
+          '    #02 abs 0000000000123456 virt INVALID /home/private.dart',
+        ),
+      );
+    }
+    final record = log.snapshot().single;
+    expect(record.count, 2);
+    expect(record.stack, '#00 (aot:0x000000000006992d)\n#01 (aot:0x0000000000072b19)');
+    const offsets = 'aot:0x000000000006992d\naot:0x0000000000072b19';
+    expect(channel.records.single['stack'], offsets);
+    final facts = diagnosticEvidenceFacts({
+      'appErrors': [
+        {
+          ...channel.records.single,
+          'at': 1,
+          'stack': '$offsets\nabs 00007f70\naot:0x001 private\naot:0x12345678901234567',
+        },
+      ],
+    });
+    expect((facts['appErrors'] as List).single['stack'], offsets);
+  });
+
+  test('release frames without columns survive persistence and native evidence import', () {
+    final channel = _EvidenceChannel();
+    final log = AppErrorLog(diagnostics: channel);
+    const lines = 'package:dsh_app/ui/settings.dart:42\npackage:flutter/widgets.dart:12:3';
+    log.record(
+      AppErrorSource.flutter,
+      StateError('private'),
+      StackTrace.fromString(
+        '#0 build (package:dsh_app/ui/settings.dart:42)\n'
+        '#1 draw (package:flutter/widgets.dart:12:3)\n'
+        '#2 other (file:///home/private.dart:3)\n'
+        '#3 bad (package:dsh_app/main.dart:8:extra)',
+      ),
+    );
+    final record = channel.records.single;
+    expect(record['stack'], lines);
+    final facts = diagnosticEvidenceFacts({
+      'appErrors': [
+        {...record, 'at': 1, 'stack': '$lines\npackage:foreign/secret.dart:5\npackage:flutter/bad.dart:2:'},
+      ],
+    });
+    expect((facts['appErrors'] as List).single['stack'], lines);
+  });
+
+  test('framework type failures and app frames survive the persistent evidence limit', () {
+    final channel = _EvidenceChannel();
+    final log = AppErrorLog(diagnostics: channel);
+    int parseCount(Map<String, Object?> data) => data['count'] as int;
+    try {
+      parseCount(const {});
+      fail('bad cast should throw');
+    } on TypeError catch (error) {
+      final frames = List.generate(7, (i) => '#$i framework (package:flutter/widgets.dart:10:$i)');
+      frames.add('#7 render (package:dsh_app/ui/chat.dart:45:8)');
+      log.record(AppErrorSource.flutter, error, StackTrace.fromString(frames.join('\n')));
+    }
+    final data = channel.records.single;
+    expect(data['errorType'], 'TypeError');
+    final locations = (data['stack'] as String).split('\n');
+    expect(locations, hasLength(6));
+    expect(locations, contains('package:dsh_app/ui/chat.dart:45:8'));
+  });
+
   test('error notifications coalesce and listener errors cannot recursively wake the collector', () async {
     final log = AppErrorLog(diagnostics: _EvidenceChannel());
     var calls = 0;

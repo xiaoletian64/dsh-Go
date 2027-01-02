@@ -47,7 +47,7 @@ final companionEffectiveVoiceProvider = Provider<CompanionVoiceSettings?>((ref) 
   if (own == null || !own.follow) return own;
   final shared = ref.watch(speechVoiceSettingsProvider);
   if (shared == null) return null;
-  return shared.copyWith(on: own.on, follow: true, cloneOn: false);
+  return shared.copyWith(on: own.on, follow: true, cloneOn: false, systemFallback: own.systemFallback);
 });
 
 // ── Cloud recognizer ───────────────────────────────────────────────────────
@@ -135,6 +135,9 @@ enum CallVisual { ring, mono, glass }
 
 class CallSettings {
   const CallSettings({
+    this.showInput = true,
+    this.offlineDictation = false,
+    this.showCall = true,
     this.bargeIn = true,
     this.spoken = true,
     this.speaker = true,
@@ -144,7 +147,16 @@ class CallSettings {
     this.visual = CallVisual.glass,
     this.pause = CallPause.normal,
     this.background = true,
+    this.idleMinutes = 0,
+    this.volumeGate = false,
   });
+
+  /// Hide entry points independently of the chosen recognizer and call preferences.
+  final bool showInput;
+  final bool showCall;
+
+  /// Android composer only. Calls keep the separately selected recognizer.
+  final bool offlineDictation;
 
   /// Speaking over her stops her (else what is said while she talks is ignored).
   final bool bargeIn;
@@ -171,7 +183,17 @@ class CallSettings {
   /// Keep the voice call running when the app goes to the background or screen locks.
   final bool background;
 
+  /// Zero leaves hang-up to the caller.
+  static const idleChoices = [0, 5, 10, 30, 60];
+  final int idleMinutes;
+
+  /// Android only. Select the existing volume gate at the start of a call.
+  final bool volumeGate;
+
   CallSettings copyWith({
+    bool? showInput,
+    bool? offlineDictation,
+    bool? showCall,
     bool? bargeIn,
     bool? spoken,
     bool? speaker,
@@ -181,7 +203,12 @@ class CallSettings {
     CallVisual? visual,
     CallPause? pause,
     bool? background,
+    int? idleMinutes,
+    bool? volumeGate,
   }) => CallSettings(
+    showInput: showInput ?? this.showInput,
+    offlineDictation: offlineDictation ?? this.offlineDictation,
+    showCall: showCall ?? this.showCall,
     bargeIn: bargeIn ?? this.bargeIn,
     spoken: spoken ?? this.spoken,
     speaker: speaker ?? this.speaker,
@@ -191,6 +218,8 @@ class CallSettings {
     visual: visual ?? this.visual,
     pause: pause ?? this.pause,
     background: background ?? this.background,
+    idleMinutes: idleMinutes ?? this.idleMinutes,
+    volumeGate: volumeGate ?? this.volumeGate,
   );
 }
 
@@ -211,6 +240,9 @@ class CallSettingsController extends Notifier<CallSettings> {
       final json = raw == null ? null : jsonDecode(raw);
       if (json is! Map || !ref.mounted) return;
       state = CallSettings(
+        showInput: json['showInput'] != false,
+        offlineDictation: json['offlineDictation'] == true,
+        showCall: json['showCall'] != false,
         bargeIn: json['bargeIn'] != false,
         spoken: json['spoken'] != false,
         speaker: json['speaker'] != false,
@@ -220,6 +252,11 @@ class CallSettingsController extends Notifier<CallSettings> {
         visual: CallVisual.values.asNameMap()[json['visual']] ?? CallVisual.glass,
         pause: CallPause.values.asNameMap()[json['pause']] ?? CallPause.normal,
         background: json['background'] != false,
+        volumeGate: json['volumeGate'] == true,
+        idleMinutes: switch (json['idleMinutes']) {
+          final int value when CallSettings.idleChoices.contains(value) => value,
+          _ => 0,
+        },
       );
     } on Object {
       // Defaults for this run.
@@ -252,6 +289,9 @@ class CallSettingsController extends Notifier<CallSettings> {
     await prefs.setString(
       _key,
       jsonEncode({
+        'showInput': next.showInput,
+        'offlineDictation': next.offlineDictation,
+        'showCall': next.showCall,
         'bargeIn': next.bargeIn,
         'spoken': next.spoken,
         'speaker': next.speaker,
@@ -261,6 +301,8 @@ class CallSettingsController extends Notifier<CallSettings> {
         'visual': next.visual.name,
         'pause': next.pause.name,
         'background': next.background,
+        'idleMinutes': next.idleMinutes,
+        'volumeGate': next.volumeGate,
       }),
     );
   }

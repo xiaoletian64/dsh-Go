@@ -1024,17 +1024,19 @@ final _sent = RegExp(r'^(?:(a\d+) is with|Left for|a\d+ is answered, back to) (.
 
 /// What a run of the peer tools (`peers_send`, `peers_wait`…) said, in order;
 /// [before] is what was said earlier, where an ask answered here may be.
-List<PeerLine> peerTalkOf(Iterable<ToolChatItem> tools, {List<PeerLine> before = const []}) {
+List<PeerLine> peerTalkOf(Iterable<ToolChatItem> tools, {Iterable<PeerLine> before = const []}) {
   final lines = <PeerLine>[];
+  late final seen = <(String, PeerMessageKind)>{};
+  Map<String, PeerMessage>? received;
   for (final tool in tools) {
     if (tool.status == ToolStatus.failed || tool.status == ToolStatus.denied) continue;
     if (tool.name == 'peers_wait') {
       for (final message in PeerMessage.parse(tool.resultText)) {
         // One that is still unanswered is handed over again.
-        final again =
-            message.ask != null &&
-            lines.any((line) => !line.mine && line.message.ask == message.ask && line.message.kind == message.kind);
-        if (again) continue;
+        if (message.ask case final id?) {
+          if (!seen.add((id, message.kind))) continue;
+          received?.putIfAbsent(id, () => message);
+        }
         lines.add((mine: false, message: message));
       }
     }
@@ -1043,9 +1045,16 @@ List<PeerLine> peerTalkOf(Iterable<ToolChatItem> tools, {List<PeerLine> before =
     final text = asString(args['message']);
     if (text == null || text.isEmpty) continue;
     final replyTo = asString(args['reply_to']);
-    final asked = replyTo == null
-        ? null
-        : before.followedBy(lines).where((line) => !line.mine && line.message.ask == replyTo).firstOrNull?.message;
+    // A reply addresses the first incoming message with that ID, even in
+    // an earlier exchange. Plain sends need no history at all.
+    if (replyTo != null && received == null) {
+      received = {};
+      for (final line in before.followedBy(lines)) {
+        if (line.mine) continue;
+        if (line.message.ask case final id?) received.putIfAbsent(id, () => line.message);
+      }
+    }
+    final asked = received?[replyTo];
     final sent = _sent.firstMatch(tool.resultText);
     final parsedTarget = sent == null ? null : _splitWho(sent.group(2)!);
     final to = asked?.address ?? parsedTarget?.address ?? asString(args['to']) ?? '';

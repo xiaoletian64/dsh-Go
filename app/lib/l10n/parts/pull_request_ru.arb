@@ -39,14 +39,14 @@
   "pullRequestOpenFailed": "Не удалось открыть браузер",
   "pullRequestRefresh": "Обновить",
   "pullRequestStale": "Сейчас не удаётся связаться с GitHub. Показаны последние полученные данные.",
-  "pullRequestRateLimited": "Без входа GitHub даёт 60 запросов в час с одной сети; лимит обновится в {time}. После входа — 5000 в час.",
-  "pullRequestSignInNeeded": "Репозиторий {repo} может быть приватным. Войдите в GitHub, чтобы видеть PR и проверки.",
-  "pullRequestNoAccess": "Аккаунт GitHub @{login} не видит {repo}. Возможно, организация должна одобрить это приложение на GitHub, или нужен другой аккаунт.",
+  "pullRequestRateLimited": "Достигнут лимит запросов GitHub до {time}. После входа он выше",
+  "pullRequestSignInNeeded": "Не видно PR в {repo}. Войдите в GitHub и повторите",
+  "pullRequestNoAccess": "У @{login} нет доступа к {repo}. Смените аккаунт или попросите организацию одобрить приложение",
   "pullRequestSignIn": "Войти в GitHub",
   "pullRequestSwitchAccount": "Другой аккаунт",
   "pullRequestSignedIn": "Проверка через GitHub @{login}",
-  "pullRequestAnonymous": "Вход в GitHub не выполнен: доступны только публичные репозитории и 60 запросов в час с сети",
+  "pullRequestAnonymous": "Вход не выполнен: только публичные репозитории",
   "pullRequestSignOut": "Выйти",
   "pullRequestSignInTitle": "Войти в GitHub для просмотра PR",
-  "pullRequestSignInLead": "После входа отображаются PR и CI приватных репозиториев. Право repo в GitHub включает запись, но приложение использует его только для чтения PR, проверок и ревью. Токен хранится на этом устройстве и отправляется только на api.github.com. Его можно отозвать в любой момент в «Settings › Applications» на GitHub."
+  "pullRequestSignInLead": "Доступны PR и CI приватных репозиториев. Право включает запись, но приложение только читает; токен хранится на устройстве и отправляется только в GitHub. Отозвать можно в Settings › Applications."
 }

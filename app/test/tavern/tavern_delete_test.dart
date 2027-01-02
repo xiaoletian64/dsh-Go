@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/tavern/tavern_chat_page.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -76,7 +77,7 @@ void main() {
 
     // Your line and her reply: two, gone without asking.
     await _deleteFrom(tester, '外面怎么了');
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
     expect(find.textContaining('外面怎么了', findRichText: true), findsNothing);
     expect(find.textContaining('地下室', findRichText: true), findsNothing);
     expect(find.text('删掉了 2 条'), findsOneWidget);
@@ -106,7 +107,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('只删除这一条消息？'), findsOneWidget);
     expect(find.textContaining('不能撤销'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
     await tester.pumpAndSettle();
     expect(find.textContaining('外面怎么了', findRichText: true), findsWidgets); // kept
 
@@ -114,7 +115,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('tavern-menu-deleteOne')));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(find.textContaining('外面怎么了', findRichText: true), findsNothing);
     // Her reply stays, now after the greeting; no undo for this one.
@@ -131,14 +132,14 @@ void main() {
     await _bringBack(tester, '外面怎么了');
     await _deleteFrom(tester, '外面怎么了');
     expect(find.text('删除这 10 条消息？'), findsOneWidget);
-    expect(find.textContaining('几秒内可以撤销'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    expect(find.textContaining('几秒内可撤销'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
     await tester.pumpAndSettle();
     expect(find.textContaining('外面怎么了', findRichText: true), findsWidgets); // kept
 
     await _bringBack(tester, '外面怎么了');
     await _deleteFrom(tester, '外面怎么了');
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(find.textContaining('外面怎么了', findRichText: true), findsNothing);
     expect(find.text('删掉了 10 条'), findsOneWidget);

@@ -59,7 +59,7 @@ export default class AttachmentFilesPlugin implements FlutterPlugin, AbilityAwar
     this.channel = new MethodChannel(binding.getBinaryMessenger(), 'dsh/attachment-files');
     this.channel.setMethodCallHandler({ onMethodCall: (call: MethodCall, result: MethodResult): void => {
       if (this.engine !== binding) { result.error('ohos_attachment_detached', 'Attachment picker detached', null); return; }
-      if (call.method === 'pick') this.pick(call, result);
+      if (call.method === 'pick' || call.method === 'pickArchive') this.pick(call, result);
       else if (call.method === 'release' || call.method === 'cancel') {
         const request = this.pending;
         if (request === null || !(call.args instanceof Map) || call.args.get('owner') !== request.request.owner) {
@@ -122,7 +122,8 @@ export default class AttachmentFilesPlugin implements FlutterPlugin, AbilityAwar
   }
 
   private pick(call: MethodCall, result: MethodResult): void {
-    const options = AttachmentFileRequest.parse(call.args as Map<string, Object | null> | null);
+    const archive = call.method === 'pickArchive';
+    const options = AttachmentFileRequest.parse(call.args as Map<string, Object | null> | null, archive);
     const ability = this.ability;
     const engine = this.engine;
     if (options === null) { result.error('ohos_attachment_arguments', 'Invalid attachment selection', null); return; }
@@ -133,10 +134,10 @@ export default class AttachmentFilesPlugin implements FlutterPlugin, AbilityAwar
     }
     const pending = new AttachmentPickPending(options, result, engine.getApplicationContext().cacheDir);
     activePick = pending; this.pending = pending;
-    this.run(pending, ability).catch((): void => cleanupWarning());
+    this.run(pending, ability, archive).catch((): void => cleanupWarning());
   }
 
-  private async run(pending: AttachmentPickPending, ability: AbilityPluginBinding): Promise<void> {
+  private async run(pending: AttachmentPickPending, ability: AbilityPluginBinding, archive: boolean): Promise<void> {
     const current = (): boolean => this.pending === pending && !pending.cancelled && this.ability === ability;
     try {
       await this.ready;
@@ -144,6 +145,7 @@ export default class AttachmentFilesPlugin implements FlutterPlugin, AbilityAwar
       const options = new picker.DocumentSelectOptions();
       options.maxSelectNumber = pending.request.limit;
       options.selectMode = picker.DocumentSelectMode.FILE;
+      if (archive) options.fileSuffixFilters = ['.zip'];
       const uris = await new picker.DocumentViewPicker(ability.getAbility().context).select(options);
       if (!current()) throw new AttachmentFileRetired();
       const entries = uris.length === 0 ? [] : await pending.batch.copy(uris, pending.request, current);

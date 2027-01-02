@@ -89,6 +89,14 @@ export async function createCompanionPhoneOwnership(ctx) {
                 !bindingOf({ v: 1, sessionId: value.sessionId, ...value.phone })))) throw unavailable();
         return value;
       } },
+      // Session summaries need eligibility, never the phone archive or its controls.
+      wire: {
+        view: state => state.adoptable,
+        viewSchema: { parse(value) {
+          if (typeof value !== 'boolean') throw unavailable();
+          return value;
+        } },
+      },
       init: (header, inheritedEventCount) => {
         const eligible = header.isSeeded === false && header.parentSession === undefined && inheritedEventCount === 0;
         return { sessionId: header.id, clean: eligible, adoptable: eligible, phone: null };

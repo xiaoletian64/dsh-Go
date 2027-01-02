@@ -38,8 +38,9 @@ class _Harness {
   List<Completer<Object?>> get reads => host.requests['sessions']!;
   SessionsController get sessions => container.read(sessionsProvider.notifier);
 
-  static Future<_Harness> start(WidgetTester tester) async {
+  static Future<_Harness> start(WidgetTester tester, {bool readyFirst = false}) async {
     final host = ListHost('host')..paused.add('sessions');
+    if (readyFirst) await _finish(tester, host.client.mux.ready());
     final container = ProviderContainer(overrides: listOverrides(host));
     container.listen(sessionsProvider, (_, _) {});
     final h = _Harness(host, container, container.read(sessionsProvider.future));
@@ -166,6 +167,19 @@ void main() {
       expect(h.container.read(sessionsProvider).requireValue.single.sessionId, 'after-latest-0');
     });
   }
+
+  testWidgets('a reconnect during the initial list cannot leave the new generation empty', (tester) async {
+    final h = await _Harness.start(tester, readyFirst: true);
+    h.host.client.mux.reconnect();
+    await _finish(tester, h.host.client.mux.ready());
+    await h.deadline(tester);
+    await h.firstCompletes(tester);
+    await tester.pump(Duration.zero);
+    expect(h.reads, hasLength(2));
+    h.reply(1, 'reconnected');
+    await tester.pump(Duration.zero);
+    expect(h.container.read(sessionsProvider).requireValue.single.sessionId, 'reconnected-0');
+  });
 
   testWidgets('a later mux generation ready is not covered by the earlier fresh read', (tester) async {
     final h = await _Harness.start(tester);

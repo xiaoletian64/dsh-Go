@@ -1,7 +1,7 @@
 {
   "tavernScripts": "Script library",
   "tavernScriptsEmpty": "No global scripts yet",
-  "tavernScriptsEmptyMessage": "Import a script JSON from Tavern Helper; the ones turned on run on the whole-page canvas.",
+  "tavernScriptsEmptyMessage": "Import Tavern Helper script JSON; runs on the full-page canvas",
   "tavernScriptsImport": "Import scripts",
   "tavernScriptsImported": "{count, plural, =1{Added a script to the library} other{Added {count} scripts to the library}}",
   "@tavernScriptsImported": {"placeholders": {"count": {"type": "int"}}},

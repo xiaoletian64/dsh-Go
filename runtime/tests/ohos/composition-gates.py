@@ -40,8 +40,10 @@ def main():
     existing.mkdir()
     sentinel = existing / 'keep'
     sentinel.write_bytes(b'preserve-existing-output')
+    (args.out / 'bridge').mkdir()
     try:
-        module.assemble(SimpleNamespace(target='ohos', dsh_prefix=source, process_prefix=source, out=existing))
+        module.assemble(SimpleNamespace(target='ohos', dsh_prefix=source, process_prefix=source,
+                                        prepared_inputs=args.out / 'prepared-inputs.json', out=existing))
         raise AssertionError('existing output was accepted')
     except ValueError as error:
         assert str(error) == 'Output already exists; preserved'

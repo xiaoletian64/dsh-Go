@@ -8,6 +8,7 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/ui/remote/network_details_sheet.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +18,18 @@ const _host = HostRef.relay('workstation');
 const _name = 'Workstation';
 const _detailsKey = ValueKey('identity-host-details');
 const _switcherKey = ValueKey('identity-host-switcher');
+
+class _RetryConnection extends RemoteConnectionController {
+  _RetryConnection(super.host, this.onRetry);
+
+  final ValueChanged<HostRef> onRetry;
+
+  @override
+  Future<HostConnection?> build() async => null;
+
+  @override
+  void retry() => onRetry(host);
+}
 
 class _ActiveHost extends ActiveHostController {
   _ActiveHost(this.initial);
@@ -42,6 +55,7 @@ Future<ProviderContainer> _pump(
   VoidCallback? onHost,
   VoidCallback? onLocalDetails,
   VoidCallback? onWatchLink,
+  ValueChanged<HostRef>? onRetry,
   double scale = 1,
 }) async {
   usePhoneSurface(tester);
@@ -50,6 +64,7 @@ Future<ProviderContainer> _pump(
       brightness: Brightness.light,
       overrides: [
         activeHostProvider.overrideWith(() => _ActiveHost(host)),
+        if (onRetry != null) remoteConnectionProvider(host).overrideWith(() => _RetryConnection(host, onRetry)),
         hostNameProvider.overrideWith((ref, host) => host.isLocal ? '本机' : _name),
         hostLinkStatusProvider.overrideWith((ref, host) async* {
           onWatchLink?.call();
@@ -130,6 +145,63 @@ void main() {
     });
   }
 
+  for (final host in [_host, const HostRef.ssh('server')]) {
+    testWidgets('drawer retries ${host.kind.name} in one tap and keeps details and switching separate', (tester) async {
+      final retried = <HostRef>[];
+      final changes = StreamController<HostLinkStatus>.broadcast(sync: true);
+      addTearDown(changes.close);
+      await _pump(
+        tester,
+        host: host,
+        status: const HostLinkStatus(HostLinkPhase.reconnecting),
+        onRetry: retried.add,
+        changes: changes.stream,
+        scale: 2,
+      );
+      final retry = find.byTooltip(appL10n.remoteReconnect);
+      await tester.tap(retry);
+      expect(retried, [host]);
+      expect(find.byKey(_detailsKey), findsOneWidget);
+      expect(find.byKey(_switcherKey), findsOneWidget);
+      changes.add(const HostLinkStatus(HostLinkPhase.connected));
+      await _frames(tester);
+      expect(retry, findsNothing);
+      changes.add(const HostLinkStatus(
+        HostLinkPhase.failed,
+        error: HostLinkError(HostLinkErrorKind.hostKeyMismatch, 'trust', retryable: false),
+      ));
+      await _frames(tester);
+      expect(retry, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('network details retry the disconnected host without leaving the drawer', (tester) async {
+    final retried = <HostRef>[];
+    final changes = StreamController<HostLinkStatus>.broadcast(sync: true);
+    addTearDown(changes.close);
+    await _pump(
+      tester,
+      status: const HostLinkStatus(
+        HostLinkPhase.failed,
+        error: HostLinkError(HostLinkErrorKind.hostOffline, 'offline', retryable: true),
+      ),
+      onRetry: retried.add,
+      changes: changes.stream,
+    );
+    await tester.tap(find.byKey(_detailsKey));
+    await _frames(tester);
+    final retry = find.byTooltip(appL10n.shellRetryNow);
+    await tester.tap(retry);
+    expect(retried, [_host]);
+    changes.add(const HostLinkStatus(HostLinkPhase.reconnecting));
+    await _frames(tester);
+    expect(retry, findsOneWidget);
+    changes.add(const HostLinkStatus(HostLinkPhase.connected));
+    await _frames(tester);
+    expect(retry, findsNothing);
+  });
+
   testWidgets('a connected but unconfirmed route is never called P2P', (tester) async {
     await _pump(tester);
     final footer = find.byType(IdentityBar);
@@ -160,6 +232,7 @@ void main() {
     await _frames(tester);
     final footer = find.byType(IdentityBar);
     expect(find.descendant(of: footer, matching: find.text('重新连接中')), findsOneWidget);
+    expect(tester.renderObject<RenderParagraph>(find.text('重新连接中')).didExceedMaxLines, isFalse);
     expect(find.descendant(of: footer, matching: find.text(RelayPath.p2p.label)), findsNothing);
     await tester.tap(find.byKey(_detailsKey));
     await _frames(tester);

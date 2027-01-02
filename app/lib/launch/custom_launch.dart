@@ -88,6 +88,14 @@ class CustomLaunch {
   static const maxZoom = 5.0;
 
   static const prefsKey = 'launch_custom';
+  static const _playKey = 'launch_play_on_startup';
+
+  // Turning playback off keeps the custom media and its framing available
+  // for previews or a future switch back, even when the default is selected.
+  static Future<bool> playOnStartup() async => (await SharedPreferences.getInstance()).getBool(_playKey) ?? true;
+
+  static Future<bool> setPlayOnStartup(bool play) async =>
+      (await SharedPreferences.getInstance()).setBool(_playKey, play);
 
   final LaunchMediaKind kind;
 

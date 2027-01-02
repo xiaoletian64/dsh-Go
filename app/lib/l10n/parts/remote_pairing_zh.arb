@@ -1,17 +1,16 @@
 {
-  "remotePairEntry": "扫码配对电脑",
   "remotePairTitle": "扫码配对电脑",
-  "remotePairSubtitle": "免注册 Remote 账号，不传 DeepSeek 密码或登录凭据",
+  "remotePairSubtitle": "不用 Remote 账号，也不会传出密码",
   "remotePairNeedsDeepSeek": "先登录 DeepSeek 账号",
-  "remotePairNeedsDeepSeekBody": "请先在 DSH Go 登录 DeepSeek 账号。\n\n配对只附带账号 ID 来标记这台手机，不传密码、Cookie 或 Token。",
+  "remotePairNeedsDeepSeekBody": "配对用账号 ID 标记这台手机，不会传出密码。",
   "remotePairScanHint": "对准电脑 Remote 插件上的配对二维码",
   "remotePairPasteLink": "粘贴配对链接",
   "remotePairPasteEmpty": "剪贴板里没有配对链接",
   "remotePairScannerFailed": "扫码器不可用，可以粘贴配对链接继续",
   "remotePairFromImage": "从相册识别",
   "remotePairImageNoCode": "这张图里没找到二维码",
-  "remotePairCameraDenied": "没有相机权限。请在系统设置开启，或改用「从相册识别」「粘贴配对链接」",
-  "remotePairCameraFailed": "相机打不开，请改用「从相册识别」或「粘贴配对链接」",
+  "remotePairCameraDenied": "没有相机权限，可去系统设置开启，或从相册识别",
+  "remotePairCameraFailed": "相机打不开，可从相册识别或粘贴配对链接",
   "remotePairSystemScan": "扫码",
   "remotePairSystemScanHint": "用系统扫码，也支持从相册选截图",
   "remotePairReading": "正在读取配对信息…",
@@ -19,7 +18,7 @@
   "remotePairComputer": "电脑",
   "remotePairServer": "服务器",
   "remotePairFingerprint": "电脑指纹",
-  "remotePairFingerprintHint": "请核对与电脑 Remote 插件上的指纹一致后再继续",
+  "remotePairFingerprintHint": "和电脑 Remote 插件上的指纹一致再继续",
   "remotePairConfirm": "是这台电脑，开始配对",
   "remotePairNotThis": "不是这台，重新扫",
   "remotePairClaiming": "正在生成验证码…",
@@ -32,8 +31,8 @@
       }
     }
   },
-  "remotePairCodeHint": "在电脑 Remote 插件输入后点「确认绑定」，手机这边等着就行",
-  "remotePairOneAttempt": "仅一次机会：输错即作废，需在电脑重新生成二维码再扫",
+  "remotePairCodeHint": "填到电脑的 Remote 插件里，点「确认绑定」",
+  "remotePairOneAttempt": "只能输一次，输错要重新扫码",
   "remotePairWaiting": "等电脑确认 · 剩余 {countdown}",
   "@remotePairWaiting": {
     "placeholders": {
@@ -53,7 +52,7 @@
     }
   },
   "remotePairFailedTitle": "没能配对",
-  "remotePairOtherServerBody": "二维码来自 {server}，与当前 Remote 服务器不同。\n\n要切过去继续配对吗？两边登录各自保留。",
+  "remotePairOtherServerBody": "二维码来自 {server}。切换后，两边的登录都会保留。",
   "@remotePairOtherServerBody": {
     "placeholders": {
       "server": {
@@ -67,9 +66,9 @@
   "remotePairErrOtherServer": "这个二维码来自另一个 Remote 服务器",
   "remotePairErrUnsupported": "这个 Remote 服务器还不支持扫码配对",
   "remotePairErrExpired": "二维码已过期或已使用，请在电脑重新生成",
-  "remotePairErrCodeRejected": "验证码输错，本次配对已作废。请在电脑重新生成二维码再扫",
+  "remotePairErrCodeRejected": "验证码输错，配对已作废。请在电脑上换一个二维码",
   "remotePairErrCancelled": "配对已取消",
-  "remotePairErrAccountConflict": "手机已登录另一个 Remote 账号，与这台电脑不一致。\n\n原有登录会保留；如需换绑，请先退出当前 Remote 账号。",
+  "remotePairErrAccountConflict": "这台电脑用的是另一个 Remote 账号。要换绑，先退出现在的账号。",
   "remotePairErrIdentity": "设备校验不一致，配对已停止。请在电脑重新生成二维码",
   "remotePairErrHostLimit": "该账号绑定的电脑数量已达上限",
   "remotePairErrNetwork": "连不上 Remote 服务器，检查网络后重试",
@@ -84,5 +83,5 @@
       }
     }
   },
-  "remotePairErrPinSave": "已配对，但电脑指纹保存失败。请在电脑重新生成二维码再扫一次"
+  "remotePairErrPinSave": "已配对，但没存下电脑指纹，请重新扫码"
 }

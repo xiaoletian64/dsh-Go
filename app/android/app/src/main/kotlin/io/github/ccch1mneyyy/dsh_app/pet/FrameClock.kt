@@ -34,14 +34,23 @@ object FrameClock {
 
     /** Milliseconds until the picture next changes, or null. Frames that repeat a cell don't count. */
     fun nextChange(anim: PetAnimation, elapsedMs: Long): Long? {
-        val now = frameAt(anim, elapsedMs)
-        var t = elapsedMs
-        repeat(anim.frames.size) {
-            val b = nextBoundary(anim, t) ?: return null
-            if (anim.frames[frameAt(anim, b)].cell != anim.frames[now].cell) return b - elapsedMs
-            t = b
+        val boundary = nextBoundary(anim, elapsedMs) ?: return null
+        var delay = boundary - elapsedMs
+        var index = frameAt(anim, elapsedMs)
+        val cell = anim.frames[index].cell
+        // Walk the rest of one cycle once. A static pose has no next
+        // picture; the player still owns any deadline for a temporary pose.
+        repeat(anim.frames.lastIndex) {
+            index++
+            if (index == anim.frames.size) {
+                if (!anim.loop) return null
+                index = 0
+            }
+            val frame = anim.frames[index]
+            if (frame.cell != cell) return delay
+            delay += frame.ms
         }
-        return nextBoundary(anim, elapsedMs)?.minus(elapsedMs)
+        return null
     }
 }
 

@@ -28,6 +28,7 @@ import '../shell/adaptive/detail_panel_keys.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../plugins/native/native_header_actions.dart';
+import 'chat_column.dart';
 import 'header_schedule.dart';
 import 'model_sheet.dart' show ModelChip;
 
@@ -235,7 +236,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
         // A computer's wide window: keep the keys near the reading column purely in layout
         // so sidebar folding and window resizing never rebuild the header glass pills.
         _DesktopHeaderPadding(
-          desktop: isDesktop,
+          desktop: isDesktop && !ChatColumn.followsWindow(context),
           top: top,
           child: BackdropGroup(
             child: SizedBox(

@@ -4,12 +4,15 @@
 Exercises actual host messages/acknowledgements, not a second boolean model.
 Does not start PiP, a phone task, or a real user engine.
 """
+import errno
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if sys.platform != 'darwin':
@@ -33,6 +36,11 @@ class Peer(BaseHTTPRequestHandler):
         value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.headers['Cookie'] == 'dsh-auth-test=synthetic'
         assert self.path == '/dsh-go/v1/lifecycle'
+        # A busy engine accepts connections but misses two 4s observation deadlines.
+        if value['foreground'] and self.server.slow_posts < 2:
+            self.server.slow_posts += 1
+            time.sleep(5)
+            return
         posts[value['revision']] = value
         # The bridge normalizes foreground observations to no background grant.
         host = {**value, 'computePermission': (
@@ -52,10 +60,11 @@ fixture = r'''
 @main struct BackgroundFixture {
   static func main() throws {
     let queue = DispatchQueue(label: "engine-background-fixture")
-    let lifecycle = EngineLifecycle(queue: queue, updateNative: { _, _ in }, changed: {}, lostServer: {})
+    let lost = DispatchSemaphore(value: 0)
+    let lifecycle = EngineLifecycle(queue: queue, updateNative: { _, _ in }, changed: {}, lostServer: { lost.signal() })
     func phase(_ name: String, _ change: () -> Void) throws {
       queue.sync(execute: change)
-      let deadline = Date().addingTimeInterval(5)
+      let deadline = Date().addingTimeInterval(name == "foreground" ? 20 : 5)
       while Date() < deadline {
         let state = queue.sync { lifecycle.status() }
         if let revision = state["revision"] as? Int,
@@ -66,7 +75,7 @@ fixture = r'''
         }
         Thread.sleep(forTimeInterval: 0.01)
       }
-      throw NSError(domain: "background-fixture", code: 1)
+      fatalError("No ACK for \(name): \(queue.sync { lifecycle.status() })")
     }
     try phase("background-idle") { lifecycle.runtime(baseUrl: CommandLine.arguments[1], token: "synthetic") }
     try phase("pip") { lifecycle.observe(pictureInPicture: true) }
@@ -97,12 +106,31 @@ fixture = r'''
     try phase("voice-call-off") { lifecycle.observe(voiceCall: false) }
     try phase("foreground") { lifecycle.observe(foreground: true) }
     try phase("background-again") { lifecycle.observe(foreground: false) }
+    precondition(lost.wait(timeout: .now()) == .timedOut, "slow replies must not restart the engine")
+    queue.sync {
+      lifecycle.runtime(baseUrl: nil, token: nil)
+      lifecycle.observe(foreground: true)
+      lifecycle.runtime(baseUrl: CommandLine.arguments[2], token: "synthetic")
+    }
+    // Allow both 4s URLSession attempts and the 1s retry delay even on a busy runner.
+    guard lost.wait(timeout: .now() + 12) == .success else {
+      let probe = DispatchSemaphore(value: 0)
+      URLSession.shared.dataTask(with: URL(string: CommandLine.arguments[2])!) { _, _, error in
+        if let error = error as NSError? {
+          FileHandle.standardError.write(Data("Loopback probe: \(error)\n".utf8))
+        }
+        probe.signal()
+      }.resume()
+      _ = probe.wait(timeout: .now() + 5)
+      fatalError("Missing listener did not trigger recovery: \(queue.sync { lifecycle.status() })")
+    }
     queue.sync { lifecycle.runtime(baseUrl: nil, token: nil) }
   }
 }
 '''
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
+server.slow_posts = 0
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 try:
@@ -112,7 +140,18 @@ try:
         executable = temporary / 'check'
         swift.write_text('import Foundation\n' + production + fixture)
         subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', str(swift), '-o', str(executable)], check=True)
-        run = subprocess.run([str(executable), f'http://127.0.0.1:{server.server_port}'], check=True, text=True, capture_output=True, timeout=60)
+        with socket.socket() as refused:
+            refused.bind(('127.0.0.1', 0))
+            refused.listen()
+            endpoint = refused.getsockname()
+        # A bound socket can still own the port. Exercise a listener that actually closed.
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            assert probe.connect_ex(endpoint) == errno.ECONNREFUSED
+        run = subprocess.run([str(executable), f'http://127.0.0.1:{server.server_port}',
+                              f'http://127.0.0.1:{endpoint[1]}'],
+                             check=True, text=True, stdout=subprocess.PIPE, timeout=60)
+    assert server.slow_posts == 2
     seen = [json.loads(line) for line in run.stdout.splitlines()]
     assert len(seen) == 26, 'all source transitions must be acknowledged'
     granted = {

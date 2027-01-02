@@ -12,7 +12,7 @@
     <string name="phone_prompt_later">나중에</string>
     <string name="phone_prompt_stop">작업 중지</string>
     <string name="phone_prompt_continue">계속</string>
-    <string name="phone_prompt_remaining">%1$d초 남음 · 응답하지 않으면 허용되지 않습니다</string>
+    <string name="phone_prompt_remaining">%1$d초 후 닫힘</string>
     <string name="phone_prompt_result_channel">휴대폰 제어 결과</string>
     <string name="phone_prompt_result_title">DSH Go · 작업 완료</string>
     <string name="phone_prompt_result_text">결과 보기</string>

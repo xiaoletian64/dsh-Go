@@ -103,7 +103,7 @@ SOURCE="$(cd "$SOURCE" && pwd)" || die "no such source dir"
 for part in ets js native toolchains; do
   [ -f "$SDK/$part/oh-uni-package.json" ] || die "$SDK/$part/oh-uni-package.json is missing"
 done
-read -r api version < <(python3 -I -c '
+read -r api version < <(python3 -I -X utf8 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 print(d["apiVersion"], d["version"])' "$SDK/ets/oh-uni-package.json")
@@ -211,7 +211,18 @@ tar -C "$SOURCE" --exclude=./node_modules --exclude=./oh_modules --exclude=./ent
   -cf - . | tar -xf - -C "$PROJECT"
 ln -s "$TOOLS/node_modules" "$PROJECT/node_modules"
 ln -s "$TOOLS/node_modules" "$FORK_ROOT/node_modules"
-echo "sdk.dir=$SDK_ROOT" > "$PROJECT/local.properties"
+# Native hvigor on Windows cannot resolve MSYS paths such as /d/work.
+hvigor_path() {
+  if [ -n "$1" ] && command -v cygpath >/dev/null; then
+    cygpath -am "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+HVIGOR_SDK="$(hvigor_path "$SDK_ROOT")"
+HVIGOR_HOME="$(hvigor_path "$WORK/home")"
+HVIGOR_HEADERS="$(hvigor_path "$NODE_HEADERS")"
+echo "sdk.dir=$HVIGOR_SDK" > "$PROJECT/local.properties"
 
 # <override key> <module name> <ohos dir in the repo> <plugin class>. URL and tag come
 # from pubspec_overrides.ohos.yaml, so a bumped tag can't drift away from this check.
@@ -228,7 +239,7 @@ if [ "$FORKS" = 1 ]; then
   PATCHED_FORKS="$(python3 -I -B "$REPO/tooling/ohos/prepare-forks.py" --list-packages)" ||
     die "cannot read pinned fork manifest"
   while read -r key name dir class; do
-    read -r url ref < <(python3 -I -c '
+    read -r url ref < <(python3 -I -X utf8 -c '
 import re, sys
 text = open(sys.argv[1]).read()
 block = re.search(r"^  %s:\n((?:    .*\n)+)" % re.escape(sys.argv[2]), text, re.M).group(1)
@@ -260,7 +271,7 @@ print(re.search(r"url: (\S+)", block).group(1), re.search(r"ref: (\S+)", block).
   done <<< "$FORK_TABLE"
 fi
 
-EMBEDDING_VERSION="$(python3 -I - "$PROJECT" "$HAR" "$MODE" "$FORK_MODULES" "$FULL" "$EMBEDDING_HAR" "$EMBEDDING_PACKAGE" <<'PY'
+EMBEDDING_VERSION="$(python3 -I -X utf8 - "$PROJECT" "$HAR" "$MODE" "$FORK_MODULES" "$FULL" "$EMBEDDING_HAR" "$EMBEDDING_PACKAGE" <<'PY'
 import json, os, re, shutil, sys
 
 project, har, mode, fork_lines, full, embedding_har, embedding_package = sys.argv[1:8]
@@ -312,13 +323,14 @@ def store(name, src):
     return path
 def link(path, target):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    os.symlink(target, path)
+    os.symlink(target, path, target_is_directory=True)
 embedding = store("@ohos/flutter_ohos", embedding_package)
 native = store("flutter_native_arm64_v8a", os.path.join(har, "native/package"))
 oh_modules = os.path.join(project, "entry/oh_modules")
 link(os.path.join(oh_modules, "@ohos/flutter_ohos"), embedding)
 link(os.path.join(oh_modules, "flutter_native_arm64_v8a"), native)
 link(os.path.join(oh_modules, "libdsh_host.so"), "../src/main/cpp/types/libdsh_host")
+har, embedding_har = (path.replace("\\", "/") for path in (har, embedding_har))
 deps = [f'"@ohos/flutter_ohos": "file:{embedding_har}"',
         f'"flutter_native_arm64_v8a": "file:{har}/arm64_v8a_{mode}.har"']
 for name, _ in forks:
@@ -380,7 +392,7 @@ if [ "$FULL" = 1 ]; then
     if [ -f "$NATIVE/$optional" ]; then cp "$NATIVE/$optional" "$LIBS/"; fi
   done
   # The transport contains exactly one Stored asset; never expand its members.
-  python3 -I - "$RUNTIME" "$RAWFILE" <<'PY_RUNTIME_ARCHIVE'
+  python3 -I -X utf8 - "$RUNTIME" "$RAWFILE" <<'PY_RUNTIME_ARCHIVE'
 import pathlib, sys, zipfile
 transport, rawfile = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 with zipfile.ZipFile(transport) as bundle:
@@ -392,7 +404,7 @@ with zipfile.ZipFile(transport) as bundle:
     bundle.extract(entries[0], rawfile)
 PY_RUNTIME_ARCHIVE
   # The plugin takes the version from pubspec.yaml through local.properties.
-  python3 -I - "$REPO/app/pubspec.yaml" "$PROJECT/AppScope/app.json5" <<'PY'
+  python3 -I -X utf8 - "$REPO/app/pubspec.yaml" "$PROJECT/AppScope/app.json5" <<'PY'
 import re, sys
 name, code = re.search(r"^version: *([^+\s]+)\+(\d+)", open(sys.argv[1]).read(), re.M).groups()
 text = open(sys.argv[2]).read()
@@ -406,14 +418,14 @@ fi
 
 # Capture the exact copied code, including native declarations. The only ETS
 # rewrite performed by this checker is the explicit generated plugin registry.
-python3 -I - "$SOURCE" "$PROJECT" <<'PY_INPUT'
+python3 -I -X utf8 - "$SOURCE" "$PROJECT" <<'PY_INPUT'
 import hashlib, json, pathlib, sys
 source, project = map(pathlib.Path, sys.argv[1:])
 files = {}
 for path in sorted((source / "entry/src/main").rglob("*")):
     if not path.is_file() or not (path.name.endswith(".ets") or path.name.endswith(".d.ts")):
         continue
-    rel = str(path.relative_to(source))
+    rel = path.relative_to(source).as_posix()
     if rel == "entry/src/main/ets/plugins/GeneratedPluginRegistrant.ets":
         continue
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -427,8 +439,8 @@ PY_INPUT
 LOG="$RUN_ROOT/hvigor.log"
 echo "check-arkts: hvigor $HVIGOR_VERSION, SDK $version, embedding $EMBEDDING_VERSION ($MODE), forks: $FORKS, NONOFFICIAL HMS stubs: $HMS_STUBS"
 rc=0
-(cd "$PROJECT" && env -u DEVECO_SDK_HOME HVIGOR_USER_HOME="$WORK/home" OHOS_BASE_SDK_HOME="$SDK_ROOT" \
-  DSH_NODE_HEADERS="$NODE_HEADERS" \
+(cd "$PROJECT" && env -u DEVECO_SDK_HOME HVIGOR_USER_HOME="$HVIGOR_HOME" OHOS_BASE_SDK_HOME="$HVIGOR_SDK" \
+  DSH_NODE_HEADERS="$HVIGOR_HEADERS" \
   PATH="$(dirname "$(command -v "$JAVA")"):$PATH" \
   "$NODE" --max-old-space-size=2048 node_modules/@ohos/hvigor/bin/hvigor.js \
   --mode module -p product=default -p module=entry@default -p buildMode="$MODE" assembleHap \
@@ -439,14 +451,14 @@ ABC_TEXT="$PROJECT/modules.abc.txt"
 ABC_ROOT="$PROJECT/bytecode"
 rm -f "$ABC_TEXT"
 if [ "$rc" = 0 ] && [ -f "$HAP" ]; then
-  python3 -I -c '
+  python3 -I -X utf8 -c '
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extract("ets/modules.abc", sys.argv[2])' "$HAP" "$ABC_ROOT"
   "$SDK/toolchains/ark_disasm" "$ABC_ROOT/ets/modules.abc" "$ABC_TEXT" >/dev/null || rm -f "$ABC_TEXT"
 fi
 
 IDENTITY_RC=0
-python3 -I - "$SOURCE" "$PROJECT" "$RUN_ROOT" "$HAP" "$ABC_ROOT" <<'PY_IDENTITY' || IDENTITY_RC=$?
+python3 -I -X utf8 - "$SOURCE" "$PROJECT" "$RUN_ROOT" "$HAP" "$ABC_ROOT" <<'PY_IDENTITY' || IDENTITY_RC=$?
 import hashlib, json, pathlib, sys, zipfile
 source, project, work, hap, abc_root = map(pathlib.Path, sys.argv[1:])
 expected = json.loads((project / "check-inputs.json").read_text())
@@ -456,8 +468,8 @@ for rel, digest in expected.items():
         path = base / rel
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             changed.append(label + ":" + rel)
-extra = sorted(str(path.relative_to(project)) for path in (project / "entry/src/main/ets").rglob("*.ets")
-               if str(path.relative_to(project)) not in expected
+extra = sorted(path.relative_to(project).as_posix() for path in (project / "entry/src/main/ets").rglob("*.ets")
+               if path.relative_to(project).as_posix() not in expected
                and path.name != "GeneratedPluginRegistrant.ets")
 result = {"source": str(source), "project": str(project), "sourceFiles": expected,
           "changedSources": changed, "extraSources": extra, "artifacts": {}}
@@ -479,23 +491,38 @@ if not result["verified"]:
     print("check-arkts: source or HAP identity mismatch; see " + str(work / "build-identity.json"), file=sys.stderr)
 sys.exit(0 if result["verified"] else 1)
 PY_IDENTITY
+# Check actual module requests before shipping the unsigned HAP. The declaration
+# names in the public SDK must keep their dots, even though imports use colons.
+if [ "$HMS_STUBS" = 1 ] && [ -f "$ABC_TEXT" ]; then
+  python3 -I -X utf8 - "$ABC_TEXT" "$REPO/tooling/ohos/hms-stubs/kit_configs" <<'PY_HMS'
+import json, pathlib, re, sys
+abc, kits = map(pathlib.Path, sys.argv[1:])
+requests = set(re.findall(r'module_request: (@hms[.:][^;\s]+);', abc.read_text(errors='replace')))
+expected = {symbol['source'].removesuffix('.d.ts').replace('@hms.', '@hms:', 1)
+            for kit in kits.glob('*.json') for symbol in json.loads(kit.read_text())['symbols'].values()}
+dotted = {request for request in requests if request.startswith('@hms.')}
+if dotted or expected - requests:
+    sys.exit(f'check-arkts: invalid HMS module requests {sorted(dotted)}, missing {sorted(expected - requests)}')
+print(f'check-arkts: verified {len(expected)} HMS module requests in the packaged bytecode')
+PY_HMS
+fi
 # The three settled exits of PasteboardUtils, in the bytecode that was packaged: resolve('').
 if [ "$MODE" = release ] && [ -f "$ABC_TEXT" ]; then
-  python3 -I - "$ABC_TEXT" <<'PY_PASTEBOARD' || IDENTITY_RC=$?
+  python3 -I -X utf8 - "$ABC_TEXT" <<'PY_PASTEBOARD' || IDENTITY_RC=$?
 import re, sys
 text = open(sys.argv[1], errors="replace").read()
-functions = re.findall(r'^\.function [^\n]*\.util\.PasteboardUtils\.[^\n]*\{\n.*?^\}\n', text, re.M | re.S)
+functions = re.findall(r'^\.function [^\n]*\.util\.PasteboardUtils&[^\s#]*\.[^\n]*\{\n.*?^\}\n', text, re.M | re.S)
 settled = sum(len(re.findall(r'lda\.str ""\n\s*sta (v\d+)\n\s*lda v\d+\n\s*callarg1 0x[0-9a-f]+, \1\n', body)) for body in functions)
 if settled != 3:
     sys.exit(f"check-arkts: PasteboardUtils has {settled} resolve('') exits in the HAP's bytecode, not the prepared 3")
 print("check-arkts: bytecode: PasteboardUtils settles its 3 exits with resolve('')")
 PY_PASTEBOARD
   # Every haptic in the bytecode that was packaged goes through a preset, with no duration of its own.
-  python3 -I - "$ABC_TEXT" <<'PY_HAPTICS' || IDENTITY_RC=$?
+  python3 -I -X utf8 - "$ABC_TEXT" <<'PY_HAPTICS' || IDENTITY_RC=$?
 import collections, re, sys
 text = open(sys.argv[1], errors="replace").read()
 def body(name):
-    found = re.findall(r'^\.function [^\n]*\.plugin\.PlatformPlugin\.#[^\n#]*#' + name + r'\([^\n]*\{\n.*?^\}\n', text, re.M | re.S)
+    found = re.findall(r'^\.function [^\n]*\.plugin\.PlatformPlugin&[^\s#]*\.#[^\n#]*#' + name + r'\([^\n]*\{\n.*?^\}\n', text, re.M | re.S)
     if len(found) != 1:
         sys.exit(f"check-arkts: {len(found)} PlatformPlugin {name} functions in the HAP's bytecode, not 1")
     return found[0]
@@ -515,7 +542,7 @@ fi
 
 # --- diagnostics: every one, grouped by file; a file that never reached the bytecode counts.
 status=0
-python3 -I - "$LOG" "$PROJECT" "$RUN_ROOT" "$rc" "$HAP" "$ABC_TEXT" "$WERROR" "hvigor $HVIGOR_VERSION; SDK $version; embedding $EMBEDDING_VERSION ($MODE); forks $FORKS; full $FULL; NONOFFICIAL HMS stubs $HMS_STUBS" "$IDENTITY_RC" <<'PY' || status=$?
+python3 -I -X utf8 - "$LOG" "$PROJECT" "$RUN_ROOT" "$rc" "$HAP" "$ABC_TEXT" "$WERROR" "hvigor $HVIGOR_VERSION; SDK $version; embedding $EMBEDDING_VERSION ($MODE); forks $FORKS; full $FULL; NONOFFICIAL HMS stubs $HMS_STUBS" "$IDENTITY_RC" <<'PY' || status=$?
 import collections, json, os, re, sys, zipfile
 
 log, project, work, rc, hap, abc_text, werror, tools, identity_rc = sys.argv[1:10]
@@ -523,8 +550,14 @@ rc = int(rc)
 with open(log, errors="replace") as f:
     text = re.sub(r"\x1b\[[0-9;]*m", "", f.read())
 
+def slash(path):
+    return path.replace("\\", "/")
+
+project = slash(project)
+
 def short(path):
-    for old, new in ((project + "/", ""), (os.path.dirname(project) + "/forks/", "forks/")):
+    path = slash(path)
+    for old, new in ((project + "/", ""), (slash(os.path.dirname(project)) + "/forks/", "forks/")):
         path = path.replace(old, new)
     return re.sub(r"oh_modules/\.ohpm/[^/]+/oh_modules/@ohos/", "", path)
 
@@ -533,7 +566,7 @@ if identity_rc != "0":
     tool_errors.append(("CHECK_IDENTITY", "Compilation source or HAP identity mismatch; see build-identity.json"))
 # A zero-exit compiler can still have reported diagnostics from a previous tree.
 # Reject that observed stale-project case instead of relabelling it as dependency noise.
-observed = sorted(set(re.findall(r"(?:WARN File:|At File:) ([^\n]+?):\d+:\d+", text)))
+observed = sorted(set(map(slash, re.findall(r"(?:WARN File:|At File:) ([^\n]+?):\d+:\d+", text))))
 foreign = [path for path in observed
            if "/entry/src/main/" in path and not path.startswith(project + "/entry/src/main/")]
 with open(os.path.join(work, "diagnostic-source-paths.json"), "w") as f:
@@ -561,14 +594,17 @@ missing = []
 if os.path.exists(abc_text):
     with open(abc_text, errors="replace") as f:
         records = set(re.findall(r"^\.record (\S+)", f.read(), re.M))
-    bundle = zipfile.ZipFile(hap).read("module.json")
-    bundle = json.loads(bundle)["app"]["bundleName"]
+    with zipfile.ZipFile(hap) as archive:
+        packages = json.loads(archive.read("pkgContextInfo.json")) if "pkgContextInfo.json" in archive.namelist() else {}
+    entry = packages.get("entry", {})
+    if entry.get("packageName") != "entry" or entry.get("entryPath") != "src/main/":
+        tool_errors.append(("CHECK_ENTRY", "pkgContextInfo.json must map entry to src/main/"))
     root = os.path.join(project, "entry/src/main")
     for base, _, names in os.walk(os.path.join(root, "ets")):
         for name in names:
             if name.endswith(".ets"):
                 rel = os.path.relpath(os.path.join(base, name), root)
-                if f"{bundle}.entry.{rel[:-4].replace(os.sep, '.')}" not in records:
+                if f"&entry.src.main.{rel[:-4].replace(os.sep, '.')}&" not in records:
                     missing.append("entry/src/main/" + rel)
 
 own = lambda d: d[0].startswith("entry/")

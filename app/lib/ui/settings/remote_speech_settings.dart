@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/voice_state.dart';
+import '../theme/app_icons.dart';
 import 'settings_widgets.dart';
 
 /// Host-owned models have no files to manage on this phone.
@@ -47,9 +48,22 @@ class _RemoteSpeechSettingsState extends ConsumerState<RemoteSpeechSettings> {
       return SettingsSection(title: l10n.commonRemoteHost, children: [SettingsTile(title: l10n.commonNotConnected)]);
     }
     final catalog = ref.watch(remoteSpeechCatalogProvider);
+    final refresh = IconButton(
+      key: const ValueKey('remote-speech-refresh'),
+      icon: const Icon(AppIcons.refresh),
+      tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+      onPressed: _pending != null || catalog.isLoading ? null : () => ref.invalidate(remoteSpeechCatalogProvider),
+    );
     return SettingsSection(
       title: '${l10n.voiceModelSection} · ${host.label}',
-      footer: catalog.value?.providers.isNotEmpty == true ? Text(l10n.voiceRemoteFooter) : null,
+      footer: catalog.asData?.value?.providers.isNotEmpty == true
+          ? Row(
+              children: [
+                Expanded(child: Text(l10n.voiceRemoteFooter)),
+                refresh,
+              ],
+            )
+          : null,
       children: catalog.when(
         loading: () => [SettingsTile(title: l10n.stateLoading)],
         error: (_, _) => [
@@ -62,7 +76,7 @@ class _RemoteSpeechSettingsState extends ConsumerState<RemoteSpeechSettings> {
           ),
         ],
         data: (data) => data == null || data.providers.isEmpty
-            ? [SettingsTile(title: l10n.voiceRemoteUnavailable)]
+            ? [SettingsTile(title: l10n.voiceRemoteUnavailable, trailing: refresh)]
             : [for (final provider in data.providers) _row(host.client, data, provider, catalog.isLoading)],
       ),
     );

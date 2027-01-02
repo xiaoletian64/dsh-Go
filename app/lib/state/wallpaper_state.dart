@@ -7,13 +7,16 @@ import 'dart:ui' show Brightness;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../performance/performance_state.dart';
+import '../plugins/native/native_file_platform.dart';
 import '../wallpaper/custom_wallpaper.dart';
 import '../wallpaper/wallpaper_import.dart';
 import '../wallpaper/wallpaper_render.dart';
 
 export '../wallpaper/wallpaper_import.dart' show LaunchImportProblem;
 
-final wallpaperImportProvider = Provider<WallpaperImport>((ref) => WallpaperImport());
+final wallpaperImportProvider = Provider<WallpaperImport>(
+  (ref) => WallpaperImport(platform: ref.watch(nativeFilePlatformProvider)),
+);
 
 /// Bakes for the backdrop and the settings' small phones; keeps the last decoded picture.
 final wallpaperRendererProvider = Provider<WallpaperRenderer>((ref) {

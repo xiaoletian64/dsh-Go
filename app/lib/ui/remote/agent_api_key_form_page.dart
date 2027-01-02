@@ -14,7 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart' show agentBackendsConnectionProvider;
-import '../../state/providers_state.dart' show normalizeProviderKey;
+import '../../state/providers_state.dart' show normalizeProviderKey, serviceAccountKeyError;
 import '../common/capsule_chip.dart';
 import '../common/discard_guard.dart';
 import '../common/field_paste.dart';
@@ -164,13 +164,13 @@ class _AgentApiKeyFormPageState extends ConsumerState<AgentApiKeyFormPage> with 
     final url = _url.text.trim();
     final model = _model.text.trim();
     setState(() {
-      _keyError = key.isEmpty ? l10n.agentApiKeyMissing : null;
+      _keyError = key.isEmpty ? l10n.agentApiKeyMissing : serviceAccountKeyError(key);
       _urlError = url.isEmpty && !_keyOnly ? l10n.agentApiKeyUrlInvalid : null;
       _modelError = _endpoint && model.isEmpty ? l10n.agentEndpointModelsMissing : null;
       _error = null;
     });
     final connection = ref.read(agentBackendsConnectionProvider);
-    if (key.isEmpty || _urlError != null || _modelError != null || connection == null) return;
+    if (_keyError != null || _urlError != null || _modelError != null || connection == null) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _saving = true);
     final channel = connection.client.openAgentChannel();

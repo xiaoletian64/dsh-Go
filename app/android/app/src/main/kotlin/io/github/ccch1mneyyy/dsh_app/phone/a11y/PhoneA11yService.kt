@@ -21,6 +21,7 @@ import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import io.github.ccch1mneyyy.dsh_app.phone.CompanionImageLimits
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneRegistry
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneTasks
 
@@ -57,8 +58,8 @@ class PhoneA11yService : AccessibilityService() {
         private set
 
     internal fun companionScreenSample(control: io.github.ccch1mneyyy.dsh_app.phone.PhoneControl,
-        excluded: Set<String>, current: () -> Boolean, sampleId: String, image: Boolean = false): Map<String, Any?> =
-        companionScreens?.sample(control, excluded, current, sampleId, image) ?: mapOf("status" to "disconnected")
+        excluded: Set<String>, current: () -> Boolean, sampleId: String, limits: CompanionImageLimits?): Map<String, Any?> =
+        companionScreens?.sample(control, excluded, current, sampleId, limits) ?: mapOf("status" to "disconnected")
 
     internal fun companionScreenFinish(sampleId: String) { companionScreens?.finish(sampleId) }
 
@@ -189,7 +190,7 @@ class PhoneA11yService : AccessibilityService() {
         if (instance === this) instance = null
         invalidateOverlayWindowContext()
         try {
-            PhoneRegistry.controlListener?.onStopAllRequested(reason)
+            PhoneRegistry.controlListener?.onStopAllRequested(reason, PhoneTasks.StopSource.ACCESSIBILITY)
         } finally {
             d?.abort()
             o?.destroy()

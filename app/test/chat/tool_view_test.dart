@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dsh_app/ui/chat/render/ansi_text.dart';
 import 'package:dsh_app/ui/chat/render/diff_view.dart';
 import 'package:dsh_app/ui/chat/tool_view.dart';
+import 'package:dsh_app/ui/common/tool_glyph.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/sample_chat.dart';
 
 void main() {
+  test('apply_patch shows intent, otherwise unique targets, without leaking the patch into the summary', () {
+    const patch = '*** Begin Patch\n*** Update File: lib/hello world.dart\n@@\n-old\n+new\n*** End Patch';
+    ToolView view(String input, {String? description}) =>
+        ToolView.of(tool('p', 'apply_patch', {'input': input, 'description': ?description}));
+    expect(view(patch).verb, '应用补丁');
+    expect(ToolGlyphs.iconFor('apply_patch'), ToolGlyphs.iconFor('edit'));
+    expect(ToolGlyphs.toneFor('apply_patch'), ToolGlyphs.toneFor('edit'));
+    expect(view(patch, description: '修正\n标题').summary, '修正 标题');
+    expect(view(patch).summary, 'lib/hello world.dart');
+    expect(view('$patch\n$patch\n*** Delete File: old.txt\n*** Add File: new.txt', description: '  ').summary, '3 个文件');
+    expect(view(patch).prettyArguments, contains('*** Update File: lib/hello world.dart'));
+  });
+
   test('bash shows its command; file tools show a workspace-relative path', () {
     final bash = ToolView.of(tool('a', 'bash', {'command': 'flutter  test\n  --x'}));
     expect(bash.verb, '运行');
@@ -19,6 +33,28 @@ void main() {
     final read = ToolView.of(tool('b', 'read', {'file_path': '/root/workspace/app/lib/main.dart'}));
     expect(read.verb, '读取');
     expect(read.summary, 'app/lib/main.dart');
+  });
+
+  test('terminal summaries prefer the description and keep the command in the details', () {
+    final companion = ToolView.of(tool('c', 'companion_bash', {'command': 'ls'}));
+    expect(companion.summary, 'ls');
+    for (final name in ['bash', 'pwsh']) {
+      const command = 'echo hello\nls';
+      final view = ToolView.of(tool('a', name, {'command': command, 'description': '  Inspect\n files '}));
+      expect(view.foldedSummary, 'Inspect files');
+      expect(view.foldedSummaryIsCode, isFalse);
+      expect(view.summary, 'echo hello ls');
+      expect(view.summaryIsCode, isTrue);
+      expect(view.command, command);
+      final pending = ToolView.of(
+        tool('p', name, {'command': command, 'description': 'Inspect files'}, status: ToolStatus.awaitingApproval),
+      );
+      expect(pending.foldedSummary, 'echo hello ls');
+      expect(pending.foldedSummaryIsCode, isTrue);
+      final fallback = ToolView.of(tool('b', name, {'command': command, 'description': ' '}));
+      expect(fallback.foldedSummary, 'echo hello ls');
+      expect(fallback.foldedSummaryIsCode, isTrue);
+    }
   });
 
   test('command is recovered from arguments that are still streaming', () {
@@ -53,9 +89,42 @@ void main() {
     expect(view(' {"a": 1}\t').args, {'a': 1});
   });
 
+  test('a code sandbox startup error is still a failed tool, distinct from program output', () {
+    const reason = 'code run failed (sandbox-unavailable): landlock-run: exec failed: Permission denied';
+    final view = ToolView.of(
+      const ToolChatItem(
+        callId: 'ptc',
+        name: 'run_code',
+        arguments: '{}',
+        status: ToolStatus.failed,
+        failure: ToolFailure('CodeRunFailedError', 'CODE_RUN_FAILED', reason),
+      ),
+    );
+    expect(view.codeSandboxUnavailable, isTrue);
+    expect(view.sandboxBlocked, isFalse);
+    expect(view.failureText, reason);
+    expect(ToolView.of(tool('s', 'run_code', {}, result: reason)).codeSandboxUnavailable, isFalse);
+    expect(
+      ToolView.of(tool('f', 'run_code', {}, status: ToolStatus.failed, result: 'code run failed (timeout)'))
+          .codeSandboxUnavailable,
+      isFalse,
+    );
+  });
+
   test('the Android sandbox refusal is recognised', () {
     final view = ToolView.of(tool('c', 'bash', {'command': 'ls'}, status: ToolStatus.failed, result: sandboxRefusal));
     expect(view.sandboxBlocked, isTrue);
+
+    final structured = ToolView.of(
+      const ToolChatItem(
+        callId: 'blocked',
+        name: 'bash',
+        arguments: '{}',
+        status: ToolStatus.failed,
+        failure: ToolFailure('SandboxUnavailableError', 'SANDBOX_UNAVAILABLE', null),
+      ),
+    );
+    expect(structured.sandboxBlocked, isTrue);
 
     final other = ToolView.of(tool('d', 'bash', {'command': 'ls'}, status: ToolStatus.failed, result: 'boom'));
     expect(other.sandboxBlocked, isFalse);

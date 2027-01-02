@@ -25,8 +25,10 @@ import io.github.ccch1mneyyy.dsh_app.MainActivity
 import io.github.ccch1mneyyy.dsh_app.R
 import io.github.ccch1mneyyy.dsh_app.notify.LiveActivity
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.A11yKeeper
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.FormattedScreen
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.MlKitLocalOcr
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.PhoneA11yService
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.StatusLines
 import io.github.ccch1mneyyy.dsh_app.phone.background.HandoffMoveState
 import io.github.ccch1mneyyy.dsh_app.phone.background.BackgroundControl
 import io.github.ccch1mneyyy.dsh_app.phone.background.BackgroundPreview
@@ -243,6 +245,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     private val sessions: PhoneTaskSessions = PhoneTaskSessions(SystemClock::elapsedRealtime, taskIds::incrementAndGet, ::createSessionCore, tasks, core, ::emitStatus,
         { task ->
             if (task.sessionId != null) onSessionTask(task.tasks, task.tasks.snapshot())
+            PhoneRegistry.overlayGate?.refreshExecution()
             refreshScreenOff()
         },
         settleResources = { taskId -> background.endTask(taskId) },
@@ -271,10 +274,10 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         diagnostics = { args, caller -> trace.call(null, caller, DiagnosticsTool.NAME, SystemClock.elapsedRealtime()) {
             RuntimeController.get(app).diagnosticsTool.call(args, caller)
         } }, unavailableTool = ::unavailableTool)
-    private val bridge = PhoneBridge(server, { line -> logger(line) }, { call ->
+    private val bridge = PhoneBridge(server, { line -> logger(line) }, { call, relay ->
         if (call.name == DiagnosticsTool.NAME) PhoneCallWork({ call.run() })
         else if (call.name == PhoneToolCatalog.TASK) operatorBridge.admit(call, sessions)
-        else if (call.name == PhoneCore.REPLAY) replayWork(call) else sessions.nativeToolWork(call)
+        else if (call.name == PhoneCore.REPLAY) replayWork(call) else sessions.nativeToolWork(call, relay = relay)
     }, { end ->
         try {
             operatorBridge.endRun(end.sessionId, end.runId)
@@ -285,7 +288,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         } catch (_: PhoneTaskSessions.CapacityExceeded) {
             PhoneBridge.EndWork(McpServer.error(end.id, -32000, PhoneTaskSessions.CAPACITY_MESSAGE)) {}
         }
-    }, ::prepareSkillRpc)
+    }, ::prepareSkillRpc, sessions::relayClosed)
 
     /** Independent of companion admission: the normal master switch, owner and user gate apply. */
     internal fun newDebugProbeRun(): PhoneProbeRun {
@@ -298,11 +301,10 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         }
     }
 
-    private fun unavailableTool(name: String): ToolOutput? {
-        if (name != PhoneToolCatalog.TASK) return null
-        val selection = try { flutterPrefs.getString(OPERATOR_MODEL_KEY, null) } catch (_: ClassCastException) { null }
-        return if (PhoneToolCatalog.hasOperatorModel(selection)) null else PhoneOperatorBridge.unavailable()
-    }
+    private fun unavailableTool(name: String): ToolOutput? =
+        PhoneToolCatalog.unavailableTool(name, isEnabled()) {
+            try { flutterPrefs.getString(OPERATOR_MODEL_KEY, null) } catch (_: ClassCastException) { null }
+        }
 
     // SharedPreferences keeps only a weak reference to its listeners.
     private val operatorPreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -392,7 +394,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
                 background.existingReplayDriver(owner, app) { task.isCurrent(owner) }
                     ?.let { observations.bind(it, owner) }
             // She is talking with the person right now: put the system page in front of them.
-            override fun notifyFix(kind: String) = notifyFixFor(task, kind, open = companion() && kind == "a11y")
+            override fun notifyFix(kind: String) = notifyFixFor(task, kind, sessionId, open = companion() && kind == "a11y")
         }
         task.addListener { state -> onSessionTask(task, state) }
         return PhoneCore(env, task, log, core.worker, skillTrace = skillTrace,
@@ -565,7 +567,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     fun isEnabled(): Boolean = switchedOn(app)
 
     /** Off stops control tasks after any in-flight keeper settings write; diagnostics keeps its transport.
-     * On needs an engine restart (the UI does it); the rebind gap never holds this switch.
+     * On needs an engine restart (the UI does it).
      */
     fun setEnabled(enabled: Boolean): Boolean {
         synchronized(keeperSwitchLock) {
@@ -586,6 +588,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             tasks.clearStop()
             ticker.execute(::keep)
         }
+        bridge.toolsChanged()
         emitStatus()
         scheduleSyncTicker()
         return true
@@ -915,6 +918,12 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     fun taskState(taskId: Long): PhoneTasks? = sessions.task(taskId)?.tasks
     fun taskBusy(taskId: Long): Boolean = sessions.task(taskId)?.let(sessions::isBusy) == true
     fun taskSession(taskId: Long): String? = sessions.task(taskId)?.sessionId
+
+    /** An admitted or queued call alone does not mean that the phone is in use. */
+    internal fun displayedActionRunning(): Boolean {
+        val task = displaySelection.view()?.task ?: return false
+        return sessions.all().any { it.tasks === task && it.activeWorker != null }
+    }
     fun completedTask(taskId: Long, runId: String, generation: Long): PhoneTasks.Owner? = sessions.completed(taskId, runId, generation)
     fun taskOwnerCurrent(taskId: Long, owner: PhoneTasks.Owner): Boolean = sessions.ownerCurrent(taskId, owner)
 
@@ -943,9 +952,9 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
      * background-start restrictions, not a guarantee. False when start threw; the caller must
      * separately observe its ActivityAware host resumed (some vendors block silently).
      */
-    fun reopen(sessionId: String?, host: String?): Boolean {
+    fun reopen(sessionId: String?, host: String?, phoneReturn: Boolean = false): Boolean {
         val intent = if (sessionId != null && !sessionId.startsWith("ext:")) {
-            EntryActivity.openChat(app, sessionId, host)
+            EntryActivity.openChat(app, sessionId, host, phoneReturn = phoneReturn)
         } else {
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1011,7 +1020,23 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         LiveTask(it.state.id, it.line, it.state.app, it.state.paused)
     }
 
-    data class LiveTask(val id: Long, val line: String?, val app: String?, val paused: Boolean)
+    data class LiveTask(val id: Long, val line: String?, val app: String?, val paused: Boolean) {
+        internal fun redacted(running: String, pausedLabel: String, waivedFormat: String, waivedLabel: String): LiveTask {
+            val waived = StatusLines.prefixOf(waivedFormat)?.let { line?.trim()?.startsWith(it) } == true
+            val status = listOfNotNull(running, pausedLabel.takeIf { paused }, waivedLabel.takeIf { waived })
+            return copy(line = status.joinToString(" · "), app = null)
+        }
+    }
+
+    /** Only the foreground and live notifications use this view. Keep the task and its controls intact. */
+    internal fun notificationTask(): LiveTask? {
+        val task = liveTask() ?: return null
+        if (!LiveActivity.hidePhoneDetails(app)) return task
+        return task.redacted(
+            AppStrings.get(app, R.string.phone_running), AppStrings.get(app, R.string.live_chip_paused),
+            AppStrings.get(app, R.string.phone_waived_status), AppStrings.get(app, R.string.overlay_waived),
+        )
+    }
 
     fun takeOverCandidate(takeover: HandoffTakeover?): HandoffTakeover? =
         takeover?.takeIf { background.ownsTask(it.owner) }
@@ -1121,15 +1146,17 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         val outcome = sessions.readForSelfCheck(core.worker, 8_000, 15_000) {
             if (PhoneRegistry.mainDriver !== driver) throw InterruptedException()
             val av = driver.availability()
-            val read = if (!av.ok) null to (av.userReason ?: av.reason ?: AppStrings.get(app, R.string.phone_a11y_unavailable)) else driver.observe(detail = false, image = false) to null
+            val read = if (!av.ok) mapOf("ok" to false,
+                "reason" to (av.userReason ?: av.reason ?: AppStrings.get(app, R.string.phone_a11y_unavailable)))
+            else {
+                val snap = driver.observe(detail = false, image = false)
+                screenTestResult(snap, driver.runtimeFrame(snap.id)?.formatted)
+            }
             if (PhoneRegistry.mainDriver !== driver) throw InterruptedException()
             read
         } ?: return mapOf("ok" to false, "reason" to AppStrings.get(app, R.string.phone_busy))
         return when (outcome) {
-            is SerialWorker.Outcome.Done -> {
-                val (snap, reason) = outcome.value
-                if (snap == null) mapOf("ok" to false, "reason" to reason) else mapOf("ok" to true, "text" to snap.text)
-            }
+            is SerialWorker.Outcome.Done -> outcome.value
             is SerialWorker.Outcome.TimedOut -> mapOf("ok" to false, "reason" to if (outcome.queued) AppStrings.get(app, R.string.phone_busy) else AppStrings.get(app, R.string.phone_read_timeout))
             is SerialWorker.Outcome.Failed -> mapOf("ok" to false, "reason" to (outcome.error.message ?: outcome.error.javaClass.simpleName))
             SerialWorker.Outcome.Interrupted -> mapOf("ok" to false, "reason" to AppStrings.get(app, R.string.phone_stopped))
@@ -1216,6 +1243,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         val value = linkedMapOf<String, Any?>(
             "enabled" to isEnabled(),
             "bridgeListening" to bridge.listening,
+            "confirmMode" to policies().confirmMode.wire,
             "a11y" to linkedMapOf("enabled" to a11yEnabledInSettings(), "serviceConnected" to (PhoneRegistry.mainDriver != null)),
             "overlay" to (PhoneRegistry.overlayGate != null),
             "notifications" to nm.areNotificationsEnabled(),
@@ -1250,16 +1278,43 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     private fun backgroundStatus(snapshot: BackgroundControl.StatusSnapshot? = null): Map<String, Any?> = try {
         val map = snapshot?.map ?: background.status()
         map + mapOf(
-            "preview" to mapOf("v" to 1, "enabled" to preview.enabled),
+            "preview" to preview.status(),
             "parallelism" to background.parallelism().map(sessions.backgroundHeldSlots()),
         )
     } catch (e: Exception) {
-        linkedMapOf("mode" to "off", "ready" to false, "reason" to (e.message ?: AppStrings.get(app, R.string.phone_background_error)), "androidOk" to (Build.VERSION.SDK_INT >= 34), "preview" to mapOf("v" to 1, "enabled" to preview.enabled))
+        linkedMapOf("mode" to "off", "ready" to false, "reason" to (e.message ?: AppStrings.get(app, R.string.phone_background_error)), "androidOk" to (Build.VERSION.SDK_INT >= 34), "preview" to preview.status())
+    }
+
+    /** Only a local, explicit choice can suspend or resume our accessibility service.
+     * The keeper observes the pause before Android disconnects us, including after app restart. */
+    fun setAccessibilityPaused(paused: Boolean): Boolean {
+        synchronized(keeperSwitchLock) {
+            // Clearing a persisted pause is local. If permission was revoked, Android handles re-enabling.
+            if (!isEnabled() || (paused && !A11yKeeper.granted(app))) return false
+            val service = PhoneA11yService.instance
+            if (paused && service == null) return false
+            if (!prefs.edit().putBoolean(K_A11Y_PAUSED, paused).commit()) return false
+            if (paused) {
+                try {
+                    service?.disableSelf()
+                } catch (_: Exception) {
+                    prefs.edit().putBoolean(K_A11Y_PAUSED, false).apply()
+                    return false
+                }
+            }
+        }
+        ticker.execute {
+            keep()
+            syncTicker()
+        }
+        emitStatus()
+        return true
     }
 
     /** 自动恢复无障碍: whether it may work (the permission), the one-tap way to it, the command for the other. */
     private fun keeperStatus(snapshot: BackgroundControl.StatusSnapshot? = null): Map<String, Any?> {
         val granted = A11yKeeper.granted(app)
+        val userId = android.os.Process.myUid() / 100_000
         val path = when {
             granted -> SecureSettingsGrant.GRANTED
             snapshot != null -> SecureSettingsGrant.path(false, snapshot.shizuku, snapshot.adb)
@@ -1267,8 +1322,10 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         }
         return linkedMapOf(
             "granted" to granted,
+            "paused" to prefs.getBoolean(K_A11Y_PAUSED, false),
             "path" to path,
-            "command" to SecureSettingsGrant.command(app.packageName),
+            "userId" to userId,
+            "command" to SecureSettingsGrant.command(app.packageName, userId),
         )
     }
 
@@ -1381,6 +1438,8 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         enabled = isEnabled(),
         a11yConnected = PhoneA11yService.isConnected(),
         a11yKeeperGranted = A11yKeeper.granted(app),
+        a11yPaused = prefs.getBoolean(K_A11Y_PAUSED, false),
+        a11yListed = { PhoneA11yService.isEnabled(app) },
         appVisible = AppVisibility.visible,
         hasSinks = sinks.isNotEmpty(),
         settingsObserving = settingsObservers.isNotEmpty(),
@@ -1522,8 +1581,13 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
 
     override fun notifyFix(kind: String) = notifyFixFor(tasks, kind)
 
-    private fun notifyFixFor(task: PhoneTasks, kind: String, open: Boolean = false) {
+    private fun notifyFixFor(task: PhoneTasks, kind: String, sessionId: String? = null, open: Boolean = false) {
         if (!task.firstNotice(kind)) return
+        // The chat can show the way to Settings even when notifications are disabled.
+        if (kind == "a11y" && !open && sessionId != null && !sessionId.startsWith("ext:") && !sessionId.startsWith("companion:")) {
+            val request = mapOf("type" to "accessibilityRequired", "sessionId" to sessionId)
+            main.post { sinks.forEach { sink -> runCatching { sink(request) } } }
+        }
         if (open) runCatching { app.startActivity(accessibilitySettingsIntent()) }
         if (!nm.areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1544,6 +1608,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         const val SERVER_VERSION = "1"
         private const val PREFS = "dsh_phone"
         private const val K_ENABLED = "enabled"
+        private const val K_A11Y_PAUSED = "accessibilityPaused"
         private const val K_LEARN_SKILLS = "learnPhoneSkills"
         private const val K_SKILL_PROMPT = "skillSavePrompt"
 
@@ -1597,11 +1662,21 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         /** Without creating it (DshService builds notifications before anything else may exist). */
         fun peek(): PhoneControl? = instance
 
+        internal fun keeperEnabled(context: Context): Boolean = switchedOn(context) &&
+            !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_A11Y_PAUSED, false)
+
         /** The master switch 「手机操控」, without creating the controller. */
         fun switchedOn(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_ENABLED, false)
     }
 }
+
+/** Only this read's native controls count. A numbered OCR region is still just a coordinate. */
+internal fun screenTestResult(snap: ScreenSnapshot, screen: FormattedScreen?) = mapOf(
+    "ok" to true,
+    "text" to snap.text,
+    "noNativeControls" to (!snap.hidden && screen?.hidden == 0 && screen.elements.none { it.coordinate == null }),
+)
 
 private const val LOCAL_OCR_POLICY_FIELD = "localOcrEnabled"
 
@@ -1626,15 +1701,18 @@ internal fun phoneNeedsPeriodicTick(
     enabled: Boolean,
     a11yConnected: Boolean,
     a11yKeeperGranted: Boolean,
+    a11yPaused: Boolean,
+    a11yListed: () -> Boolean,
     appVisible: Boolean,
     hasSinks: Boolean,
     settingsObserving: Boolean,
 ): Boolean {
     if (hasActiveOwner) return true
     if (backgroundHeldSlots > 0 || hasParkedDisplays) return true
-    if (enabled && !a11yConnected && a11yKeeperGranted) return true
     if (enabled && appVisible && hasSinks && settingsObserving) return true
-    return false
+    // A listed but unbound service is waiting on Android, not a write to retry.
+    // The settings observer wakes the keeper if the entry actually disappears.
+    return enabled && !a11yPaused && !a11yConnected && a11yKeeperGranted && !a11yListed()
 }
 
 /** Strip a stale capacity block; never splice a new limit into old effective/held facts. */

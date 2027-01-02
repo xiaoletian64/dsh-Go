@@ -19,6 +19,15 @@ class PendingNoticeClient extends DshClient {
   final events = StreamController<DshEvent>.broadcast();
   final calls = <String>[];
   final sent = <({String text, String? requestId})>[];
+  final modelChange = Completer<ModelSelectionResult>();
+
+  @override
+  Future<ModelSelectionResult> setModelResult(
+    String sessionId, {
+    required String provider,
+    required String model,
+    String? reasoningEffort,
+  }) => modelChange.future;
 
   @override
   Stream<DshEvent> watch(String sessionId, {WatchOptions options = const WatchOptions()}) => events.stream;
@@ -117,7 +126,11 @@ class PendingNoticeHarness {
     }),
   );
 
-  void running(bool value) => client.events.add(SessionStatusEvent('s', value));
+  void running(bool value) {
+    // A normal turn advances both the follow log and the status stream.
+    if (value) log('turn/start', {'turn': 1});
+    client.events.add(SessionStatusEvent('s', value));
+  }
 
   Future<void> settle(WidgetTester tester) async {
     await tester.pump();

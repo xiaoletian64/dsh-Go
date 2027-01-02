@@ -91,6 +91,14 @@ void main() {
     expect(reasoningNeedsTranslation(mixed, 'zh'), isTrue);
   });
 
+  test('message translation skips complete and unfinished fences without losing surrounding prose', () {
+    expect(translationLinesOutsideFences('~~~dart\nfinal localOnly = 1;\n~~~'), isEmpty);
+    expect(translationLinesOutsideFences('Before\n````md\n```\nexample\n````\nAfter\n~~~\nunfinished'), [
+      'Before',
+      'After',
+    ]);
+  });
+
   test('Chinese reasoning with quoted code keeps its original offer policy', () {
     const chinese = '下面是需要检查的命令和示例代码，先确认它们返回什么结果。';
     for (final code in ['`git status`', '```dart\nreturn false;\n```', '~~~shell\ngit status\n~~~']) {

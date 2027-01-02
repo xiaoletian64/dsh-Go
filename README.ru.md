@@ -118,7 +118,7 @@
 
 ## Установка
 
-- **Android (8.0+):** скачайте `arm64` APK с [GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) или [go.chimneys.ai](https://go.chimneys.ai/download) (обновляется внутри приложения).
+- **Android (8.0+):** скачайте `arm64` APK с [GitHub Releases](https://github.com/ccch1mneyyy/dsh-go/releases/latest) или [go.chimneys.ai](https://go.chimneys.ai/download) (обновляется внутри приложения). Для установки требуется Android с поддержкой `arm64-v8a`. На 32-разрядных системах, поддерживающих только `armeabi-v7a`, этот APK установить нельзя.
 - **iOS (15.0+):** скачайте `*-ios-unsigned.ipa` и подпишите самостоятельно, либо соберите по [app/ios/README.md](app/ios/README.md).
 - **HarmonyOS (7.0 / API 26+):** скачайте `*-ohos-unsigned.hap` и установите вручную ([первый запуск](docs/design/harmonyos/first-device.md) · [app/ohos/README.md](app/ohos/README.md)).
 - **Windows (x64):** распакуйте `dsh-go-windows-x64-*.zip` и запустите (Node 22 и VC++ runtime уже внутри; телефон подключается по LAN через QR-код).

@@ -1,6 +1,7 @@
 import 'package:dsh_app/ui/phone/background_preview.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/phone/dnd_mode_page.dart';
+import 'package:dsh_app/ui/phone/phone_control_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,6 +31,61 @@ Map<String, Object?> _status({bool modern = true}) {
 }
 
 void main() {
+  testWidgets('the phone page opens only the requested background task without changing selection', (tester) async {
+    final native = FakePhoneNative(status: _status());
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    native.calls.clear();
+    final holder = find.byKey(const ValueKey('phone-preview-task-8'));
+    expect(find.byKey(const ValueKey('phone-preview-task-7')), findsOneWidget);
+    expect(holder, findsOneWidget);
+    expect(find.byKey(const ValueKey('phone-preview-task-9')), findsNothing);
+    expect(find.byKey(const ValueKey('phone-preview-task-10')), findsNothing);
+    expect(find.byType(PhoneBackgroundPreviewDialog), findsNothing);
+    final open = tester.widget<ListPageRow>(holder).onTap!;
+    open();
+    open();
+    await settlePhone(tester);
+    PhoneBackgroundPreviewDialog viewer() => tester.widget(find.byType(PhoneBackgroundPreviewDialog));
+    expect(viewer().taskId, 8);
+    expect(viewer().enabled, isTrue);
+    final retired = _status();
+    (retired['tasks'] as List).removeAt(1);
+    native.push(retired);
+    await settlePhone(tester);
+    expect(viewer().taskId, 8);
+    expect(viewer().enabled, isFalse);
+    expect(native.methods, isEmpty);
+  });
+
+  testWidgets('quick previews require explicit background ownership and the existing preview preference', (
+    tester,
+  ) async {
+    final native = FakePhoneNative(status: _status(modern: false));
+    await pumpPhone(tester, const PhoneControlScreen(), native: native);
+    expect(find.byKey(const ValueKey('phone-preview-task-9')), findsNothing);
+    final disabled = _status();
+    (disabled['background'] as Map)['preview'] = {'v': 1, 'enabled': false};
+    native.push(disabled);
+    await settlePhone(tester);
+    expect(find.byKey(const ValueKey('phone-preview-task-8')), findsNothing);
+    native.push(_status());
+    await settlePhone(tester);
+    expect(find.byKey(const ValueKey('phone-preview-task-8')), findsOneWidget);
+  });
+
+  testWidgets('losing modern slot ownership never reuses the legacy selected task', (tester) async {
+    final native = FakePhoneNative(status: _status());
+    await pumpPhone(tester, const PhoneDndPage(), native: native);
+    await tester.tap(find.byKey(const ValueKey('phone-preview-task-8')));
+    await settlePhone(tester);
+    PhoneBackgroundPreviewDialog viewer() => tester.widget(find.byType(PhoneBackgroundPreviewDialog));
+    expect(viewer().enabled, isTrue);
+    native.push(_status(modern: false));
+    await settlePhone(tester);
+    expect(viewer().taskId, 8);
+    expect(viewer().enabled, isFalse);
+  });
+
   testWidgets('a stale holder callback cannot open a retired preview', (tester) async {
     final native = FakePhoneNative(status: _status());
     await pumpPhone(tester, const PhoneDndPage(), native: native);
@@ -69,6 +125,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await settlePhone(tester);
   });
+
+  for (final change in ['holder retired', 'preview disabled']) {
+    testWidgets('an open preview retires with its selected task when $change', (tester) async {
+      final native = FakePhoneNative(status: _status());
+      await pumpPhone(tester, const PhoneDndPage(), native: native);
+      final holder = find.byKey(const ValueKey('phone-preview-task-8'));
+      await tester.scrollUntilVisible(holder, 200, scrollable: find.byType(Scrollable).first);
+      await tester.tap(holder);
+      await settlePhone(tester);
+      PhoneBackgroundPreviewDialog viewer() => tester.widget(find.byType(PhoneBackgroundPreviewDialog));
+      expect(viewer().enabled, isTrue);
+      final update = _status();
+      if (change == 'holder retired') {
+        update['tasks'] = [
+          {'id': 7, 'active': true, 'backgroundSlot': true},
+          {'id': 8, 'active': false, 'backgroundSlot': true},
+        ];
+      } else {
+        (update['background'] as Map)['preview'] = {'v': 1, 'enabled': false};
+      }
+      native.push(update);
+      await settlePhone(tester);
+      expect(viewer().enabled, isFalse);
+      expect(viewer().taskId, 8);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settlePhone(tester);
+    });
+  }
 
   testWidgets('an old native module keeps the original single selected task entry', (tester) async {
     await pumpPhone(tester, const PhoneDndPage(), native: FakePhoneNative(status: _status(modern: false)));

@@ -100,6 +100,17 @@ void _systemIme(StringBuffer b, DiagnosticsSnapshot s) {
 
 void _environment(StringBuffer b, DiagnosticsSnapshot s) {
   final st = s.status;
+  final preferred = st.tawcEngineEnabled
+      ? 'tawcroot'
+      : st.directEngineEnabled
+      ? 'direct'
+      : st.directEngineAvailable || st.tawcEngineAvailable
+      ? 'proot'
+      : null;
+  final last = st.launchSelectedMode;
+  final launch =
+      st.currentExecutionMode ??
+      (last == null ? '${preferred ?? '未知'}（未观测）' : '上次选择 $last${preferred == null ? '' : ' · 下次普通启动 $preferred'}');
   final app = s.native.app;
   final device = s.native.device;
   final manifest = s.native.manifest;
@@ -115,6 +126,19 @@ void _environment(StringBuffer b, DiagnosticsSnapshot s) {
     b.writeln(
       '- 显示：${_join([if (d['widthPx'] != null && d['heightPx'] != null) '${d['widthPx']}×${d['heightPx']}', if (d['densityDpi'] != null) '${d['densityDpi']}dpi', if (d['density'] != null) '${d['density']}×', if (d['fontScale'] != null) '字号 ${d['fontScale']}'])}',
     );
+    if (d['refreshMode'] case final String mode) {
+      final rates = _join([
+        mode,
+        for (final (key, label) in const [
+          ('reportedHz', '系统报告'),
+          ('maxHz', '同分辨率最高'),
+          ('requestedHz', '最近请求'),
+          ('beforeReleaseHz', '释放前报告'),
+        ])
+          if (d[key] case final num hz) '$label ${hz.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')} Hz',
+      ]);
+      b.writeln('- 刷新率：$rates');
+    }
   }
   if (manifest.isNotEmpty) {
     b.writeln(
@@ -131,11 +155,20 @@ void _environment(StringBuffer b, DiagnosticsSnapshot s) {
       '- 版本：内置 ${_short(st.bundledVersion)} · 已装 ${_short(st.installedVersion)} · DSH ${st.dshVersion ?? '—'} · Node ${st.nodeVersion ?? '—'}',
     )
     ..writeln(
-      '- 启动方式：${st.currentExecutionMode ?? st.launchSelectedMode ?? (st.directEngineEnabled ? 'direct（未观测）' : 'proot')}'
+      '- 启动方式：$launch'
       '${st.launchFailureReason == null ? '' : ' · 最近失败 ${st.launchFailureReason}'}'
       '${st.directEngineFallbackReason == null ? '' : ' · 回退 ${st.directEngineFallbackReason}'}',
     )
     ..writeln('- 引擎地址：${st.baseUrl ?? '—'}（token 不回传）');
+  if (st.tawcFallbackExitCode case final code?) b.writeln('- 兼容启动前的 tawcroot 退出码 $code');
+  if (st.lastAutoRestart case final restart?) {
+    final at = DateTime.fromMillisecondsSinceEpoch(restart['at']!);
+    b.writeln(
+      '- 最近一次自动重启安排（本进程） ${_time(at)} · 退出码 ${restart['exitCode']}'
+      '${restart['upSeconds'] == null ? '' : ' · 已运行 ${restart['upSeconds']} 秒'}'
+      ' · 10 分钟内第 ${restart['attempt']} 次 · 等待 ${restart['delaySeconds']} 秒',
+    );
+  }
   if (st.error case final error? when error.isNotEmpty) b.writeln('- 最近错误：$error');
   if (st.networkBlocked) b.writeln('- 系统限制联网：${_time(st.networkBlockedAt ?? s.at)} 起');
   b
@@ -148,7 +181,8 @@ void _environment(StringBuffer b, DiagnosticsSnapshot s) {
     ..writeln(
       '- 自动起本机引擎 ${s.settings.autoStartLocal} · 自动批准命令 ${s.settings.autoApproveCommands}'
       ' · 手机存储 ${s.settings.phoneStorage} · 完成后收起过程 ${s.settings.foldCompletedTurns}'
-      ' · 可视化回复 ${s.settings.visualReplies}',
+      ' · 可视化回复 ${s.settings.visualReplies}'
+      '${s.stopOnTaskRemoval == null ? '' : ' · 划掉任务时停止本机引擎 ${s.stopOnTaskRemoval}'}',
     )
     ..writeln();
 }
@@ -178,9 +212,22 @@ void _connection(StringBuffer b, DiagnosticsSnapshot s) {
         'attempt=${event['attempt']}',
         if (event['transport'] != null) 'transport=${event['transport']}',
         if (event['fallbackReason'] != null) 'fallback=${event['fallbackReason']}',
+        if (event['directTiming'] case final Map direct)
+          for (final stage in const [
+            'requestAtEpochMs',
+            'acceptedAtEpochMs',
+            'iceLookupMs',
+            'budgetMs',
+            'offerAtEpochMs',
+            'answerAtEpochMs',
+            'localHostCandidateAtEpochMs',
+            'remoteHostCandidateAtEpochMs',
+          ])
+            if (direct[stage] case final int ms) 'direct.$stage=$ms',
         if (event['errorKind'] != null) 'error=${event['errorKind']}',
         if (event['retryable'] != null) 'retryable=${event['retryable']}',
         if (event['reasonCode'] != null) 'reason=${event['reasonCode']}',
+        if (event['closeCode'] case final int code) 'ws=$code',
       ];
       b.writeln('- ${fields.join(' · ')}');
     }
@@ -194,9 +241,27 @@ void _phone(StringBuffer b, DiagnosticsSnapshot s) {
   if (!phone.ready) {
     b.writeln('- 手机状态不可用');
   } else {
-    b
-      ..writeln('- 手机操控开关：${phone.enabled} · 桥接监听：${phone.bridgeListening}')
-      ..writeln('- 无障碍开关：${phone.a11y.enabled} · 服务已连接：${phone.a11y.serviceConnected}');
+    b.writeln('- 手机操控开关：${phone.enabled} · 桥接监听：${phone.bridgeListening}');
+    if (s.iosLink == null) {
+      if (phone.confirmMode case final mode?) b.writeln('- 屏幕确认方式（设置值）：${mode.name}');
+      b.writeln('- 无障碍开关：${phone.a11y.enabled} · 服务已连接：${phone.a11y.serviceConnected}');
+      if (phone.taskCounts case final tasks?) {
+        b.writeln('- 活跃任务：${tasks.active} · 其中本轮免确认：${tasks.waived} · 等待资源：${tasks.waiting} · 已停止：${tasks.stopped}');
+      }
+      if (phone.parkedDisplayCounts case final parked?) {
+        final bg = phone.background;
+        b.writeln('- 后台屏通道：${bg.effectiveMode.name} · 就绪：${bg.effectiveReady}（不代表本轮已授权）');
+        if (bg.parallelism case final slots?) {
+          b.write('- 已占用：${slots.heldSlots} · 当前容量：${slots.effectiveLimit}');
+          if (slots.reason case final reason?) b.write(' · $reason');
+          b.writeln();
+        }
+        b.writeln('- 暂存：${parked.total} · 回收中：${parked.releasing} · 清理失败：${phone.cleanupTasks.length}');
+      }
+    }
+  }
+  if (s.iosLink case final link?) {
+    b.writeln(link['observed'] == true ? '- iOS 开发者连接（设置页最近状态，未测试实际操作）：${jsonEncode(link)}' : '- iOS 开发者连接：尚未观察到状态');
   }
   b.writeln();
 }
@@ -240,7 +305,10 @@ void _errors(StringBuffer b, DiagnosticsSnapshot s) {
   if (s.appErrors.isEmpty) return;
   b.writeln('## 最近错误（App 内捕获）');
   for (final e in s.appErrors.reversed.take(diagnosticsErrorLines).toList().reversed) {
-    b.writeln('- ${_time(e.at)} · ${e.source.name}：${_firstLine(e.message)}');
+    final frame = e.sourceLocations.where((s) => s.startsWith('package:dsh_app/') || s.startsWith('aot:')).firstOrNull;
+    b.write('- ${_time(e.at)} · ${e.source.name}：${_firstLine(e.message)}');
+    if (e.count > 1) b.write(' × ${e.count}');
+    b.writeln(frame == null ? '' : ' · `$frame`');
   }
   b.writeln();
 }

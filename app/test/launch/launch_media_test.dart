@@ -11,6 +11,7 @@ import 'package:dsh_app/launch/launch_media.dart';
 import 'package:dsh_app/launch/launch_motion.dart';
 import 'package:dsh_app/launch/launch_state.dart';
 import 'package:dsh_app/launch/launch_video.dart';
+import 'package:dsh_app/launch/startup_trace.dart';
 import 'package:dsh_app/ui/launch/launch_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -396,6 +397,41 @@ void main() {
     expect(media.completions, 0);
     expect(media.frameChanges, 1);
   });
+
+  testWidgets('iOS accepts a long first GIF frame only once the page is ready', (tester) async {
+    usePhone(tester);
+    StartupTrace.reset();
+    addTearDown(StartupTrace.reset);
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('dsh/startup'), (call) async {
+      calls.add(call.method);
+      return null;
+    });
+
+    final media = await _open(tester, [2000, 10]);
+    expect(media.durations, [20000, 100]);
+    final controller = LaunchController(
+      snapshot: snapshotFor(systemSplash: false),
+      channel: FakeLaunchChannel(),
+      custom: media.custom,
+    )..useMedia(media);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(launchApp(controller));
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, isEmpty);
+
+    controller.ready();
+    await tester.pump(const Duration(seconds: 15));
+    expect(controller.phase, LaunchPhase.playing);
+    expect(media.frameChanges, 0);
+    expect(calls, ['finished']);
+
+    await _frame(tester, media, 1, 4000);
+    await tester.pump(const Duration(milliseconds: 100));
+    await _finishLeaving(tester);
+    expect(controller.phase, LaunchPhase.gone);
+    expect(calls, ['finished']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('warm engine: the real GIF stays until its full round ends', (tester) async {
     final media = await _open(tester, [10, 200]);

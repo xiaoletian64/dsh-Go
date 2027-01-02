@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CrashClassifierTest {
+    @Test fun prootReportsTheMainProcessSignalWithoutAttributingItsCause() {
+        val line = "proot info: vpid 1: terminated with signal 9"
+        fun failed(vararg lines: String, exit: Int = 137) =
+            CrashClassifier.classify(exit, 1L, 50_000L, 123L, lines.toList(), false)
+        val failure = failed("plugin ready", line)
+        assertEquals(FailureKind.KILLED, failure.kind)
+        assertEquals(line, failure.summary)
+        assertNull(failed(line.replace("vpid 1", "vpid 12")).summary)
+        assertNull(failed("plugin: $line").summary)
+        assertNull(failed(line, exit = 0).summary)
+        assertEquals(FailureKind.NO_SPACE, failed("No space left on device", line).kind)
+    }
+
+    @Test fun onlyAStartupExitWithABrokenBundledWebOverlayOffersEngineRepair() {
+        val line = """dsh: skipping profile bundle "@deepseek-ai/dsh-web-app": Error: dsh: failed to parse overlay /opt/dsh/node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml: YAMLException: unexpected line (593:1)"""
+        fun failure(log: String, ready: Long? = null, code: Int = 1) =
+            CrashClassifier.classify(code, ready, 200, 200, listOf(log), safeMode = false)
+        val broken = failure(line)
+        assertEquals(FailureKind.LAUNCH_FAILED, broken.kind)
+        assertTrue(broken.summary!!.contains("dsh-web-app/cordis.patch.yml"))
+        assertTrue(CrashClassifier.classifyAfterStartupTimeout(true, broken))
+        assertFalse(SafePolicy.tawcLaunchFailed(broken, tawc = true, launchAttempted = true))
+        val direct = CrashClassifier.classify(1, null, 200, 200, listOf(line), safeMode = false, directEngine = true)
+        assertFalse(SafePolicy.directLaunchFailed(direct, direct = true))
+        assertNotEquals(FailureKind.LAUNCH_FAILED, failure(line.replace("/opt/dsh/", "/root/.dsh/profiles/web/")).kind)
+        assertNotEquals(FailureKind.LAUNCH_FAILED, failure(line, ready = 100).kind)
+        assertNotEquals(FailureKind.LAUNCH_FAILED, failure(line, code = 0).kind)
+        assertEquals(FailureKind.NO_SPACE, failure("$line ENOSPC").kind)
+    }
+
     @Test fun launchTokensDoNotHideCountsOrPaginationCursors() {
         val readable = "max_token=1024 prompt_token=5 next_token=page-cursor-123 maxOutputToken=1024 nextPageToken=page-cursor-123"
         assertEquals(readable, CrashClassifier.redact(readable))
@@ -46,6 +76,21 @@ class CrashClassifierTest {
             FailureKind.STARTUP_FAILED,
             classify(null, 1L, listOf("Error: dsh-app: web profile bundles must be an array")),
         )
+    }
+
+    @Test fun nodeWorkerThreadCreationFailureOnlyIdentifiesARealStartupExit() {
+        val assertion = "  #  Assertion failed: (0) == (uv_thread_create(t.get(), start_thread, this))"
+        fun classify(line: String, ready: Long? = null, exit: Int = 255) =
+            CrashClassifier.classify(exit, ready, 123L, 123L, listOf(line, "proot info: vpid 1: terminated with signal 6"), false)
+
+        val failure = classify(assertion)
+        assertEquals(FailureKind.LAUNCH_FAILED, failure.kind)
+        assertEquals(assertion.trim(), failure.summary)
+        assertFalse(failure.kind.counts)
+        assertEquals(FailureKind.KILLED, classify(assertion, ready = 1L).kind)
+        assertEquals(FailureKind.KILLED, classify(assertion, exit = 0).kind)
+        assertEquals(FailureKind.KILLED, classify("plugin mentions uv_thread_create").kind)
+        assertEquals(FailureKind.KILLED, classify(assertion.replace("start_thread", "plugin_thread")).kind)
     }
 
     @Test fun summariesNeverContainLaunchTokens() {

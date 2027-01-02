@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../companion/companion_float.dart' show companionFloatStoreProvider;
+import '../companion/companion_pack.dart' show companionWorkshopKey;
+import '../companion/companion_state.dart' show companionSessionsProvider;
 import '../pets/overlay_channel.dart' show petOverlayChannelProvider;
 import '../pets/pet_library.dart';
 import '../pets/pet_prefs.dart';
@@ -141,6 +143,10 @@ Future<void> _waitPetPreferences(Ref ref) async {
 /// operation can still refresh the local resource it changed.
 final workshopPackageChangedProvider = Provider<WorkshopPackageChanged>((ref) {
   return (item, {required removed}) async {
+    if (removed && item.receipt.kind == 'companion') {
+      await ref.read(companionSessionsProvider.notifier).releaseRemovedPack(companionWorkshopKey(item.receipt));
+      return;
+    }
     if (item.receipt.kind == 'theme') {
       ThemeFonts.instance.forget(item.localId);
       if (!ref.mounted) return;

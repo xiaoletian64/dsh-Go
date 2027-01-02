@@ -7,10 +7,8 @@
 //   connection until answered), the same state the notifications use.
 //   Subagent requests count for their top-level conversation, like the
 //   official sidebar's `pendingInteraction` marker.
-// * unread — a conversation moved on since the person last looked at it
-//   (the official "未读完成提醒"). This phone remembers, per host, the
-//   activity time it last saw of each conversation; everything already there
-//   the first time counts as seen.
+// * unread — the Host's shared completion reminder, falling back to
+//   per-device activity timestamps for untracked conversations and old Hosts.
 
 import 'dart:async';
 import 'dart:convert';
@@ -24,6 +22,7 @@ import '../l10n/l10n.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'notify_state.dart' show viewedChatProvider;
+import 'session_read_state.dart';
 import 'sessions_state.dart';
 
 // ── Pending requests ─────────────────────────────────────────────────────────
@@ -300,12 +299,16 @@ final drawerSeenProvider = NotifierProvider<DrawerSeenController, DrawerSeen>(Dr
 /// one shows its own dot) and not the one open now.
 final unreadSessionIdsProvider = Provider<Set<String>>((ref) {
   final seen = ref.watch(drawerSeenProvider);
-  if (!seen.loaded || seen.baseline == null) return const {};
+  final localReady = seen.loaded && seen.baseline != null;
   final sessions = ref.watch(sessionsProvider).value ?? const [];
+  final shared = ref.watch(sessionReadingProvider);
   final current = ref.watch(currentSessionProvider);
   return {
     for (final s in sessions)
-      if (!s.running && s.sessionId != current && s.updatedAt.millisecondsSinceEpoch > seen.seenOf(s.sessionId))
+      if (!s.running &&
+          s.sessionId != current &&
+          (shared?[s.sessionId]?.unread ??
+              (localReady && s.updatedAt.millisecondsSinceEpoch > seen.seenOf(s.sessionId))))
         s.sessionId,
   };
 });

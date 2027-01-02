@@ -23,7 +23,7 @@ import '../../remote/ssh/agent_host_link.dart';
 import '../../state/agent_host_state.dart';
 import '../../state/agent_live_state.dart';
 import '../../state/hosts_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../theme/theme.dart';
 
@@ -73,19 +73,11 @@ class _AgentHostCardState extends ConsumerState<AgentHostCard> {
     super.dispose();
   }
 
-  Future<bool> _confirm({required String title, required String body, required String action}) async =>
-      await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(action)),
-          ],
-        ),
-      ) ??
-      false;
+  Future<bool> _confirm({required String title, required String body, required String action}) async {
+    final host = widget.host;
+    final confirmed = await showConfirm(context, title: title, body: body, action: action, danger: true);
+    return confirmed && mounted && widget.host == host;
+  }
 
   Future<void> _setOn(bool on) async {
     final l10n = context.l10n;

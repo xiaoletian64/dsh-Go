@@ -107,6 +107,9 @@ abstract class ThisComputerController extends Notifier<ThisComputer> {
 
   Future<void> remoteDisconnectHost({String? hostId}) async {}
 
+  Future<void> remoteRoomText(RemoteAccountHost target, String room, String text, {String? to}) async =>
+      throw const DshClosedException('remote room unavailable');
+
   Future<void> remoteRemoveHost(String hostId) async {}
 
   Future<void> remoteLogout() async {}

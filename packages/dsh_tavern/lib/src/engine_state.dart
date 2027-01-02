@@ -107,12 +107,25 @@ class _StateInput {
   bool get writable => issues.isEmpty;
 }
 
+// One snapshot per selection. Story, state and event receipts live next to
+// potentially large inspection data, which need not be cloned for each panel.
+typedef _PanelSource = ({String? leaf, Map<String, Object?> state, Map<String, Object?> extra});
+
+_PanelSource _panelSource(TavernEngine engine, StoredChat chat) {
+  final leaf = chat.currentLeafId;
+  if (leaf == null) return (leaf: null, state: engine._store.groupInitialState(chat.id), extra: const {});
+  final extra = engine._store.rawNodeExtra(chat.id, leaf);
+  final state = engine._stateFromExtra(chat.id, leaf, extra, chat: chat);
+  // Drop the detached prompt before waiting on card IO.
+  final own = extra['dshgo'];
+  if (own is Map<String, Object?>) own.remove('inspection');
+  return (leaf: leaf, state: state, extra: extra);
+}
+
 Future<TavernStateSnapshot> _readSavedState(TavernEngine engine, String chatId) async {
   final chat = engine._store.chat(chatId);
-  final leaf = chat.currentLeafId;
-  final saved = engine._stateAt(chatId, leaf);
-  final extra = leaf == null ? <String, Object?>{} : engine._store.node(chatId, leaf).extra;
-  final metadata = engine._chatCodec.metadataForNode(engine._store, chatId);
+  final (:leaf, state: saved, :extra) = _panelSource(engine, chat);
+  final metadata = leaf == null ? null : engine._chatCodec.metadataForState(chat, saved);
   final settings = engine._effectiveSettings(chat, metadata);
   final historical = _gameplayHistoricalConfig(engine, saved);
   if (historical.referenced) {
@@ -157,7 +170,7 @@ TavernStateSnapshot _statePanel(
   bool allowInitialPreview = true,
   List<Map<String, Object?>> interpretationIssues = const [],
 }) {
-  final own = _map(extra['dshgo']);
+  final own = _readMap(extra['dshgo']);
   final changes = _stateRows(own['stateChanges']);
   final effects = _stateRows(own['stateEffects']);
   final ownIssues = _stateRows(own['stateIssues']);

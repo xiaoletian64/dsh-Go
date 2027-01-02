@@ -13,11 +13,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agents_state.dart';
+import '../../state/chat_error_text.dart';
 import '../../state/connection_state.dart';
 import '../../state/models_state.dart';
 import '../../state/plugins_state.dart';
 import '../../state/sessions_state.dart';
-import '../chat/model_sheet.dart' show modelShortName;
+import '../chat/model_sheet.dart' show modelShortName, showModelSheet;
 import '../chat/widgets/live_clock.dart' show runClock;
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
@@ -96,7 +97,8 @@ class _TeamPageState extends ConsumerState<TeamPage> {
     } else {
       selectSubagent(
         ref,
-        SubagentAddress(parentSessionId: leadId, childSessionId: member.id, mode: SubagentMode.continuable),
+        ref.read(subagentParentProvider(member.id))?.address ??
+            SubagentAddress(parentSessionId: leadId, childSessionId: member.id, mode: SubagentMode.continuable),
       );
     }
     Navigator.of(context).popUntil((route) => route.isFirst);
@@ -267,7 +269,7 @@ class _TeamView extends ConsumerWidget {
     final colors = DshColors.of(context);
 
     final content = switch (tab) {
-      _TeamTab.members => _MembersTab(members: members, currentId: currentId, onOpen: onOpen),
+      _TeamTab.members => _MembersTab(leadId: leadId, members: members, currentId: currentId, onOpen: onOpen),
       _TeamTab.tasks => _TasksTab(tasks: team.tasks),
       _TeamTab.messages => _MessagesTab(leadId: leadId, members: members),
     };
@@ -388,11 +390,52 @@ class _AvatarStack extends StatelessWidget {
 // 成员
 
 class _MembersTab extends ConsumerWidget {
-  const _MembersTab({required this.members, required this.currentId, required this.onOpen});
+  const _MembersTab({required this.leadId, required this.members, required this.currentId, required this.onOpen});
 
+  final String leadId;
   final List<TeamMemberView> members;
   final String currentId;
   final ValueChanged<TeamMember> onOpen;
+
+  void _pickModel(BuildContext context, WidgetRef ref, TeamMemberView view) {
+    final client = ref.read(activeConnectionProvider).value?.client;
+    if (client == null) return;
+    final id = view.member.id;
+    final scope = ref.read(modelSelectionScopeProvider);
+    bool current() => context.mounted && identical(ref.read(modelSelectionScopeProvider), scope);
+    showModelSheet(
+      context,
+      current: view.model,
+      confirmSelection: true,
+      onSelected: (choice) async {
+        if (!current()) return;
+        final member = ref.read(teamPanelProvider(leadId)).value?.members.where((m) => m.id == id).firstOrNull;
+        if (member == null || member.lead || member.phase != 'active') return;
+        final address =
+            ref.read(subagentParentProvider(id))?.address ??
+            SubagentAddress(parentSessionId: leadId, childSessionId: id, mode: view.mode);
+        if (address.mode != SubagentMode.continuable || address.parentSessionId != leadId) return;
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final l10n = context.l10n;
+        try {
+          // Route this choice to the child without opening it or changing
+          // the lead's model or the new-chat default.
+          client.routeSubagent(address);
+          await client.setModel(
+            id,
+            provider: choice.provider,
+            model: choice.model,
+            reasoningEffort: choice.reasoningEffort,
+          );
+          if (!current()) return;
+          messenger?.showBriefNotice(l10n.commonSaved);
+          ref.read(sessionsProvider.notifier).refresh();
+        } catch (error) {
+          if (current()) messenger?.showBriefNotice(chatErrorText(error, action: l10n.stateChatModelSwitchFailed));
+        }
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -428,6 +471,9 @@ class _MembersTab extends ConsumerWidget {
                       tone: agentTone(view.state),
                       stateLabel: view.stateLabel,
                       onTap: current || m.phase != 'active' ? null : () => onOpen(m),
+                      onLongPress: !m.lead && m.phase == 'active' && view.mode == SubagentMode.continuable
+                          ? () => _pickModel(context, ref, view)
+                          : null,
                     );
                   },
                 ),

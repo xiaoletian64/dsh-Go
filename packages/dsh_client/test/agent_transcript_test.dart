@@ -149,6 +149,27 @@ void main() {
   group('tools use DSH names and arguments', () {
     ToolChatItem fold(List<Event> events) => only<ToolChatItem>(AgentTranscript()..reset([turnStart(), ...events]));
 
+    test('#4490 image references follow the current tool result and disappear when replaced', () {
+      final transcript = AgentTranscript()
+        ..reset([
+          turnStart(),
+          call(2, 't', 'view_image', {'path': 'diagram.png'}),
+          {
+            ...result(3, 't'),
+            'images': [
+              {'id': 'diagram'},
+            ],
+          },
+        ]);
+      final tool = only<ToolChatItem>(transcript);
+      expect(tool.hasAgentImages, isTrue);
+      expect(transcript.imagesOf(tool.key).single.id, 'diagram');
+
+      transcript.apply([result(4, 't', error: true, text: 'file removed')]);
+      expect(only<ToolChatItem>(transcript).hasAgentImages, isFalse);
+      expect(transcript.imagesOf(tool.key), isEmpty);
+    });
+
     test('Claude Bash is a command with its output', () {
       final tool = fold([
         call(2, 't', 'Bash', {'command': 'ls', 'description': 'List'}),
@@ -281,6 +302,48 @@ void main() {
     ]);
     final settled = only<ToolChatItem>(transcript);
     expect((settled.status, settled.pendingApproval), (ToolStatus.denied, null));
+    expect(transcript.approvals, isEmpty);
+  });
+
+  for (final outcome in [ApprovalOutcome.rejected, ApprovalOutcome.cancelled, ApprovalOutcome.unavailable]) {
+    test('the agent keeps an explicit ${outcome.name} outcome through the failed tool result', () {
+      final transcript = AgentTranscript()
+        ..reset([
+          turnStart(),
+          call(2, 't', 'read', {}),
+          {
+            'type': 'permission.request',
+            'request': {'requestId': 'p1', 'toolName': 'read', 'callId': 't'},
+          },
+          {'type': 'permission.settled', 'requestId': 'p1', 'outcome': outcome.name},
+        ]);
+      expect(only<ToolChatItem>(transcript).approvalOutcome, outcome);
+      transcript.apply([result(3, 't', text: 'stopped', error: true)]);
+      final tool = only<ToolChatItem>(transcript);
+      expect((tool.status, tool.approvalOutcome, tool.pendingApproval), (ToolStatus.denied, outcome, null));
+    });
+  }
+
+  test('a late cancellation cannot overwrite a newer approval waiting on the same tool', () {
+    final transcript = AgentTranscript()
+      ..reset([
+        turnStart(),
+        call(2, 't', 'read', {}),
+        for (final id in ['first', 'second'])
+          {
+            'type': 'permission.request',
+            'request': {'requestId': id, 'toolName': 'read', 'callId': 't'},
+          },
+        {'type': 'permission.settled', 'requestId': 'first', 'outcome': 'cancelled'},
+      ]);
+    final waiting = only<ToolChatItem>(transcript);
+    expect((waiting.status, waiting.pendingApproval?.eventId), (ToolStatus.awaitingApproval, 'second'));
+    transcript.apply([
+      {'type': 'permission.settled', 'requestId': 'second', 'outcome': 'allow-once'},
+      result(3, 't', text: 'ok'),
+    ]);
+    final finished = only<ToolChatItem>(transcript);
+    expect((finished.status, finished.approvalOutcome, finished.pendingApproval), (ToolStatus.succeeded, null, null));
     expect(transcript.approvals, isEmpty);
   });
 
@@ -432,6 +495,99 @@ void main() {
     expect(transcript.questions, isEmpty);
   });
 
+  test('old agy hosts can omit todo.write after a successful update_steps with done', () {
+    final transcript = AgentTranscript()
+      ..reset([
+        turnStart(),
+        {
+          'type': 'todo.write',
+          'items': [
+            {'content': 'old', 'status': 'pending'},
+          ],
+        },
+        call(
+          1,
+          'plan',
+          'update_steps',
+          {
+            'steps': [
+              for (final status in ['done', 'skipped', 'failed', 'pending', 'in_progress', 'unknown'])
+                {'title': status, 'status': status},
+              {'status': 'done'},
+            ],
+          },
+          presentation: {'card': 'todo'},
+        ),
+      ]);
+    expect(transcript.todos.single.content, 'old');
+    transcript.apply([result(2, 'plan')]);
+    expect(transcript.todos.map((step) => step.status), [
+      'completed',
+      'completed',
+      'pending',
+      'pending',
+      'in_progress',
+      'pending',
+    ]);
+    expect(transcript.items.whereType<ToolChatItem>(), isEmpty);
+    transcript.apply([
+      call(3, 'rejected', 'update_steps', {'steps': []}, presentation: {'card': 'todo'}),
+      result(4, 'rejected', error: true),
+    ]);
+    expect(transcript.todos, hasLength(6));
+    transcript.apply([
+      call(5, 'next', 'update_steps', {'steps': []}, presentation: {'card': 'todo'}),
+      result(6, 'next'),
+    ]);
+    expect(transcript.todos, isEmpty);
+  });
+
+  test('an explicit todo.write remains authoritative and aborted calls do not leak into replay', () {
+    final transcript = AgentTranscript();
+    final update = call(
+      1,
+      'steps',
+      'update_steps',
+      {
+        'steps': [
+          {'title': 'local', 'status': 'done'},
+        ],
+      },
+      presentation: {'card': 'todo'},
+    );
+    transcript.reset([
+      turnStart(),
+      update,
+      result(2, 'steps'),
+      {
+        'type': 'todo.write',
+        'items': [
+          {'content': 'host', 'status': 'pending'},
+        ],
+      },
+    ]);
+    expect(transcript.todos.single.content, 'host');
+    transcript.apply([update, turnEnd('interrupted'), turnStart(2), result(3, 'steps')]);
+    expect(transcript.todos.single.content, 'host');
+    transcript.apply([update]);
+    transcript.reset([result(4, 'steps')]);
+    expect(transcript.todos, isEmpty);
+  });
+
+  test('Claude local command placeholders never replace the last real model during live use or replay', () {
+    final transcript = AgentTranscript();
+    const selected = 'ccs-claude-demo--flash[1m]';
+    final events = [
+      {'type': 'session.ready', 'model': selected},
+      {'type': 'model.changed', 'model': '<synthetic>'},
+    ];
+    transcript.reset([events.first]);
+    transcript.apply([events.last]);
+    expect(transcript.model, selected);
+    transcript.reset(events);
+    expect(transcript.model, selected);
+  });
+
   test("only a Codex spawn opens a lane; agy's step list is not a row", () {
     final transcript = AgentTranscript()
       ..reset([
@@ -512,6 +668,23 @@ void main() {
     expect(transcript.outputs.single.text, 'diff --git');
     final task = transcript.tasks.single;
     expect((task.live, task.output), (true, 'listening'));
+  });
+
+  test('an explicit abort stays distinct from an unexpected interruption on replay', () {
+    final transcript = AgentTranscript()..reset([turnStart(), turnEnd('aborted')]);
+    expect(only<NoticeChatItem>(transcript).kind, 'aborted');
+    expect(transcript.turns.single.endReason?.kind, 'aborted');
+  });
+
+  test('#4626 only the known Codex login hint gets a local instruction', () {
+    final transcript = AgentTranscript()
+      ..reset([
+        {'type': 'notice', 'level': 'error', 'key': 'codex-hint:auth', 'text': 'auth response'},
+        {'type': 'notice', 'level': 'error', 'key': 'codex-hint:auth', 'text': 'replacement body'},
+        {'type': 'notice', 'level': 'error', 'key': 'codex-hint:other', 'text': 'provider failure'},
+      ]);
+    final notices = transcript.items.whereType<NoticeChatItem>();
+    expect(notices.map((n) => (n.kind, n.text)), [('codex-login', ''), ('error', 'provider failure')]);
   });
 
   test('a cancelled turn closes the draft and leaves one notice; keyed notices replace', () {
@@ -620,6 +793,17 @@ void main() {
 
     transcript.apply([turnEnd('completed', 2)]);
     expect((transcript.status, transcript.running), ('idle', false));
+  });
+
+  test('#4009 idle reconciliation closes missing ends without changing already finished turns', () {
+    final log = AgentTranscript()..apply([turnStart(1), turnStart(2), turnEnd('completed', 1), turnStart(3)]);
+    expect(log.running, isTrue);
+    expect(log.settleRunning(), isTrue);
+    expect(log.running, isFalse);
+    expect(log.turns.every((t) => !t.running), isTrue);
+    expect(log.turns.first.endReason, isNotNull);
+    expect(log.turns.last.endReason, isNull);
+    expect(log.settleRunning(), isFalse);
   });
 
   test('active streaming and tool events recover running after trimmed turn.start or out-of-order idle', () {

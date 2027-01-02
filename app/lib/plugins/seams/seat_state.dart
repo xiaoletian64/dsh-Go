@@ -181,6 +181,19 @@ class SeatPlan {
   final SeatContext seat;
   final List<SeatItem> items;
 
+  // Keep a hidden item in the plan. Otherwise a combined web island
+  // could still load it alongside visible packages.
+  SeatPlan forChat(Set<String> hidden) {
+    if (hidden.isEmpty) return this;
+    return SeatPlan(seat, [
+      for (final item in items)
+        if ((item.mode == SeatMode.island || item.mode == SeatMode.webLink) && hidden.contains(item.occupant.package))
+          SeatItem.hidden(item.occupant)
+        else
+          item,
+    ]);
+  }
+
   /// Items that draw something.
   List<SeatItem> get visible => [
     for (final item in items)
@@ -193,7 +206,10 @@ class SeatPlan {
 }
 
 /// The plan of one seat on the active host.
-final seatPlanProvider = Provider.autoDispose.family<SeatPlan, SeatRequest>((ref, request) {
+final seatPlanProvider = Provider.autoDispose.family<SeatPlan, SeatRequest>(planSeat);
+
+/// A combined panel can check its shared budget once for the whole panel.
+SeatPlan planSeat(Ref ref, SeatRequest request, {IslandBudget? budget}) {
   final host = ref.watch(activeHostProvider);
   final inventory = ref.watch(seatInventoryProvider);
   final seat = SeatContext(
@@ -219,9 +235,15 @@ final seatPlanProvider = Provider.autoDispose.family<SeatPlan, SeatRequest>((ref
         request.slot,
         occupants,
         seat,
-        budget: ref.watch(islandBudgetProvider),
+        budget: budget ?? ref.watch(islandBudgetProvider),
         overrides: ref.watch(seatOverridesProvider),
         inventory: inventory,
       );
-  return SeatPlan(seat, items);
-});
+  final plan = SeatPlan(seat, items);
+  final inChat =
+      request.sessionId != null &&
+      (Slots.chatPanel.contains(request.slot) ||
+          request.slot == Slots.rightPaneTab ||
+          request.slot == Slots.conversationView);
+  return inChat ? plan.forChat(ref.watch(hiddenChatWebPluginsProvider)) : plan;
+}

@@ -119,6 +119,15 @@ void main() {
     expect(bare.html, contains('<p>她<em>笑</em>了。</p>'));
   });
 
+  test('whole HTML documents in text fences may use uppercase tags or language attributes', () {
+    for (final tag in ['<!DOCTYPE HTML>', '<HTML lang="zh">', '<html lang="en">']) {
+      final source = '```text\n$tag<BODY>海</BODY></HTML>\n```';
+      expect(tavernParts(source).single, isA<TavernIslandPart>());
+    }
+    expect(tavernFenceIsHtml('text', '<html-example>'), isFalse);
+    expect(tavernFenceIsHtml('js', 'const s = "<HTML>";'), isFalse);
+  });
+
   test('blank lines part HTML blocks, never inside a style, script, pre, textarea or comment', () {
     expect(tavernHtmlBlocks('a\n\nb'), ['a', 'b']);
     expect(tavernHtmlBlocks('<STYLE>\na\n\nb\n</style>\n\nc'), ['<STYLE>\na\n\nb\n</style>', 'c']);

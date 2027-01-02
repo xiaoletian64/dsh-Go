@@ -187,6 +187,7 @@ class FakePhoneNative {
   /// Reply of `setEnabled` / `setPolicies`.
   bool accept = true;
 
+  Future<List<Map<String, Object?>>?> Function()? onActionLog;
   Future<Map<String, Object?>?> Function()? onGetPolicies;
   Future<bool> Function(Map<String, Object?>)? onSetPolicies;
 
@@ -203,6 +204,7 @@ class FakePhoneNative {
   Future<bool> Function(String)? onAcknowledgeInterruption;
   Future<bool> Function()? onRetryInterruption;
   Future<bool> Function(int)? onRetryCleanup;
+  Future<bool> Function(int)? onResumeTask;
 
   /// The 悬浮条 settings as the native side keeps them.
   Map<String, Object?> overlay = {'idleOpacity': 0.7, 'autoCollapse': false};
@@ -273,13 +275,17 @@ class FakePhoneNative {
     final args = call.arguments is Map ? (call.arguments as Map).cast<String, Object?>() : const <String, Object?>{};
     if (call.method.startsWith('skills.')) return _skill(call.method, args);
     switch (call.method) {
+      case 'androidShellStatus' when results.containsKey(call.method):
+        return results[call.method];
       case 'status':
         return onStatus?.call() ?? status;
       case 'setEnabled':
         if (accept) status = {...status, 'enabled': args['enabled']};
         return accept;
-      case 'openAccessibilitySettings' || 'openAppDetails' || 'stopTask' || 'resumeTask':
+      case 'openAccessibilitySettings' || 'openAppDetails' || 'stopTask':
         return true;
+      case 'resumeTask':
+        return onResumeTask?.call(args['taskId'] as int) ?? true;
       case 'retryTaskCleanup':
         return onRetryCleanup?.call(args['taskId'] as int) ?? true;
       case 'acknowledgeTaskInterruption':
@@ -288,10 +294,26 @@ class FakePhoneNative {
         return onRetryInterruption?.call() ?? false;
       case 'testScreen':
         return screen;
+      case 'setBackgroundPreviewHd':
+        status = {
+          ...status,
+          'statusRevision': (status['statusRevision'] as int) + 1,
+          'background': {
+            ..._background,
+            'preview': {...(_background['preview'] as Map), 'hd': args['hd']},
+          },
+        };
+        return true;
       case 'setBackgroundViewport':
         final viewportResult = results[call.method] ?? {'ok': true};
         if (viewportResult['ok'] == true) {
-          status = {...status, 'background': {..._background, 'viewport': {'v': 1, 'preset': args['preset']}}};
+          status = {
+            ...status,
+            'background': {
+              ..._background,
+              'viewport': {...(_background['viewport'] as Map), 'preset': args['preset']},
+            },
+          };
         }
         return viewportResult;
       case 'setBackgroundParallelLimit':
@@ -316,7 +338,11 @@ class FakePhoneNative {
               ..._background,
               'mode': mode,
               if (_background['privileged'] case final Map privileged)
-                'privileged': {...privileged, 'mode': mode, 'ready': mode != 'off', 'reason': null},
+                'privileged': {...privileged, 'mode': mode, 'ready': mode != 'off', 'reason': null}
+              else ...{
+                'ready': mode != 'off',
+                'reason': null,
+              },
             },
           };
         }
@@ -325,6 +351,14 @@ class FakePhoneNative {
         return true;
       case 'adbStartPairing' || 'adbPair' || 'adbConnect' || 'prepareRoot':
         return results[call.method] ?? {'ok': true};
+      case 'setAccessibilityPaused':
+        final paused = args['paused'] == true;
+        status = {
+          ...status,
+          'a11yKeeper': {...status['a11yKeeper'] as Map, 'paused': paused},
+          'a11y': {'enabled': !paused, 'serviceConnected': !paused},
+        };
+        return true;
       case 'grantSecureSettings':
         final result = results[call.method] ?? {'ok': true};
         if (result['ok'] == true) {
@@ -349,7 +383,7 @@ class FakePhoneNative {
         }
         return accept;
       case 'actionLog':
-        return log;
+        return onActionLog?.call() ?? log;
       case 'overlayPrefs':
         return overlay;
       case 'setOverlayPrefs':

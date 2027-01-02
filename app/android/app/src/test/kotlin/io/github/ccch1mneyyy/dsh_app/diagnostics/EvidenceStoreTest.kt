@@ -30,18 +30,41 @@ class EvidenceStoreTest {
         store.append("appErrors", mapOf(
             "source" to "flutter", "errorType" to "PRIVATE_TOKEN",
             "message" to "PRIVATE_CHAT", "token" to "PRIVATE_TOKEN",
-            "stack" to "PRIVATE_CHAT\npackage:dsh_app/main.dart:12:3\n/home/private.dart:1:2",
+            "stack" to "PRIVATE_CHAT\npackage:dsh_app/main.dart:12:3\npackage:dsh_app/ui/settings.dart:42\n" +
+                "/home/private.dart:1:2\npackage:flutter/bad.dart:1:extra",
         ), 1)
         val row = EvidenceStore(dir.root).read("appErrors").single()
         assertEquals("OtherError", row["errorType"])
-        assertEquals("package:dsh_app/main.dart:12:3", row["stack"])
+        assertEquals("package:dsh_app/main.dart:12:3\npackage:dsh_app/ui/settings.dart:42", row["stack"])
         val text = File(dir.root, "appErrors.json").readText()
         assertFalse(text.contains("PRIVATE_"))
         assertFalse(text.contains("/home/"))
     }
 
     @Test
+    fun aotFramesKeepOnlyImageOffsets() {
+        val store = EvidenceStore(dir.root)
+        store.append("appErrors", mapOf(
+            "source" to "flutter", "errorType" to "TypeError",
+            "stack" to "aot:0x000000000006992d\nabs 00007f70139ec92d\naot:0x72b19\naot:0x123 private\naot:0x12345678901234567",
+        ), 1)
+        assertEquals("aot:0x000000000006992d\naot:0x72b19", store.read("appErrors").single()["stack"])
+    }
+
+    @Test
+    fun callAudioPolicyKeepsOnlyTheChangeCode() {
+        for ((stage, code) in listOf("call_mic_silenced" to 1, "call_mic_silenced" to 0, "call_audio_focus" to -2)) {
+            val fields = mapOf("stage" to stage, "code" to code, "device" to "PRIVATE_ROUTE", "session" to 42)
+            assertEquals(
+                mapOf("at" to 1L, "stage" to stage, "code" to code, "backend" to "unknown"),
+                EvidenceStore.sanitize("voiceStages", fields, 1L),
+            )
+        }
+    }
+
+    @Test
     fun unknownStagesAndBackendsAreRejected() {
+        assertNotNull(EvidenceStore.sanitize("voiceStages", mapOf("stage" to "recognizing", "backend" to "remote"), 1))
         assertNull(EvidenceStore.sanitize("voiceStages", mapOf("stage" to "PRIVATE_CHAT"), 1))
         assertNull(EvidenceStore.sanitize("voiceStages", mapOf("stage" to "failed", "backend" to "https://private"), 1))
         assertNotNull(EvidenceStore.sanitize("voiceStages", mapOf("stage" to "failed", "backend" to "deepseek", "code" to 5), 1))

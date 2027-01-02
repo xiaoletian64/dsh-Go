@@ -126,11 +126,8 @@ const searchLimit = 20;
 /// The results for [query]: settings ([spots], pages and rows) and
 /// 全部功能's cards ([features]), scored by how they matched plus how often
 /// people come for them, best first, [searchLimit] at most. Matches in [zh]
-/// and [en] alike. Without [androidFeatures], nothing that is Android's own
-/// ([SettingsIndex.androidOnly]), nor a word for what is only there
-/// ([SettingSpot.ohosKeywords]); with them, nothing that is HarmonyOS's own.
-/// On [ios], Android's own that it has too stays ([SettingSpot.iosToo]) and
-/// HarmonyOS's own stays out.
+/// and [en] alike. Android controls can be omitted even on Android. Only
+/// [harmony] adds HarmonyOS pages, and [ios] keeps shared controls ([SettingSpot.iosToo]).
 List<SearchHit> searchSettings(
   String query, {
   required Iterable<SettingSpot> spots,
@@ -140,6 +137,7 @@ List<SearchHit> searchSettings(
   required L10n en,
   bool androidFeatures = true,
   bool ios = false,
+  bool harmony = false,
   bool desktop = false,
 }) {
   if (normalizeQuery(query).isEmpty) return const [];
@@ -151,6 +149,7 @@ List<SearchHit> searchSettings(
     en: en,
     androidFeatures: androidFeatures,
     ios: ios,
+    harmony: harmony,
     desktop: desktop,
   ).search(query);
 }
@@ -177,11 +176,24 @@ bool _hiddenOnDesktop(SettingSpot spot) {
   if (_desktopHiddenPages.contains(spot.page)) return true;
   if (spot.opens case final opens? when _desktopHiddenPages.contains(opens)) return true;
   return spot.id == Spots.phoneFiles.id ||
+      spot.id == Spots.updateSource.id ||
+      spot.id == Spots.recentsPreview.id ||
+      spot.id == Spots.keepScreenOn.id ||
+      spot.id == Spots.engineHeapCap.id ||
+      spot.id == Spots.releaseEngine.id ||
       spot.id == Spots.permissionPhoneConfirm.id ||
+      spot.id == Spots.mobileWebEnterSends.id ||
       spot.id == Spots.webPhoneLayout.id ||
+      spot.id == Spots.sidebarBrowser.id ||
+      spot.id == Spots.webCompatibility.id ||
       spot.id == Spots.feelHaptics.id ||
+      spot.id == Spots.feelTouchStrength.id ||
       spot.id == Spots.feelStreamHaptics.id ||
+      spot.id == Spots.feelLaunchHaptics.id ||
       spot.id == Spots.quickPanel.id ||
+      spot.id == Spots.chooseShareChat.id ||
+      spot.id == Spots.drawerFeaturesButton.id ||
+      spot.id == Spots.drawerSmallGroupIcons.id ||
       spot.id == Spots.petOutsideApp.id ||
       spot.id == Spots.petDisplayWhen.id ||
       spot.id == Spots.petOverlayFade.id ||
@@ -201,9 +213,10 @@ class SettingsSearchIndex {
     required L10n en,
     bool androidFeatures = true,
     bool ios = false,
+    bool harmony = false,
     bool desktop = false,
   }) {
-    final harmony = !desktop && !androidFeatures && !ios;
+    final limitedControls = !desktop && !androidFeatures && !ios;
     final catalogs = <L10n>[
       if (active != null && active.localeName != zh.localeName && active.localeName != en.localeName) active,
       zh,
@@ -211,15 +224,17 @@ class SettingsSearchIndex {
     ];
     for (final spot in spots) {
       if (desktop && _hiddenOnDesktop(spot)) continue;
+      if (!desktop && spot.id == Spots.chatFollowWindow.id) continue;
       if (!desktop && !androidFeatures && SettingsIndex.androidOnly(spot) && !(ios && spot.iosToo)) continue;
-      if ((desktop || androidFeatures || ios) && spot.ohosOnly) continue;
+      if (!harmony && spot.ohosOnly) continue;
       if (ios && spot.iosLacks) continue;
+      final reducedKeywords = harmony || limitedControls && spot.ohosTitle == null;
       _spots.add((
         spot: spot,
         langs: [
           for (final l in catalogs)
             _Words(spot.titleOn(harmony: harmony)(l), [
-              ..._split((harmony ? spot.ohosKeywords ?? spot.keywords : spot.keywords)?.call(l)),
+              ..._split((reducedKeywords ? spot.ohosKeywords ?? spot.keywords : spot.keywords)?.call(l)),
               ?spot.altTitle?.call(l),
             ], SettingsIndex.path(spot, l).join(' ')),
         ],
@@ -233,7 +248,7 @@ class SettingsSearchIndex {
           item: item,
           section: section,
           langs: [
-            for (final l in catalogs) _Words(item.titleIn(l), const [], section.titleIn(l)),
+            for (final l in catalogs) _Words(item.titleIn(l), [?item.searchAlias?.call(l)], section.titleIn(l)),
           ],
         ));
       }

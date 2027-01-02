@@ -438,12 +438,60 @@
         "icon": {
           "$ref": "#/$defs/iconName"
         },
+        "shape": {
+          "enum": ["pill", "ring"],
+          "description": "Use a compact progress ring instead of the default pill."
+        },
+        "tone": {
+          "enum": ["good", "warn", "bad", "info", "muted"]
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Completion for a ring strip, from 0 to 1."
+        },
         "text": {
           "type": [
             "string",
             "null"
           ],
-          "maxLength": 24
+          "maxLength": 60
+        },
+        "segments": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "description": "One line with 2 or 3 labels sharing the 60-character strip budget.",
+          "items": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "tone": {
+                "enum": [
+                  "good",
+                  "warn",
+                  "bad",
+                  "info",
+                  "muted"
+                ]
+              },
+              "align": {
+                "enum": [
+                  "left",
+                  "center",
+                  "right"
+                ]
+              }
+            }
+          }
         },
         "panel": {
           "$ref": "#/$defs/id"
@@ -1379,7 +1427,7 @@
             "composerAction": { "const": 10 },
             "messageAction": { "const": 12 },
             "panelTitle": { "const": 16 },
-            "stripText": { "const": 24 },
+            "stripText": { "const": 60 },
             "toast": { "const": 40 },
             "composerTool": { "const": 8 },
             "sessionAction": { "const": 12 },

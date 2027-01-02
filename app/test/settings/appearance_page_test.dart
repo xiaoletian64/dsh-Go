@@ -7,6 +7,8 @@
 // The goldens show the whole page, tile styles, launcher icons and launch screen included.
 
 import 'package:dsh_app/app.dart';
+import 'package:dsh_app/desktop/platform.dart';
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/app_icon_state.dart';
 import 'package:dsh_app/state/appearance_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
@@ -99,6 +101,27 @@ Widget _goldenApp(Widget home, Brightness brightness, AppAccent accent, List<Ove
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('desktop launch and wallpaper choices describe pictures without offering video', (tester) async {
+    final original = debugDesktop;
+    debugDesktop = true;
+    addTearDown(() => debugDesktop = original);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 2200);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _goldenApp(const AppearancePage(), Brightness.light, AppAccent.mist, [
+        ..._overrides(),
+        launcherIconChannelProvider.overrideWithValue(const _Launcher()),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(AppearancePage)).l10n;
+    expect(find.text(l10n.launchFooterPictures), findsOneWidget);
+    expect(find.text(l10n.wallpaperFooter), findsOneWidget);
+    expect(find.text(l10n.launchFooter), findsNothing);
+    expect(find.text(l10n.wallpaperFooterMedia), findsNothing);
+  });
+
   testWidgets('a preset swatch switches the whole app and is stored', (tester) async {
     final container = await _pumpApp(tester);
     expect(_scheme(tester).primary, AppAccent.mist.seed);
@@ -112,6 +135,26 @@ void main() {
     expect(prefs.getString('appearance.preset'), 'amber');
     expect(prefs.getString('appearance.accent_source'), 'preset');
     expect(prefs.getInt(AppearanceController.notifyColorKey), AppAccent.amber.seed.toARGB32());
+  });
+
+  testWidgets('choosing a reply style keeps the current palette and theme', (tester) async {
+    SharedPreferences.setMockInitialValues({'appearance.preset': 'dusk'});
+    final container = await _pumpApp(tester);
+    final appearance = container.read(appearanceProvider);
+    expect(container.read(settingsProvider).assistantStyle, ThemeAssistantStyle.plain);
+    await tester.drag(find.byType(AppearancePage), const Offset(0, -800));
+    await tester.pumpAndSettle();
+    final choice = find.text('左竖线');
+    await tester.ensureVisible(choice);
+    await tester.pumpAndSettle();
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(container.read(settingsProvider).assistantStyle, ThemeAssistantStyle.leftRule);
+    expect(container.read(appearanceProvider), same(appearance));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('assistant_reply_style'), 'leftRule');
+    expect(prefs.getString('appearance.preset'), 'dusk');
+    expect(prefs.containsKey('appearance.theme_pack'), isFalse);
   });
 
   testWidgets('the stored palette comes back at launch', (tester) async {
@@ -306,8 +349,8 @@ void main() {
       testWidgets('golden $name ($mode)', (tester) async {
         await tester.runAsync(loadGoldenFonts);
         usePhoneSurface(tester);
-        // The whole page, down to the wallpaper.
-        tester.view.physicalSize = const Size(390 * 2, 2060 * 2);
+        // Include the reply style picker and its explanation below the wallpaper.
+        tester.view.physicalSize = Size(390 * 2, (state.source == AccentSource.custom ? 2350 : 2190) * 2.0);
         await tester.pumpWidget(
           _goldenApp(const AppearancePage(), brightness, accent, [
             ..._overrides(wallpaper: _wallpaperBlue),
@@ -328,7 +371,7 @@ void main() {
     useEnglish();
     await tester.runAsync(loadGoldenFonts);
     usePhoneSurface(tester);
-    tester.view.physicalSize = const Size(390 * 2, 2060 * 2);
+    tester.view.physicalSize = const Size(390 * 2, 2190 * 2);
     await tester.pumpWidget(
       _goldenApp(inEnglish(const AppearancePage()), Brightness.light, AppAccent.mist, [
         ..._overrides(wallpaper: _wallpaperBlue),

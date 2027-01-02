@@ -228,14 +228,19 @@ class AdbStatus {
 }
 
 enum PhoneBackgroundViewport {
-  portrait, landscape;
+  portrait,
+  landscape,
+  device,
+  deviceLandscape;
 
-  /// Native preference capability, not proof that the privileged peer can create landscape.
+  /// The privileged peer confirms its own support before a new display opens.
   static PhoneBackgroundViewport? fromMap(Map<Object?, Object?> m) {
     if (m['v'] is! int || m['v'] != 1) return null;
     return switch (m['preset']) {
       'portrait' => portrait,
       'landscape' => landscape,
+      'device' when m['device'] == true => device,
+      'deviceLandscape' when m['deviceLandscape'] == true => deviceLandscape,
       _ => null,
     };
   }
@@ -281,8 +286,11 @@ class PhoneBackgroundStatus {
     this.root = const PhoneRootStatus(),
     this.privileged,
     this.viewport,
+    this.supportsDeviceViewport = false,
+    this.supportsDeviceLandscapeViewport = false,
     this.previewVersion,
     this.previewEnabled = false,
+    this.previewHd,
     this.parallelism,
   });
 
@@ -296,8 +304,11 @@ class PhoneBackgroundStatus {
     root: PhoneRootStatus.fromMap(_map(m['root'])),
     privileged: PhonePrivilegedStatus.parse(m['privileged']),
     viewport: PhoneBackgroundViewport.fromMap(_map(m['viewport'])),
+    supportsDeviceViewport: _map(m['viewport'])['device'] == true,
+    supportsDeviceLandscapeViewport: _map(m['viewport'])['deviceLandscape'] == true,
     previewVersion: _int(_map(m['preview'])['v']),
     previewEnabled: _flag(_map(m['preview'])['enabled']),
+    previewHd: _maybeFlag(_map(m['preview'])['hd']),
     parallelism: BackgroundParallelism.parse(m['parallelism']),
   );
 
@@ -316,8 +327,11 @@ class PhoneBackgroundStatus {
   final PhoneRootStatus root;
   final PhonePrivilegedStatus? privileged;
   final PhoneBackgroundViewport? viewport;
+  final bool supportsDeviceViewport;
+  final bool supportsDeviceLandscapeViewport;
   final int? previewVersion;
   final bool previewEnabled;
+  final bool? previewHd;
   final BackgroundParallelism? parallelism;
 
   PhonePrivilegedMode get effectiveMode =>
@@ -448,7 +462,7 @@ class PhoneTaskStatus {
   /// value of the wrong type is false, never a reason to guess.
   final bool? interrupted;
 
-  /// USER, SCREEN_OFF or ENVIRONMENT; null only when absent on older native.
+  /// USER, SCREEN_OFF, ACCESSIBILITY or ENVIRONMENT; null only when absent on older native.
   final String? stopSource;
 
   /// 本任务免确认 was granted: the rest of this task asks nothing.
@@ -520,15 +534,25 @@ class PhoneDevice {
 }
 
 class A11yKeeperStatus {
-  const A11yKeeperStatus({this.granted = false, this.path = 'setup', this.command = ''});
+  const A11yKeeperStatus({
+    this.granted = false,
+    this.paused = false,
+    this.userId,
+    this.path = 'setup',
+    this.command = '',
+  });
 
   factory A11yKeeperStatus.fromMap(Map<Object?, Object?> m) => A11yKeeperStatus(
     granted: _flag(m['granted']),
+    paused: _flag(m['paused']),
+    userId: _int(m['userId']),
     path: _text(m['path']) ?? 'setup',
     command: _text(m['command']) ?? '',
   );
 
   final bool granted;
+  final bool paused;
+  final int? userId;
   final String path;
   final String command;
 }
@@ -622,6 +646,7 @@ class PhoneStatus {
     this.error,
     this.enabled = false,
     this.bridgeListening = false,
+    this.confirmMode,
     this.a11y = const PhoneA11yStatus(),
     this.a11yKeeper = const A11yKeeperStatus(),
     this.overlay = false,
@@ -633,6 +658,8 @@ class PhoneStatus {
     this.callerCapability,
     this.tasks = const [],
     this.parkedCleanupTasks = const {},
+    this.idleBackgroundDisplays = const {},
+    this.parkedDisplayCounts,
     this.parallelLimit = 1,
     this.device = const PhoneDevice(),
     this.taskInterruption = const PhoneTaskInterruption(),
@@ -645,6 +672,7 @@ class PhoneStatus {
       statusRevisionPresent = false,
       enabled = false,
       bridgeListening = false,
+      confirmMode = null,
       a11y = const PhoneA11yStatus(),
       a11yKeeper = const A11yKeeperStatus(),
       overlay = false,
@@ -656,6 +684,8 @@ class PhoneStatus {
       callerCapability = null,
       tasks = const [],
       parkedCleanupTasks = const {},
+      idleBackgroundDisplays = const {},
+      parkedDisplayCounts = null,
       parallelLimit = 1,
       device = const PhoneDevice(),
       taskInterruption = const PhoneTaskInterruption();
@@ -666,6 +696,7 @@ class PhoneStatus {
     statusRevisionPresent: m.containsKey('statusRevision'),
     enabled: _flag(m['enabled']),
     bridgeListening: _flag(m['bridgeListening']),
+    confirmMode: PhoneConfirmMode.tryParse(m['confirmMode']),
     a11y: PhoneA11yStatus.fromMap(_map(m['a11y'])),
     a11yKeeper: A11yKeeperStatus.fromMap(_map(m['a11yKeeper'])),
     overlay: _flag(m['overlay']),
@@ -676,6 +707,18 @@ class PhoneStatus {
     taskProtocol: m['taskProtocol'] == 1 ? 1 : 0,
     callerCapability: PhoneCallerCapability.parse(m['callerCapability']),
     tasks: _phoneTasks(m),
+    parkedDisplayCounts: switch (m['parkedBackgroundDisplays']) {
+      final List parked => (
+        total: parked.length,
+        releasing: parked.whereType<Map>().where((p) => p['releasing'] == true).length,
+      ),
+      _ => null,
+    },
+    idleBackgroundDisplays: {
+      if (m['parkedBackgroundDisplays'] case final List parked)
+        for (final item in parked)
+          if (item case {'taskId': final int id, 'cleanupFailed': false, 'releasing': false} when id > 0) id,
+    },
     parkedCleanupTasks: {
       if (m['parkedBackgroundDisplays'] case final List parked)
         for (final item in parked)
@@ -701,6 +744,9 @@ class PhoneStatus {
   /// The master switch 「手机操控」.
   final bool enabled;
   final bool bridgeListening;
+
+  /// Configured screen policy only. Older hosts may omit this status field.
+  final PhoneConfirmMode? confirmMode;
   final PhoneA11yStatus a11y;
   final A11yKeeperStatus a11yKeeper;
   final bool overlay;
@@ -711,6 +757,7 @@ class PhoneStatus {
   /// Dedicated phone-confirmation channel is available at high importance.
   /// Null on older native modules; it does not replace the global switch.
   final bool? confirmationNotifications;
+  bool get confirmationReady => notifications && confirmationNotifications != false;
   final PhoneBackgroundStatus background;
   final PhoneTaskStatus task;
   final int taskProtocol;
@@ -718,6 +765,29 @@ class PhoneStatus {
   final List<PhoneTaskStatus> tasks;
   /// Failed parked screens remain addressable after their run records retire.
   final Map<int, PhoneTaskStatus> parkedCleanupTasks;
+
+  /// Cleanup is per physical task. A parked display can also appear on its retiring task.
+  Map<int, PhoneTaskStatus> get cleanupTasks => {
+    for (final t in tasks)
+      if (t.cleanupFailed && t.id != null && !idleBackgroundDisplays.contains(t.id)) t.id!: t,
+    ...parkedCleanupTasks,
+  };
+
+  /// Anonymous task facts for diagnostics. A retained screen grants no permission to act.
+  ({int active, int waived, int waiting, int stopped})? get taskCounts => taskProtocol != 1
+      ? null
+      : (
+          active: tasks.where((t) => t.active).length,
+          waived: tasks.where((t) => t.active && t.waived).length,
+          waiting: tasks.where((t) => t.waitingForResources).length,
+          stopped: tasks.where((t) => t.stopped).length,
+        );
+
+  /// Physical task IDs for retained screens the user can close directly.
+  final Set<int> idleBackgroundDisplays;
+
+  /// Retained displays hold a resource, not permission to act on it.
+  final ({int total, int releasing})? parkedDisplayCounts;
   final int parallelLimit;
   final PhoneDevice device;
   final PhoneTaskInterruption taskInterruption;
@@ -733,6 +803,7 @@ class PhoneStatus {
     statusRevisionPresent: statusRevisionPresent,
     enabled: enabled ?? this.enabled,
     bridgeListening: bridgeListening,
+    confirmMode: confirmMode,
     a11y: a11y,
     a11yKeeper: a11yKeeper,
     overlay: overlay,
@@ -744,6 +815,8 @@ class PhoneStatus {
     callerCapability: callerCapability,
     tasks: tasks,
     parkedCleanupTasks: parkedCleanupTasks,
+    idleBackgroundDisplays: idleBackgroundDisplays,
+    parkedDisplayCounts: parkedDisplayCounts,
     parallelLimit: parallelLimit,
     device: device,
     taskInterruption: taskInterruption,
@@ -763,6 +836,8 @@ class PhoneOverlayPrefs {
     this.idleOpacity = defaultOpacity,
     this.autoCollapse = defaultAutoCollapse,
     this.edgeGlow = defaultEdgeGlow,
+    this.glowOnActionOnly = false,
+    this.actionCursor = false,
     this.systemIsland = defaultSystemIsland,
   });
 
@@ -770,6 +845,8 @@ class PhoneOverlayPrefs {
     idleOpacity: clampOpacity(m['idleOpacity'] is num ? (m['idleOpacity'] as num).toDouble() : defaultOpacity),
     autoCollapse: _maybeFlag(m['autoCollapse']) ?? defaultAutoCollapse,
     edgeGlow: _maybeFlag(m['edgeGlow']) ?? defaultEdgeGlow,
+    glowOnActionOnly: _maybeFlag(m['glowOnActionOnly']) ?? false,
+    actionCursor: _maybeFlag(m['actionCursor']) ?? false,
     systemIsland: _maybeFlag(m['systemIsland']) ?? defaultSystemIsland,
   );
 
@@ -800,18 +877,30 @@ class PhoneOverlayPrefs {
   /// 屏幕边缘光效.
   final bool edgeGlow;
 
+  /// Limit the edge light to a phone tool that is actually executing.
+  final bool glowOnActionOnly;
+  final bool actionCursor;
+
   /// 用系统灵动岛显示.
   final bool systemIsland;
 
   int get percent => (idleOpacity * 100).round();
 
-  PhoneOverlayPrefs copyWith({double? idleOpacity, bool? autoCollapse, bool? edgeGlow, bool? systemIsland}) =>
-      PhoneOverlayPrefs(
-        idleOpacity: idleOpacity == null ? this.idleOpacity : clampOpacity(idleOpacity),
-        autoCollapse: autoCollapse ?? this.autoCollapse,
-        edgeGlow: edgeGlow ?? this.edgeGlow,
-        systemIsland: systemIsland ?? this.systemIsland,
-      );
+  PhoneOverlayPrefs copyWith({
+    double? idleOpacity,
+    bool? autoCollapse,
+    bool? edgeGlow,
+    bool? glowOnActionOnly,
+    bool? actionCursor,
+    bool? systemIsland,
+  }) => PhoneOverlayPrefs(
+    idleOpacity: idleOpacity == null ? this.idleOpacity : clampOpacity(idleOpacity),
+    autoCollapse: autoCollapse ?? this.autoCollapse,
+    edgeGlow: edgeGlow ?? this.edgeGlow,
+    glowOnActionOnly: glowOnActionOnly ?? this.glowOnActionOnly,
+    actionCursor: actionCursor ?? this.actionCursor,
+    systemIsland: systemIsland ?? this.systemIsland,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -819,10 +908,12 @@ class PhoneOverlayPrefs {
       other.idleOpacity == idleOpacity &&
       other.autoCollapse == autoCollapse &&
       other.edgeGlow == edgeGlow &&
+      other.glowOnActionOnly == glowOnActionOnly &&
+      other.actionCursor == actionCursor &&
       other.systemIsland == systemIsland;
 
   @override
-  int get hashCode => Object.hash(idleOpacity, autoCollapse, edgeGlow, systemIsland);
+  int get hashCode => Object.hash(idleOpacity, autoCollapse, edgeGlow, glowOnActionOnly, actionCursor, systemIsland);
 }
 
 // ── Results ──────────────────────────────────────────────────────────────────
@@ -914,17 +1005,19 @@ class PhoneResult {
 
 /// Reply of `testScreen`: the main screen read once.
 class ScreenTestResult {
-  const ScreenTestResult({required this.ok, this.text, this.reason});
+  const ScreenTestResult({required this.ok, this.text, this.reason, this.noNativeControls = false});
 
   factory ScreenTestResult.fromMap(Map<Object?, Object?> m) => ScreenTestResult(
     ok: _flag(m['ok']),
     text: m['text'] is String ? m['text'] as String : null,
     reason: _text(m['reason']),
+    noNativeControls: _flag(m['noNativeControls']),
   );
 
   final bool ok;
   final String? text;
   final String? reason;
+  final bool noNativeControls;
 }
 
 // ── Policies ─────────────────────────────────────────────────────────────────
@@ -941,6 +1034,17 @@ enum AppRule {
   normal,
 }
 
+/// Shortcuts for entering common package names, independent of installed apps and default rules.
+const messagingAppLabels = <String, String>{
+  'com.tencent.mobileqq': 'QQ',
+  'org.telegram.messenger': 'Telegram',
+  'com.discord': 'Discord',
+  'com.whatsapp': 'WhatsApp',
+  'org.thoughtcrime.securesms': 'Signal',
+  'jp.naver.line.android': 'LINE',
+  'com.facebook.orca': 'Messenger',
+};
+
 /// Labels for well-known packages, used when the native side sends none:
 /// the apps' own names in the app language.
 Map<String, String> get knownAppLabels => AppLocale.isChinese ? _knownAppLabelsZh : _knownAppLabelsEn;
@@ -950,7 +1054,7 @@ const _knownAppLabelsZh = <String, String>{
   'com.eg.android.AlipayGphone': '支付宝',
   'com.unionpay': '云闪付',
   'com.tencent.mm': '微信',
-  'com.tencent.mobileqq': 'QQ',
+  ...messagingAppLabels,
   'com.icbc': '中国工商银行',
   'com.chinamworld.main': '中国建设银行',
   'com.android.bankabc': '中国农业银行',
@@ -973,7 +1077,7 @@ const _knownAppLabelsEn = <String, String>{
   'com.eg.android.AlipayGphone': 'Alipay',
   'com.unionpay': 'UnionPay',
   'com.tencent.mm': 'WeChat',
-  'com.tencent.mobileqq': 'QQ',
+  ...messagingAppLabels,
   'com.icbc': 'ICBC',
   'com.chinamworld.main': 'China Construction Bank',
   'com.android.bankabc': 'Agricultural Bank of China',
@@ -1018,11 +1122,13 @@ enum PhoneConfirmMode {
   /// rest of it.
   task,
 
-  /// 始终免确认: nothing is asked.
+  /// 始终免确认: ordinary screen prompts are skipped.
   always;
 
   /// Unknown or missing values read as [ask], the strictest.
-  static PhoneConfirmMode parse(Object? wire) => values.firstWhere((m) => m.name == wire, orElse: () => ask);
+  static PhoneConfirmMode parse(Object? wire) => tryParse(wire) ?? ask;
+
+  static PhoneConfirmMode? tryParse(Object? wire) => values.where((mode) => mode.name == wire).firstOrNull;
 }
 
 /// `getPolicies` / `setPolicies`. Only the two lists, 始终允许 and
@@ -1044,6 +1150,7 @@ class PhonePolicies {
     this.unlocks = const {},
     this.localOcrEnabled,
     this.autoDismissEnabled,
+    this.screenshotLabelsEnabled,
   });
 
   factory PhonePolicies.fromMap(Map<Object?, Object?> m) {
@@ -1064,6 +1171,7 @@ class PhonePolicies {
       confirmMode: PhoneConfirmMode.parse(m['confirmMode']),
       localOcrEnabled: _maybeFlag(m['localOcrEnabled']),
       autoDismissEnabled: _maybeFlag(m['autoDismissEnabled']),
+      screenshotLabelsEnabled: _maybeFlag(m['screenshotLabelsEnabled']),
       // Only an explicit true lifts a rule.
       unlocks: {
         for (final u in PhoneUnlock.values)
@@ -1097,6 +1205,9 @@ class PhonePolicies {
   /// Native dismissal policy; null until a Boolean value is read successfully.
   final bool? autoDismissEnabled;
 
+  /// Android main screen annotations. Null when the host does not expose this switch.
+  final bool? screenshotLabelsEnabled;
+
   Map<String, Object?> toWire() => {
     'denyPackages': denyPackages,
     'confirmEveryWritePackages': confirmEveryWritePackages,
@@ -1117,6 +1228,7 @@ class PhonePolicies {
     unlocks: unlocks,
     localOcrEnabled: localOcrEnabled,
     autoDismissEnabled: autoDismissEnabled,
+    screenshotLabelsEnabled: screenshotLabelsEnabled,
   );
 
   PhonePolicies withUnlock(PhoneUnlock unlock, bool on) => PhonePolicies(
@@ -1131,6 +1243,7 @@ class PhonePolicies {
     unlocks: on ? {...unlocks, unlock} : ({...unlocks}..remove(unlock)),
     localOcrEnabled: localOcrEnabled,
     autoDismissEnabled: autoDismissEnabled,
+    screenshotLabelsEnabled: screenshotLabelsEnabled,
   );
 
   PhonePolicies withLocalOcrEnabled(bool? enabled) => PhonePolicies(
@@ -1145,6 +1258,7 @@ class PhonePolicies {
     unlocks: unlocks,
     localOcrEnabled: enabled,
     autoDismissEnabled: autoDismissEnabled,
+    screenshotLabelsEnabled: screenshotLabelsEnabled,
   );
 
   PhonePolicies withAutoDismissEnabled(bool? enabled) => PhonePolicies(
@@ -1159,6 +1273,22 @@ class PhonePolicies {
     unlocks: unlocks,
     localOcrEnabled: localOcrEnabled,
     autoDismissEnabled: enabled,
+    screenshotLabelsEnabled: screenshotLabelsEnabled,
+  );
+
+  PhonePolicies withScreenshotLabelsEnabled(bool? enabled) => PhonePolicies(
+    denyPackages: denyPackages,
+    confirmEveryWritePackages: confirmEveryWritePackages,
+    alwaysAllowEnabled: alwaysAllowEnabled,
+    alwaysAllowPackages: alwaysAllowPackages,
+    labels: labels,
+    defaultDeny: defaultDeny,
+    defaultConfirm: defaultConfirm,
+    confirmMode: confirmMode,
+    unlocks: unlocks,
+    localOcrEnabled: localOcrEnabled,
+    autoDismissEnabled: autoDismissEnabled,
+    screenshotLabelsEnabled: enabled,
   );
 
   AppRule ruleFor(String package) {
@@ -1202,6 +1332,7 @@ class PhonePolicies {
       unlocks: unlocks,
       localOcrEnabled: localOcrEnabled,
       autoDismissEnabled: autoDismissEnabled,
+      screenshotLabelsEnabled: screenshotLabelsEnabled,
     );
   }
 
@@ -1218,6 +1349,7 @@ class PhonePolicies {
     unlocks: unlocks,
     localOcrEnabled: localOcrEnabled,
     autoDismissEnabled: autoDismissEnabled,
+    screenshotLabelsEnabled: screenshotLabelsEnabled,
   );
 }
 
@@ -1318,6 +1450,7 @@ class PhonePreviewFrame {
     required this.generation,
     required this.sequence,
     required this.state,
+    this.reason,
     this.width = 0,
     this.height = 0,
     this.imageBytes,
@@ -1335,13 +1468,20 @@ class PhonePreviewFrame {
       return null;
     }
     if (state != 'frame') {
-      return PhonePreviewFrame(taskId: taskId, generation: generation, sequence: sequence, state: state as String);
+      return PhonePreviewFrame(
+        taskId: taskId,
+        generation: generation,
+        sequence: sequence,
+        state: state as String,
+        reason: state == 'unavailable' ? _text(raw['reason']) : null,
+      );
     }
     final bytes = raw['imageBytes'];
     final width = raw['width'];
     final height = raw['height'];
     if (bytes is! Uint8List || bytes.isEmpty || bytes.lengthInBytes > 128 * 1024 ||
-        width is! int || width < 1 || width > 800 || height is! int || height < 1 || height > 800) {
+        width is! int || width < 1 || width > 1200 || height is! int || height < 1 || height > 1200 ||
+        width > 540 && height > 540) {
       return null;
     }
     return PhonePreviewFrame(taskId: taskId, generation: generation, sequence: sequence,
@@ -1352,6 +1492,7 @@ class PhonePreviewFrame {
   final int generation;
   final int sequence;
   final String state;
+  final String? reason;
   final int width;
   final int height;
   final Uint8List? imageBytes;
@@ -1360,13 +1501,13 @@ class PhonePreviewFrame {
 /// Typed wrapper over the private phone method, status, and preview channels.
 class PhoneChannel {
   PhoneChannel({MethodChannel? methods, EventChannel? events, EventChannel? preview})
-    : canListenBeforeSkillListing = events != null || (!kIsWeb && Platform.isAndroid),
+    : canListenImmediately = events != null || (!kIsWeb && Platform.isAndroid),
       _methods = methods ?? const MethodChannel('dsh/phone'),
       _pushes = events == null ? _defaultPushes : _eventStream(events),
       _preview = preview ?? const EventChannel('dsh/phone/preview');
 
   /// The Android host registers PhonePlugin before Dart starts. An injected event channel supplies its own source.
-  final bool canListenBeforeSkillListing;
+  final bool canListenImmediately;
 
   final MethodChannel _methods;
   final EventChannel _preview;
@@ -1380,6 +1521,11 @@ class PhoneChannel {
   late final Stream<PhoneStatus> statusChanges = _pushes
       .where((map) => map['type'] == null || map['type'] == 'status')
       .map(PhoneStatus.fromMap);
+
+  /// Android could not read the main screen for a local chat. No tool output is parsed.
+  late final Stream<String> accessibilityRequests = _pushes
+      .where((map) => map['type'] == 'accessibilityRequired' && map['sessionId'] is String)
+      .map((map) => map['sessionId'] as String);
 
   late final Stream<PhoneSkillEvent> skillEvents = _pushes
       .where((map) => map['type'] == 'skillDraft' || map['type'] == 'skillOutcome')
@@ -1410,6 +1556,8 @@ class PhoneChannel {
       _result('setBackgroundParallelLimit', {'limit': limit});
 
   Future<bool> setBackgroundPreview(bool enabled) => _bool('setBackgroundPreview', {'enabled': enabled});
+
+  Future<bool> setBackgroundPreviewHd(bool hd) => _bool('setBackgroundPreviewHd', {'hd': hd});
 
   /// One App viewer at a time. Cancellation completes after the native ACK.
   Stream<PhonePreviewFrame?> previewFrames(int taskId) {
@@ -1557,6 +1705,8 @@ class PhoneChannel {
 
   Future<PhoneResult> grantSecureSettings() => _result('grantSecureSettings');
 
+  Future<bool> setAccessibilityPaused(bool paused) => _bool('setAccessibilityPaused', {'paused': paused});
+
   /// This app's system "App info" page (restricted settings, notifications).
   Future<bool> openAppDetails() => _bool('openAppDetails');
 
@@ -1614,23 +1764,26 @@ class PhoneChannel {
   Future<bool> setAutoDismissEnabled(bool enabled) =>
       _bool('setPolicies', {'autoDismissEnabled': enabled});
 
+  Future<bool> setScreenshotLabelsEnabled(bool enabled) => _bool('setPolicies', {'screenshotLabelsEnabled': enabled});
+
   /// Lifts or restores one hard rule, and nothing else (`setPolicies` keeps
   /// what it isn't sent).
   Future<bool> setUnlock(PhoneUnlock unlock, bool on) => _bool('setPolicies', {
     'unlocks': {unlock.name: on},
   });
 
-  Future<List<PhoneLogEntry>> actionLog({int limit = 100}) async {
+  Future<List<PhoneLogEntry>?> actionLog({int limit = 100}) async {
     try {
       final list = await _methods.invokeListMethod<Object?>('actionLog', {'limit': limit});
+      if (list == null) return null;
       return [
-        for (final e in list ?? const [])
+        for (final e in list)
           if (e is Map) PhoneLogEntry.fromMap(e.cast<Object?, Object?>()),
       ];
     } on MissingPluginException {
-      return const [];
+      return null;
     } on PlatformException {
-      return const [];
+      return null;
     }
   }
 
@@ -1726,11 +1879,15 @@ class PhoneChannel {
     double? idleOpacity,
     bool? autoCollapse,
     bool? edgeGlow,
+    bool? glowOnActionOnly,
+    bool? actionCursor,
     bool? systemIsland,
   }) => _overlay('setOverlayPrefs', {
     'idleOpacity': ?idleOpacity,
     'autoCollapse': ?autoCollapse,
     'edgeGlow': ?edgeGlow,
+    'glowOnActionOnly': ?glowOnActionOnly,
+    'actionCursor': ?actionCursor,
     'systemIsland': ?systemIsland,
   });
 

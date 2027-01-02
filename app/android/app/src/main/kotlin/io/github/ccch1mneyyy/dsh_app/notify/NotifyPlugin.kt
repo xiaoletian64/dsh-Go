@@ -161,6 +161,7 @@ class NotifyPlugin :
                     enabled = call.argument<Boolean>("enabled") != false,
                     packId = call.argument<String>("packId"),
                     agent = LiveContent.fromMap(call.argument<Map<*, *>>("activity"), args),
+                    hideDetails = call.argument<Boolean>("hideDetails"),
                     forceRefresh = forceRefresh,
                 )
                 result.success(null)

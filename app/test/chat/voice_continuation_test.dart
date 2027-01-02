@@ -113,7 +113,44 @@ void main() {
     expect(voiceErrorText(9), contains('权限'));
   });
 
-  for (final code in [1, 2, 3, 4, 8, 10, 12, 13, 14, 15, 777]) {
+  testWidgets('an unresponsive explicit service offers another mode without reopening the mic', (tester) async {
+    final rig = _Rig(mode: VoiceMode.system);
+    VoiceMessage? message;
+    rig.voice.onMessage = (value) => message = value;
+    await rig.voice.start();
+    rig.bridge.emit(const VoiceError(101));
+    rig.bridge.emit(const VoiceEnd());
+    await _flush(tester);
+    expect(message?.text, contains('没有响应'));
+    expect(message?.change, isTrue);
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.wire.calls, isEmpty);
+    expect(rig.bridge.calls.where((s) => s.startsWith('recorder:')), isEmpty);
+  });
+
+  for (final unavailable in [true, false]) {
+    testWidgets('a failed fallback keeps the last partial in the draft, model missing=$unavailable', (tester) async {
+      final rig = _Rig();
+      if (unavailable) {
+        rig.wire.catalog = () => readySpeechCatalog(phase: 'unprepared');
+      } else {
+        rig.bridge.recorderError = PlatformException(code: 'audio');
+      }
+      rig.input.value = const TextEditingValue(text: 'hello world', selection: TextSelection.collapsed(offset: 5));
+      await rig.voice.start();
+      rig.bridge.emit(const VoicePartial('new'));
+      await _flush(tester);
+      expect(rig.input.text, 'hello new world');
+      rig.bridge.emit(const VoiceError(5));
+      rig.bridge.emit(const VoiceEnd());
+      await _flush(tester);
+      expect(rig.voice.phase, VoicePhase.idle);
+      expect(rig.input.text, 'hello new world');
+      expect(rig.messages, isNotEmpty);
+    });
+  }
+
+  for (final code in [1, 2, 3, 4, 8, 10, 12, 13, 14, 15, 101, 777]) {
     testWidgets('automatic service failure $code retries once with the engine', (tester) async {
       final rig = _Rig();
       await rig.voice.start();
@@ -196,9 +233,9 @@ void main() {
     await rig.voice.cancel();
   });
 
-  testWidgets('no engine fallback provides both configuration routes and preserves draft', (tester) async {
+  testWidgets('no engine fallback offers both configuration routes and preserves selected text', (tester) async {
     final rig = _Rig(carrier: _Carrier(catalog: () => throw const DshTransportException('unavailable')));
-    rig.input.text = 'keep';
+    rig.input.value = const TextEditingValue(text: 'keep', selection: TextSelection(baseOffset: 0, extentOffset: 4));
     await rig.voice.start();
     rig.bridge.emit(const VoicePartial('temporary'));
     await tester.pump();

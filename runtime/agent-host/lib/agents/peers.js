@@ -34,8 +34,18 @@ const ABOUT = ['file_path', 'path', 'notebook_path', 'command', 'cmd', 'pattern'
 
 export class PeerError extends Error {}
 
+const sessionIdOf = key => key.slice(key.indexOf('/') + 1);
+
+// Authentication and transport failures leave the saved conversation intact.
+export function missingPeerSession(key, error) {
+  if (error?.code) return ['not-found', 'session/not-found', 'NOT_RESUMABLE'].includes(error.code);
+  const why = error?.message ?? error;
+  return why === 'no such session' || why === 'session not found' || why === `session "${sessionIdOf(key)}" not found`;
+}
+
 const isAsk = ctx => ctx?.state !== undefined;
 const open = ask => ask.state === 'open';
+const roomOf = ctx => ctx?.room ?? ctx?.root?.room;
 
 export class Peers {
   #drivers;
@@ -56,7 +66,9 @@ export class Peers {
 
   /**
    * A driver runs the sessions it `owns`, whose keys are `<agent>/<session>`: `open(agent, cwd,
-   * session)` opens one, or that one again, and gives its key, `deliver(key, id, text, images)` starts a turn with an input and pictures {name, mediaType, bytes}, `stop(key)` ends the
+   * session)` opens one, or that one again, and gives its key. `deliver(key, id, text, images, canSubmit)`
+   * starts a turn with an input and pictures {name, mediaType, bytes}. After any async preparation,
+   * check `canSubmit()` before submitting the input. `stop(key)` ends the
    * running one, `idle(key)`, `describe(key)` and `read(key)` tell about it, and `agents()`
    * lists who can be opened. It reports back through started/took/said/ended/gone.
    */
@@ -113,6 +125,11 @@ export class Peers {
 
   // ── for rooms ──────────────────────────────────────────────────────────────
 
+  /** Drivers publish again when their background probes finish. */
+  discover() {
+    for (const driver of this.#drivers) driver.discover?.();
+  }
+
   async around({ passive = false } = {}) {
     const agents = (await Promise.all(this.#drivers.map(driver => driver.agents({ passive }).catch(() => [])))).flat();
     const sessions = this.#drivers.flatMap(driver => driver.sessions()).map(session => {
@@ -120,6 +137,10 @@ export class Peers {
       return { ...session, ...(doing ? { doing } : {}), ...(still ? { still: heard } : {}) };
     });
     return { agents, sessions };
+  }
+
+  activeRoom(key) {
+    return roomOf(this.#parties.get(key)?.turn?.ctx);
   }
 
   describe(key) {
@@ -157,10 +178,28 @@ export class Peers {
     }
     for (const driver of this.#drivers) {
       if (!(await driver.agents()).some(({ id }) => id === agent)) continue;
-      if (key) try { return await (options ? driver.open(agent, cwd, key.slice(key.indexOf('/') + 1), options) : driver.open(agent, cwd, key.slice(key.indexOf('/') + 1))); } catch { afresh?.(); }
+      if (key) {
+        try {
+          return await driver.open(agent, cwd, sessionIdOf(key), options);
+        } catch (error) {
+          if (!missingPeerSession(key, error)) throw error;
+          afresh?.();
+        }
+      }
       return options ? driver.open(agent, cwd, undefined, options) : driver.open(agent, cwd);
     }
     throw new PeerError(`there is no ${agent} on this host`);
+  }
+
+  /** An explicit DSH provider is part of the room member's address. Older
+   * drivers may report only the bare model id or have no readback at all. */
+  modelProblem(key, expected) {
+    if (!expected?.includes('/') || !/^(?:dsh|dsh-desktop|acp:dsh)\//.test(key)) return;
+    const actual = this.describe(key)?.model;
+    if (actual === expected) return;
+    if (this.#driver(key)?.refusedModel?.(key) === expected || (actual && actual !== expected.slice(expected.indexOf('/') + 1))) {
+      return 'The selected model is not active. Check this member’s model and try again.';
+    }
   }
 
   /** Change the permission mode of a live session through its driver. */
@@ -191,6 +230,9 @@ export class Peers {
     const party = this.#parties.get(key);
     if (!party) return;
     party.inbox = party.inbox.filter(item => item.ctx !== ctx);
+    // A driver may still be loading tools, with no running turn for stop() to cancel yet.
+    const pending = party.delivery;
+    if (pending && (pending.ctx === ctx || pending.ctx?.root === ctx)) pending.halted = true;
     const about = party.turn?.ctx ?? party.delivery?.ctx;
     if (about && (about === ctx || about.root === ctx)) void Promise.resolve(this.#driver(key).stop(key)).catch(() => {});
   }
@@ -253,7 +295,7 @@ export class Peers {
 
   /** Its own to-do list, as `[{content, status}]`. */
   planned(key, items) {
-    if (this.#parties.has(key)) this.rooms?.planned(key, items);
+    if (this.#parties.has(key)) this.rooms?.planned(key, items, this.activeRoom(key));
   }
 
   said(key, text) {
@@ -288,7 +330,7 @@ export class Peers {
       if (outcome !== 'completed') this.#settle(turn.ctx, outcome, why);
       else if (mine.length === 0 && !party.inbox.some(({ kind, ask }) => kind === 'reply' && ask.ctx === turn.ctx)) this.#settle(turn.ctx, 'answered', turn.text);
     }
-    this.rooms?.ended(key, { outcome, text: turn.text, wakes: turn.wakes, why });
+    this.rooms?.ended(key, { outcome, text: turn.text, wakes: turn.wakes, why, activeRoom: roomOf(turn.ctx) });
     this.#deliver(party);
   }
 
@@ -313,6 +355,14 @@ export class Peers {
   async call(key, tool, args = {}, signal) {
     signal?.throwIfAborted();
     const party = this.#party(key);
+    // A manually resumed DSH session can load the hub after turn/start.
+    // Check once, after the saved seats are available, even for a cold start.
+    if (this.rooms && !party.checkedSeats) {
+      await this.rooms.ready;
+      signal?.throwIfAborted();
+      this.rooms.resumed?.(key);
+      party.checkedSeats = true;
+    }
     party.turn ??= { ctx: party.next?.ctx, wakes: party.next?.wakes ?? [], text: '', held: [], heard: Date.now() };
     switch (tool) {
       case 'peers': return this.#list(key);
@@ -364,7 +414,7 @@ export class Peers {
       return `${replyTo} is answered, back to ${this.#name(ask.from)}.`;
     }
     if (typeof to !== 'string' || !to) throw new PeerError('say whom it is for (`to`), or which ask it answers (`reply_to`)');
-    const { turn } = party, activeRoom = turn.ctx?.room;
+    const { turn } = party, activeRoom = roomOf(turn.ctx);
     // Capture the causal stack before opening a room member or resuming a session.
     const ctx = turn.held.findLast(open) ?? (turn.ctx ??= { spent: 0 }), root = ctx.root ?? ctx;
     const checkSender = key => {
@@ -492,7 +542,11 @@ export class Peers {
     const ask = inbox.find(item => item.kind === 'ask'), last = lastWake(inbox, turn.ctx);
     party.inbox = inbox.filter(item => {
       if (item.kind === 'note') parts.push(this.#noted(item));
-      else if (item.kind === 'wake' && item.ctx === turn.ctx) { turn.wakes.push(item); parts.push(words(item, last)); }
+      else if (item.kind === 'wake' && item.ctx === turn.ctx) {
+        const problem = item.modelProblem?.();
+        if (problem) this.rooms?.refused(party.key, item, problem);
+        else { turn.wakes.push(item); parts.push(words(item, last)); }
+      }
       else if (item.kind === 'reply' && (item.ask.ctx === active || item.ask.ctx === turn.ctx || (item.retry && !isAsk(item.ask.ctx)))) {
         parts.push(this.#answered(item.ask));
       } else if (item === ask) {
@@ -619,7 +673,7 @@ export class Peers {
       if (party.delivery !== delivery) return;
       party.delivery = undefined;
       for (let i = undo.length - 1; i >= 0; i--) undo[i]();
-      this.#logger?.warn?.(`peers: ${party.key} did not take a message (${reason})`);
+      if (!delivery.halted) this.#logger?.warn?.(`peers: ${party.key} did not take a message (${reason})`);
       // A declined batch stays pending until an idle notification. Never auto-replay an ambiguous submission.
       if (unknown) {
         for (const item of replies) if (item.kind === 'reply') {
@@ -633,11 +687,17 @@ export class Peers {
       const retry = !unknown && replies.some(item => item.kind === 'reply');
       if (isAsk(ctx) && open(ctx) && !retry) this.#settle(ctx, 'failed', reason);
       for (const wake of wakes) this.rooms?.refused(party.key, wake, reason);
-      if (!retry) this.#deliver(party);
+      if (!retry && this.#parties.get(party.key) === party) this.#deliver(party);
     };
     delivery.fail = fail;
+    // A queued wake may outlive the model it was prepared with.
+    for (const wake of wakes) {
+      const problem = wake.modelProblem?.();
+      if (problem) return fail(problem);
+    }
     // Pictures that came with a wake go on as images; a driver whose agent cannot see them leaves them to the paths in the words.
-    driver.deliver(party.key, delivery.id, parts.join('\n\n'), wakes.flatMap(wake => wake.images ?? [])).then(({ accepted, reason }) => {
+    const canSubmit = () => !delivery.halted && this.#parties.get(party.key)?.delivery === delivery;
+    driver.deliver(party.key, delivery.id, parts.join('\n\n'), wakes.flatMap(wake => wake.images ?? []), canSubmit).then(({ accepted, reason }) => {
       if (!accepted) fail(reason ?? 'it was refused');
       else if (undo.length > 0 || wakes.length > 0) this.rooms?.delivered?.(party.key);
     }, error => fail(error.message, true));

@@ -7,11 +7,7 @@ enum CommunityMarketSourceId { dshMarketPro, dshfind }
 
 /// One community discovery source and its ordered fallback mirrors.
 class CommunityMarketSource {
-  const CommunityMarketSource({
-    required this.id,
-    required this.storageKey,
-    required this.urls,
-  });
+  const CommunityMarketSource({required this.id, required this.storageKey, required this.urls});
 
   final CommunityMarketSourceId id;
 
@@ -305,9 +301,7 @@ Future<MarketCatalog> fetchCommunityMarket(
   Object? failure;
   for (final url in source.urls) {
     try {
-      final tag = cached != null && (cached.mirrorUrl == null || cached.mirrorUrl == url.toString())
-          ? cached.etag
-          : null;
+      final tag = cached?.mirrorUrl == url.toString() ? cached?.etag : null;
       var file = await get(url, etag: tag);
       String text;
       MarketCatalog catalog;
@@ -333,7 +327,7 @@ Future<MarketCatalog> fetchCommunityMarket(
       await cache?.write(source.id, (text: text, etag: file.etag, mirrorUrl: url.toString(), at: clock()));
       return catalog;
     } on Object catch (error) {
-      failure = error;
+      if (failure == null || _notPublished(failure)) failure = error;
     }
   }
   if (cached != null) {
@@ -365,7 +359,7 @@ final communityMarketFetcherProvider = Provider<CommunityMarketFetcher>((ref) {
         try {
           return MarketCatalog(await indexFetcher(url));
         } on Object catch (error) {
-          failure = error;
+          if (failure == null || _notPublished(failure)) failure = error;
         }
       }
       throw failure!;
@@ -463,7 +457,14 @@ class MarketEntry {
 
   /// Every whitespace-separated term is a substring (works for Chinese
   /// without tokenizing: "小说 写作" matches "小说创作…写作").
-  bool matches(List<String> terms) => terms.every(haystack.contains);
+  bool matches(List<String> terms) => terms.every((term) {
+    if (haystack.contains(term)) return true;
+    // Include install references only for spec-shaped searches. Indexing
+    // every URL and commit would bury short ordinary queries in noise.
+    if (!term.contains('/') && !term.contains('@')) return false;
+    return plugin.latest.installTarget(name).spec.toLowerCase().contains(term) ||
+        (plugin.repositoryUrl?.toLowerCase().contains(term) ?? false);
+  });
 }
 
 /// The two curated tiers inside the official index.
@@ -481,14 +482,20 @@ class MarketCatalog {
             webOnly: isWebOnlyPlugin(plugin, index),
             categoryTitle: index.categories[plugin.category]?.title.resolve('zh'),
             category: index.categories[plugin.category],
-            labels: [
-              for (final id in plugin.labels) ?index.labels[id],
-            ],
+            labels: [for (final id in plugin.labels) ?index.labels[id]],
             listing: listings[plugin.name]?.version == plugin.latest.version ? listings[plugin.name] : null,
           ),
       ];
 
   MarketCatalog._(this.index, this.entries);
+
+  /// Keep the active source's versions, risk metadata, and order.
+  MarketCatalog onlyPackages(Set<String>? packages) => packages == null
+      ? this
+      : MarketCatalog._(index, [
+          for (final entry in entries)
+            if (packages.contains(entry.name)) entry,
+        ]);
 
   /// [all] with [official]'s entry in place of its own for the same package
   /// (the pinned version and its risk), and the official entries [all]
@@ -572,13 +579,21 @@ typedef OfficialMarketFetcher = Future<MarketCatalog> Function();
 bool _notPublished(Object? error) => error is MarketFetchException && error.statusCode == 404;
 
 /// The last official catalog that read well, kept between sessions.
-typedef _OfficialCopy = ({String index, String? indexTag, String sidecar, String? sidecarTag, DateTime at});
+typedef _OfficialCopy = ({
+  String? base,
+  String index,
+  String? indexTag,
+  String sidecar,
+  String? sidecarTag,
+  DateTime at,
+});
 
 Future<_OfficialCopy?> _readOfficialCopy() async {
   try {
     final json =
         jsonDecode((await SharedPreferences.getInstance()).getString(_officialCopyKey)!) as Map<String, Object?>;
     return (
+      base: json['base'] as String?,
       index: json['index']! as String,
       indexTag: json['indexTag'] as String?,
       sidecar: json['sidecar']! as String,
@@ -595,6 +610,7 @@ Future<void> _writeOfficialCopy(_OfficialCopy copy) async {
     await (await SharedPreferences.getInstance()).setString(
       _officialCopyKey,
       jsonEncode({
+        'base': copy.base,
         'index': copy.index,
         'indexTag': copy.indexTag,
         'sidecar': copy.sidecar,
@@ -638,6 +654,7 @@ Future<MarketCatalog> _readOfficial(String base, MarketFileFetcher get, _Officia
   final catalog = await _officialCatalog(index, sidecar);
   if (sidecarText != null && catalog.entries.every((e) => e.listing != null)) {
     await _writeOfficialCopy((
+      base: base,
       index: index,
       indexTag: indexFile.etag,
       sidecar: sidecarText,
@@ -654,19 +671,28 @@ Future<MarketCatalog> _readOfficial(String base, MarketFileFetcher get, _Officia
 /// still current); else, offline, the copy at any age. Without a copy, an
 /// index published nowhere (404) is an empty market and other failures fail.
 Future<MarketCatalog> fetchOfficialMarket({MarketFileFetcher get = fetchMarketFile, bool refresh = false}) async {
-  final copy = await _readOfficialCopy();
-  if (copy != null && !refresh && DateTime.now().difference(copy.at) < officialMarketFresh) {
-    return _officialCatalog(copy.index, parseMarketSidecarText(copy.sidecar));
+  var copy = await _readOfficialCopy();
+  MarketCatalog? cached;
+  if (copy != null) {
+    try {
+      cached = await _officialCatalog(copy.index, parseMarketSidecarText(copy.sidecar));
+      if (!refresh && DateTime.now().difference(copy.at) < officialMarketFresh) return cached;
+    } on MarketIndexException {
+      // A 304 cannot repair a damaged body. Ask for a fresh pair instead.
+      copy = null;
+    }
   }
   Object? failure;
   for (final base in officialMarketBases) {
     try {
-      return await _readOfficial(base, get, copy);
+      // ETags are scoped to the URL that served the files.
+      return await _readOfficial(base, get, copy?.base == base ? copy : null);
     } on Object catch (error) {
-      failure = error;
+      // Only call the catalog unpublished when every origin returned 404.
+      if (failure == null || _notPublished(failure)) failure = error;
     }
   }
-  if (copy != null) return _officialCatalog(copy.index, parseMarketSidecarText(copy.sidecar));
+  if (cached != null) return cached;
   if (_notPublished(failure)) {
     return MarketCatalog(MarketIndex(url: Uri.parse(officialIndexUrl), title: LocalizedText.plain('go.chimneys.ai')));
   }
@@ -872,17 +898,13 @@ class MarketBrowseState {
   MarketFilter filterFor(MarketView which) =>
       (which == MarketView.official ? official : community).copyWith(query: query);
 
-  MarketBrowseState copyWith({
-    MarketView? view,
-    String? query,
-    MarketFilter? official,
-    MarketFilter? community,
-  }) => MarketBrowseState(
-    view: view ?? this.view,
-    query: query ?? this.query,
-    official: official ?? this.official,
-    community: community ?? this.community,
-  );
+  MarketBrowseState copyWith({MarketView? view, String? query, MarketFilter? official, MarketFilter? community}) =>
+      MarketBrowseState(
+        view: view ?? this.view,
+        query: query ?? this.query,
+        official: official ?? this.official,
+        community: community ?? this.community,
+      );
 }
 
 class MarketBrowseController extends Notifier<MarketBrowseState> {
@@ -912,8 +934,7 @@ class MarketBrowseController extends Notifier<MarketBrowseState> {
     }
   }
 
-  void setScope(OfficialMarketScope scope) =>
-      state = state.copyWith(official: state.official.copyWith(scope: scope));
+  void setScope(OfficialMarketScope scope) => state = state.copyWith(official: state.official.copyWith(scope: scope));
 
   void setCategory(String? category) => _updateActive((f) => f.copyWith(category: () => category));
 
@@ -923,14 +944,12 @@ class MarketBrowseController extends Notifier<MarketBrowseState> {
     return f.copyWith(tags: Set.unmodifiable(next));
   });
 
-  void setShowWebOnly(bool show) =>
-      state = state.copyWith(community: state.community.copyWith(showWebOnly: show));
+  void setShowWebOnly(bool show) => state = state.copyWith(community: state.community.copyWith(showWebOnly: show));
 
   void setSort(MarketSort sort) => _updateActive((f) => f.copyWith(sort: sort));
 
-  void resetFilters() => _updateActive(
-    (f) => f.copyWith(category: () => null, tags: const {}, scope: OfficialMarketScope.all),
-  );
+  void resetFilters() =>
+      _updateActive((f) => f.copyWith(category: () => null, tags: const {}, scope: OfficialMarketScope.all));
 }
 
 final marketBrowseProvider = NotifierProvider<MarketBrowseController, MarketBrowseState>(MarketBrowseController.new);
@@ -949,11 +968,7 @@ List<MarketEntry> _sortMarketEntries(
   statsOf: (entry) {
     final base = stats?.pluginStats(entry.name);
     if (engagement == null) return base;
-    return engagement.resolve(
-      pluginStatsTarget(entry.name),
-      base,
-      snapshotGeneratedAt: stats?.generatedAt,
-    );
+    return engagement.resolve(pluginStatsTarget(entry.name), base, snapshotGeneratedAt: stats?.generatedAt);
   },
   dateOf: (entry) => entry.plugin.latest.published,
 );

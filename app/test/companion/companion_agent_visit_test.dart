@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:clock/clock.dart' as clocks;
 import 'package:dsh_app/companion/companion_agent.dart';
+import 'package:dsh_app/companion/companion_agent_photo_tools.dart';
 import 'package:dsh_app/companion/companion_agent_task_ui.dart';
 import 'package:dsh_app/companion/companion_hive.dart' show companionHiveAutoApproveProvider;
 import 'package:dsh_app/companion/companion_hive_tools.dart' show companionHiveBasicTools, companionHiveTools;
@@ -35,6 +36,7 @@ import 'package:dsh_app/companion/companion_state.dart';
 import 'package:dsh_app/companion/companion_voice.dart' show CompanionPhoneLines;
 import 'package:dsh_app/companion/companion_widget.dart';
 import 'package:dsh_app/state/android_features.dart';
+import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart' show chatProvider;
 import 'package:dsh_app/notify/chat_alerts.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
@@ -393,6 +395,7 @@ class _FirstScreenVisit {
     int? snapshotLimit,
     Future<void> Function()? beforeHistory,
     int Function()? historyStatus,
+    int? historyLimit,
     bool hive = false,
     bool hiveAdmin = false,
     void Function(Set<String>)? offered,
@@ -418,6 +421,14 @@ class _FirstScreenVisit {
         final query = Map<String, Object?>.from(args['request']! as Map);
         historyReads.add(query);
         await beforeHistory?.call();
+        if (historyLimit != null && (query['maxMessages'] as int) > historyLimit) {
+          request.response.write(jsonEncode({
+            'type': 'server-response', 'rpcId': envelope['rpcId'],
+            'result': {'ok': false, 'error': {'code': 'RESPONSE_TOO_LARGE', 'message': 'limit'}},
+          }));
+          await request.response.close();
+          return;
+        }
         final status = historyStatus?.call() ?? 200;
         if (status != 200) {
           request.response.statusCode = status;
@@ -895,6 +906,7 @@ class _ScreenSamplePort {
   String? silentReason;
   Map<String, Object?> visionSettings = const {};
   Map<String, Object?>? image;
+  Map? imageArgs;
   int seriousUsed;
   int seriousPermitCalls = 0;
   int finishCalls = 0;
@@ -976,6 +988,7 @@ class _ScreenSamplePort {
         if (args?['validate'] != null) {
           return {'status': valid && (args?['require_idle'] != true || userBusy == false) ? 'valid' : 'stale'};
         }
+        if (args?['image'] == true) imageArgs = args;
         samples++;
         if (sampleStatus != 'observed') return {'status': sampleStatus};
         latest = sampleId(samples);
@@ -1942,7 +1955,7 @@ void main() {
         visit = await _Visit.open([_message(words: '灯还亮着。')], memoryPath: path);
         await _screenStoryResident(visit, _AmbientUi()).openMemory();
         if (nextAction == 'submit') {
-          await visit.attachment.submit(newer);
+          await expectLater(visit.attachment.submit(newer), completion(isFalse));
           expect(visit.ui.failures.single.error, isA<SqliteException>().having((e) => e.resultCode, 'busy', SqlError.SQLITE_BUSY));
           expect(visit.ui.failures.single.retry, newer);
           expect(visit.requests, isEmpty);
@@ -1952,7 +1965,7 @@ void main() {
         side.close();
       }
       if (nextAction == 'submit') {
-        await visit.attachment.submit(newer);
+        await expectLater(visit.attachment.submit(newer), completion(isTrue));
         expect(visit.attachment.error, isNull);
         expect(visit.requests, hasLength(1));
         expect(jsonEncode(visit.requests.single['messages']), contains(original));
@@ -2819,10 +2832,11 @@ void main() {
   });
 
   for (final route in ['Light', 'Host']) {
-    for (final first in ['journal', 'archive']) {
-      test('a confirmed $route reply survives two write locks when the $first opens first',
+    for (final (first, broken) in [('journal', false), ('archive', false), ('journal', true)]) {
+      test('a confirmed $route reply survives two write locks when the $first opens first (broken: $broken)',
           () => HttpOverrides.runWithHttpOverrides(() async {
-        const question = '船边的白点是什么？', words = '我看见一只水鸟。';
+        const question = '船边的白点是什么？';
+        final words = broken ? '船上\u0000有鲸🐋\uD800。' : '我看见一只水鸟。';
         final dir = Directory.systemTemp.createTempSync('dual-chat-writers-');
         addTearDown(() => dir.deleteSync(recursive: true));
         final path = '${dir.path}/memory.sqlite';
@@ -2868,7 +2882,8 @@ void main() {
         }
         final source = visit.userSource;
         final id = "reply:${source['id']}:$request";
-        final fullText = host ? '$words\n里面有三行。' : words;
+        final savedWords = broken ? '船上�有鲸🐋�。' : words;
+        final fullText = host ? '$savedWords\n里面有三行。' : savedWords;
         ResultSet current() => main.select('SELECT text FROM memory_messages WHERE id=?', [id]);
         ResultSet attempts() => side.select('SELECT request_id FROM attempts');
         try {
@@ -4839,10 +4854,22 @@ void main() {
     });
   }
 
+  test('#2152 voice and room submissions receive only their own delivery result', () async {
+    final visit = await _Visit.open([_message(words: '听见了。')]);
+    final first = visit.attachment.submit('第一句');
+    await expectLater(visit.attachment.submit('第二句', voiceCall: true), completion(isFalse));
+    await expectLater(first, completion(isTrue));
+    expect(visit.ui.commits, ['第一句']);
+    expect(visit.userSource['text'], '第一句');
+    visit.attachment.detach();
+    await expectLater(visit.attachment.submit('第三句', voiceCall: true), completion(isFalse));
+    expect(visit.requests, hasLength(1));
+  });
+
   test('offline full mode without a phone key reports the host failure before any phone model request', () async {
     final visit = await _Visit.open([], apiKey: '');
     await visit.container.read(companionModeProvider.notifier).choose(CompanionMode.full);
-    await visit.attachment.submit(_raw);
+    await expectLater(visit.attachment.submit(_raw), completion(isTrue));
     expect(visit.ui.failures.single.error, isA<CompanionHostError>()
         .having((error) => error.hostFailure, 'host failure', CompanionHostFailure.disconnected));
     expect(visit.ui.fallbacks, isEmpty);
@@ -6482,6 +6509,49 @@ void main() {
       expect(ambient.presented.where((line) => line.text == quip), hasLength(1));
       expect(native.seriousPermitCalls, 1, reason: 'ordinary cancellation did not make the cached quip new');
       expect(visit.memory.store.messages(), hasLength(9));
+    } finally {
+      if (!native.releaseNote.isCompleted) native.releaseNote.complete();
+      observer.dispose();
+      await pumpEventQueue();
+      native.close();
+      resident.close();
+      await visit.close();
+    }
+  });
+
+  test('silent screen observation records the category without adding a chat line', () async {
+    final native = _ScreenSamplePort(frequency: 'silent');
+    final visit = await _Visit.open([
+      _message(words: jsonEncode({'scene': 'video', 'salience': 1, 'quip': '即使模型返回这句也不应显示。'})),
+    ]);
+    const character = CompanionCharacter(name: '伙伴');
+    const sourceKey = 'builtin:companion/whale-girl';
+    visit.attachment.updateCharacter(character, const CompanionMoves(), sourceKey: sourceKey);
+    final ambient = _AmbientUi();
+    final resident = visit.agent.retainAlwaysOn(
+      root: Future.value(visit.root),
+      character: character,
+      moves: const CompanionMoves(),
+      sourceKey: sourceKey,
+      ui: ambient,
+      mapHandoff: CompanionMapHandoff(visit.container.read(companionMapsProvider)),
+    );
+    native.install();
+    final observer = CompanionScreenObserver(agent: visit.agent);
+    try {
+      observer.start();
+      await native.noted.future.timeout(const Duration(seconds: 5));
+      native.releaseNote.complete();
+      await _until(() => native.finished.isNotEmpty);
+      expect(native.finished.single['outcome'], 'skipped');
+      expect(native.notes, 1);
+      expect(native.seriousPermitCalls, 0);
+      expect(ambient.presented, isEmpty);
+      expect(visit.memory.store.messages(), isEmpty);
+      final body = visit.requests.single;
+      final input = jsonDecode(((body['messages']! as List).single as Map)['content']! as String) as Map;
+      expect(input.keys, ['screen_observation']);
+      expect((input['screen_observation'] as Map)['frequency'], 'silent');
     } finally {
       if (!native.releaseNote.isCompleted) native.releaseNote.complete();
       observer.dispose();
@@ -11271,6 +11341,94 @@ void main() {
     }, _Loopback()));
   }
 
+  for (final reselect in [false, true]) {
+    test(
+      'Full room photos retain the Host retry only for the same selection (reselect: $reselect)',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        const room = 'first-screen-session', ask = '这是什么？';
+        final fixture = await _FirstScreenVisit.open();
+        final visit = fixture.visit, peer = fixture.peer;
+        fixture.bindings.binding = const CompanionBinding(room);
+        var accepted = 0;
+        CompanionRoomPhotos choose() => CompanionRoomPhotos(
+          owner: (host: HostRef.local, sshTarget: null),
+          sessionId: room,
+          items: [DraftAttachment.sniff('garden.png', base64Decode('iVBORw0KGgo='))],
+          onAccepted: () => accepted++,
+        );
+        final photos = choose();
+        peer.dropNext = true;
+        await visit.attachment.submit(ask, photos: photos);
+        expect(accepted, 0);
+        expect(visit.ui.failures.single.retry, ask);
+        await visit.attachment.submit(ask, photos: reselect ? choose() : photos);
+        expect(accepted, 1);
+        expect(peer.prompts.map((p) => p.session), [room, room]);
+        expect(peer.prompts.first.requestId == peer.prompts.last.requestId, !reselect);
+        for (final sent in peer.promptImages) {
+          expect(sent.single.name, 'garden.png');
+          expect(sent.single.mediaType, 'image/png');
+          expect(sent.single.base64Data, 'iVBORw0KGgo=');
+        }
+        final history = visit.memory.store.messages();
+        expect(history.where((row) => row['text'] == ask), hasLength(reselect ? 2 : 1));
+        expect(history.last['text'], '会话回复');
+        expect(history.toString(), isNot(contains('garden.png')));
+        expect(history.toString(), isNot(contains('iVBORw0KGgo=')));
+      }, _Loopback()),
+    );
+  }
+
+  for (final changed in ['owner', 'before send', 'during prepare']) {
+    test(
+      'Full room photos stay off a replacement target or session ($changed)',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        const room = 'first-screen-session';
+        final fixture = await _FirstScreenVisit.open();
+        fixture.bindings.binding = CompanionBinding(changed == 'before send' ? 'other-session' : room);
+        if (changed == 'during prepare') fixture.bindings.replacement = 'other-session';
+        final photos = CompanionRoomPhotos(
+          owner: (host: changed == 'owner' ? const HostRef.ssh('other') : HostRef.local, sshTarget: null),
+          sessionId: room,
+          items: [DraftAttachment.sniff('garden.png', base64Decode('iVBORw0KGgo='))],
+          onAccepted: () => fail('The draft still belongs to its original session'),
+        );
+        await fixture.visit.attachment.submit('这是什么？', photos: photos);
+        expect(fixture.peer.prompts, isEmpty);
+        expect(fixture.visit.ui.failures, hasLength(1));
+        expect(fixture.visit.ui.fallbacks, isEmpty);
+      }, _Loopback()),
+    );
+  }
+
+  for (final full in [false, true]) {
+    test(
+      'chat preserves printable words around invalid model text across reopen (Full: $full)',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        const user = '今天看见了什么？';
+        const raw = '[动作:点头]这艘\u0000船\uD800边有鲸🐋\uDC00。';
+        const readable = '[动作:点头]这艘�船�边有鲸🐋�。';
+        final directory = Directory.systemTemp.createTempSync('chat-reply-');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final path = '${directory.path}/memory.sqlite';
+        final fixture = full ? await _FirstScreenVisit.open(memoryPath: path) : null;
+        if (fixture != null) {
+          fixture.bindings.binding = const CompanionBinding('first-screen-session');
+          fixture.peer.scriptedWords[user] = raw;
+        }
+        final visit = fixture?.visit ?? await _Visit.open([_message(words: raw)], memoryPath: path);
+        await visit.attachment.submit(user);
+        await pumpEventQueue();
+        final shown = visit.attachment.text;
+        await visit.close();
+        final reopened = await _Visit.open([], memoryPath: path);
+        expect(reopened.memory.store.messages().map((row) => row['text']), [user, readable]);
+        expect(shown, readable);
+        expect(visit.ui.failures, isEmpty);
+      }, _Loopback()),
+    );
+  }
+
   for (final locked in [false, true]) {
     test('a committed Full session reply reaches phone history after a brief write lock (locked: $locked)',
         () => HttpOverrides.runWithHttpOverrides(() async {
@@ -11563,7 +11721,7 @@ void main() {
       const session = 'first-screen-session';
       final historyReady = Completer<void>();
       final fixture = await _FirstScreenVisit.open(
-        commitScreenLines: true, snapshotLimit: 2, beforeHistory: () => historyReady.future,
+        commitScreenLines: true, snapshotLimit: 2, historyLimit: 250, beforeHistory: () => historyReady.future,
       );
       fixture.bindings.binding = const CompanionBinding(session);
       final seen = [fixture.screen(1, _now - 3000, host: session), fixture.screen(2, _now - 2000, host: session)];
@@ -11588,7 +11746,8 @@ void main() {
         expect(fixture.peer.prompts, isEmpty);
         historyReady.complete();
         await pending;
-        expect(fixture.historyReads.map((query) => query['beforeSeq']), [4, 2]);
+        expect(fixture.historyReads.map((query) => query['maxMessages']), [500, 250, 250]);
+        expect(fixture.historyReads.map((query) => query['beforeSeq']), [4, 4, 2]);
         expect(fixture.historyReads.map((query) => query['throughSeq']), everyElement(5));
         expect(fixture.writes.map((row) => row['id']), [missing['id']]);
         final chat = fixture.visit.container.read(chatProvider(session));
@@ -11598,7 +11757,7 @@ void main() {
         await fixture.visit.attachment.submit('还有后来那句。');
         expect(fixture.writes.map((row) => row['id']), [missing['id'], laterMissing['id']],
             reason: 'cache every durable id on a read page, including a later phone-copy candidate');
-        expect(fixture.historyReads, hasLength(2), reason: 'already read older pages are not scanned on every send');
+        expect(fixture.historyReads, hasLength(3), reason: 'already read older pages are not scanned on every send');
         expect(fixture.peer.prompts, hasLength(2));
         expect(fixture.visit.ui.failures, isEmpty);
       } finally {
@@ -11939,6 +12098,33 @@ void main() {
   );
 
   test(
+    'full mode sends an edited persona with the next user message on the same live session',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      final fixture = await _FirstScreenVisit.open();
+      final visit = fixture.visit;
+      final persona = visit.container.read(companionPersonaProvider.notifier);
+      await persona.ready;
+      await persona.set(const CompanionPersonaSettings(custom: '你喜欢看海。', callMe: '小舟'));
+      await visit.attachment.submit('我们聊聊。');
+      expect((fixture.preparations.single['profile'] as Map)['persona'], contains('你喜欢看海。'));
+      await persona.set(const CompanionPersonaSettings(custom: '你喜欢看星星。', callMe: '小光'));
+      await visit.attachment.submit('继续。');
+      final update = fixture.preparations.last;
+      expect(fixture.peer.prompts.map((p) => p.session).toSet(), hasLength(1));
+      expect(fixture.peer.prompts.map((p) => p.text), ['我们聊聊。', '继续。']);
+      expect(update['requestId'], fixture.peer.prompts.last.requestId);
+      expect(update['expectedProfileRevision'], 1);
+      final profile = update['profile'] as Map;
+      expect(profile['persona'], contains('你喜欢看星星。'));
+      expect(profile['persona'], isNot(contains('你喜欢看海。')));
+      expect(profile['callMe'], '小光');
+      await visit.attachment.submit('还有呢？');
+      expect(fixture.preparations.last.containsKey('profile'), isFalse);
+      expect(visit.ui.failures, isEmpty);
+    }, _Loopback()),
+  );
+
+  test(
     'failed phone preparation leaves first-binding screen history unsent and is not replayed on retry',
     () => HttpOverrides.runWithHttpOverrides(() async {
       var preparations = 0;
@@ -12171,6 +12357,8 @@ void main() {
                 'capability': {
                   'noTools': true,
                   'transientImage': 'jpeg-512-inline',
+                  'maxImageSide': 1024,
+                  'maxImageBytes': 240000,
                   'physicalDispatch': 'fetch-invoked',
                   'rawUsage': 'deepseek-messages-cumulative',
                   'maxPhysicalRequests': 1,
@@ -12223,6 +12411,7 @@ void main() {
             },
             {'type': 'dispatch', 'requestId': id, 'atMs': _now, 'boundary': 'fetch-invoked'},
             {'type': 'text', 'requestId': id, 'text': switch (behavior) {
+              'photo' => '海边路牌上写着灯塔。',
               'invalid-json' => '这一眼没有返回分类 JSON',
               'unrelated-json' => jsonEncode({'error': 'could not read the image'}),
               'bad-fields' => jsonEncode({'scene': 'reading'}),
@@ -12699,6 +12888,7 @@ void main() {
           'vision_selection': selection.toJson(),
         });
         expect(vision?.available, isTrue);
+        expect(vision?.limits.maxSide, 512, reason: 'detail stays opt-in on a newer host too');
         expect(visionQueries, [
           {'kind': 'screen', 'provider': selection.provider, 'model': selection.model},
         ]);
@@ -12889,6 +13079,10 @@ void main() {
         final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         messenger.setMockMethodCallHandler(phone, (call) async {
           if (call.method != 'companionScreenState') return null;
+          if (call.arguments case {'op': 'configure', 'vision_detail': final bool detail}) {
+            nativeState['vision_detail'] = detail;
+            nativeState['generation'] = (nativeState['generation']! as int) + 1;
+          }
           if (call.arguments case {'op': 'configure', 'vision_enabled': final bool enabled}) {
             nativeState['vision_enabled'] = enabled;
             nativeState['generation'] = (nativeState['generation']! as int) + 1;
@@ -12946,6 +13140,48 @@ void main() {
         try {
           await observer.refresh();
           expect(observer.state.value['vision_status'], 'available');
+          // An explicit album question can use a longer reply than a passive
+          // screen classification, without sending room history or retrying.
+          await observer.configure(visionDetail: true);
+          visionBehavior = 'photo';
+          final beforePhoto = visionRequests.length, queries = visionQueries.length;
+          final pixels = {
+            'mime_type': 'image/jpeg',
+            'width': 1024,
+            'height': 512,
+            'bytes': base64Decode('/9j/wAALCAIABAABAREA/9k='),
+          };
+          const media = MethodChannel('dsh/media');
+          messenger.setMockMethodCallHandler(media, (call) async {
+            expect(call.method, 'readPhoto');
+            expect(call.arguments, {'id': '41', 'maxEdge': 1024, 'maxBytes': 240000});
+            return pixels;
+          });
+          try {
+            final album = CompanionAgentPhotoTools(
+              describe: (read, question) => visit.agent.describePhoto(
+                owner: visit.memory,
+                read: read,
+                question: question,
+                isCurrent: () => true,
+              ),
+            );
+            final view = await album.bindings.last.execute(
+              const CompanionAgentToolCall(
+                id: 'view',
+                name: 'photo_view',
+                input: {'id': '41', 'question': '路牌上写了什么？'},
+              ),
+            );
+            expect((jsonDecode(view.content) as Map)['description'], '海边路牌上写着灯塔。');
+          } finally {
+            messenger.setMockMethodCallHandler(media, null);
+          }
+          expect(visionQueries, hasLength(queries + 1), reason: 'the same capability read supplies both limits');
+          expect((visionRequests.last['image'] as Map)['width'], 1024);
+          expect(visionRequests, hasLength(beforePhoto + 1));
+          expect(visionRequests.last['maxTokens'], 1024);
+          expect(jsonDecode(visionRequests.last['input']! as String), {'question': '路牌上写了什么？'});
           for (final behavior in ['http-error', 'incomplete', 'invalid-json', 'unrelated-json']) {
             await expectTextFallback(behavior);
             final status = behavior == 'http-error' ? 'available' : 'failed';
@@ -13052,9 +13288,12 @@ void main() {
             observer.start();
             await _until(() => native.reportedReasons.contains('request_failed'));
             await _until(() => native.samples >= 2);
-            native.image = {'mime_type': 'image/jpeg', 'width': 1, 'height': 1, 'bytes': base64Decode(imageData)};
+            native.image = pixels;
             await _until(() => native.finishCalls > 0);
+            expect(native.imageArgs?['max_side'], 1024);
+            expect(native.imageArgs?['max_bytes'], 240000);
             expect(visionRequests, hasLength(pictures + 1));
+            expect((visionRequests.last['image'] as Map)['width'], 1024);
             expect(visit.requests, hasLength(texts + 1),
                 reason: 'identical text was already classified while waiting for a picture');
           } finally {

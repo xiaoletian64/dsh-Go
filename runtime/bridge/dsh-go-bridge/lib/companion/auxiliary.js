@@ -145,7 +145,7 @@ function validateScreen(value) {
       !Number.isSafeInteger(value.maxTokens) || value.maxTokens < 1 || value.maxTokens > 3000 ||
       !fields(image, ['mediaType', 'width', 'height', 'data']) || image.mediaType !== 'image/jpeg' ||
       !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) ||
-      image.width < 1 || image.width > 512 || image.height < 1 || image.height > 512 ||
+      image.width < 1 || image.width > 1024 || image.height < 1 || image.height > 1024 ||
       typeof image.data !== 'string' || image.data.length < 4 || image.data.length > 1398104) {
     throw failure(400, 'invalid-request', 'Invalid transient screen request');
   }
@@ -327,6 +327,10 @@ export function createCompanionAuxiliaryRoutes({ ctx, send, readJson, instanceId
       record.agent = target.agent;
       if (!target.capability || typeof target.llm.prepareCompanionAuxiliaryCall !== 'function') throw failure(422, 'unavailable', 'This provider has no callable auxiliary model transport');
       if (body.kind === 'agent' && !agentSupported(target.capability)) throw failure(422, 'unavailable', 'This Host has no callable companion Agent transport');
+      if (body.kind === 'screen' && (Math.max(body.image.width, body.image.height) > (target.capability.maxImageSide ?? 512) ||
+          Buffer.byteLength(body.image.data, 'base64') > (target.capability.maxImageBytes ?? 1048576))) {
+        throw failure(422, 'image-limit', 'Transient image exceeds the selected model limits');
+      }
       record.rawUsageAvailable = target.capability.rawUsage === 'deepseek-messages-cumulative';
       guard = () => { controller.signal.throwIfAborted(); target.guard(); };
       guard();

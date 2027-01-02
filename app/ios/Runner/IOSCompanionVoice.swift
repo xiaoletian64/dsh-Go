@@ -3,6 +3,7 @@ import CoreFoundation
 import Darwin
 import Flutter
 import Foundation
+import UIKit
 
 /// The existing dsh/companion_voice contract. Text-to-speech and fetched clips
 /// are separate output domains, as on Android. Admission and events run on
@@ -14,6 +15,8 @@ final class IOSCompanionVoice {
   private let channel: FlutterMethodChannel
   private let engine: IOSCompanionVoiceEngine
   private var timer: Timer?
+  private var scheduledDeadline: TimeInterval?
+  private var observers: [NSObjectProtocol] = []
   private var disposed = false
 
   init(messenger: any FlutterBinaryMessenger,
@@ -29,6 +32,11 @@ final class IOSCompanionVoice {
       self.channel.invokeMethod("event", arguments: event.arguments)
     }
     engine.activityChanged = { [weak self] in self?.updateTimer() }
+    for name in [UIApplication.didBecomeActiveNotification, IOSAudioSessionCoordinator.availabilityChanged] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        DispatchQueue.main.async { [weak self] in self?.engine.poll() }
+      })
+    }
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self, !self.disposed else { result(false); return }
       let args = call.arguments as? [String: Any] ?? [:]
@@ -49,22 +57,30 @@ final class IOSCompanionVoice {
     engine.dispose()
     disposed = true
     channel.setMethodCallHandler(nil)
+    observers.forEach(NotificationCenter.default.removeObserver)
+    observers.removeAll()
     timer?.invalidate()
     timer = nil
   }
 
   private func updateTimer() {
-    if !disposed && engine.hasWork {
-      guard timer == nil else { return }
-      let next = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-        DispatchQueue.main.async { self?.engine.poll() }
-      }
-      timer = next
-      RunLoop.main.add(next, forMode: .common)
-    } else {
+    guard !disposed, let deadline = engine.nextDeadline else {
       timer?.invalidate()
       timer = nil
+      scheduledDeadline = nil
+      return
     }
+    // Speech progress extends its deadline frequently. An earlier alarm can
+    // recheck the current deadline without replacing the timer for every word.
+    if timer?.isValid == true, let scheduledDeadline, scheduledDeadline <= deadline { return }
+    timer?.invalidate()
+    let remaining = max(0, deadline - (IOSCompanionVoiceClock.now() ?? deadline))
+    let next = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+      DispatchQueue.main.async { [weak self] in self?.engine.poll() }
+    }
+    scheduledDeadline = deadline
+    timer = next
+    RunLoop.main.add(next, forMode: .common)
   }
 }
 
@@ -186,6 +202,10 @@ final class IOSCompanionVoiceEngine {
   }
 
   var hasWork: Bool { speaking != nil || !queue.isEmpty || playing != nil || pending != nil }
+
+  var nextDeadline: TimeInterval? {
+    [pending?.deadline, speaking?.deadline, playing?.deadline].compactMap { $0 }.min()
+  }
 
   func ready(language: String) -> Bool {
     guard !disposed, language.utf8.count <= 64,

@@ -27,16 +27,27 @@ class SpeechChannelContract(unittest.TestCase):
         # These are reviewed in CHANNEL_COVERAGE.md. Some are OHOS/Android-only;
         # unresolved iOS capabilities remain visible there until implemented.
         exceptions = {
-            'dsh/attachment-files', 'dsh/authorized-workspaces', 'dsh/dynamic_color', 'dsh/media_video',
+            'dsh/attachment-files', 'dsh/authorized-workspaces', 'dsh/dynamic_color',
             'dsh/paste', 'dsh/phone/preview', 'dsh/phone/operator', 'dsh/phone/settings_observing',
             'dsh/picture_shortcut', 'dsh/secrets', 'dsh/streaming_asr', 'dsh/update', 'dsh/web-files',
             'dsh/companion_reminders', 'dsh/companion_maps', 'dsh/companion_embeddings',
             'dsh/companion/always_on', 'dsh/companion_screen/state', 'dsh/companion', 'dsh/phone/trace',
-            'dsh/phone/settings_observing', 'dsh/phone/skydive', 'dsh/phone/skydive/events', 'dsh/desktop',
+            'dsh/phone/skydive', 'dsh/phone/skydive/events', 'dsh/desktop',
             'dsh/root', 'dsh/root/events',
         }
-        self.assertFalse(dart_channels - ios_channels - exceptions,
-                         sorted(dart_channels - ios_channels - exceptions))
+        self.assertEqual(dart_channels - ios_channels, exceptions)
+        coverage = (ROOT / 'tooling/ios/CHANNEL_COVERAGE.md').read_text()
+        documented = set(re.findall(r'^\| `(dsh/[^`]+)` \|', coverage, re.M))
+        self.assertEqual(documented, exceptions)
+
+    def test_storage_card_uses_android_diagnostics_only(self):
+        card = (ROOT / 'app/lib/ui/settings/app_storage_section.dart').read_text()
+        guard = card.index("ref.watch(operatingSystemProvider) != 'android'")
+        self.assertLess(guard, card.index("ref.watch(_storage)"))
+        self.assertLess(guard, card.index(".openAppDetails()"))
+        diagnostics = (ROOT / 'app/lib/diagnostics/diagnostics_channel.dart').read_text()
+        self.assertIn("invokeMethod<Object?>('appStorage')", diagnostics)
+        self.assertNotIn('"appStorage"', (ROOT / 'app/ios/Runner/DiagnosticsChannel.swift').read_text())
 
     def test_shared_speech_channel_is_registered_with_its_methods(self):
         dart = (ROOT / 'app/lib/speech/speech_audio.dart').read_text()
@@ -53,6 +64,51 @@ class SpeechChannelContract(unittest.TestCase):
         ios_methods = set(re.findall(r'case "([A-Za-z]+)"', native))
         self.assertTrue({'open', 'write', 'callStart'} <= dart_methods)
         self.assertFalse(dart_methods - ios_methods, sorted(dart_methods - ios_methods))
+
+    def test_speech_player_connects_and_schedules_standard_format_pcm(self):
+        voice = (ROOT / 'app/ios/Runner/VoiceChannel.swift').read_text()
+        playback = voice.split('private func open(_ args:', 1)[1].split('private static func convert(', 1)[0]
+        self.assertNotIn('.pcmFormatInt16', playback)
+        self.assertIn('AVAudioFormat(standardFormatWithSampleRate:', voice)
+        self.assertIn('wireCallPlayback(format)', playback)
+        self.assertIn('playbackBuffer(data, format: playback.format)', playback)
+        self.assertIn('playback.pending += data.count', playback)
+
+    def test_image_paste_uses_the_ios_files_channel(self):
+        dart = (ROOT / 'app/lib/state/artifacts.dart').read_text()
+        swift = (ROOT / 'app/ios/Runner/DshPlugin.swift').read_text()
+        self.assertIn("invokeMethod<Uint8List>('pasteImage'", dart)
+        native = swift.split('private final class FilesChannel:', 1)[1].split('private final class MediaChannel', 1)[0]
+        self.assertIn('case "pasteImage":', native)
+        self.assertIn('ShareChannel.pasteImage(from: UIPasteboard.general.itemProviders', native)
+
+    def test_web_export_uses_an_opt_in_files_picker_with_owned_callbacks(self):
+        dart = (ROOT / 'app/lib/state/artifacts.dart').read_text()
+        swift = (ROOT / 'app/ios/Runner/DshPlugin.swift').read_text()
+        native = swift.split('private final class FilesChannel:', 1)[1].split('private final class MediaChannel', 1)[0]
+        save = native.split('case "saveToDownloads":', 1)[1].split('case "pdfInfo":', 1)[0]
+        self.assertIn("if (chooseLocation) 'chooseLocation': true", dart)
+        self.assertIn('if args["chooseLocation"] as? Bool == true', save)
+        self.assertIn('self.chooseDocument(', save)
+        self.assertIn('self.save(', save)
+        self.assertIn('UIDocumentPickerViewController(forExporting:', native)
+        self.assertIn('asCopy: true', native)
+        self.assertIn('documentPickerWasCancelled(picker)', native)
+        for method in ('documentPicker', 'documentPickerWasCancelled'):
+            body = native.split('func ' + method + '(', 1)[1].split('\n  }', 1)[0]
+            self.assertLess(body.index('current.picker === controller'), body.index('saving = nil'))
+            self.assertLess(body.index('saving = nil'), body.index('current.reply('))
+
+    def test_attachment_player_implements_the_method_channel(self):
+        dart = (ROOT / 'app/lib/media/video.dart').read_text()
+        swift = (ROOT / 'app/ios/Runner/MediaVideoChannel.swift').read_text()
+        plugin = (ROOT / 'app/ios/Runner/DshPlugin.swift').read_text()
+        self.assertIn('MediaVideoChannel(messenger: messenger, textures: registrar.textures())', plugin)
+        self.assertIn('FlutterMethodChannel(name: "dsh/media_video"', swift)
+        methods = set(re.findall(r"channel\.invoke\w*(?:<[^>]+>)?\('([^']+)'", dart))
+        self.assertEqual(methods, {'open', 'poster', 'play', 'pause', 'seek', 'state', 'speed', 'close'})
+        handler = swift.split('private func handle(', 1)[1].split('default: return result(', 1)[0]
+        self.assertEqual(methods, set(re.findall(r'(?:case |call\.method == )"([a-z]+)"', handler)))
 
     def test_gallery_video_save_has_a_native_handler(self):
         dart = (ROOT / 'app/lib/media/gallery.dart').read_text()
@@ -74,6 +130,52 @@ class SpeechChannelContract(unittest.TestCase):
         }
         self.assertTrue({'status', 'checkConnection', 'downloadDDI', 'mountDDI'} <= dart_methods)
         self.assertFalse(dart_methods - ios_methods, sorted(dart_methods - ios_methods))
+
+    def test_file_picker_dismissal_belongs_to_the_current_controller_only(self):
+        swift = (ROOT / 'app/ios/Runner/NativeFilesChannel.swift').read_text()
+        def body(signature):
+            return swift.split('func ' + signature, 1)[1].split('\n  }', 1)[0]
+        picked = body('picker(_ picker:')
+        self.assertLess(picked.index('guard shownPicker === picker'), picked.index('shownPicker = nil'))
+        self.assertLess(picked.index('shownPicker = nil'), picked.index('picker.dismiss'))
+        for signature in ('documentPicker(_ controller:', 'documentPickerWasCancelled('):
+            self.assertIn('guard shownPicker === controller', body(signature))
+        dismiss = body('presentationControllerDidDismiss(')
+        self.assertLess(dismiss.index('guard shownPicker === presentationController.presentedViewController'),
+                        dismiss.index('revoke()'))
+
+    def test_photo_provider_completion_cannot_leave_the_group_twice(self):
+        swift = (ROOT / 'app/ios/Runner/NativeFilesChannel.swift').read_text()
+        copies = swift.split('private final class PhotoCopies', 1)[1].split('final class NativeFilesChannel', 1)[0]
+        self.assertIn('return started.insert(index).inserted', copies)
+        load = swift.split('provider.loadFileRepresentation', 1)[1].split('group.notify', 1)[0]
+        self.assertLess(load.index('guard copies.begin(index)'), load.index('defer { group.leave() }'))
+        # Completed providers should not be cancelled when the draft is released.
+        done = swift.split('private func photosCopied(', 1)[1].split('private func deliver(', 1)[0]
+        self.assertLess(done.index('picked.loads.removeAll()'), done.index('deliver('))
+
+    def test_phone_setup_distinguishes_failed_presentation_and_retired_operations(self):
+        source = (ROOT / 'app/ios/Runner/IOSPhoneLink.swift').read_text()
+        self.assertEqual(source.count('let host = try setupPresenter()'), 2)
+        self.assertIn('ERR_PHONE_PROMPT_UNAVAILABLE', source)
+        self.assertIn('ERR_PHONE_PREPARATION_INTERRUPTED', source)
+        result = source.split('switch checked {', 1)[1].split('default: reply(', 1)[0]
+        self.assertIn('failure.code == "ERR_PHONE_CANCELLED"', result)
+        retired = source.split('private func cancelOperation()', 1)[1].split('private func invalidate()', 1)[0]
+        self.assertIn('callback?(answer(false, code: "ERR_PHONE_CANCELLED"))', retired)
+
+    def test_pairing_files_swipe_dismissal_reuses_current_picker_cancellation(self):
+        swift = (ROOT / 'app/ios/Runner/IOSPhoneLink.swift').read_text()
+        picker = swift.split('private func pickPairing()', 1)[1].split('private func removeLegacy()', 1)[0]
+        self.assertIn('picker.presentationController?.delegate = self', picker)
+        dismissed = picker.split('func presentationControllerDidDismiss(', 1)[1].split('\n  }', 1)[0]
+        self.assertIn('presentationController.presentedViewController as? UIDocumentPickerViewController', dismissed)
+        self.assertIn('documentPickerWasCancelled(picker)', dismissed)
+        # Once a choice was delivered, a late dismissal must not affect its read or a new picker.
+        for method in ('documentPicker', 'documentPickerWasCancelled'):
+            handler = picker.split('func ' + method + '(', 1)[1].split('\n  }', 1)[0]
+            self.assertIn('guard modal === controller else { return }', handler)
+            self.assertLess(handler.index('modal = nil'), handler.index('callback?.resume('))
 
 
 class IOSProjectSourceContract(unittest.TestCase):
@@ -144,6 +246,11 @@ class IOSProjectSourceContract(unittest.TestCase):
         audio_safe = find('PBXFileReference', 'path', 'DshAudioSafe.m')
         self.assertIn(audio_safe, app_sources)
         self.assertNotIn(audio_safe, unit_sources)
+        # The standalone simulator capture compiles the same localized pet views as Runner.
+        localizer = find('PBXFileReference', 'path', 'AppLocalizer.swift')
+        self.assertIn(localizer, app_sources)
+        capture = (ROOT / 'tooling/ios/pet-overlay-tests/capture-simulator.sh').read_text()
+        self.assertIn('app/ios/Runner/AppLocalizer.swift', capture)
 
     def test_audio_safe_objc_wrapper_is_bridged_and_wired_into_voice_channel(self):
         bridging = (ROOT / 'app/ios/Runner/Runner-Bridging-Header.h').read_text(encoding='utf-8')

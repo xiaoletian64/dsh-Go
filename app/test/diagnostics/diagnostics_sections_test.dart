@@ -51,6 +51,49 @@ DiagnosticsSnapshot snapshot({List<String> engine = const [], Map<String, Object
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('process exit summaries show the latest three records regardless of platform order', () {
+    final exits = [
+      for (var i = 1; i <= 8; i++)
+        {
+          'at': i,
+          'reason': i == 8 ? 6 : 10,
+          'mainProcess': i == 6 ? 'PRIVATE_NAME' : i == 8,
+          'processName': 'PRIVATE_PROCESS',
+        },
+    ];
+    for (final source in [exits, exits.reversed.toList()]) {
+      final input = snapshot(evidence: {'processExits': source});
+      final facts = diagnosticEvidenceFacts(input.native.evidence);
+      final rows = (facts['processExits'] as List).cast<Map<String, Object?>>();
+      expect(rows.map((row) => row['at']), [1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(rows[5].containsKey('mainProcess'), isFalse);
+      expect(rows[6]['mainProcess'], isFalse);
+      expect(rows[7]['mainProcess'], isTrue);
+      expect(jsonEncode(facts), isNot(contains('PRIVATE_')));
+      final report = diagnosticsMarkdown(input);
+      expect(report, contains('"at":8'));
+      expect(report, contains('"reason":6'));
+      expect(report, isNot(contains('"at":5')));
+      expect(report, isNot(contains('PRIVATE_PROCESS')));
+    }
+  });
+
+  test('exit reason labels distinguish a signal from a user request and never copy native descriptions', () {
+    final facts = diagnosticEvidenceFacts({
+      'processExits': [
+        {'at': 1, 'reason': 10, 'status': 137, 'reasonName': 'PRIVATE'},
+        {'at': 2, 'reason': 2, 'status': 9},
+        {'at': 3, 'reason': 99, 'reasonName': 'PRIVATE'},
+        {'at': 4, 'source': 'hiAppEvent', 'event': 'APP_FREEZE', 'reason': 6},
+      ],
+    });
+    final exits = (facts['processExits'] as List).cast<Map<String, Object?>>();
+    expect(exits.map((e) => e['reasonName']), ['USER_REQUESTED', 'SIGNALED', null, null]);
+    expect(exits.first['status'], 137);
+    expect(exits[2]['reason'], 99);
+    expect(jsonEncode(facts), isNot(contains('PRIVATE')));
+  });
+
   test('automatic facts exclude all free-form content, logs, credentials and paths', () {
     final facts = diagnosticsAnalysisFacts(snapshot(engine: ['PRIVATE_ENGINE']));
     final text = jsonEncode(facts);

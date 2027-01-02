@@ -82,6 +82,71 @@ void _expectSane(List<ChatRow> rows) {
 }
 
 void main() {
+  test('a long active tool run shows the latest seven and the running call outside the fold', () {
+    final tools = [for (var i = 0; i < 9; i++) _tool(i + 2, 'call-$i')];
+    final draft = tool('running', 'bash', {}, status: ToolStatus.running);
+    final items = [user(1, 'test'), ...tools, draft];
+    final rows = deriveRows(items: items, turns: [_running(0)], running: true, foldTurns: true);
+    final fold = rows.whereType<TurnProcessRow>().single;
+    expect(fold.stable, isFalse);
+    expect(turnProcessLabel(fold), '生成中 · 2 次工具调用');
+    expect(_calls(fold.rows), ['call-0', 'call-1']);
+    expect(_calls(rows.skip(2).toList()), [...tools.skip(2).map((tool) => tool.callId), 'running']);
+    _expectSane(rows);
+
+    final short = deriveRows(
+      items: [user(1, 'test'), ...tools.take(7), draft],
+      turns: [_running(0)],
+      running: true,
+      foldTurns: true,
+    );
+    expect(short.whereType<TurnProcessRow>(), isEmpty);
+    expect(deriveRows(items: items, turns: [_running(0)], running: true).whereType<TurnProcessRow>(), isEmpty);
+    final done = deriveRows(
+      items: [user(1, 'test'), ...tools, assistant(12, 'answer')],
+      turns: [_trace(0, 13)],
+      foldTurns: true,
+    );
+    expect(done.whereType<TurnProcessRow>().single.key, fold.key);
+    expect(done.whereType<TurnProcessRow>().single.toolCalls, tools.length);
+    expect((done.last as AssistantRow).item.text, 'answer');
+    for (final reason in ['aborted', 'error']) {
+      final stopped = deriveRows(
+        items: items,
+        turns: [_trace(0, 13, reason: reason)],
+        foldTurns: true,
+      );
+      expect(stopped.whereType<TurnProcessRow>(), isEmpty);
+    }
+  });
+
+  test('zero keeps parallel calls, approval and the streaming answer outside the fold', () {
+    final rows = deriveRows(
+      items: [
+        user(1, 'test'),
+        assistant(2, 'step'),
+        _tool(3, 'old'),
+        tool('call-test', 'bash', {}, status: ToolStatus.awaitingApproval, pending: approval),
+        _tool(4, 'second'),
+        tool('running', 'bash', {}, status: ToolStatus.running),
+        assistant(5, 'draft', reasoning: 'live', streaming: true),
+      ],
+      turns: [_running(0)],
+      approvals: [approval],
+      running: true,
+      foldTurns: true,
+      liveProcessCount: 0,
+    );
+    final process = rows.whereType<TurnProcessRow>().single;
+    expect(process.messages, 1);
+    expect(_calls(process.rows), ['old', 'second']);
+    expect(_calls(rows.skip(2).toList()), ['call-test', 'running']);
+    expect(rows.whereType<ToolCallRow>().first.item.pendingApproval, same(approval));
+    expect((rows.last as AssistantRow).item.reasoning, 'live');
+    expect(rows.whereType<ApprovalRow>(), isEmpty);
+    _expectSane(rows);
+  });
+
   group('a turn steered into while it ran', () {
     // turn/start 0, the opening prompt 1, a steer at 6, turn/end 12.
     final steered = <ChatItem>[
@@ -105,7 +170,7 @@ void main() {
       expect(before.cut, 6);
       expect(before.key, 'tp0@6');
       expect(before.toolCalls, 2);
-      expect(turnProcessLabel(before), '已完成 · 2 次工具调用');
+      expect(turnProcessLabel(before), '这一轮已完成 · 2 次工具调用');
 
       final last = rows[3] as TurnProcessRow;
       expect(last.cut, isNull);
@@ -199,7 +264,7 @@ void main() {
       expect(_types(rows), [UserRow, TurnProcessRow, UserRow, TurnProcessRow, AssistantRow]);
       final before = rows[1] as TurnProcessRow;
       expect(before.messages, 1);
-      expect(turnProcessLabel(before), '已完成 · 1 次工具调用 · 1 条消息');
+      expect(turnProcessLabel(before), '这一轮已完成 · 1 次工具调用 · 1 条消息');
       _expectSane(rows);
     });
 
@@ -380,25 +445,55 @@ void main() {
       ev('step/end', {'turn': 1, 'step': n});
     }
 
-    ev('turn/start', {'turn': 1});
-    prompt('这个 3D 模型怎么跑起来');
-    step(1, reasoning: '先搜一下', call: 'search');
-    step(2, call: 'fetch');
-    // The steer: picked up between two steps of the same turn.
-    prompt('顺便看看它是什么模型');
-    ev('llm/retry', {'turn': 1, 'step': 3, 'retry': 1, 'maxRetries': 5, 'delayMs': 1000});
-    step(3, reasoning: 'The user now asks: What is this 3D model', call: 'run');
-    step(4, reasoning: '整理一下', text: '是一个 glTF 模型。');
-    ev('turn/end', {
-      'turn': 1,
-      'reason': {'kind': 'completed'},
+    setUp(() {
+      seq = 0;
+      events.clear();
     });
 
-    test('a retried, steered turn that completed folds piece by piece', () {
+    ChatTranscript transcript() {
       final t = ChatTranscript();
       for (final e in events) {
         t.apply(parseFollowFrame('s', e));
       }
+      return t;
+    }
+
+    for (final ending in ['reasoning', 'text', 'tool', 'stopped']) {
+      test('after a tool, explain only a completed final step with no answer ($ending)', () {
+        ev('turn/start', {'turn': 1});
+        prompt('搜索一下');
+        step(1, reasoning: '查资料', call: 'search');
+        if (ending != 'tool') step(2, reasoning: '整理', text: ending == 'text' ? '答案' : '');
+        ev('turn/end', {
+          'turn': 1,
+          'reason': {'kind': ending == 'stopped' ? 'aborted' : 'completed'},
+        });
+        final t = transcript();
+        for (final folded in [true, false]) {
+          final rows = deriveRows(items: t.items, turns: t.turns, foldTurns: folded);
+          final notices = rows.whereType<NoticeRowData>().where((r) => r.item.kind == 'reasoning-only');
+          expect(notices, hasLength(ending == 'reasoning' ? 1 : 0));
+          expect(_calls(rows), ['search']);
+          _expectSane(rows);
+        }
+      });
+    }
+
+    test('a retried, steered turn that completed folds piece by piece', () {
+      ev('turn/start', {'turn': 1});
+      prompt('这个 3D 模型怎么跑起来');
+      step(1, reasoning: '先搜一下', call: 'search');
+      step(2, call: 'fetch');
+      // The steer: picked up between two steps of the same turn.
+      prompt('顺便看看它是什么模型');
+      ev('llm/retry', {'turn': 1, 'step': 3, 'retry': 1, 'maxRetries': 5, 'delayMs': 1000});
+      step(3, reasoning: 'The user now asks: What is this 3D model', call: 'run');
+      step(4, reasoning: '整理一下', text: '是一个 glTF 模型。');
+      ev('turn/end', {
+        'turn': 1,
+        'reason': {'kind': 'completed'},
+      });
+      final t = transcript();
       expect(t.turns.single.endReason?.isCompleted, isTrue);
       final rows = deriveRows(items: t.items, turns: t.turns, foldTurns: true);
       expect(_types(rows), [UserRow, TurnProcessRow, UserRow, TurnProcessRow, AssistantRow]);
@@ -410,6 +505,26 @@ void main() {
       expect(_calls(rows), ['search', 'fetch', 'run']);
       expect((rows.last as AssistantRow).footnote, same(t.turns.single));
     });
+  });
+
+  test('#3035 folded tools report the turn outcome, not success of the requested task', () {
+    for (final (reason, title) in [
+      ('completed', '手机查询'),
+      ('error', '失败'),
+      ('aborted', '已停止'),
+      ('interrupted', '本轮已中断'),
+      ('blocked', '已被拦截'),
+      ('max-tokens', '输出达到上限'),
+      ('unknown', '本轮轨迹'),
+    ]) {
+      final rows = deriveRows(
+        items: [user(1, '帮我看看'), _tool(2, 'apps', 'mcp__phone__apps'), assistant(3, '好。')],
+        turns: [_trace(0, 4, reason: reason)],
+        foldTurns: true,
+        compactTools: true,
+      );
+      expect(turnProcessLabel(rows.whereType<TurnProcessRow>().single), '$title · 1 次工具调用', reason: reason);
+    }
   });
 
   test('her conversation folds every call away, however the turn ended', () {

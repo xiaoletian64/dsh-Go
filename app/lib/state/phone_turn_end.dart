@@ -12,13 +12,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_agent_phone_tools.dart' show companionPhoneWindow;
 import '../notify/chat_alerts.dart';
 import '../notify/notify_channel.dart';
+import '../pets/pet_signals.dart' show petAskedProvider;
+import '../pets/pet_state.dart' show PetTarget;
 import '../l10n/l10n.dart';
 import 'app_info.dart';
 import 'bots_state.dart';
 import 'chat_reveal.dart';
+import 'chat_state.dart' show chatProvider;
 import 'connection_state.dart';
 import 'hosts_state.dart';
-import 'notify_state.dart' show appForegroundProvider, notifyChannelProvider;
+import 'notify_state.dart' show appForegroundProvider, notifyChannelProvider, voiceCallOpenProvider;
 import 'phone_state.dart';
 
 void _trace(String message) {
@@ -165,7 +168,8 @@ class PhoneTurnEndController extends Notifier<void> {
   final link = PhoneTurnLink();
   bool _sessionTasks = false;
   final _nativeEnds = <(int, String, int)>{};
-  final _nativeLatest = <String, int>{};
+  final _nativeLatest = <String, ({int id, String? run, bool fromPet})>{};
+  final _latePetRuns = <String, String>{};
   Object _lifetime = Object();
   _OwnerRead? _reading;
   DshClient? _ownerClient;
@@ -186,6 +190,7 @@ class PhoneTurnEndController extends Notifier<void> {
         link.invalidate();
         _nativeEnds.clear();
         _nativeLatest.clear();
+        _latePetRuns.clear();
         final reading = _reading;
         if (reading != null) _retireRead(reading);
         _ownerClient = null;
@@ -229,13 +234,46 @@ class PhoneTurnEndController extends Notifier<void> {
     }());
   }
 
+  bool _fromPet(String session) => ref.read(petAskedProvider).contains(PetTarget(HostRef.local, session));
+
+  // A quick task can finish before the first native status push. The bubble
+  // consumes its marker immediately after this alert. Retain only the host's
+  // exact tool run from the already open chat, never just a turn number.
+  void _rememberPetRun(ChatAlert alert) {
+    final session = alert.sessionId;
+    final endSeq = alert.endSeq;
+    _latePetRuns.remove(session);
+    if (alert.turn == null || endSeq == null || !_fromPet(session)) return;
+    if (!ref.read(activeHostProvider).isLocal || !ref.exists(chatProvider(session))) return;
+    String? run;
+    for (final event in ref.read(chatProvider(session).notifier).events) {
+      if (event.seq >= endSeq) {
+        if (event is TurnEndedEvent &&
+            event.seq == endSeq &&
+            event.turn == alert.turn &&
+            run != null &&
+            _nativeLatest[session]?.run != run) {
+          _latePetRuns[session] = run;
+        }
+        return;
+      }
+      if (event is TurnStartedEvent || event is TurnEndedEvent) run = null;
+      if (event is ToolCallEvent && event.turn == alert.turn) run = event.phoneRunId ?? run;
+    }
+  }
+
   void _onStatus(PhoneStatus status) {
     if (status.taskProtocol == 1) {
       for (final task in status.tasks) {
         final id = task.id, session = task.sessionId;
         if (id == null || id <= 0 || session == null) continue;
         final latest = _nativeLatest[session];
-        if (latest == null || id > latest) _nativeLatest[session] = id;
+        if (latest != null && id <= latest.id) continue;
+        // Capture the origin before the turn alert takes it for the reply bubble.
+        final run = task.endedRunId ?? task.runId;
+        final latePet = run != null && _latePetRuns[session] == run;
+        if (latePet) _latePetRuns.remove(session);
+        _nativeLatest[session] = (id: id, run: run, fromPet: latePet || _fromPet(session));
       }
       for (final task in status.tasks) {
         final id = task.id, run = task.endedRunId, generation = task.endedGeneration;
@@ -292,27 +330,32 @@ class PhoneTurnEndController extends Notifier<void> {
     // app: the person stays where the task left them, her reply in her bubble.
     final companion = companionPhoneWindow(session);
     final reopen = ref.read(phoneReturnPrefProvider) && !ref.read(appForegroundProvider) &&
-        (companion == null || companion == 'room');
+        (companion == null || companion == 'room') && _nativeLatest[session]?.fromPet != true;
     final bot = companion == null && ref.read(dsBotSessionFilterProvider)(HostRef.local, session);
+    // Opening a chat pops routes above it, which would hang up a live call.
+    // The task still closes and the return preference can still bring the app forward.
+    final appOnly = bot || ref.read(voiceCallOpenProvider);
     final result = await ref.read(phoneChannelProvider).finishTask(
       taskId: id, sessionId: session, host: HostRef.local.encode(), reopen: reopen,
-      runId: task.endedRunId, generation: task.endedGeneration, appOnly: bot,
+      runId: task.endedRunId, generation: task.endedGeneration, appOnly: appOnly,
     );
     // No conversation to reveal, and a chat notification would open none.
     if (companion != null) return;
     if (!ref.mounted || !identical(_lifetime, lifetime) || !result.current ||
-        _nativeLatest[session] != id ||
+        _nativeLatest[session]?.id != id ||
         !identical(ref.read(localConnectionProvider).value?.client, client) ||
         !identical(client?.mux.generation, generation)) {
       return;
     }
-    if (result.opened && result.launched && !bot) ref.read(chatRevealProvider.notifier).reveal(session);
+    if (result.opened && result.launched && !appOnly && !ref.read(voiceCallOpenProvider)) {
+      ref.read(chatRevealProvider.notifier).reveal(session);
+    }
     if (result.closed && reopen && !result.opened && !result.notified && !bot && !ref.read(appForegroundProvider)) {
       await ref.read(notifyChannelProvider).tryShow(
         NotifyPost(group: notifyGroup(HostRef.local, session), key: 'phone-$id', attention: true,
           title: AppInfo.name, text: task.completion == 'completed' ? appL10n.phoneTaskResultReady : appL10n.phoneTaskEndedResult, publicText: appL10n.phoneTaskEndedResult,
           sessionId: session, host: HostRef.local, kind: 'phone-result'),
-        stillCurrent: () => ref.mounted && identical(_lifetime, lifetime) && _nativeLatest[session] == id &&
+        stillCurrent: () => ref.mounted && identical(_lifetime, lifetime) && _nativeLatest[session]?.id == id &&
           !ref.read(appForegroundProvider) && identical(ref.read(localConnectionProvider).value?.client, client) &&
           identical(client?.mux.generation, generation),
       );
@@ -422,8 +465,9 @@ class PhoneTurnEndController extends Notifier<void> {
   /// then the overlay is closing (and the app maybe coming back to that
   /// conversation) and the future says how it went.
   Future<PhoneFinish>? onTurnEnd(ChatAlert alert) {
-    if (_sessionTasks) return null;
     if (!alert.host.isLocal || alert.key != turnKey || alert.turnEndKind == null) return null;
+    _rememberPetRun(alert);
+    if (_sessionTasks) return null;
     final scope = ref;
     final lifetime = _lifetime;
     final client = scope.read(localConnectionProvider).value?.client;
@@ -440,14 +484,16 @@ class PhoneTurnEndController extends Notifier<void> {
       return null;
     }
     final taskId = link.taskId!;
-    final reopen = ref.read(phoneReturnPrefProvider) && !ref.read(appForegroundProvider);
+    final reopen = ref.read(phoneReturnPrefProvider) && !ref.read(appForegroundProvider) && !_fromPet(alert.sessionId);
     // DS Bot's conversations live in their room, not the chat: just the app.
     final bot = ref.read(dsBotSessionFilterProvider)(alert.host, alert.sessionId);
+    final inCall = ref.read(voiceCallOpenProvider);
     final channel = ref.read(phoneChannelProvider);
     return () async {
       final result = await channel.finishTask(
         taskId: taskId,
         sessionId: bot ? null : alert.sessionId,
+        appOnly: inCall,
         host: alert.host.encode(),
         reopen: reopen,
       );
@@ -463,7 +509,7 @@ class PhoneTurnEndController extends Notifier<void> {
         return result.retired();
       }
       if (result.busy) link.refused(alert.sessionId, taskId);
-      if (result.opened && result.launched && !bot && ref.mounted && link.taskId == taskId) {
+      if (result.opened && result.launched && !bot && !inCall && !scope.read(voiceCallOpenProvider)) {
         ref.read(chatRevealProvider.notifier).reveal(alert.sessionId);
       }
       if (result.closed && reopen && !result.opened && !result.notified && !bot && !scope.read(appForegroundProvider)) {

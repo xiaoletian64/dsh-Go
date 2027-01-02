@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../performance/performance_state.dart';
+import '../../runtime/runtime_bridge.dart';
+import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../common/expand_reveal.dart';
 import '../common/row_marks.dart';
+import '../engine/engine_screen.dart' show EngineActions;
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/typography.dart';
@@ -63,7 +66,8 @@ class _PerformancePageState extends ConsumerState<PerformancePage> {
     final defaults = ref.watch(performanceDefaultsProvider);
     final thermal = ref.watch(performanceProvider.select((s) => s.thermalLightweight));
     final notifier = ref.read(performancePrefsProvider.notifier);
-    final ohos = ref.watch(operatingSystemProvider) == 'ohos';
+    final os = ref.watch(operatingSystemProvider);
+    final ohos = os == 'ohos';
     final detailCount = [
       defaults.progressiveBlur,
       defaults.textShimmer,
@@ -98,7 +102,7 @@ class _PerformancePageState extends ConsumerState<PerformancePage> {
           ],
         ),
         // iOS paces frames itself (RefreshRateService leaves it alone).
-        if (ref.watch(operatingSystemProvider) != 'ios')
+        if (os != 'ios')
           SettingsSection(
             footer: Text(ohos ? l10n.performanceRefreshHintOhos : l10n.performanceRefreshHint),
             children: [
@@ -113,6 +117,39 @@ class _PerformancePageState extends ConsumerState<PerformancePage> {
                 selected: prefs.refreshRate,
                 onChanged: (mode) => unawaited(notifier.setRefreshRate(mode)),
               ),
+            ],
+          ),
+        if (os == 'android')
+          SettingsSection(
+            children: [
+              SettingsSwitchTile(
+                key: const ValueKey('performance-keep-screen-on'),
+                spot: Spots.keepScreenOn,
+                subtitle: l10n.performanceKeepScreenOnHint,
+                value: prefs.keepScreenOn,
+                onChanged: (value) => unawaited(notifier.setKeepScreenOn(value)),
+              ),
+              if (!ref.watch(localRuntimeProvider.select((s) => s.status.remoteOnly))) ...[
+                SettingsSegmentTile<EngineHeapCap>(
+                  key: const ValueKey('performance-engine-heap-cap'),
+                  spot: Spots.engineHeapCap,
+                  subtitle: l10n.performanceEngineHeapHint,
+                  segments: [
+                    PillSegment(EngineHeapCap.auto, l10n.performanceAuto),
+                    const PillSegment(EngineHeapCap.mib512, '512'),
+                    const PillSegment(EngineHeapCap.mib1024, '1024'),
+                    const PillSegment(EngineHeapCap.mib2048, '2048'),
+                  ],
+                  selected: prefs.engineHeapCap,
+                  onChanged: (cap) => unawaited(notifier.setEngineHeapCap(cap)),
+                ),
+                if (ref.watch(localRuntimeProvider.select((s) => s.status.phase)) == RuntimePhase.running)
+                  SettingsTile(
+                    icon: AppIcons.stop,
+                    spot: Spots.releaseEngine,
+                    onTap: () => EngineActions.confirmStop(context, ref, RuntimePhase.running),
+                  ),
+              ],
             ],
           ),
         if (ohos)
@@ -224,6 +261,18 @@ class _PerformancePageState extends ConsumerState<PerformancePage> {
               ),
           ],
         ),
+        if (os == 'android')
+          SettingsSection(
+            children: [
+              SettingsSwitchTile(
+                key: const ValueKey('performance-slow-connect'),
+                spot: Spots.slowConnect,
+                subtitle: l10n.performanceSlowConnectHint,
+                value: prefs.slowConnect,
+                onChanged: (value) => unawaited(notifier.setSlowConnect(value)),
+              ),
+            ],
+          ),
         // 大字号下最后一行也要能整个滚进视野:滚动到底时留出一点余量。
         const SizedBox(height: 72),
       ],

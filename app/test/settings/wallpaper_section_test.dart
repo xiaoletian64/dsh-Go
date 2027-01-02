@@ -178,7 +178,7 @@ void main() {
     testWidgets('a refused file says why; nothing changes', (tester) async {
       await pump(tester);
       for (final (problem, text) in [
-        (LaunchImportProblem.tooLarge, '图片超过 15 MB'),
+        (LaunchImportProblem.tooLarge, '图片超过 25 MB'),
         (LaunchImportProblem.unsupported, '支持 PNG、JPEG、WebP、GIF 和 MP4'),
         (LaunchImportProblem.unreadable, '无法读取这张图片'),
       ]) {

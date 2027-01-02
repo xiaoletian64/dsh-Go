@@ -14,6 +14,7 @@ import 'package:dsh_app/links/page_links.dart';
 import 'package:dsh_app/state/cot_translation_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/render/markdown_body.dart';
+import 'package:dsh_app/ui/chat/widgets/stream_row.dart';
 import 'package:dsh_app/ui/chat/widgets/thinking_pill.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -71,6 +72,46 @@ Offset _labelCenter(WidgetTester tester, String label) {
 
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('live chevron folds to a header and stays folded across scroll and token updates', (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    Widget list(String reasoning) => testApp(
+      Scaffold(
+        body: ListView.builder(
+          controller: scroll,
+          itemCount: 60,
+          itemBuilder: (_, i) => i == 0
+              ? ThinkingPill(reasoning: reasoning, active: true, streaming: true)
+              : SizedBox(height: 100, child: Text('row $i')),
+        ),
+      ),
+    );
+    await tester.pumpWidget(list(_reasoning));
+    await pumpFrames(tester);
+    final arrow = find.byType(StreamChevron);
+    expect(tester.widget<StreamChevron>(arrow).open, isTrue);
+    await tester.tap(arrow);
+    await pumpFrames(tester);
+    expect(_ticker, findsNothing);
+    expect(_body, findsNothing);
+    expect(tester.widget<StreamChevron>(arrow).open, isFalse);
+    final folded = tester.getSize(find.byType(ThinkingPill)).height;
+    scroll.jumpTo(4200);
+    await pumpFrames(tester);
+    await tester.pumpWidget(list('$_reasoning 新内容'));
+    scroll.jumpTo(0);
+    await pumpFrames(tester);
+    expect(tester.getSize(find.byType(ThinkingPill)).height, folded);
+    expect(find.text('思考中'), findsOneWidget);
+    await tester.tap(arrow);
+    await pumpFrames(tester);
+    expect(_body, findsOneWidget);
+    await tester.tap(arrow);
+    await pumpFrames(tester);
+    expect(_body, findsNothing);
+    expect(_ticker, findsNothing);
+  });
 
   testWidgets('tapping the open body folds back to the live window while thinking', (tester) async {
     await tester.pumpWidget(_app(const ThinkingPill(reasoning: _reasoning, active: true)));
@@ -165,6 +206,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(_body, findsOneWidget);
     expect(_ticker, findsNothing);
+  });
+
+  testWidgets('automatic details stay local and respect a manual fold across stream updates', (tester) async {
+    final requests = <String>[];
+    const content = '$_english\n![not requested](https://example.invalid/private.png)';
+    Future<void> show(bool streaming) async {
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: ThinkingPill(reasoning: content, streaming: streaming, expandByDefault: true),
+          ),
+          overrides: [
+            currentSessionProvider.overrideWith(() => FixedSession('s1')),
+            cotTranslationProvider.overrideWith((ref) async => _limits),
+            reasoningTranslatorProvider.overrideWithValue((text, {required limits, sessionId}) async {
+              requests.add(text);
+              return _translated;
+            }),
+          ],
+        ),
+      );
+      await pumpFrames(tester, 6);
+    }
+
+    await show(true);
+    expect(find.text(content), findsOneWidget);
+    expect(find.text('翻译'), findsOneWidget);
+    expect(_body, findsNothing);
+    expect(find.byType(Image), findsNothing);
+    expect(requests, isEmpty);
+    await _expand(tester);
+    await show(false);
+    expect(find.text(content), findsNothing);
+    expect(find.text(_english), findsOneWidget);
+    expect(requests, isEmpty);
   });
 
   testWidgets('the translate chip toggles in place and does not fold the body', (tester) async {

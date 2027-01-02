@@ -30,6 +30,8 @@ import 'json.dart';
 import 'plugins_api.dart';
 import 'session_api.dart';
 
+export 'json.dart' show jsonEquals;
+
 // -----------------------------------------------------------------------------
 // Schemastery
 // -----------------------------------------------------------------------------
@@ -41,6 +43,7 @@ class SchemaMeta {
     this.hasDefault = false,
     this.required = false,
     this.hidden = false,
+    this.visibleWhen,
     this.disabled = false,
     this.collapse = false,
     this.loose = false,
@@ -62,11 +65,21 @@ class SchemaMeta {
   factory SchemaMeta.fromJson(Object? json) {
     final map = asMapOrEmpty(json);
     final pattern = asMap(map['pattern']);
+    final when = asMap(map['visibleWhen']);
+    final path = asString(when?['path']);
+    final allowed = asListOrEmpty(when?['in']);
     return SchemaMeta(
       defaultValue: map['default'],
       hasDefault: map.containsKey('default'),
       required: map['required'] == true,
       hidden: map['hidden'] == true,
+      visibleWhen:
+          path != null &&
+              path.isNotEmpty &&
+              allowed.isNotEmpty &&
+              allowed.every((v) => v == null || v is String || v is num || v is bool)
+          ? (path: path.split('.'), values: allowed)
+          : null,
       disabled: map['disabled'] == true,
       collapse: map['collapse'] == true,
       loose: map['loose'] == true,
@@ -91,6 +104,9 @@ class SchemaMeta {
   final bool hasDefault;
   final bool required;
   final bool hidden;
+
+  /// Display a field or group when a value in the same namespace matches.
+  final ({List<String> path, List<Object?> values})? visibleWhen;
   final bool disabled;
 
   /// Request initially collapsed rendering of a nested form group.
@@ -347,26 +363,6 @@ Map<String, Object?> withoutPath(Map<String, Object?>? root, List<String> path) 
   if (child == null) return copy;
   copy[path.first] = withoutPath(child, path.sublist(1));
   return copy;
-}
-
-/// Structural equality of JSON values (`1 == 1.0`, maps unordered).
-bool jsonEquals(Object? a, Object? b) {
-  if (a is num && b is num) return a == b;
-  if (a is Map && b is Map) {
-    if (a.length != b.length) return false;
-    for (final key in a.keys) {
-      if (!b.containsKey(key) || !jsonEquals(a[key], b[key])) return false;
-    }
-    return true;
-  }
-  if (a is List && b is List) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!jsonEquals(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  return a == b;
 }
 
 // -----------------------------------------------------------------------------
@@ -643,7 +639,19 @@ class PluginInventory {
 // Calls
 // -----------------------------------------------------------------------------
 
+/// Registered ids and picker labels. Search and fetch have separate registries.
+typedef WebProviders = ({Map<String, String> search, Map<String, String> fetch});
+
 extension EngineSettingsApi on DshClient {
+  Future<WebProviders> listWebProviders() async {
+    final result = asMapOrEmpty(await rpc.call('web/listProviders'));
+    Map<String, String> labels(String key) => {
+      for (final row in asListOrEmpty(result[key]))
+        if (asMap(row) case {'id': final String id} && final provider) id: asString(provider['title']) ?? id,
+    };
+    return (search: labels('search'), fetch: labels('fetch'));
+  }
+
   /// `settings/describe`: every configurable entry with its schema and layers
   /// (secrets redacted).
   Future<SettingsDescription> describeSettings() async {

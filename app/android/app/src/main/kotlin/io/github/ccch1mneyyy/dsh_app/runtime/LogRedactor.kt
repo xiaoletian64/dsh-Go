@@ -206,8 +206,7 @@ class LogRedactor {
 
         // A generic URI scheme is a value, not an empty field followed by an assignment.
         private fun assignmentAt(text: String, start: Int): Boolean =
-            NEXT_ASSIGNMENT.find(text, start)?.range?.first == start ||
-                ASSIGNMENT.find(text, start)?.range?.first == start
+            NEXT_ASSIGNMENT.matchesAt(text, start) || ASSIGNMENT.matchesAt(text, start)
 
         private fun maskedEnd(text: String, start: Int): Int {
             if (text.startsWith(MARK, start)) return start + MARK.length

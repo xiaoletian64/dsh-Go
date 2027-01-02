@@ -94,6 +94,76 @@ class L2sMigrationTest {
         try { return block() } finally { Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x")) }
     }
 
+    @Test fun renamedStoreIsRestoredBeforeChoosingTheLauncher() {
+        file("root/.dsh/sessions/one/tmp", "session")
+        link("root/.dsh/sessions/one/tmp", "root/.dsh/sessions/one/history")
+        val old = Files.move(store, store.resolveSibling(".l2s.old-1104"))
+        assertNull(DirectLaunch.compatibilityReason(root))
+        assertNotNull(L2sMigration.recoverStore(root))
+        assertEquals("session", text("root/.dsh/sessions/one/history"))
+        assertEquals(DirectLaunch.INCOMPATIBLE, DirectLaunch.compatibilityReason(root))
+        assertFalse(Files.exists(old))
+        assertNull(L2sMigration.recoverStore(root))
+        assertEquals(L2sMigration.Result.Done(links = 2, removed = 0), migrate())
+        assertEquals("session", text("root/.dsh/sessions/one/history"))
+    }
+
+    @Test fun deletedEmptyStoreIsRecreatedWithPrivatePermissions() {
+        Files.delete(store)
+        L2sMigration.recoverStore(root)
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(store)))
+        file("root/a", "fresh")
+        link("root/a", "root/b")
+        assertEquals("fresh", text("root/b"))
+    }
+
+    @Test fun twoBackupsOrUnrelatedFilesAreLeftForManualRecovery() {
+        file("root/a", "original")
+        link("root/a", "root/b")
+        val backup = Files.move(store, store.resolveSibling(".l2s.old-1104"))
+        val second = Files.createDirectory(store.resolveSibling(".l2s.bak"))
+        val ordinary = Files.write(second.resolve(".l2s.a0001.0002"), "ordinary".toByteArray())
+        assertTrue(L2sMigration.recoverStore(root)!!.contains("terminal"))
+        assertFalse(Files.exists(store, LinkOption.NOFOLLOW_LINKS))
+        assertTrue(Files.isDirectory(backup))
+        Files.move(backup, store.resolveSibling("other"))
+        Files.createLink(second.resolve(".l2s.a0001"), ordinary)
+        L2sMigration.recoverStore(root)
+        assertFalse(Files.exists(store, LinkOption.NOFOLLOW_LINKS))
+        assertEquals("ordinary", ordinary.toFile().readText())
+    }
+
+    @Test fun lookalikeLinksMustTargetTheOriginalStoreAndHaveRealBackingData() {
+        val backup = Files.move(store, store.resolveSibling(".l2s.backup"))
+        val backing = Files.write(backup.resolve(".l2s.a0001.0002"), "personal".toByteArray())
+        val link = Files.createSymbolicLink(backup.resolve(".l2s.a0001"), backing)
+        assertTrue(L2sMigration.recoverStore(root)!!.contains("terminal"))
+        assertEquals("personal", link.toFile().readText())
+        Files.delete(link)
+        Files.createSymbolicLink(link, store.resolve(backing.fileName))
+        val outside = Files.move(backing, backup.resolveSibling("personal"))
+        Files.createSymbolicLink(backing, outside)
+        assertTrue(L2sMigration.recoverStore(root)!!.contains("terminal"))
+        assertFalse(Files.exists(store, LinkOption.NOFOLLOW_LINKS))
+        assertEquals("personal", backing.toFile().readText())
+    }
+
+    @Test fun neitherAnExistingStoreNorAnIndirectBackupIsMoved() {
+        file("root/a", "value")
+        link("root/a", "root/b")
+        val other = Files.move(store, store.resolveSibling("other"))
+        val backup = Files.createSymbolicLink(store.resolveSibling(".l2s.bak"), other)
+        L2sMigration.recoverStore(root)
+        assertTrue(Files.isSymbolicLink(backup))
+        assertFalse(Files.exists(store, LinkOption.NOFOLLOW_LINKS))
+        Files.delete(backup)
+        Files.move(other, backup)
+        Files.createDirectory(store)
+        assertNull(L2sMigration.recoverStore(root))
+        assertTrue(storeEntries().isEmpty())
+        assertTrue(Files.isDirectory(backup))
+    }
+
     @Test fun singleLinkBecomesTwoRealFilesAndEmptiesTheStore() {
         file("root/a", "hi\n")
         link("root/a", "root/b")

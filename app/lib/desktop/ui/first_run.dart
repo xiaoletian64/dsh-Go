@@ -11,7 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/agent_install_state.dart';
-import '../../state/agent_known_state.dart' show acpDshBackendId;
+import '../../state/agent_known_state.dart' show isDshBackend;
 import '../../state/connection_state.dart' show activeConnectionProvider, remoteConnectionProvider;
 import '../../state/hosts_state.dart' show HostKind, activeHostProvider, defaultHostProvider;
 import '../../ui/chat/agent/agent_mark.dart';
@@ -22,9 +22,11 @@ import '../../ui/remote/agent_scan_widgets.dart' show truncateCliPath;
 import '../../ui/remote/agent_settings_page.dart'
     show AgentSettingsPage, agentBackendCanInstall, agentBackendStatus, installAgentWithNotice;
 import '../../ui/remote/agent_sign_in_page.dart' show AgentRowSpinner;
+import '../../ui/remote/direct_host_form.dart' show connectDesktopNext;
 import '../../ui/shell/brand_mark.dart';
 import '../../ui/theme/app_icons.dart';
 import '../../ui/theme/theme.dart';
+import '../desktop_next.dart';
 import '../dsh_presence.dart';
 import '../this_computer.dart';
 import 'desktop_bits.dart';
@@ -202,8 +204,7 @@ class _AmbientGlow extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final reduced = AppMotion.reduced(context);
-    final duration = reduced ? Duration.zero : const Duration(milliseconds: 520);
+    final duration = AppMotion.of(context, AppMotion.slow);
     final x = -0.35 + step * 0.24;
 
     return Stack(
@@ -372,17 +373,31 @@ class _ScanState extends ConsumerState<_Scan> {
     final scanState = ref.watch(agentBackendsScanProvider);
     final activeConnection = ref.watch(activeConnectionProvider);
     final backendsConnection = ref.watch(agentBackendsConnectionProvider);
-    final dsh = ref.watch(dshPresenceProvider).value;
+    final presence = ref.watch(dshPresenceProvider);
+    final dsh = presence.value;
     final computerPhase = ref.watch(thisComputerProvider.select((c) => c.phase));
     final starting = computerPhase == ThisComputerPhase.starting;
-    final hideAcpDsh = dsh != null && dsh.installed;
+    final hideDshBackends = dsh != null && dsh.installed;
     final backends = [
       for (final backend in snapshot.value?.backends ?? const <AgentBackendInfo>[])
-        if ((!hideAcpDsh || backend.id != acpDshBackendId) &&
+        if ((!hideDshBackends || !isDshBackend(backend.id)) &&
             (!backend.acp || backend.installed || backend.cliFound || backend.isChecking || backend.id == 'acp:agy'))
           backend,
     ];
     final rows = <Widget>[
+      if (ref.watch(desktopNextFoundProvider).value == true)
+        _FoundRow(
+          lit: true,
+          mark: const AgentMark.dsh(size: 34),
+          label: desktopNextName,
+          about: l10n.desktopDshFound,
+          trailing: OutlinedButton(
+            key: const ValueKey('first-run-connect-next'),
+            style: _AgentRow._small(theme),
+            onPressed: () => unawaited(connectDesktopNext(context, ref)),
+            child: Text(l10n.remotePathDirect),
+          ),
+        ),
       if (dsh != null) _DshRow(dsh: dsh, lit: true),
       for (final backend in backends) _AgentRow(backend: backend, lit: true),
     ];
@@ -501,6 +516,10 @@ class _ScanState extends ConsumerState<_Scan> {
             ),
           ),
         ),
+        if (presence.error case final error?) ...[
+          const SizedBox(height: 8),
+          Text(computerDshFailure(l10n, error), style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),
+        ],
         const SizedBox(height: 22),
         Row(
           children: [
@@ -767,6 +786,7 @@ class _DshRow extends ConsumerWidget {
           ? DrawnCheck(size: 16, color: colors.success)
           : OutlinedButton(
               style: _AgentRow._small(theme),
+              key: const ValueKey('first-run-install-dsh'),
               onPressed: () => unawaited(presence.install()),
               child: Text(l10n.agentSettingsInstall),
             ),

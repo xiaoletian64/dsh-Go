@@ -237,11 +237,11 @@ IMAGE_EXTS = ('.png', '.gif', '.webp', '.apng', '.jpg', '.jpeg', '.bmp')
 
 def image_frames(path):
     """Every frame of an image file (GIF / APNG / WebP animate; PNG is one)."""
-    im = Image.open(path)
     out = []
-    for i in range(getattr(im, 'n_frames', 1)):
-        im.seek(i)
-        out.append((np.array(im.convert('RGBA')), int(im.info.get('duration') or 100)))
+    with Image.open(path) as im:
+        for i in range(getattr(im, 'n_frames', 1)):
+            im.seek(i)
+            out.append((np.array(im.convert('RGBA')), int(im.info.get('duration') or 100)))
     return out
 
 
@@ -285,7 +285,8 @@ def collect_aseprite(input_path):
         if not entry.lower().endswith('.json'):
             continue
         try:
-            data = json.load(open(os.path.join(input_path, entry), encoding='utf-8'))
+            with open(os.path.join(input_path, entry), encoding='utf-8') as source:
+                data = json.load(source)
         except (ValueError, OSError):
             continue
         meta = data.get('meta') or {}
@@ -295,7 +296,8 @@ def collect_aseprite(input_path):
             continue
         rows = list(frames.values()) if isinstance(frames, dict) else list(frames)
         sheet_name = meta.get('image') or os.path.splitext(entry)[0] + '.png'
-        sheet = np.array(Image.open(os.path.join(input_path, sheet_name)).convert('RGBA'))
+        with Image.open(os.path.join(input_path, sheet_name)) as image:
+            sheet = np.array(image.convert('RGBA'))
         anims = {}
         for tag in tags:
             name = sanitize(tag.get('name') or 'anim')
@@ -440,7 +442,8 @@ def build_generic(anims, out_root, pack_id, name, source_url, crisp, preview, lo
 
 
 def build_clawd(theme_dir, out_root, pack_id, name, source_url, preview, log):
-    theme = json.load(open(os.path.join(theme_dir, 'theme.json'), encoding='utf-8'))
+    with open(os.path.join(theme_dir, 'theme.json'), encoding='utf-8') as source:
+        theme = json.load(source)
     states, tiers, idle_pool, bonus, reactions, timings = map_theme(theme, log)
     roam = {'anim': states['roam'][0], 'faces': ROAM_FACES} if 'roam' in states else None
     wanted = referenced(states, tiers, idle_pool, bonus, reactions, roam)

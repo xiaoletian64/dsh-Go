@@ -27,10 +27,16 @@ class CompanionComposer extends StatelessWidget {
     required this.onVoice,
     this.onUserInput,
     this.onCall,
+    this.onPhotos,
+    this.onPhotoSources,
+    this.hasPhotos = false,
   });
 
   /// 语音通话 with her; null hides the key.
   final VoidCallback? onCall;
+  final VoidCallback? onPhotos;
+  final VoidCallback? onPhotoSources;
+  final bool hasPhotos;
 
   /// The person tapped into the field or typed: not text set by the page.
   final VoidCallback? onUserInput;
@@ -57,9 +63,10 @@ class CompanionComposer extends StatelessWidget {
 
   Widget _field(BuildContext context) {
     final l10n = context.l10n;
+    final photoHint = onPhotoSources == null ? l10n.chatGallery : l10n.companionPhotoSources;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
-    final written = input.text.trim().isNotEmpty;
+    final written = hasPhotos || input.text.trim().isNotEmpty;
     final (key, icon, label, onTap) = switch (null) {
       _ when written => ('send', AppIcons.send, l10n.companionSend, busy ? null : onSend),
       _ when running => ('stop', AppIcons.stopGenerating, l10n.companionStop, onStop),
@@ -133,6 +140,19 @@ class CompanionComposer extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
+                if (onPhotos case final pick? when !listening)
+                  Tooltip(
+                    message: photoHint,
+                    triggerMode: TooltipTriggerMode.manual,
+                    excludeFromSemantics: true,
+                    child: _RoundKey(
+                      id: 'photos',
+                      icon: AppIcons.gallery,
+                      label: photoHint,
+                      onTap: busy ? null : pick,
+                      onLongPress: onPhotoSources,
+                    ),
+                  ),
                 // The call steps aside for what is being written.
                 if (onCall case final call?)
                   _Aside(
@@ -184,12 +204,20 @@ class _Aside extends StatelessWidget {
 /// The key at the end: its disc fills as there is something to do with it, and one sign goes
 /// up out of it as the next comes in.
 class _RoundKey extends StatelessWidget {
-  const _RoundKey({required this.id, required this.icon, required this.label, this.onTap, this.filled = false});
+  const _RoundKey({
+    required this.id,
+    required this.icon,
+    required this.label,
+    this.onTap,
+    this.onLongPress,
+    this.filled = false,
+  });
 
   final String id;
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final bool filled;
 
   @override
@@ -199,6 +227,7 @@ class _RoundKey extends StatelessWidget {
     final duration = AppMotion.of(context, AppMotion.standard);
     return Pressable(
       onTap: onTap,
+      onLongPress: onLongPress,
       enabled: enabled,
       semanticLabel: label,
       child: SizedBox.square(

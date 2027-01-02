@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dsh_app/state/agent_backend_state.dart' show activeAgentBackendProvider;
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/sessions_state.dart' show currentSessionProvider;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +35,11 @@ class _RecoveryDeadline implements Timer {
   }
 }
 
+class _SshHost extends ActiveHostController {
+  @override
+  HostRef build() => const HostRef.ssh('fixture');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   Future<void> scenario(Future<void> Function(SyncHarness h) run, {ReplyHold? hold, bool initialSnapshot = true}) =>
@@ -47,7 +55,12 @@ void main() {
   test(
     'fresh snapshot permits stop and preserves inbox wake order',
     () => scenario((h) async {
-      await h.chat.cancel();
+      final stop = h.chat.cancel();
+      await waitSync(() => h.methods.contains('session/cancel'), 'stop request');
+      expect(h.methods, ['session/cancel']);
+      final follow = h.follows.last;
+      follow.socket.item(follow.id, syncEvent('turn/end', 1, 1));
+      await stop;
       expect(h.methods, ['session/cancel', 'session/updateQueue', 'session/prompt']);
     }),
   );
@@ -84,6 +97,198 @@ void main() {
     }
   }
 
+  for (final phase in ['same-generation-follow-retry', 'terminal-follow-error']) {
+    test('an SSH network switch replaces a silent $phase once without replaying commands', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final kicks = StreamController<void>.broadcast(sync: true);
+        final h = await SyncHarness.start(
+          overrides: [
+            activeHostProvider.overrideWith(_SshHost.new),
+            networkKicksProvider.overrideWithValue(kicks.stream),
+          ],
+        );
+        try {
+          h.container.read(currentSessionProvider.notifier).select('S');
+          kicks.add(null);
+          expect(h.client.mux.generation!.number, 1);
+          await h.enter(phase);
+          h.followMode = 'hold';
+          final next = h.client.mux.generations.first;
+          kicks.add(null);
+          kicks.add(null);
+          if (phase == 'terminal-follow-error') {
+            await waitSync(() => h.follows.length == 7, 'reopened follow after exhausting retries');
+          }
+          h.followMode = 'snapshot';
+          await next.timeout(const Duration(seconds: 10));
+          await waitSync(() => h.state.controlReady, 'fresh follow after switching networks');
+          expect(h.client.mux.generation!.number, 2);
+          expect(h.observedTurns, [1, 2]);
+          expect(h.methods, isEmpty);
+        } finally {
+          await h.close();
+          await kicks.close();
+        }
+      }, RealSyncHttp());
+    });
+  }
+
+  test('#4567 manual SSH retry can replace a half-open mux even without a network notification', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final h = await SyncHarness.start(
+        initialSnapshot: false,
+        overrides: [
+          activeHostProvider.overrideWith(_SshHost.new),
+          hostLinkProvider.overrideWith((_, _) => null),
+          networkKicksProvider.overrideWithValue(const Stream<void>.empty()),
+        ],
+      );
+      try {
+        h.container.read(currentSessionProvider.notifier).select('S');
+        final generation = h.client.mux.generation;
+        final recovery = h.chat.resync();
+        await waitSync(() => h.follows.length == 2, 'a fresh follow first tries the existing socket');
+        expect(h.client.mux.generation, same(generation));
+        h.followMode = 'snapshot';
+        expect(await recovery, isTrue);
+        expect(h.client.mux.generation!.number, 2);
+        expect(h.follows, hasLength(3));
+        expect(h.state.controlReady, isTrue);
+        expect(h.methods, isEmpty);
+      } finally {
+        await h.close();
+      }
+    }, RealSyncHttp());
+  });
+
+  test('#4567 a smaller SSH follow gets a fresh deadline without incrementing retry', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final kicks = StreamController<void>.broadcast(sync: true);
+      final deadlines = <_RecoveryDeadline>[];
+      var capture = false;
+      final h = await runZoned(
+        () => SyncHarness.start(
+          initialSnapshot: false,
+          overrides: [
+            activeHostProvider.overrideWith(_SshHost.new),
+            networkKicksProvider.overrideWithValue(kicks.stream),
+          ],
+        ),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (capture && duration == const Duration(seconds: 5)) {
+              final timer = _RecoveryDeadline(callback);
+              deadlines.add(timer);
+              return timer;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+      try {
+        h.container.read(currentSessionProvider.notifier).select('S');
+        final generation = h.client.mux.generation;
+        final first = h.follows.single;
+        final old = h.state.syncProgress!.epoch;
+        capture = true;
+        kicks.add(null);
+        kicks.add(null);
+        expect(deadlines.single.isActive, isTrue, reason: 'repeat connectivity events cannot postpone recovery');
+        first.socket.send({
+          'type': 'error',
+          'streamId': first.id,
+          'error': {'code': 'RESPONSE_TOO_LARGE', 'message': 'reduce the follow window'},
+        });
+        await waitSync(() => h.follows.length == 2, 'smaller follow opened');
+        expect(h.state.syncProgress!.epoch, isNot(same(old)));
+        expect(h.state.syncProgress!.retry, 0);
+        expect(deadlines.first.isActive, isFalse, reason: 'the first deadline must not reset the new follow');
+        expect(h.client.mux.generation, same(generation));
+        expect(deadlines, hasLength(2));
+        capture = false;
+        final next = h.client.mux.generations.first;
+        h.followMode = 'snapshot';
+        deadlines.last.fire();
+        await next.timeout(const Duration(seconds: 10));
+        await waitSync(() => h.state.controlReady, 'a genuinely silent replacement must still recover');
+        expect(h.client.mux.generation!.number, 2);
+        expect(h.methods, isEmpty);
+      } finally {
+        capture = false;
+        await h.close();
+        await kicks.close();
+      }
+    }, RealSyncHttp());
+  });
+
+  test('#4567 an SSH follow behind an agent cannot reset their shared mux', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final kicks = StreamController<void>.broadcast(sync: true);
+      final deadlines = <_RecoveryDeadline>[];
+      var capture = false;
+      final h = await runZoned(
+        () => SyncHarness.start(
+          initialSnapshot: false,
+          overrides: [
+            activeHostProvider.overrideWith(_SshHost.new),
+            networkKicksProvider.overrideWithValue(kicks.stream),
+            activeAgentBackendProvider.overrideWith((_) => 'codex'),
+          ],
+        ),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (capture && duration == const Duration(seconds: 5)) {
+              final timer = _RecoveryDeadline(callback);
+              deadlines.add(timer);
+              return timer;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+      try {
+        h.container.read(currentSessionProvider.notifier).select('S');
+        final generation = h.client.mux.generation;
+        capture = true;
+        kicks.add(null);
+        expect(h.container.exists(activeAgentBackendProvider), isFalse, reason: 'a kick must not start an agent');
+        expect(h.container.read(activeAgentBackendProvider), 'codex');
+        deadlines.single.fire();
+        expect(h.client.mux.generation, same(generation));
+        kicks.add(null);
+        expect(deadlines, hasLength(1), reason: 'the hidden native session is no longer selected');
+      } finally {
+        capture = false;
+        await h.close();
+        await kicks.close();
+      }
+    }, RealSyncHttp());
+  });
+
+  test(
+    'manual recovery joins a replacement socket already waiting for ready',
+    () => scenario((h) async {
+      final opened = Completer<void>();
+      final ready = Completer<void>();
+      h.host.beforeEventsReady = () {
+        if (!opened.isCompleted) opened.complete();
+        return ready.future;
+      };
+      h.backendRun = 2;
+      h.client.mux.reconnect();
+      await opened.future.timeout(const Duration(seconds: 3));
+      expect(h.client.mux.state, DshConnectionState.reconnecting);
+      expect(h.client.mux.waitingToRetry, isFalse);
+      final recovery = h.chat.resync();
+      ready.complete();
+      expect(await recovery, isTrue);
+      expect(h.host.sockets, hasLength(2));
+      expect(h.observedTurns, [1, 2]);
+      expect(h.state.controlReady, isTrue);
+      expect(h.state.streamLost, isFalse);
+    }),
+  );
+
   test(
     'manual recovery actually reopens a failed follow without resetting the mux',
     () => scenario((h) async {
@@ -91,6 +296,10 @@ void main() {
       h.followMode = 'hold';
       final generation = h.client.mux.generation;
       final recovery = h.chat.resync();
+      expect(h.state.resyncing, isTrue);
+      expect(h.state.streamLost, isFalse);
+      expect(h.state.syncError, isNull);
+      expect(h.state.error, isNull);
       expect(identical(recovery, h.chat.resync()), isTrue, reason: 'one bounded recovery in flight');
       await waitSync(() => h.follows.length == 7, 'fresh follow');
       expect(h.state.controlReady, isFalse);
@@ -101,7 +310,11 @@ void main() {
       expect(h.observedTurns, [1, 2]);
       expect(h.state.pending.single.inboxId, 'queue-run-2');
       expect(identical(generation, h.client.mux.generation), isTrue);
-      await h.chat.cancel();
+      final stop = h.chat.cancel();
+      await waitSync(() => h.methods.contains('session/cancel'), 'stop after recovery');
+      final follow = h.follows.last;
+      follow.socket.item(follow.id, syncEvent('turn/end', 3, 2));
+      await stop;
       expect((h.boundary[1]['request'] as Map)['itemId'], 'queue-run-2');
     }),
   );
@@ -155,49 +368,54 @@ void main() {
     });
   }
 
-  test('history repair must finish before snapshot unlock; retired late repair cannot overwrite recovery', () async {
-    final hold = ReplyHold()..arm('session/page');
-    await scenario((h) async {
-      await h.enter('new-mux-ready-snapshot-held');
-      h.host.handlers['session/page'] = (args) => {
-        'ok': true,
-        'value': {
-          'records': [syncEvent('turn/end', 1, 1), syncEvent('turn/start', 2, 2)],
-          'hasMore': false,
-        },
-      };
-      final pending = h.follows.last;
-      pending.socket.item(pending.id, {
-        ...syncSnapshot(2),
-        'cursor': 3,
-        'records': [syncEvent('step/start', 3, 2)],
-      });
-      await hold.received!.future;
-      expect(h.state.controlReady, isFalse);
-      await h.chat.cancel();
-      expect(h.methods, ['session/page']);
-      // A new explicit attempt supersedes the outstanding repaired snapshot.
-      final recovery = h.chat.resync();
-      await waitSync(() => h.follows.length == 3, 'replacement follow');
-      h.follows.last.socket.item(h.follows.last.id, {
-        ...syncSnapshot(2),
-        'projections': {
-          'asOfSeq': 2,
-          'values': {
-            'inbox': {
-              'next-turn': [syncItem('replacement')],
-              'next-step': <Object?>[],
+  for (final reconnect in [false, true]) {
+    final recoveryMode = reconnect ? 'mux reconnect' : 'manual resync';
+    test('history repair blocks controls but a held old page cannot block or overwrite $recoveryMode', () async {
+      final hold = ReplyHold()..arm('session/page');
+      await scenario((h) async {
+        await h.enter('new-mux-ready-snapshot-held');
+        h.host.handlers['session/page'] = (args) => {
+          'ok': true,
+          'value': {
+            'records': [syncEvent('turn/end', 1, 1), syncEvent('turn/start', 2, 2)],
+            'hasMore': false,
+          },
+        };
+        final pending = h.follows.last;
+        pending.socket.item(pending.id, {
+          ...syncSnapshot(2),
+          'cursor': 3,
+          'records': [syncEvent('step/start', 3, 2)],
+        });
+        await hold.received!.future;
+        expect(h.state.controlReady, isFalse);
+        await h.chat.cancel();
+        expect(h.methods, ['session/page']);
+        final recovery = reconnect ? null : h.chat.resync();
+        if (reconnect) await pending.socket.ws.close(1001, 'loss during history repair');
+        await waitSync(() => h.follows.length == 3, 'replacement follow');
+        h.follows.last.socket.item(h.follows.last.id, {
+          ...syncSnapshot(2),
+          'projections': {
+            'asOfSeq': 2,
+            'values': {
+              'inbox': {
+                'next-turn': [syncItem('replacement')],
+                'next-step': <Object?>[],
+              },
             },
           },
-        },
-      });
-      expect(await recovery, isTrue);
-      hold.finish();
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(h.state.controlReady, isTrue);
-      expect(h.state.pending.single.inboxId, 'replacement');
-    }, hold: hold);
-  });
+        });
+        if (recovery != null) expect(await recovery, isTrue);
+        await waitSync(() => h.state.controlReady, 'replacement applied before old page arrives');
+        expect(h.state.pending.single.inboxId, 'replacement');
+        hold.finish();
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(h.state.controlReady, isTrue);
+        expect(h.state.pending.single.inboxId, 'replacement');
+      }, hold: hold);
+    });
+  }
 
   test(
     'first ordinary message waits for initial snapshot and uses its real running state',
@@ -223,7 +441,7 @@ void main() {
   );
 
   test(
-    'manual recovery deadline cancels its follow; late snapshot cannot unlock',
+    'manual recovery deadline releases the button while its follow can still recover',
     () => scenario((h) async {
       h.followMode = 'hold';
       final deadlines = <_RecoveryDeadline>[];
@@ -256,23 +474,15 @@ void main() {
       expect(await recovery, isFalse);
       expect(h.state.controlReady, isFalse);
       expect(h.state.resyncing, isFalse);
-      await waitSync(
-        () => pending.socket.received.any((frame) => frame['type'] == 'cancel' && frame['streamId'] == pending.id),
-        'real mux cancel',
+      expect(h.state.syncing, isTrue);
+      expect(h.state.streamLost, isFalse);
+      expect(
+        pending.socket.received.any((frame) => frame['type'] == 'cancel' && frame['streamId'] == pending.id),
+        isFalse,
       );
       pending.socket.item(pending.id, syncSnapshot(2));
-      await Future<void>.delayed(const Duration(milliseconds: 40));
-      expect(h.state.controlReady, isFalse);
-      expect(h.observedTurns, [1]);
-      syncTrace('controlled recovery deadline', {
-        'capturedTimers': deadlines.length,
-        'deadlineTicks': deadlines.single.tick,
-        'cancelFrames': pending.socket.received
-            .where((frame) => frame['type'] == 'cancel' && frame['streamId'] == pending.id)
-            .toList(),
-        'lateSnapshotControlReady': h.state.controlReady,
-        'observedTurns': h.observedTurns,
-      });
+      await waitSync(() => h.state.controlReady, 'late recovery snapshot');
+      expect(h.observedTurns, [1, 2]);
     }),
     timeout: const Timeout(Duration(seconds: 20)),
   );

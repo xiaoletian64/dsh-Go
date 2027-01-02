@@ -8,8 +8,12 @@
 
 import 'dart:async';
 
+import 'package:dsh_app/state/engine_settings_state.dart' show FieldRef;
+
 import 'package:dsh_app/l10n/l10n.dart';
+
 import 'plugin_config_memory.dart';
+
 import 'package:dsh_app/state/plugin_config/plugin_config_state.dart';
 import 'package:dsh_app/state/plugins_state.dart' show installedPluginsProvider;
 import 'package:dsh_app/ui/engine_settings/engine_settings_hub.dart';
@@ -38,6 +42,37 @@ Future<void> _open(WidgetTester tester, String ns, MemoryPluginConfigApi api) =>
     pumpConfigPage(tester, PluginConfigPage(ns: ns), api, height: 1400);
 
 void main() {
+  testWidgets('conditional rows use the draft without saving, and reappear on discard', (tester) async {
+    final api = MemoryPluginConfigApi([
+      MemoryPluginEntry(
+        ns: 'translator',
+        schema: fields({
+          'enabled': boolean(zh: '启用远程服务'),
+          'endpoint': {
+            ...str(),
+            'meta': {
+              'visibleWhen': {
+                'path': 'enabled',
+                'in': [true],
+              },
+            },
+          },
+        }),
+        base: {'enabled': true, 'endpoint': 'https://example.invalid/saved'},
+      ),
+    ]);
+    await _open(tester, 'translator', api);
+    final saved = find.text('https://example.invalid/saved');
+    expect(saved, findsOneWidget);
+    final editor = _container(tester).read(pluginConfigProvider.notifier);
+    await editor.set(const FieldRef('translator', ['enabled']), false);
+    await tester.pumpAndSettle();
+    expect(saved, findsNothing);
+    editor.discard('translator');
+    await tester.pumpAndSettle();
+    expect(saved, findsOneWidget);
+  });
+
   testWidgets('a live field takes effect at once: no bar', (tester) async {
     final api = sampleConfigApi();
     await _open(tester, 'speech-to-text-sensevoice', api);
@@ -266,9 +301,8 @@ void main() {
       Builder(
         builder: (context) => Center(
           child: TextButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const PluginConfigPage(ns: 'speech-to-text-sensevoice')),
-            ),
+            onPressed: () => Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: (_) => const PluginConfigPage(ns: 'speech-to-text-sensevoice'))),
             child: const Text('open'),
           ),
         ),

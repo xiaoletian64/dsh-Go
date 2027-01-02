@@ -148,6 +148,7 @@ class AgentActiveChannelSummary {
     this.transport = 'gateway',
     this.protocol,
     this.host,
+    this.fallbackModel,
   });
 
   factory AgentActiveChannelSummary.fromJson(Object? json) {
@@ -159,6 +160,7 @@ class AgentActiveChannelSummary {
       transport: _nonEmptyString(map['transport']) ?? 'gateway',
       protocol: asString(map['protocol']),
       host: asString(map['host']),
+      fallbackModel: _nonEmptyString(map['fallbackModel']),
     );
   }
 
@@ -169,6 +171,7 @@ class AgentActiveChannelSummary {
   final String transport;
   final String? protocol;
   final String? host;
+  final String? fallbackModel;
 }
 
 /// One backend's route state inside the Host's loopback channel gateway.
@@ -247,6 +250,7 @@ class ModelChannel {
     required this.name,
     this.endpoints = const {},
     this.models = const [],
+    this.modelDetails = const {},
     this.keyTail,
     this.piProvider,
     this.dsh,
@@ -270,6 +274,7 @@ class ModelChannel {
       name: asString(map['name']) ?? '',
       endpoints: {for (final entry in asMapOrEmpty(map['endpoints']).entries) entry.key: asString(entry.value) ?? ''},
       models: asStringList(map['models']),
+      modelDetails: _channelDetails(map),
       keyTail: keyTail,
       piProvider: asString(map['piProvider']),
       dsh: asString(map['dsh']),
@@ -294,6 +299,7 @@ class ModelChannel {
   /// `responses`, `gemini` (empty: Google's own).
   final Map<String, String> endpoints;
   final List<String> models;
+  final Map<String, DiscoveredModel> modelDetails;
   final String? keyTail;
 
   /// The provider of pi's own this is the key of, when it is one.
@@ -416,6 +422,8 @@ class ModelChannelUseResult {
     required this.state,
     this.hotSwitched = false,
     this.restartRequired = false,
+    this.catalogRestartRequired = false,
+    this.restartInstances,
     this.closedLive = 0,
   });
 
@@ -426,6 +434,8 @@ class ModelChannelUseResult {
       state: ModelChannels.fromJson(stateSource),
       hotSwitched: asBool(map['hotSwitched']) ?? false,
       restartRequired: asBool(map['restartRequired']) ?? false,
+      catalogRestartRequired: asBool(map['catalogRestartRequired']) ?? false,
+      restartInstances: map['restartInstances'] == null ? null : _asStringMap(map['restartInstances']),
       closedLive: asInt(map['closedLive']) ?? 0,
     );
   }
@@ -433,6 +443,14 @@ class ModelChannelUseResult {
   final ModelChannels state;
   final bool hotSwitched;
   final bool restartRequired;
+
+  /// The gateway already switched. Running Codex processes still use the
+  /// model catalog from launch until the user restarts them.
+  final bool catalogRestartRequired;
+
+  /// Only these session keys and process instances need the new launch settings.
+  /// Absent for Hosts that expect a backend-wide restart.
+  final Map<String, String>? restartInstances;
   final int closedLive;
 }
 
@@ -495,18 +513,30 @@ class AgentApiKeys {
 }
 
 class AgentCustomAgent {
-  const AgentCustomAgent({required this.id, required this.label, required this.command, required this.args});
+  const AgentCustomAgent({
+    required this.id,
+    required this.label,
+    required this.command,
+    required this.args,
+    this.hostMcp = true,
+  });
 
   factory AgentCustomAgent.fromJson(Object? json) {
     final map = asMapOrEmpty(json);
-    return AgentCustomAgent(id: asString(map['id']) ?? '', label: asString(map['label']) ?? '',
-      command: asString(map['command']) ?? '', args: asStringList(map['args']));
+    return AgentCustomAgent(
+      id: asString(map['id']) ?? '',
+      label: asString(map['label']) ?? '',
+      command: asString(map['command']) ?? '',
+      args: asStringList(map['args']),
+      hostMcp: map['hostMcp'] != false,
+    );
   }
 
   final String id;
   final String label;
   final String command;
   final List<String> args;
+  final bool hostMcp;
 }
 
 class AgentInstallResult {

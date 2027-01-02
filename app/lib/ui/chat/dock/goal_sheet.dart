@@ -8,12 +8,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/goal_dock_state.dart';
-import '../../common/app_dialog.dart';
 import '../../common/app_sheet.dart';
+import '../../common/confirm_dialog.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../settings/settings_widgets.dart' show SettingsTile;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../widgets/clip_words.dart';
+import '../widgets/text_sheet.dart';
 import 'goal_bar.dart';
 
 enum GoalAction { edit, pause, resume, clear }
@@ -138,84 +140,27 @@ class GoalSheet extends ConsumerWidget {
 
 /// 「编辑目标」:多行输入,保留换行;空的或没改时不能保存。Resolves to the
 /// new text (trimmed), or null.
-Future<String?> showGoalEditor(BuildContext context, {required String initial}) => showAppDialog<String>(
-  context: context,
-  builder: (_) => _GoalEditor(initial: initial),
-);
-
-class _GoalEditor extends StatefulWidget {
-  const _GoalEditor({required this.initial});
-
-  final String initial;
-
-  @override
-  State<_GoalEditor> createState() => _GoalEditorState();
-}
-
-class _GoalEditorState extends State<_GoalEditor> {
-  late final _controller = TextEditingController(text: widget.initial)
-    ..selection = TextSelection.collapsed(offset: widget.initial.length);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  bool get _canSave {
-    final text = _controller.text.trim();
-    return text.isNotEmpty && text != widget.initial.trim();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.chatEditGoal),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        minLines: 2,
-        maxLines: 6,
-        keyboardType: TextInputType.multiline,
-        textInputAction: TextInputAction.newline,
-        decoration: InputDecoration(hintText: l10n.chatGoalHint),
-        onChanged: (_) => setState(() {}),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(l10n.commonCancel)),
-        FilledButton(
-          onPressed: _canSave ? () => Navigator.pop(context, _controller.text.trim()) : null,
-          child: Text(l10n.commonSave),
-        ),
-      ],
-    );
-  }
+Future<String?> showGoalEditor(BuildContext context, {required String initial}) async {
+  final l10n = context.l10n;
+  final text = await showTextSheet(
+    context,
+    title: l10n.chatEditGoal,
+    initial: initial,
+    hint: l10n.chatGoalHint,
+    action: l10n.commonSave,
+    canSubmit: (text) => text.trim().isNotEmpty && text.trim() != initial.trim(),
+  );
+  return text?.trim();
 }
 
 /// 「清除目标？」,目标文字作正文;确认键是危险色。
-Future<bool> confirmClearGoal(BuildContext context, String objective) async {
-  final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.chatClearGoalTitle),
-      content: Text(objective, maxLines: 4, overflow: TextOverflow.ellipsis),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: DshColors.of(dialog).danger,
-            foregroundColor: DshColors.of(dialog).onDanger,
-          ),
-          onPressed: () => Navigator.pop(dialog, true),
-          child: Text(l10n.commonClear),
-        ),
-      ],
-    ),
-  );
-  return ok == true;
-}
+Future<bool> confirmClearGoal(BuildContext context, String objective) => showConfirm(
+  context,
+  title: context.l10n.chatClearGoalTitle,
+  body: clipWords(objective, 120),
+  action: context.l10n.commonClear,
+  danger: true,
+);
 
 /// What tapping the goal bar does: the sheet, then the picked action
 /// (editor / confirmation first), a toast when the Host says no.

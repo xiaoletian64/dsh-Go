@@ -116,6 +116,28 @@ void main() {
   });
   tearDown(() => client.close());
 
+  testWidgets('a scheduled conversation in an SSH workspace never queries the phone runtime', (tester) async {
+    carrier.handlers['session/create'] = (_) => {'sessionId': 'ws-1', 'agentPreset': 'standard'};
+    late WidgetRef widgetRef;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeConnectionProvider.overrideWithValue(AsyncData(fakeHost(client, kind: HostKind.ssh))),
+          sessionsProvider.overrideWith(() => sessions),
+          localRuntimeProvider.overrideWith(StaticRuntime.new),
+        ],
+        child: Consumer(
+          builder: (_, ref, _) {
+            widgetRef = ref;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    expect(await startConversation(widgetRef, const ConversationPlan(workspaceId: 'w2')), 'ws-1');
+    expect(widgetRef.exists(localRuntimeProvider), isFalse);
+  });
+
   List<Override> overrides({String deviceZone = 'Asia/Shanghai'}) => [
     activeConnectionProvider.overrideWithValue(AsyncData(fakeHost(client))),
     activeHostProvider.overrideWith(_ActiveHost.new),

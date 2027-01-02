@@ -22,7 +22,7 @@ const program = new vm.Script(source.replace('return module.exports}',
   'return {createEditor:ys, root:nl, plain:O$1, keymap:registerComposerKeymap, enter:cn$1}}'),
   {filename: modulePath});
 
-function fixture(t, {mobile = true, text = 'hello', arbitrate = 'pass', canSubmit = true} = {}) {
+function fixture(t, {mobile = true, enterSends, text = 'hello', arbitrate = 'pass', canSubmit = true} = {}) {
   let api;
   const react = { memo: component => component, forwardRef: component => component,
     createContext: value => ({ value }), createElement: (type, props) => ({ type, props }) };
@@ -35,7 +35,7 @@ function fixture(t, {mobile = true, text = 'hello', arbitrate = 'pass', canSubmi
   };
   program.runInNewContext({
     URL, URLSearchParams, console, setTimeout, clearTimeout, queueMicrotask,
-    window: { __ModuleLoader__: { load(entry) {
+    window: { __dshMobileEnterSends: enterSends, __ModuleLoader__: { load(entry) {
       assert.equal(entry.id, '@deepseek-ai/dsh-client-ui-conversation');
       api = entry.factory(name => { assert(name in peers, 'unexpected peer '+name); return peers[name]; });
     } } },
@@ -135,4 +135,21 @@ test('unsupported modifier combinations remain consumed without insertion or sub
 test('a mobile empty paragraph can start with a newline', t => {
   const f = fixture(t, {text: ''}); f.enter();
   assert.equal(f.text(), '\n'); assert.deepEqual(f.submissions, []);
+});
+
+test('a mobile WebView can opt in to plain and null Enter submission', t => {
+  const f = fixture(t, {enterSends: true});
+  f.enter(); f.enter({repeat: true}); f.enter(null);
+  assert.equal(f.text(), 'hello'); assert.deepEqual(f.submissions, [false, false]);
+  f.enter({shiftKey: true}); f.enter({ctrlKey: true}); f.enter({metaKey: true});
+  assert.equal(f.text(), 'hello\n'); assert.deepEqual(f.submissions, [false, false, true, true]);
+});
+test('the mobile opt-in preserves IME, popup and locked submission guards', t => {
+  const f = fixture(t, {enterSends: true});
+  f.enter({isComposing: true}); f.enter({keyCode: 229});
+  assert.deepEqual(f.submissions, []);
+  for (const options of [{arbitrate: 'consumed'}, {canSubmit: false}]) {
+    const g = fixture(t, {enterSends: true, ...options});
+    g.enter(); assert.deepEqual(g.submissions, []);
+  }
 });

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { LinuxControl } from '../../ohos/linux/control.mjs';
 
 const instance = '2f887aa7-437e-49b6-bbde-4e30d899d3cc';
@@ -54,4 +57,37 @@ test('no owner retirement has no persistent disk or clean checkpoint', async () 
   assert.equal(value.shutdownComplete, true); assert.equal(value.persistentInstanceId, null);
   assert.equal(value.bootMode, null); assert.equal(value.retirement.guestClose, null);
   assert.equal(value.retirement.cleanCheckpoint, false);
+});
+
+test('a build without the Linux pair reports it before any install or destructive reinstall', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'linux-package-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const hostPaths = { directory: join(root, 'retained'), nativeLibraryDirectory: root };
+  const assetsDirectory = join(root, 'assets');
+  await mkdir(assetsDirectory);
+  // The initial status observes presence only. A real manifest check still belongs to enable.
+  const make = () => new LinuxControl({ hostPaths, assetsDirectory });
+  const control = make();
+  const { instanceId, attemptId } = control.status();
+  const identity = { v: 1, instanceId, attemptId };
+  assert.equal(attemptId, null);
+  assert.equal(control.status().state, 'unavailable');
+  assert.equal(control.status().lastErrorCode, 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE');
+  await assert.rejects(control.command({ ...identity, action: 'discardRetained' }),
+    { code: 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE' });
+  await assert.rejects(control.spawnRouted({ argv: ['python3'] }), { code: 'ERR_OHOS_LINUX_UNAVAILABLE' });
+  for (const enabled of [true, false]) {
+    const result = control.command({ ...identity, action: 'setEnabled', enabled });
+    assert.equal(result.state, 'unavailable');
+    assert.equal(result.enabled, enabled);
+    assert.equal(result.attemptId, null);
+    assert.equal(result.restartRequired, false);
+    assert.equal(control.hasActiveWork(), false);
+  }
+  await writeFile(join(assetsDirectory, 'install-manifest.json'), '{}');
+  assert.equal(make().status().state, 'unavailable');
+  await writeFile(join(root, 'libdsh_linux.so'), 'fixture');
+  assert.equal(make().status().state, 'disabled');
+  assert.equal(control.status().state, 'unavailable');
+  assert.equal((await control.shutdown()).shutdownComplete, true);
 });

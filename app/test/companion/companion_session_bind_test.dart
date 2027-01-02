@@ -12,6 +12,7 @@ import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/phone_state.dart' show phoneChannelProvider;
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/companion/companion_log.dart';
 import 'package:dsh_app/ui/companion/companion_session_bind_sheet.dart';
 import 'package:dsh_app/ui/theme/app_theme.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -101,7 +102,7 @@ class _BindClient extends DshClient {
           await _peer.beforeWorkspaceBaseline!();
         }
         if (!controller.isClosed) {
-          controller.add(WorkspaceBaseline(const [], _peer.archivedSessionIds.toList(), const []));
+          controller.add(WorkspaceBaseline(_peer.workspaces, _peer.archivedSessionIds.toList(), const []));
         }
       },
     );
@@ -134,6 +135,7 @@ class _BindTestPeer {
   final HttpServer server;
   final HttpClient _http = CompanionOfflineHttpOverrides().createHttpClient(null);
   late final DshClient client;
+  List<Workspace> workspaces = const [];
   List<String> archivedSessionIds = const [];
   int workspaceFollowOpens = 0;
   Future<void> Function()? beforeWorkspaceBaseline;
@@ -184,6 +186,7 @@ void main() {
       addTearDown(peer.close);
       peer.archivedSessionIds = ['old-companion-room'];
       final steps = <String>[];
+      String? convertedToWork;
       final rebindBodies = <Map<String, Object?>>[];
       peer.respond = (request, body) async {
         final path = request.uri.path;
@@ -202,7 +205,7 @@ void main() {
             'sessionId': id,
             'asOfSeq': 4,
             'values': {
-              'agentPreset': companionPresetId,
+              'agentPreset': id == convertedToWork ? 'standard' : companionPresetId,
               'title': '之前的聊天',
               'modelSelection': {'next': {'provider': 'deepseek', 'model': 'deepseek-chat'}},
             },
@@ -262,6 +265,7 @@ void main() {
         'projections:old-companion-room',
         'rebind',
         'unarchive:old-companion-room',
+        'projections:new-empty-room',
         'archive:new-empty-room',
       ]);
       expect(rebindBodies, [
@@ -290,8 +294,21 @@ void main() {
       expect(steps, [
         'projections:active-companion-room',
         'rebind',
+        'projections:old-companion-room',
         'archive:old-companion-room',
       ]);
+
+      // This host now uses the old ID for a work session. A rebind must leave it alone.
+      convertedToWork = 'active-companion-room';
+      steps.clear();
+      await notifier.bindExistingForCharacter(
+        companionBundledCharacterKey,
+        sessionId: 'another-room',
+        memoryArchiveId: 'arc-1',
+        memoryControlRevision: 2,
+        memoryHistoryAfterSeq: 7,
+      );
+      expect(steps, ['projections:another-room', 'rebind', 'projections:active-companion-room']);
     });
 
     test('rejects wrong preset, other-character conflict, unsupported old bridge (even in phone mode), bridge refusal, and failed save without losing current binding', () async {
@@ -469,6 +486,18 @@ void main() {
                 'projections': {'values': {'agentPreset': companionPresetId}},
               },
               {
+                'sessionId': 'seeded-with-title',
+                'blank': false,
+                'projections': {'values': {
+                  'agentPreset': companionPresetId, 'title': '分叉对话', 'dshGoCompanionPhoneOwnership': false,
+                }},
+              },
+              {
+                'sessionId': 'seeded-without-title',
+                'blank': false,
+                'projections': {'values': {'agentPreset': companionPresetId}},
+              },
+              {
                 'sessionId': 'forked-room',
                 'updatedAt': DateTime.utc(2026, 12, 7, 12).millisecondsSinceEpoch,
                 'blank': false,
@@ -496,6 +525,9 @@ void main() {
           final id = ((body?['payload'] as Map?)?['args'] as Map?)?['request']?['sessionId'] as String;
           probed.add(id);
           await _rpcReply(request, body, switch (id) {
+            'seeded-without-title' => {
+              'values': {'agentPreset': companionPresetId, 'title': '另一段分叉', 'dshGoCompanionPhoneOwnership': false},
+            },
             'old-archived' => {
               'sessionId': id,
               'asOfSeq': 10,
@@ -536,11 +568,30 @@ void main() {
       );
 
       // Cached non-companion and already-titled companion rows are never probed.
-      expect(probed, unorderedEquals(['old-archived', 'old-active', 'ordinary-unloaded']));
+      expect(probed, unorderedEquals(['old-archived', 'old-active', 'ordinary-unloaded', 'seeded-without-title']));
       expect(items.map((c) => c.sessionId), ['cur-room', 'old-active', 'old-archived']);
       expect(items.map((c) => c.title), ['现在的对话', '刚才脱离的旧小屋', '昨天聊过的旧小屋']);
       expect(items.map((c) => c.current), [true, false, false]);
       expect(items.map((c) => c.archived), [false, false, true]);
+
+      // An explicit Host-preset choice is disjoint from the phone ownership list.
+      peer.workspaces = const [
+        Workspace(workspaceId: 'garden', path: '/garden', title: '花园', sessionIds: ['ordinary-unloaded']),
+      ];
+      final original = await loadCompanionBindCandidates(
+        client: peer.client,
+        host: HostRef.local,
+        sourceKey: companionBundledCharacterKey,
+        bindings: container.read(companionSessionsProvider.notifier),
+        isCurrent: () => true,
+        hostPreset: true,
+      );
+      expect(original.map((c) => c.sessionId), ['ordinary-cached', 'ordinary-unloaded']);
+      expect(original.last.matches('花园'), isTrue);
+      expect(original.last.matches('standard'), isTrue);
+      expect(original.last.accepts(const SessionProjections(12, {'agentPreset': 'standard'})), isTrue);
+      expect(original.last.accepts(const SessionProjections(12, {'agentPreset': companionPresetId})), isFalse);
+      expect(original.last.accepts(null), isFalse);
     });
   });
 
@@ -554,9 +605,49 @@ void main() {
       final peer = (await tester.runAsync(_BindTestPeer.open))!;
       try {
         peer.archivedSessionIds = ['old-archived'];
+        peer.workspaces = const [
+          Workspace(workspaceId: 'qq', path: '/bots', title: '私聊', sessionIds: ['qq-chat']),
+        ];
         final releaseBaseline = Completer<void>();
         peer.beforeWorkspaceBaseline = () => releaseBaseline.future;
+        final pages = <Map<String, Object?>>[];
+        var newest = 42;
         peer.respond = (request, body) async {
+          if (request.uri.path == '/api/session/projections') {
+            final id = ((body!['payload'] as Map)['args'] as Map)['request']['sessionId'];
+            await _rpcReply(request, body, {
+              'asOfSeq': newest,
+              'values': {'agentPreset': id == 'qq-chat' ? 'aurabot-social' : companionPresetId},
+            });
+            return;
+          }
+          if (request.uri.path == '/api/session/events' || request.uri.path == '/api/session/page') {
+            final params = ((body!['payload'] as Map)['args'] as Map)['request'] as Map;
+            pages.add(Map<String, Object?>.from(params));
+            final latest = !params.containsKey('beforeSeq');
+            await _rpcReply(request, body, {
+              'hasMore': latest,
+              'records': [
+                {
+                  'event': {
+                    'type': 'user/message',
+                    'seq': latest ? 40 : 32,
+                    'time': DateTime(2026, 12, 6, 20).millisecondsSinceEpoch,
+                    'data': {
+                      'id': latest ? 'second' : 'first',
+                      'role': 'user',
+                      'source': {'kind': 'user'},
+                      'content': [
+                        {'type': 'text', 'text': latest ? '冰上的湖面' : '花园里的鸟'},
+                      ],
+                    },
+                  },
+                },
+              ],
+            });
+            newest++; // The original conversation can grow while the preview is open.
+            return;
+          }
           if (request.uri.path == '/api/session/list') {
             await _rpcReply(request, body, {
               'items': [
@@ -572,6 +663,17 @@ void main() {
                   'blank': false,
                   'projections': {'values': {'agentPreset': companionPresetId, 'title': '升级前的伙伴小屋'}},
                 },
+                {
+                  'sessionId': 'qq-chat',
+                  'blank': false,
+                  'cwd': '/bots/qq',
+                  'projections': {'values': {'agentPreset': 'aurabot-social', 'title': '另一端的伙伴'}},
+                },
+                {
+                  'sessionId': 'work',
+                  'blank': false,
+                  'projections': {'values': {'agentPreset': 'standard', 'title': '工作会话'}},
+                },
               ],
             });
             return;
@@ -580,6 +682,7 @@ void main() {
         };
 
         CompanionBindCandidate? picked;
+        var hostOnly = false;
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -598,7 +701,11 @@ void main() {
                   body: Center(
                     child: FilledButton(
                       onPressed: () async {
-                        picked = await showCompanionSessionBindSheet(context, sourceKey: companionBundledCharacterKey);
+                        picked = await showCompanionSessionBindSheet(
+                          context,
+                          sourceKey: companionBundledCharacterKey,
+                          hostOnly: hostOnly,
+                        );
                       },
                       child: const Text('open'),
                     ),
@@ -632,10 +739,59 @@ void main() {
         expect(find.textContaining('· 当前绑定'), findsOneWidget);
         expect(find.textContaining('· 已归档'), findsOneWidget);
 
+        expect(find.text('另一端的伙伴'), findsNothing);
+        Future<void> waitFor(String label) async {
+          final waiting = Stopwatch()..start();
+          while (find.text(label).evaluate().isEmpty && waiting.elapsed < const Duration(seconds: 5)) {
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          await tester.pumpAndSettle();
+          expect(find.text(label), findsOneWidget);
+        }
+
+        Future<void> toggle(String label) async {
+          await tester.tap(find.byKey(const ValueKey('companion-host-preset')));
+          await waitFor(label);
+        }
+
+        await toggle('另一端的伙伴');
+        expect(find.text('工作会话'), findsOneWidget);
+        expect(find.text('今天新建的会话'), findsNothing);
+        expect(find.textContaining('私聊 · aurabot-social'), findsOneWidget);
+        await tester.enterText(find.byKey(const ValueKey('companion-host-search')), 'AURABOT');
+        await tester.pumpAndSettle();
+        expect(find.text('工作会话'), findsNothing);
+        expect(find.text('另一端的伙伴'), findsOneWidget);
+        await toggle('今天新建的会话');
+
         // Tapping current item does not pop.
         await tester.tap(find.byKey(const ValueKey('companion-bind-candidate-cur-room')));
         await tester.pumpAndSettle();
         expect(picked, isNull);
+        expect(find.text('绑定已有会话'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('companion-history-old-archived')));
+        final log = find.byType(CompanionLog);
+        final loading = Stopwatch()..start();
+        while (loading.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump(const Duration(milliseconds: 16));
+          if (log.evaluate().isEmpty) continue;
+          final view = tester.widget<CompanionLog>(log);
+          if (view.entries.length == 2) break;
+          if (view.entries.isNotEmpty && !view.loadingOlder) unawaited(view.onLoadOlder?.call());
+        }
+        expect(tester.widget<CompanionLog>(log).entries.map((line) => line.text), ['花园里的鸟', '冰上的湖面']);
+        expect(pages, hasLength(2));
+        expect(pages.first, isNot(contains('beforeSeq')));
+        expect(pages.last['beforeSeq'], 40);
+        expect(pages.map((page) => page['throughSeq']), [42, 42]);
+        expect(pages.map((page) => (page['address'] as Map)['sessionId']), ['old-archived', 'old-archived']);
+        expect(peer.archivedSessionIds, ['old-archived']);
+        expect(picked, isNull);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
         expect(find.text('绑定已有会话'), findsOneWidget);
 
         // Tapping the archived earlier companion session returns it.
@@ -643,6 +799,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(picked?.sessionId, 'old-archived');
         expect(picked?.archived, isTrue);
+
+        // Light mode skips the phone binding list altogether.
+        hostOnly = true;
+        await tester.tap(find.text('open'));
+        await waitFor('另一端的伙伴');
+        expect(find.text('在主机已有会话中聊天'), findsOneWidget);
+        expect(find.byKey(const ValueKey('companion-host-preset')), findsNothing);
+        expect(find.text('今天新建的会话'), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('companion-bind-candidate-qq-chat')));
+        await tester.pumpAndSettle();
+        expect(picked?.sessionId, 'qq-chat');
+        expect(picked?.hostPreset, isTrue);
+        expect(picked?.preset, 'aurabot-social');
       } finally {
         await tester.runAsync(peer.close);
         await tester.pumpWidget(const SizedBox());
@@ -710,12 +879,12 @@ void main() {
           ),
         );
         final watch = Stopwatch()..start();
-        while (find.text('这台主机上没有其他可绑定的伙伴小屋会话。').evaluate().isEmpty &&
+        while (find.text('没有其他可以绑定的对话').evaluate().isEmpty &&
             watch.elapsed < const Duration(seconds: 5)) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
           await tester.pump(const Duration(milliseconds: 16));
         }
-        expect(find.text('这台主机上没有其他可绑定的伙伴小屋会话。'), findsOneWidget);
+        expect(find.text('没有其他可以绑定的对话'), findsOneWidget);
       } finally {
         await tester.runAsync(peer.close);
         await tester.pumpWidget(const SizedBox());

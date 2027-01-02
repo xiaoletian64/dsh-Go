@@ -16,6 +16,7 @@ import 'package:dsh_app/ui/chat/render/markdown_math.dart';
 import 'package:dsh_app/ui/common/streaming_cursor.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:dsh_client/dsh_client.dart' show DshRemoteException;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -241,6 +242,20 @@ void main() {
         ),
       );
       expect(reader.calls, unorderedEquals([('s9', '/root/workspace/docs/img/a.png'), ('s9', '/abs/b.png')]));
+    });
+
+    testWidgets('a Windows workspace refusal explains the boundary without prompting a retry', (tester) async {
+      final reader = _FakeReader(
+        error: const DshRemoteException('WORKSPACE_PATH_DENIED', 'private path', {'reason': 'outside-root'}),
+      );
+      await tester.pumpWidget(testApp(_reply('![](<C:/user/a.png>)'), overrides: _imageOverrides(reader)));
+      await tester.pump();
+      await tester.pump();
+      expect(reader.calls, [('s1', 'C:/user/a.png')]);
+      expect(find.text('文件在对话工作区外，无法读取'), findsOneWidget);
+      expect(find.textContaining('重试'), findsNothing);
+      expect(workspaceImagePath('../a.png', baseDir: r'C:\docs\notes'), r'C:\docs\a.png');
+      expect(workspaceImagePath(r'..\a.png', baseDir: 'C:/docs/notes'), 'C:/docs/a.png');
     });
 
     testWidgets('an image that cannot be read shows its name and why, and retries on tap', (tester) async {

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/streaming_asr_model_state.dart';
 import 'package:dsh_app/state/voice_model_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/settings/voice_settings_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -211,7 +212,7 @@ void main() {
     expect(model.actions, isEmpty);
     await tester.tap(find.byKey(const ValueKey('voice-model-download')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('voice-model-metered-ok')));
+    await tester.tap(find.widgetWithText(FilledButton, '下载').last);
     await tester.pumpAndSettle();
     expect(model.actions, ['download']);
   });
@@ -220,7 +221,7 @@ void main() {
     final model = await pumpCard(tester, states['absent']!);
     await tester.tap(find.byKey(const ValueKey('voice-model-download')));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
     expect(model.actions, ['download']);
   });
 
@@ -235,7 +236,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('voice-model-download')));
     await tester.pumpAndSettle();
     expect(find.text('语音模型约 100 MB，会使用移动数据流量。'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('voice-model-metered-ok')));
+    await tester.tap(find.widgetWithText(FilledButton, '下载').last);
     await tester.pumpAndSettle();
     expect(model.actions, ['download']);
   });
@@ -245,7 +246,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('voice-model-delete')));
     await tester.pumpAndSettle();
     expect(find.text('删除语音模型？'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('voice-model-delete-ok')));
+    expect(find.textContaining('语音输入插件包'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(model.actions, ['delete']);
   });
@@ -270,7 +272,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('voice-model-delete')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('voice-model-delete-ok')));
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
       await tester.pumpAndSettle();
       expect(model.actions, ['delete']);
       expect(find.text('下载还在停止，请稍后再删'), stopping ? findsOneWidget : findsNothing);

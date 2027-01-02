@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:dsh_app/pets/pet_pack.dart';
+import 'package:dsh_app/pets/pet_sheets.dart';
+import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/pets/pet_state.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -6,6 +11,8 @@ import 'package:dsh_app/state/notify_state.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../pets/support.dart' show deepy;
 
 const _activity = LiveActivity(
   kind: LiveKind.waiting,
@@ -29,8 +36,19 @@ final _pushProvider = NotifierProvider<_Push, LivePush>(_Push.new);
 
 class _Channel extends NotifyChannel {
   final pushes = <LivePush>[];
+  final extras = <Map<String, Object?>>[];
+  final sent = Completer<void>();
   @override
-  Future<void> live(LivePush push) async => pushes.add(push);
+  Future<void> liveWith(LivePush push, Map<String, Object?> values) async {
+    extras.add(values);
+    await live(push);
+  }
+
+  @override
+  Future<void> live(LivePush push) async {
+    pushes.add(push);
+    if (!sent.isCompleted) sent.complete();
+  }
 }
 
 ProviderContainer _container(String os, _Channel channel) => ProviderContainer(
@@ -178,37 +196,102 @@ void main() {
     expect(status.backend, 'none');
   });
 
+  test('OH sends one progress update with a PNG for the selected pet, then clears without artwork', () async {
+    final enabled = PetSheets.enabled;
+    PetSheets.enabled = true;
+    addTearDown(() {
+      PetSheets.instance.clear();
+      PetSheets.enabled = enabled;
+    });
+    final channel = _Channel();
+    final container = _container('ohos', channel);
+    addTearDown(container.dispose);
+    final working = LivePush(enabled: true, packId: deepy.id, activity: _activity);
+    container.read(_pushProvider.notifier).set(working);
+    container.listen<void>(liveActivityBridgeProvider, (_, _) {});
+    await channel.sent.future;
+    expect(channel.pushes, [working]);
+    final png = channel.extras.single['petPng'] as Uint8List;
+    expect(png.take(4), [137, 80, 78, 71]);
+    await refreshLiveActivity(container);
+    expect(channel.extras.last, {'petPng': png, 'forceRefresh': true});
+    container.read(_pushProvider.notifier).set(const LivePush(enabled: false));
+    await container.pump();
+    expect(channel.pushes, [working, working, const LivePush(enabled: false)]);
+    expect(channel.extras, hasLength(2));
+  });
+
+  test('a missing pet pack does not delay the ordinary progress alert for retries', () async {
+    final channel = _Channel();
+    final container = ProviderContainer(
+      overrides: [
+        operatingSystemProvider.overrideWithValue('ohos'),
+        notifyChannelProvider.overrideWithValue(channel),
+        livePushProvider.overrideWith((ref) => ref.watch(_pushProvider)),
+        petPackProvider('pet').overrideWith((ref) async => throw Exception('removed')),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen<void>(liveActivityBridgeProvider, (_, _) {});
+    await container.pump();
+    expect(channel.pushes, [_push]);
+    expect(channel.extras, isEmpty);
+  });
+
+  test('a pet finishing loading after progress stopped cannot resurrect it', () async {
+    final channel = _Channel();
+    final pending = Completer<PetPack>();
+    final container = ProviderContainer(
+      overrides: [
+        operatingSystemProvider.overrideWithValue('ohos'),
+        notifyChannelProvider.overrideWithValue(channel),
+        livePushProvider.overrideWith((ref) => ref.watch(_pushProvider)),
+        petPackProvider('pet').overrideWith((ref) => pending.future),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen<void>(liveActivityBridgeProvider, (_, _) {});
+    container.read(_pushProvider.notifier).set(const LivePush(enabled: false));
+    await container.pump();
+    pending.complete(deepy);
+    await container.pump();
+    expect(channel.pushes, [const LivePush(enabled: false)]);
+  });
+
+  const plain = LivePush(enabled: true, activity: _activity);
   for (final os in ['ohos', 'android']) {
     test('$os bridge keeps deduplication and only OH sends disabled on disposal', () async {
       final channel = _Channel();
       final container = _container(os, channel);
+      container.read(_pushProvider.notifier).set(plain);
       try {
         container.listen<void>(liveActivityBridgeProvider, (_, _) {});
-        expect(channel.pushes, [_push]);
-        container.read(_pushProvider.notifier).set(const LivePush(enabled: true, packId: 'pet', activity: _activity));
+        expect(channel.pushes, [plain]);
+        container.read(_pushProvider.notifier).set(const LivePush(enabled: true, activity: _activity));
         await container.pump();
-        expect(channel.pushes, [_push]);
+        expect(channel.pushes, [plain]);
         container.read(_pushProvider.notifier).set(const LivePush(enabled: true));
         await container.pump();
-        expect(channel.pushes, [_push, const LivePush(enabled: true)]);
+        expect(channel.pushes, [plain, const LivePush(enabled: true)]);
       } finally {
         container.dispose();
       }
-      expect(channel.pushes, [_push, const LivePush(enabled: true), if (os == 'ohos') const LivePush(enabled: false)]);
+      expect(channel.pushes, [plain, const LivePush(enabled: true), if (os == 'ohos') const LivePush(enabled: false)]);
     });
   }
 
   test('OH bridge replacement sends old disabled before the new initial push', () {
     final channel = _Channel();
     final container = _container('ohos', channel);
+    container.read(_pushProvider.notifier).set(plain);
     try {
       container.read(liveActivityBridgeProvider);
       container.invalidate(liveActivityBridgeProvider);
       container.read(liveActivityBridgeProvider);
-      expect(channel.pushes, [_push, const LivePush(enabled: false), _push]);
+      expect(channel.pushes, [plain, const LivePush(enabled: false), plain]);
     } finally {
       container.dispose();
     }
-    expect(channel.pushes, [_push, const LivePush(enabled: false), _push, const LivePush(enabled: false)]);
+    expect(channel.pushes, [plain, const LivePush(enabled: false), plain, const LivePush(enabled: false)]);
   });
 }

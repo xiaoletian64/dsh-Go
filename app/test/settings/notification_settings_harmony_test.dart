@@ -259,6 +259,15 @@ void main() {
     expect(find.text(zh.harmonyAlertsRequirement), findsNothing);
   });
 
+  testWidgets('Android 16 on Honor without a live backend does not promise a capsule', (tester) async {
+    await pump(tester, 'android', channel: _FixedLive(const LiveSystemStatus(vendor: 'honor', sdk: 36)));
+    expect(find.text(zh.liveUnsupported), findsOneWidget);
+    expect(find.text('${zh.liveDiagBackendNone} · API 36'), findsOneWidget);
+    expect(find.textContaining('MagicOS 10'), findsNothing);
+    expect(find.text(zh.liveBlockedTextHonor), findsNothing);
+    expect(find.text(zh.liveSettingsFooter), findsOneWidget);
+  });
+
   testWidgets('on HarmonyOS: it doesn\'t claim the lock screen hides anything; the system decides', (tester) async {
     await pump(tester, 'ohos');
     expect(find.text(zh.harmonyLockScreenPrivacy), findsOneWidget);

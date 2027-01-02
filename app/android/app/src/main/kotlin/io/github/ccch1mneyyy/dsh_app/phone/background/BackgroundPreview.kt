@@ -32,6 +32,7 @@ class BackgroundPreview(
     private val prefs = context.getSharedPreferences("phone-background-preview", Context.MODE_PRIVATE)
     @Volatile var enabled = prefs.getBoolean("enabled", false)
         private set
+    @Volatile private var hd = prefs.getBoolean("hd", false)
     private val consumers = LinkedHashMap<Any, Consumer>()
     private var selectedTaskId: Long? = null // Selection survives a not-yet-ready target.
     private var current: BackgroundPreviewTarget? = null
@@ -46,6 +47,18 @@ class BackgroundPreview(
     private var lastPollAt: Long? = null
     private val tick = Runnable { scheduled = false; poll() }
     private val cleanupTick = Runnable { cleanupScheduled = false; drainOff() }
+
+    fun status() = mapOf("v" to 1, "enabled" to enabled, "hd" to hd)
+
+    fun setHd(value: Boolean): Boolean {
+        checkMain()
+        if (hd != value) {
+            hd = value
+            prefs.edit().putBoolean("hd", value).apply()
+            onSettingChanged()
+        }
+        return true
+    }
 
     fun setEnabled(value: Boolean): Boolean {
         checkMain()
@@ -112,10 +125,10 @@ class BackgroundPreview(
         retireIdleWorker()
     }
 
-    private fun schedule() {
+    private fun schedule(intervalMs: Long = BackgroundPreviewState.INTERVAL_MS) {
         if (current == null || busy || scheduled || pendingOff.isNotEmpty()) return
         scheduled = true
-        val wait = lastPollAt?.let { (it + 200 - SystemClock.uptimeMillis()).coerceAtLeast(0) } ?: 0
+        val wait = lastPollAt?.let { (it + intervalMs - SystemClock.uptimeMillis()).coerceAtLeast(0) } ?: 0
         main.postDelayed(tick, wait)
     }
 
@@ -160,11 +173,12 @@ class BackgroundPreview(
         }
     }
 
-    private fun request(t: BackgroundPreviewTarget, value: Boolean, after: Long = -1) = Bundle().apply {
+    private fun request(t: BackgroundPreviewTarget, value: Boolean, after: Long = -1, detailed: Boolean = false) = Bundle().apply {
         putString(Proto.OP, Proto.OP_PREVIEW)
         putString(Proto.OWNER, t.owner)
         putBoolean(Proto.PREVIEW_ENABLED, value)
         putLong(Proto.PREVIEW_AFTER_SEQUENCE, after)
+        if (detailed) putBoolean(Proto.PREVIEW_HD, true)
     }
 
     private fun poll() {
@@ -174,19 +188,21 @@ class BackgroundPreview(
         val ticket = delivery.generation
         val token = requestToken
         val after = delivery.afterSequence
+        val detailed = hd && consumers.values.any { it.taskId == selected.taskId && it.kind == ConsumerKind.APP_DIALOG }
         busy = true
         lastPollAt = SystemClock.uptimeMillis()
         io().execute {
             val result = runCatching {
                 // The starter already checked the peer's revision. Ask the owned screen for its real result.
                 if (requestToken === token && target(selected.taskId) === selected && allowed(selected.taskId))
-                    selected.driver.tryPreview(request(selected, true, after)) else null
+                    selected.driver.tryPreview(request(selected, true, after, detailed)) else null
             }.getOrElse { Bundle().apply { putBoolean(Proto.OK, false) } }
             main.post {
                 busy = false
                 if (current === selected && delivery.generation == ticket && target(selected.taskId) === selected && allowed(selected.taskId)) {
                     if (result != null) accept(selected, result)
-                    schedule()
+                    val interval = result?.getLong(Proto.PREVIEW_POLL_MS) ?: 0L
+                    schedule(interval.coerceAtLeast(BackgroundPreviewState.INTERVAL_MS))
                 } else reconcile()
                 retireIdleWorker()
             }
@@ -198,7 +214,7 @@ class BackgroundPreview(
             reply.getString(Proto.PREVIEW_STATE) ?: "unavailable",
             reply.getLong(Proto.PREVIEW_SEQUENCE),
             reply.getInt(Proto.PREVIEW_WIDTH), reply.getInt(Proto.PREVIEW_HEIGHT),
-            reply.getByteArray(Proto.PREVIEW_BYTES),
+            reply.getByteArray(Proto.PREVIEW_BYTES), reply.getString(Proto.PREVIEW_REASON),
         )
         if (value != null) consumers.values.filter { it.taskId == selected.taskId }
             .forEach { runCatching { it.callback(value) } }

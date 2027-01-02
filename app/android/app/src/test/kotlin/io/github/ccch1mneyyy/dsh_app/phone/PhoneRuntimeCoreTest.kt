@@ -47,6 +47,9 @@ class PhoneRuntimeCoreTest {
         val ledger = PhoneTaskObservations(tasks)
         val actions = mutableListOf<PhoneAction>()
         val prompts = mutableListOf<ConfirmRequest>()
+        val statuses = mutableListOf<String>()
+        var accessibility = A11yState.CONNECTED
+        val notices = mutableListOf<String>()
         var locked = false
         var enabled = true
         var policies = PhonePolicies()
@@ -431,11 +434,11 @@ class PhoneRuntimeCoreTest {
             override fun gate() = object : UserGate {
                 override fun confirm(request: ConfirmRequest): Decision { prompts += request; return answer(request) }
                 override fun handoff(reason: String, timeoutMs: Long) = HandoffResult.STOP
-                override fun status(text: String?) {}
+                override fun status(text: String?) { if (text != null) statuses += text }
             }
-            override fun a11yState() = A11yState.CONNECTED
+            override fun a11yState() = accessibility
             override fun backgroundUnavailable() = "background unavailable"
-            override fun notifyFix(kind: String) {}
+            override fun notifyFix(kind: String) { notices += kind }
             override fun zone() = ZoneId.of("UTC")
             override fun system() = object : SystemApi {
                 override fun apps() = installedApps
@@ -465,6 +468,24 @@ class PhoneRuntimeCoreTest {
 
     private fun tap(text: String, vararg extra: Pair<String, Any?>) = mapOf("do" to "tap", "on" to mapOf("text" to text)) + extra
     private fun steps(result: Map<*, *>) = (result["steps"] as List<*>).map { it as Map<*, *> }
+
+    @Test fun unavailableScreenRequestsAccessibilityOnlyForADisconnectedMainDriver() {
+        Fixture().use { f ->
+            f.main.available = false
+            f.background.available = false
+            fun read(background: Boolean = false) {
+                val result = f.core.call(PhoneToolCatalog.SCREEN, mapOf("background" to background))
+                assertTrue(result.isError)
+                assertTrue(result.text.contains("driver unavailable"))
+            }
+            read()
+            f.accessibility = A11yState.DISABLED
+            read(background = true)
+            assertTrue(f.notices.isEmpty())
+            read()
+            assertEquals(listOf("a11y"), f.notices)
+        }
+    }
 
     @Test fun refusedOrClosedProbeDoesNotReserveAnUnusedRunSlot() {
         for (stage in listOf("reserved", "beforeAdmission", "afterAdmission")) Fixture().use { legacy ->
@@ -1519,6 +1540,7 @@ class PhoneRuntimeCoreTest {
             assertFalse(f.core.call(PhoneToolCatalog.TAP_XY,
                 mapOf("observation" to "s1", "x" to 17, "y" to 23)).isError)
             val ordinaryPrompts = f.prompts.size
+            f.answer = { Decision.ALLOW_ONCE }
             f.main.resolvedTarget = { it.copy(role = "文字区域", coordinate = 17 to 23, label = "x".repeat(400) + "发送") }
             repeat(2) {
                 val result = f.core.call(PhoneToolCatalog.TAP, mapOf("screen" to f.main.latest!!.snapshot.id, "id" to 1))
@@ -1526,7 +1548,7 @@ class PhoneRuntimeCoreTest {
                 assertEquals(true, result.nativePlanResult!!.steps.single().targetSensitive)
             }
             assertEquals(ordinaryPrompts + 2, f.prompts.size)
-            assertTrue(f.prompts.takeLast(2).all { it.visualScope == null })
+            assertTrue(f.prompts.takeLast(2).all { it.visualScope == null && !it.allowRound })
             assertEquals(3, f.actions.size)
         }
     }
@@ -1768,6 +1790,18 @@ class PhoneRuntimeCoreTest {
             assertEquals(1, f.prompts.size)
             assertEquals(listOf(0 to 0), readsBeforePrompt)
             assertEquals(1, f.actions.size)
+        }
+    }
+
+    @Test fun overlayShowsTheCurrentPlanStepWithoutCarryingItIntoTheNextCall() {
+        Fixture().use { f ->
+            assertEquals("done", f.run(tap("继续"), tap("继续"))["outcome"])
+            assertTrue(f.statuses.toString(), f.statuses.any { it.contains("1/2") })
+            assertTrue(f.statuses.toString(), f.statuses.any { it.contains("2/2") })
+            f.statuses.clear()
+            assertEquals("done", f.run(tap("继续"))["outcome"])
+            assertTrue(f.statuses.isNotEmpty())
+            assertTrue(f.statuses.none { it.contains("/2") || it.contains("1/1") })
         }
     }
 
@@ -2486,6 +2520,17 @@ class PhoneRuntimeCoreTest {
             f.run(mapOf("do" to "type", "text" to "new private content"))
             assertNull(f.lastOutput!!.nativePlanResult!!.steps.single().inputLabel)
             assertEquals(false, f.lastOutput!!.nativePlanResult!!.steps.single().targetSensitive)
+        }
+    }
+
+    @Test fun mainScreenLongPassageIsDispatchedOnceAndDoesNotImplicitlySubmit() {
+        Fixture().use { f ->
+            f.main.nodes = listOf(input(hint = "正文", viewId = "sample.app:id/body"))
+            val text = "章节。\n".repeat(2_048)
+            assertEquals("done", f.run(mapOf("do" to "type", "text" to text))["outcome"])
+            val write = f.actions.single() as PhoneAction.Type
+            assertEquals(text, write.text)
+            assertFalse(write.submit)
         }
     }
 

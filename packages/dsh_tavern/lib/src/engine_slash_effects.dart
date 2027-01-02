@@ -790,7 +790,7 @@ extension _ScriptMacroEffects on _ScriptCoordinator {
         : anchor == null && group == null
         ? _emptyChatState(metadata)
         : engine._stateAt(chatId, anchor);
-    final history = chatId == null ? <StoredNode>[] : engine._historyTo(chatId, anchor);
+    final history = chatId == null ? <StoredNode>[] : engine._store.inputHistoryTo(chatId, anchor);
     final live = chatId == null ? null : engine._liveVariables[chatId];
     final rawLocal = chat == null
         ? const _ScriptRawVariable(false, null)
@@ -831,6 +831,7 @@ extension _ScriptMacroEffects on _ScriptCoordinator {
       model: config.model,
       deepseek: config.deepseek,
       thinking: config.thinking,
+      reasoningEffort: config.reasoningEffort,
       headers: config.headers,
       auxiliary: config.auxiliary,
     );

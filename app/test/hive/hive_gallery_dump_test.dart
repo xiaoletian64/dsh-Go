@@ -18,6 +18,7 @@ import 'package:dsh_app/ui/hive/hive_map.dart';
 import 'package:dsh_app/ui/hive/hive_page.dart';
 import 'package:dsh_app/ui/hive/hive_recipient.dart';
 import 'package:dsh_app/ui/hive/hive_timeline.dart';
+import 'package:dsh_app/ui/hive/room_header.dart';
 import 'package:dsh_app/ui/hive/room_page.dart';
 import 'package:dsh_app/ui/hive/room_talk.dart';
 import 'package:dsh_app/ui/hive/second_look_sheet.dart';
@@ -374,7 +375,7 @@ void main() {
         crop: page,
         at: const [0, 48, 96, 160, 240, 340, 460, 700],
         across: 8,
-        act: (tester) => tester.tap(find.text('登录重构')),
+        act: (tester) => tester.tap(find.descendant(of: find.byType(RoomHeader), matching: find.text('登录重构'))),
       );
       // Both ways the talk may be set, over the same rooms.
       for (final style in HiveTalkStyle.values) {

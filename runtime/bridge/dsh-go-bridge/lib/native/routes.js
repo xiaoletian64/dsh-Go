@@ -445,6 +445,8 @@ export function createNativeRoutes(core, { beginUsage = () => () => {} } = {}) {
     const allowed = (CONTEXT_FOR[body.surface] ?? []).filter((k) => rec.parsed.wants.includes(k));
     const arg = { ...scope.scope };
     for (const k of allowed) if (typeof body.context?.[k] === "string") arg[k] = body.context[k];
+    // Capture before the handler can change its own copy of the scope.
+    const draftGesture = body.userGesture === true && typeof arg.draft === "string" && arg.draft.length > 0;
     const controller = new AbortController();
     const event = { surface: body.surface, id: body.id, locale, signal: controller.signal };
     if (body.action !== undefined) event.action = body.action;
@@ -477,13 +479,14 @@ export function createNativeRoutes(core, { beginUsage = () => () => {} } = {}) {
     const source = ["panel", "overview.cards", "composer.docks"].includes(body.surface) ? body.id : undefined;
     if (!current()) { settleUsage(4); return rejectStale(); }
     if (deferred !== undefined) {
-      return startPending(res, { settleUsage, pkg: body.pkg, id: body.id, streamId: body.stream, scope, panels, canvases, canvasFallbacks, source, controller, deferred, current, filterPatches });
+      return startPending(res, { settleUsage, pkg: body.pkg, id: body.id, streamId: body.stream, scope, panels, canvases, canvasFallbacks, source, draftGesture, controller, deferred, current, filterPatches });
     }
     const norm = normalizeEffects(result, {
       panels,
       canvases,
       canvasFallbacks,
       source,
+      draftGesture,
       promptResult: isPromptResult,
       capabilities: capabilities.options(rec, capabilityConn),
       userGesture: body.userGesture === true,
@@ -505,7 +508,7 @@ export function createNativeRoutes(core, { beginUsage = () => () => {} } = {}) {
 
   // -------------------------------------------------------------- deferred results (§4.7)
 
-  function startPending(res, { settleUsage, pkg, id, streamId, scope, panels, canvases, canvasFallbacks, source, controller, deferred, current, filterPatches }) {
+  function startPending(res, { settleUsage, pkg, id, streamId, scope, panels, canvases, canvasFallbacks, source, draftGesture, controller, deferred, current, filterPatches }) {
     const swallow = () => { if (typeof deferred.work?.then === "function") deferred.work.then(undefined, () => {}); };
     if (!deferred.ok) {
       settleUsage(2);
@@ -543,7 +546,7 @@ export function createNativeRoutes(core, { beginUsage = () => () => {} } = {}) {
       if (entry.settled) return;
       if (!current()) return settle(entry, { t: "void", reason: "cancelled" });
       const rec = core.plugin(pkg);
-      const norm = normalizeEffects(value, { panels, canvases, canvasFallbacks, source, deferred: true, capabilities: capabilities.options(rec, conn) });
+      const norm = normalizeEffects(value, { panels, canvases, canvasFallbacks, source, draftGesture, deferred: true, capabilities: capabilities.options(rec, conn) });
       if (!current()) return settle(entry, { t: "void", reason: "cancelled" });
       filterPatches(norm);
       norm.effects = attachments.bind(norm.effects, rec, conn, norm.issues);

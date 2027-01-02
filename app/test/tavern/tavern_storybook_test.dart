@@ -264,7 +264,7 @@ void main() {
         find.descendant(of: find.byKey(const ValueKey('tavern-book-excerpt')), matching: find.text('10 句')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('前面还有 3 句没放进图里，整段请导出电子书。'), findsOneWidget);
+      expect(find.text('前面还有 3 句没放进图里，完整内容请导出电子书。'), findsOneWidget);
       expect(find.text('…… 前面还有 3 句 ……'), findsOneWidget);
       final card = tester.widget<TavernStoryCard>(find.byType(TavernStoryCard));
       expect(card.lines, hasLength(10));

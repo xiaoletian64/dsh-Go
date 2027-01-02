@@ -211,7 +211,7 @@ const _exported =
 
 /// A room that talks things over: code, a few turns of question and answer, a choice the person
 /// made, one that could not go on. [more] things happen on top of it; after four all is done.
-List<HiveSource> hiveSampleTalk({int more = 0}) {
+List<HiveSource> hiveSampleTalk({int more = 0, bool skew = false}) {
   final room = _Room('导出变慢了', ['claude', 'codex', 'dsh'], 42);
   room
     ..say(42, 'you', '导出一年的账要 40 秒，找找原因，能改就改。')
@@ -241,7 +241,7 @@ List<HiveSource> hiveSampleTalk({int more = 0}) {
     ..change(12, 'you', 'x2', {'state': 'doing', 'answer': '带上，标明已删除'})
     ..change(11, 'dsh', 'x3', {'state': 'doing', 'who': 'dsh'})
     ..put(8, {'by': 'codex', 'trouble': '额度用完了，21:00 后恢复'})
-    ..change(2, 'claude', 'x2', {
+    ..change(skew ? 29 : 2, 'claude', 'x2', {
       'state': 'done',
       'step': 3,
       'result': '一次取完，结果逐行一致',

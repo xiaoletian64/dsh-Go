@@ -2,17 +2,32 @@
   "a11yRestoreTitle": "Restaurar accesibilidad automáticamente",
   "searchKwA11yRestore": "accesibilidad,restaurar,reconectar,recuperación automática,permiso,autorización,ADB,Shizuku,Sui,root",
   "a11yRestoreNeedsGrant": "Autorización necesaria",
-  "a11yRestoreNotice": "Una vez activada, la accesibilidad se volverá a activar si se desactiva en los ajustes del sistema. Para detener Control del teléfono, desactívalo en DSH Go.",
-  "a11yRestoreForceStop": "Tras una detención forzada, vuelve a abrir DSH Go para restaurar el servicio.",
+  "a11yRestoreNotice": "Si el servicio de accesibilidad de DSH Go desaparece de la lista de servicios activos, la app intenta añadirlo de nuevo sin cambiar el interruptor general del sistema. Para detener el control del teléfono, desactívalo en DSH Go.",
   "a11yRestoreGrant": "Autorizar y activar",
   "a11yRestoreGrantShizuku": "Conceder con Shizuku",
   "a11yRestoreGrantShizukuPermission": "Autoriza Shizuku y luego concede el permiso",
   "a11yRestoreGrantAdb": "Conceder con ADB directo",
-  "a11yRestoreRootNote": "Usa la conexión root autorizada para conceder solo este permiso.",
   "a11yRestoreSetup": "Configurar Shizuku o depuración inalámbrica",
   "a11yRestoreWaiting": "Permite la solicitud en Shizuku",
   "a11yRestoreWaitingSui": "Permite la solicitud en Sui",
   "a11yRestoreComputer": "O conéctalo a un equipo y ejecuta una vez:",
   "a11yRestoreCopy": "Copiar comando",
-  "a11yRestoreCopied": "Comando copiado"
+  "a11yRestoreCopied": "Comando copiado",
+  "a11yRestoreIndependentSetup": "Configura Shizuku o ADB y vuelve a Restaurar accesibilidad para autorizar. No hace falta Android Shell.",
+  "a11yRestorePause": "Pausar y desactivar",
+  "a11yRestorePaused": "Restauración automática en pausa",
+  "a11yRestoreResume": "Restaurar la accesibilidad de DSH",
+  "a11yRestorePauseHint": "Las tareas del teléfono en curso se detendrán. Vuelve aquí para reactivarla.",
+  "a11yRestoreProfile": "Estás en el espacio del usuario {userId}; el permiso solo vale aquí. Si DSH no aparece, comprueba que este espacio admita accesibilidad.",
+  "@a11yRestoreProfile": {
+    "placeholders": {
+      "userId": {
+        "type": "int"
+      }
+    }
+  },
+  "a11yRestoreUnlisted": "Permiso concedido, pero el sistema aún no activó el servicio de DSH.",
+  "a11yRestoreManualResume": "La restauración automática perdió el permiso. Activa la accesibilidad a mano en los ajustes.",
+  "a11yRestorePauseTitle": "¿Desactivar la accesibilidad de DSH?",
+  "a11yRestorePauseAction": "Desactivar"
 }

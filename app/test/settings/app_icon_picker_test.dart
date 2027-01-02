@@ -125,7 +125,7 @@ void main() {
       await tester.tap(find.text('墨'));
       await tester.pumpAndSettle();
       expect(_chosen(tester), AppIcon.mist);
-      expect(find.text('没能更换。使用自定义主题或应用分身时不能换桌面图标'), findsOneWidget);
+      expect(find.text('没能更换。自定义主题或应用分身下不能换图标'), findsOneWidget);
       expect(find.text('没能更换，稍后再试'), findsNothing);
       handle.dispose();
     });

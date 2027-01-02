@@ -10,6 +10,7 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show CharacterRange;
@@ -17,6 +18,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import '../app_platform.dart';
+import '../l10n/l10n.dart';
 import '../phone/phone_channel.dart';
 import '../speech/deepseek_speech.dart';
 import '../speech/speech_audio.dart';
@@ -79,16 +82,18 @@ class CompanionVoice {
   }
 
   /// Whether the phone's engine can speak [language] (starting it the first time).
-  Future<bool> ready({String language = 'zh-CN'}) async {
+  Future<bool> ready({String? language}) async {
+    // HarmonyOS's offline voice only accepts zh-CN.
+    final locale = appOperatingSystem == 'ohos' ? AppLocale.zhCN : AppLocale.current;
     try {
-      return await _channel.invokeMethod<bool>('ready', {'language': language}) ?? false;
+      return await _channel.invokeMethod<bool>('ready', {'language': language ?? locale.toLanguageTag()}) ?? false;
     } on Object {
       return false;
     }
   }
 
   /// Queues [text] under [id] in the phone's voice, or replaces what it is saying with [flush].
-  Future<bool> speak(String id, String text, {bool flush = false, bool ohosCall = false}) async {
+  Future<bool> speak(String id, String text, {bool flush = false, bool call = false}) async {
     try {
       return await _channel.invokeMethod<bool>('speak', {
             'id': id,
@@ -96,7 +101,7 @@ class CompanionVoice {
             'flush': flush,
             'pitch': pitch,
             'rate': rate,
-            if (Platform.operatingSystem == 'ohos' && ohosCall) 'call': true,
+            if (call) 'call': true,
           }) ??
           false;
     } on Object {
@@ -105,9 +110,9 @@ class CompanionVoice {
   }
 
   /// Plays one fetched sentence from [path] under [id].
-  Future<bool> play(String id, String path) async {
+  Future<bool> play(String id, String path, {bool call = false}) async {
     try {
-      return await _channel.invokeMethod<bool>('play', {'id': id, 'path': path}) ?? false;
+      return await _channel.invokeMethod<bool>('play', {'id': id, 'path': path, if (call) 'call': true}) ?? false;
     } on Object {
       return false;
     }
@@ -150,12 +155,14 @@ final companionVoicePickerProvider = Provider<Future<(Stream<List<int>>, int?)?>
 );
 
 class _Line {
-  _Line(this.id, this.text, this.generation, this.audio);
+  _Line(this.id, this.text, this.generation, this.audio, this.call, this.beforePlay);
 
   final String id;
   final String text;
   final int generation;
   final Future<CompanionVoiceAudio?> audio;
+  final bool call;
+  final Future<void> Function()? beforePlay;
 }
 
 // A configured HTTP voice can answer with a second URL. A late response from
@@ -187,7 +194,7 @@ class _VoiceDownload extends http.BaseClient {
 }
 
 /// Her lines, in whichever voice is chosen, in order. External sentences are
-/// fetched as soon as they are queued, so the next is ready while one plays; a
+/// prefetched while earlier lines play. Custom HTTP fetches run in order. A
 /// sentence that can't be fetched or played is read in the phone's own voice
 /// when it has one. Events carry the loudness of fetched WAV audio for her mouth.
 class CompanionSpeaker {
@@ -222,6 +229,8 @@ class CompanionSpeaker {
   final _stops = StreamController<void>.broadcast(sync: true);
   bool _phoneReady = false;
   Future<void> _phoneLines = Future.value();
+  Future<void> _customDownloads = Future.value();
+  ({Duration delay, Stopwatch timer})? _customLimit;
   int _generation = 0;
   // The room and shared voice settings use the same native player and cache.
   static int _previews = 0;
@@ -240,13 +249,33 @@ class CompanionSpeaker {
   /// Why the last fetched sentence failed, for the settings page.
   String? lastError;
 
+  // A later prefetch can succeed while the user is still hearing the
+  // phone fallback. Keep the status only, until a good preview or a change.
+  int? _lastCustomStatus;
+
+  bool _sameCustom(CompanionVoiceSettings next) =>
+      next.source == CompanionVoiceSource.custom &&
+      _settings.source == next.source &&
+      next.customUrl == _settings.customUrl &&
+      next.customPost == _settings.customPost &&
+      next.customHeaders == _settings.customHeaders &&
+      next.customBody == _settings.customBody &&
+      next.customField == _settings.customField;
+
+  int? lastCustomStatusFor(CompanionVoiceSettings settings) => _sameCustom(settings) ? _lastCustomStatus : null;
+
   Stream<CompanionVoiceEvent> get events => _events.stream;
   /// A preview or another caller can stop a sentence before native playback knows its ID.
   Stream<void> get stops => _stops.stream;
 
   /// The settings to speak with from now on; a different source cuts what is under way.
   set settings(CompanionVoiceSettings next) {
-    if (next.source != _settings.source) stop();
+    if (next.source != _settings.source ||
+        (next.source == CompanionVoiceSource.preset && next.preset != _settings.preset) ||
+        (next.source == CompanionVoiceSource.custom && !_sameCustom(next))) {
+      _lastCustomStatus = null;
+      stop();
+    }
     _settings = next;
   }
 
@@ -255,7 +284,7 @@ class CompanionSpeaker {
   Future<bool> ready(CompanionVoiceSettings next) async {
     settings = next;
     if (next.source == CompanionVoiceSource.system) return _phoneReady = await _voice.ready();
-    unawaited(_voice.ready().then((ok) => _phoneReady = ok));
+    if (next.systemFallback) unawaited(warmPhone());
     if (next.source == CompanionVoiceSource.deepseek) {
       final speech = await _deepseek?.call();
       speech?.close();
@@ -269,26 +298,26 @@ class CompanionSpeaker {
   Future<bool> warmPhone() async => _phoneReady = await _voice.ready();
 
   /// Queues [text] under [id]; [flush] first drops whatever she is saying.
-  void speak(String id, String text, {bool flush = false}) {
+  void speak(String id, String text, {bool flush = false, bool call = false, Future<void> Function()? beforePlay}) {
     if (flush) stop();
     if (_settings.source == CompanionVoiceSource.system) {
       // In order, each after the engine is up; a line it won't take ends as
       // an error, or whoever waits for its end would wait for good.
       final generation = _generation;
-      final ohosCall = _ohosCall?.call() ?? false;
+      final forCall = _ohosCall?.call() ?? call;
       final ohosOutput = _ohosOutput?.call();
       _phoneLines = _phoneLines.then((_) async {
         if (generation != _generation) return;
         if (!_phoneReady) await warmPhone();
         if (generation != _generation || (_ohosOutput != null && !identical(ohosOutput, _ohosOutput()))) return;
-        final accepted = await _voice.speak(id, text, flush: flush, ohosCall: ohosCall);
+        final accepted = await _voice.speak(id, text, flush: flush, call: forCall);
         if (!accepted && generation == _generation && !_events.isClosed) {
           _events.add(CompanionVoiceEvent(CompanionVoiceEventType.error, id));
         }
       });
       return;
     }
-    _queue.add(_Line(id, text, _generation, _fetch(_settings, text)));
+    _queue.add(_Line(id, text, _generation, _fetch(_settings, text), call, beforePlay));
     unawaited(_pump());
   }
 
@@ -297,6 +326,8 @@ class CompanionSpeaker {
     _generation++;
     // A retired native admission can answer after the next generation has started.
     _phoneLines = Future.value();
+    _customDownloads = Future.value();
+    _customLimit = null;
     _queue.clear();
     for (final download in _downloads) {
       download.cancel();
@@ -335,14 +366,17 @@ class CompanionSpeaker {
       final file = await _write(id, audio);
       _files[id] = file;
       if (generation != _generation) return 'cancelled';
-      final accepted = await _voice.play(id, file.path);
+      final accepted = await _playClip(id, file);
       if (generation != _generation) return 'cancelled';
+      if (accepted) _lastCustomStatus = null;
       return accepted ? null : 'cannot play ${audio.ext}';
     } on CompanionVoiceError catch (error) {
-      return generation == _generation ? error.reason : 'cancelled';
+      if (generation != _generation) return 'cancelled';
+      if (next.source == CompanionVoiceSource.custom) _lastCustomStatus = error.httpStatus;
+      return error.reason;
     } finally {
-      // Android has opened the descriptor and iOS has loaded the clip before
-      // play answers. A refusal or a later stop may send no terminal event.
+      // A successful reply means the native player has opened the file.
+      // An explicit stop retires the file even if opening it is still pending.
       _finish(id);
     }
   }
@@ -353,13 +387,44 @@ class CompanionSpeaker {
       return null;
     }
     final generation = _generation;
+    // Custom endpoints may reject concurrent synthesis. Keep prefetching
+    // during playback, but wait for the previous audio (including its URL).
+    Completer<void>? downloaded;
+    if (settings.source == CompanionVoiceSource.custom) {
+      final previous = _customDownloads;
+      downloaded = Completer<void>();
+      _customDownloads = downloaded.future;
+      await previous;
+    }
     try {
+      if (generation != _generation) return null;
+      // Never retry a paid sentence. Respect an explicit 429 on the next
+      // requests, using the phone instead of blocking for a long cooldown.
+      final limit = _customLimit;
+      if (downloaded != null && limit != null) {
+        final remaining = limit.delay - limit.timer.elapsed;
+        if (remaining > companionVoiceTimeout) return null;
+        if (remaining > Duration.zero) {
+          await _cut.future.timeout(remaining, onTimeout: () {});
+          if (generation != _generation) return null;
+        }
+        _customLimit = null;
+      }
       final audio = await _download(settings, text);
       if (generation == _generation) lastError = null;
       return audio;
     } on CompanionVoiceError catch (error) {
-      if (generation == _generation) lastError = error.reason;
+      if (generation == _generation) {
+        lastError = error.reason;
+        if (downloaded != null && error.httpStatus != null) _lastCustomStatus = error.httpStatus;
+        final delay = error.retryAfter;
+        if (downloaded != null && delay != null) {
+          _customLimit = (delay: delay, timer: clock.stopwatch()..start());
+        }
+      }
       return null;
+    } finally {
+      downloaded?.complete();
     }
   }
 
@@ -373,7 +438,7 @@ class CompanionSpeaker {
     }
     final download = _VoiceDownload(_client());
     try {
-      final audio = fetchCompanionVoice(settings, text, download);
+      final audio = fetchCompanionVoice(settings, text, download, cancelled: download.cancelled.future);
       _downloads.add(download);
       return await Future.any([
         audio,
@@ -392,6 +457,11 @@ class CompanionSpeaker {
     await file.writeAsBytes(audio.bytes, flush: true);
     return file;
   }
+
+  // A retired player can answer after another request. A stop must free
+  // the queue without waiting for that old file to open.
+  Future<bool> _playClip(String id, File file, {bool call = false}) =>
+      Future.any([_voice.play(id, file.path, call: call), _cut.future.then((_) => false)]);
 
   Future<void> _pump() async {
     if (_pumping) return;
@@ -422,30 +492,39 @@ class CompanionSpeaker {
               if (fetched.ext == 'wav') {
                 if (companionLoudness(fetched.bytes) case final levels?) _loudness[line.id] = levels;
               }
-              started = await _voice.play(line.id, file.path);
+              if (line.beforePlay case final wait?) await wait();
+              if (line.generation != _generation) continue;
+              started = await _playClip(line.id, file, call: line.call);
             } on FileSystemException {
               started = false;
             }
           }
           if (line.generation != _generation) continue;
-          if (!started && !_phoneReady) {
+          if (!started && _settings.systemFallback && !_phoneReady) {
             // The phone may still be starting when the first external line fails.
             await Future.any([warmPhone(), cut]);
             if (line.generation != _generation) continue;
           }
-          if (!started && _phoneReady) {
+          if (!started && _settings.systemFallback && _phoneReady) {
+            if (line.beforePlay case final wait?) await wait();
+            if (line.generation != _generation) continue;
             _events.add(CompanionVoiceEvent(CompanionVoiceEventType.fallback, line.id));
             if (line.text.length > _systemSpeechLimit) {
               await _speakLongFallback(line);
               continue;
             }
-            started = await Future.any([_voice.speak(line.id, line.text), cut.then((_) => false)]);
+            started = await Future.any([_voice.speak(line.id, line.text, call: line.call), cut.then((_) => false)]);
             if (line.generation != _generation) continue;
           }
           if (!started) {
             _events.add(CompanionVoiceEvent(CompanionVoiceEventType.error, line.id));
           } else {
-            await end.future.timeout(const Duration(minutes: 1), onTimeout: () {});
+            // The queue and the resident's screen gate must retire the same
+            // utterance even when the player loses its terminal receipt.
+            await end.future.timeout(
+              const Duration(minutes: 1),
+              onTimeout: () => _events.add(CompanionVoiceEvent(CompanionVoiceEventType.error, line.id)),
+            );
           }
         } finally {
           _finish(line.id);
@@ -506,7 +585,7 @@ class CompanionSpeaker {
         };
         progress();
         unawaited(
-          _voice.speak(nativeId, part).then((ok) {
+          _voice.speak(nativeId, part, call: line.call).then((ok) {
             if (!ok) finish(CompanionVoiceEventType.error);
           }),
         );
@@ -579,7 +658,7 @@ final companionSpeakerProvider = Provider<CompanionSpeaker>((ref) {
 /// DeepSeek's (that one streams: speech_out.dart). Its own queue: reading a
 /// reply aloud never cuts into her lines' bookkeeping.
 final speechSpeakerProvider = Provider<CompanionSpeaker>((ref) {
-  if (Platform.operatingSystem == 'ohos') {
+  if (appOperatingSystem == 'ohos') {
     late final OhosSpeechSpeaker speaker;
     speaker = OhosSpeechSpeaker(
       ref.watch(deepSeekSpeechProvider),

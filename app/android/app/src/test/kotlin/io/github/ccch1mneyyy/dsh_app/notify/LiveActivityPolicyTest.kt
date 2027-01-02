@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.notify
 
+import io.github.ccch1mneyyy.dsh_app.phone.PhoneControl
 import io.github.ccch1mneyyy.dsh_app.runtime.VendorSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveActivityPolicyTest {
+    @Test fun phoneBarStaysUntilTheCurrentTaskHasAnActiveIslandNotification() {
+        assertFalse(phoneIslandShows(true, 42L, null))
+        assertFalse(phoneIslandShows(true, 42L, 41L))
+        assertFalse(phoneIslandShows(true, null, null))
+        assertFalse(phoneIslandShows(false, 42L, 42L))
+        assertTrue(phoneIslandShows(true, 42L, 42L))
+    }
+
+    @Test fun ordinaryNotificationsDoNotReplaceThePhoneBar() {
+        val ongoing = android.app.Notification.FLAG_ONGOING_EVENT
+        val promoted = ongoing or android.app.Notification.FLAG_PROMOTED_ONGOING
+        assertFalse(phonePostIsIsland(36, ongoing, false))
+        assertTrue(phonePostIsIsland(36, promoted, false))
+        assertFalse(phonePostIsIsland(35, promoted, false))
+        assertTrue(phonePostIsIsland(35, ongoing, true))
+    }
+
+    @Test fun privatePhoneNoticeKeepsControlsAndApprovalStatusWithoutTheAppOrAction() {
+        val original = PhoneControl.LiveTask(73L, "免确认 · DSH 正在操作 · 输入订单号", "购物", paused = true)
+        val safe = original.redacted("DSH 正在操作手机", "已暂停", "免确认 · %1\$s", "免确认")
+        assertEquals("DSH 正在操作手机 · 已暂停 · 免确认", safe.line)
+        assertNull(safe.app) // No matching label for the cached app icon either.
+        assertEquals(73L, safe.id)
+        assertTrue(safe.paused)
+        assertEquals("购物", original.app)
+        assertEquals("免确认 · DSH 正在操作 · 输入订单号", original.line)
+    }
+
+    @Test fun privatePhoneNoticeDoesNotGuessApprovalFromAnActionOrMissingLine() {
+        for (line in listOf(null, "Tap No approval needed · Pay")) {
+            val task = PhoneControl.LiveTask(28L, line, "Store", paused = false)
+            val safe = task.redacted("Running", "Paused", "No approval needed · %s", "No approval needed")
+            assertEquals(PhoneControl.LiveTask(28L, "Running", null, paused = false), safe)
+        }
+    }
+
     private fun content(kind: LiveContent.Kind) = LiveContent(
         kind = kind,
         title = "Chat",
@@ -157,6 +194,14 @@ class LiveActivityPolicyTest {
         assertEquals(true to true, computeIslandSupport(VendorSettings.VIVO, canPromote = true, focusAllowed = false, enabled = true, posts = true))
         // CN vivo OriginOS 6 QPR0 (no promotion, no Focus).
         assertEquals(false to false, computeIslandSupport(VendorSettings.VIVO, canPromote = false, focusAllowed = false, enabled = true, posts = true))
+        // The permission page is reachable but promotion is off. Keep using the overlay.
+        assertEquals(
+            true to false,
+            computeIslandSupport(
+                VendorSettings.VIVO, canPromote = false, focusAllowed = false,
+                enabled = true, posts = true, promotionPageAvailable = true,
+            ),
+        )
         // ColorOS / MagicOS still report vendor support before promotion is toggled on.
         assertEquals(true to false, computeIslandSupport(VendorSettings.OPPO, canPromote = false, focusAllowed = false, enabled = true, posts = true))
         assertEquals(true to false, computeIslandSupport(VendorSettings.HONOR, canPromote = false, focusAllowed = false, enabled = true, posts = true))
@@ -201,6 +246,55 @@ class LiveActivityPolicyTest {
     @Test fun android16PromotionConstantsRemainStringLiterals() {
         assertEquals("android.requestPromotedOngoing", LiveActivity.EXTRA_REQUEST_PROMOTED_ONGOING)
         assertEquals("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS", LiveActivity.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+    }
+
+    @Test fun hyperOsTitleOnlyChipShowsStatusAndKeepsDetailsInTheCard() {
+        val run = LiveContent(
+            kind = LiveContent.Kind.RUNNING,
+            title = "周末讨论",
+            text = "正在干活 · 3 个对话在跑",
+            publicText = "DSH 正在工作",
+            chip = "工作中",
+            focusChip = "干活中",
+            sinceMs = 10L,
+            badgeCount = 2,
+        )
+        val (title, body) = liveUpdateLines(run, run.text, VendorSettings.XIAOMI, 37)
+        assertEquals("干活中", title)
+        assertEquals("周末讨论 · 正在干活 · 3 个对话在跑", body)
+        assertEquals("+2", liveBadgeSubText(run.badgeCount, locked = false))
+        assertNull(run.chipWords) // Keep the system chronometer on devices showing it.
+        assertEquals(
+            "干活中" to "周末讨论",
+            liveUpdateLines(run.copy(sinceMs = null), "干活中", VendorSettings.XIAOMI, 36),
+        )
+        val hidden = run.copy(title = "DSH Go", text = run.publicText)
+        val safe = liveUpdateLines(hidden, hidden.text, VendorSettings.XIAOMI, 36)
+        assertEquals("干活中", safe.first)
+        assertFalse(safe.second.contains(run.title))
+        assertFalse(safe.second.contains(run.text))
+        assertFalse(XiaomiFocus.param(run, locked = true).contains(run.title))
+        val legacy = run.copy(chip = null, focusChip = null)
+        assertFalse(liveUpdateLines(legacy, legacy.text, VendorSettings.XIAOMI, 37).first.contains(run.title))
+    }
+
+    @Test fun onlyRunningAndroidLiveUpdatesOnXiaomiChangeTheirNativeTitle() {
+        val run = LiveContent(LiveContent.Kind.RUNNING, "任务", "正在干活", "干活中", "工作中")
+        val original = run.title to run.text
+        assertEquals(original, liveUpdateLines(run, run.text, VendorSettings.XIAOMI, 35))
+        assertEquals(original, liveUpdateLines(run, run.text, VendorSettings.OPPO, 36))
+        assertEquals(original, liveUpdateLines(run, run.text, null, 37))
+        for (other in LiveContent.Kind.values().filter { it != LiveContent.Kind.RUNNING }) {
+            val processing = run.copy(kind = other)
+            assertEquals("任务" to "处理中", liveUpdateLines(processing, "处理中", VendorSettings.XIAOMI, 37))
+        }
+    }
+
+    @Test fun colorOsLiveUpdatesKeepTheCountInTheBody() {
+        assertTrue(liveBadgeInBody(VendorSettings.OPPO, 36))
+        assertFalse(liveBadgeInBody(VendorSettings.OPPO, 35))
+        assertFalse(liveBadgeInBody(VendorSettings.VIVO, 36))
+        assertEquals("思考中 · +2", formatLiveExpandedBody("思考中 · +2", 2, locked = false, processingApproval = false))
     }
 
     @Test fun badgeSubTextAndExpandedBodySurfaceConcurrentCountSafely() {

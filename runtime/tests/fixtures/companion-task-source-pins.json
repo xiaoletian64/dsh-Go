@@ -130,9 +130,9 @@
       "@deepseek-ai/dsh-sandbox/package.json": "0193105cad06b5eedb9901367c469a0e07b243900c0b9dd3aa9e0089d0a548f9",
       "@deepseek-ai/dsh-agent/lib/index.js": "337db845f34d05255be899166299be01c56b0d92c46dddcf2b7f07eafafd6587",
       "@deepseek-ai/dsh-agent/package.json": "cbae27ca59241b09bde111b512591f20074a534f8e9d4cf570cf6d70af5e0da8",
-      "@deepseek-ai/dsh-llm/lib/index.js": "b0f972d9cec0a745b53d6923db80ddeb5a243681ffa8cd5473309ca7f9a2ae2c",
+      "@deepseek-ai/dsh-llm/lib/index.js": "7612d4b9102cf8a7d2893212bea66dbdf033724d8a03315c3367eb86cf071dc9",
       "@deepseek-ai/dsh-llm/package.json": "562217f8cb7343f835da41f45c2236720b51a826ab1ae6907d99480f9c61fecd",
-      "@deepseek-ai/dsh-llm-deepseek/lib/index.js": "34b8bffe56aea489b9c0d0d315b1bcea5dd4bcaeb493fa6c08c67949b45c1b39",
+      "@deepseek-ai/dsh-llm-deepseek/lib/index.js": "3c54bb0c8e77dc900ee7158571b62055896eb5b150381d1ba031d34ea3ef0942",
       "@deepseek-ai/dsh-llm-deepseek/package.json": "5ac1a512125a2c721f24f76df877b3e565062c9035a690a439cd55dc49fd9e07",
       "@deepseek-ai/dsh-api-gateway/lib/index.js": "5057a4c103afd0dc2fc81a956224134ce31131975cd3acc6c6511a9491e3cd2d",
       "@deepseek-ai/dsh-api-gateway/package.json": "c2d715ba991aae07a78dd0a534c3ab99c915ab8483eb8d128cbdc6a33af85e2e"

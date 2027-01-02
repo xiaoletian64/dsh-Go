@@ -70,6 +70,7 @@ object DiagnosticsEvidence {
                     .take(8).map {
                         mapOf(
                             "at" to it.timestamp, "reason" to it.reason, "status" to it.status,
+                            "mainProcess" to (it.processName == context.applicationInfo.processName),
                             "importance" to it.importance, "pssKb" to it.pss, "rssKb" to it.rss,
                         )
                     }

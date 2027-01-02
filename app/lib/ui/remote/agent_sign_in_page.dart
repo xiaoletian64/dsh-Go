@@ -34,7 +34,7 @@ import '../../state/agent_channel_switch.dart';
 import '../../state/agent_settings_state.dart';
 import '../../state/android_features.dart';
 import '../../state/model_channels_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
 import '../common/smooth_size.dart';
@@ -399,18 +399,13 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
   /// Codex signs the current account out before the new one is in.
   Future<void> _switchAccount(String label) async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.agentSignInSwitchTitle),
-        content: Text(l10n.agentSignInSwitchBody(label)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.agentSignInSwitchConfirm)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.agentSignInSwitchTitle,
+      body: l10n.agentSignInSwitchBody(label),
+      action: l10n.agentSignInSwitchConfirm,
     );
-    if (ok == true && mounted) await _start(force: true);
+    if (ok && mounted) await _start(force: true);
   }
 
   Future<void> _openKeys() async {
@@ -537,7 +532,10 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
           FeatureMessage(
             icon: AppIcons.error,
             title: l10n.agentLoginFailed,
-            body: error,
+            body: switch (AgentCliProblem.detect(_id, error)) {
+              null => error,
+              final issue => '${issue.hint(l10n)}\n$error',
+            },
             action: (l10n.commonRetry, () => unawaited(_check())),
           )
         else
@@ -867,6 +865,7 @@ class _AgentSignInPageState extends ConsumerState<AgentSignInPage> {
               ),
             ],
           ),
+          if (AgentCliProblem.detect(_id, _tail.join('\n')) case final issue?) FeatureNote(issue.hint(l10n)),
           if (_tail.isNotEmpty) _TailBlock(lines: _tail),
           actions([
             TextButton(onPressed: () => setState(() => _flow = _Flow.none), child: Text(l10n.commonClose)),

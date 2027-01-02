@@ -9,6 +9,7 @@ import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../../state/notify_state.dart';
+import '../common/app_messenger.dart';
 import '../common/app_sheet.dart';
 import '../common/progress_halo.dart';
 import '../engine/diagnostics_export_card.dart';
@@ -360,30 +361,35 @@ Future<void> showRuntimeLogSheet(BuildContext context, {String? title}) {
   return showAppSheet<void>(
     context,
     heightFactor: 0.72,
-    builder: (context) => Consumer(
-      builder: (context, ref, _) {
-        final logs = ref.watch(localRuntimeLogsProvider);
-        return Column(
-          children: [
-            SheetHeader(
-              title ?? context.l10n.shellEngineLogs,
-              actions: [
-                IconButton(
-                  tooltip: context.l10n.commonCopy,
-                  icon: const Icon(AppIcons.copy, size: 20),
-                  onPressed: logs.isEmpty ? null : () => LogActions.copy(context, logs),
+    builder: (context) => AppMessenger(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Consumer(
+          builder: (context, ref, _) {
+            final logs = ref.watch(localRuntimeLogsProvider);
+            return Column(
+              children: [
+                SheetHeader(
+                  title ?? context.l10n.shellEngineLogs,
+                  actions: [
+                    IconButton(
+                      tooltip: context.l10n.commonCopy,
+                      icon: const Icon(AppIcons.copy, size: 20),
+                      onPressed: logs.isEmpty ? null : () => LogActions.copy(context, logs),
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 16),
+                    child: LogView(lines: logs),
+                  ),
                 ),
               ],
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 16),
-                child: LogView(lines: logs),
-              ),
-            ),
-          ],
-        );
-      },
+            );
+          },
+        ),
+      ),
     ),
   );
 }

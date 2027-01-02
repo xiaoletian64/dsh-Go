@@ -93,7 +93,23 @@ CompanionLightFailure _refusal(int status, String note) {
   };
 }
 
-enum CompanionHostFailure { disconnected, modelUnavailable, unavailable, busy, requestFailed, deviceConflict, retryClosed, selectionChanged, interrupted }
+enum CompanionHostFailure {
+  disconnected,
+  modelUnavailable,
+  unavailable,
+  busy,
+  requestFailed,
+  unconfirmed,
+  deviceConflict,
+  retryClosed,
+  selectionChanged,
+  interrupted,
+  connectTimeout,
+  writerHeld,
+  contextRestarted,
+  memoryUnsupported,
+  memoryChanged,
+}
 
 // Host failures keep their route identity through the Agent's existing error
 // channel. In particular they never ask for a phone-only DeepSeek key.

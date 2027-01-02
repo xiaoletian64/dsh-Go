@@ -1,5 +1,7 @@
 {
   "launchScreenTitle": "Pantalla de inicio",
+  "launchPlayOnStartup": "Reproducir al iniciar",
+  "launchPlaybackOff": "La app se abre directamente. Se conserva tu pantalla",
   "launchDefault": "Predeterminada",
   "launchCustom": "Personalizada",
   "launchFit": "Ajuste",
@@ -15,7 +17,9 @@
   "launchSoundHint": "El sonido propio del video; no suena si el teléfono está en silencio o vibración",
   "launchReplace": "Cambiar imagen o video",
   "launchPreview": "Vista previa",
-  "launchFooter": "Imágenes y animaciones hasta 8 MB, videos hasta 30 MB. Se reproduce una vez al abrir desde cero; toca para omitir.",
+  "launchFooterPictures": "Imágenes de hasta 8 MB. Se reproduce una vez; haz clic para omitir",
+  "launchPickerUnavailable": "No se pudo abrir el selector de archivos",
+  "launchFooter": "Imágenes hasta 8 MB, videos hasta 30 MB. Se reproduce una vez; toca para omitir",
   "launchChanged": "Pantalla de inicio actualizada",
   "launchChangedSize": "Pantalla de inicio actualizada · {size}",
   "launchTooLarge": "La imagen supera los 8 MB",
@@ -31,7 +35,11 @@
   "iconShortcutHint": "Arrastra o pellizca para ajustar",
   "iconShortcutName": "Nombre",
   "iconShortcutAdd": "Añadir a la pantalla de inicio",
-  "iconShortcutNote": "El sistema no permite usar cualquier imagen como icono de una app, así que esto añade un acceso directo aparte que abre DSH Go. Algunas pantallas de inicio muestran una pequeña insignia en la esquina.",
+  "iconShortcutChatAdd": "Añadir un acceso directo con imagen a la pantalla de inicio",
+  "iconShortcutChatNote": "Tócalo para abrir este chat. Si lo añades otra vez, se actualiza la imagen.",
+  "iconShortcutChatUnavailable": "Esta conversación no está disponible. Inténtalo de nuevo desde la lista de conversaciones.",
+  "iconShortcutChatUpdated": "Se actualizó el acceso directo de la pantalla de inicio",
+  "iconShortcutNote": "Añade un acceso directo aparte. El icono de la app no cambia",
   "iconShortcutAdded": "Añadido a la pantalla de inicio",
   "iconShortcutConfirm": "Confirma en el diálogo que aparezca",
   "iconShortcutNoDialog": "¿No apareció ningún diálogo? Permite que DSH Go cree accesos directos en los ajustes del sistema.",
@@ -39,5 +47,8 @@
   "iconShortcutUnsupported": "Esta pantalla de inicio no admite accesos directos",
   "iconShortcutFailed": "No se pudo añadir. Inténtalo más tarde.",
   "searchKwLaunchScreen": "pantalla de inicio,animación de inicio,arranque,pantalla de bienvenida,sonido de inicio,video de inicio",
-  "searchKwIconShortcut": "acceso directo,icono personalizado,imagen en pantalla de inicio,cambiar icono"
+  "searchKwIconShortcut": "acceso directo,icono personalizado,imagen en pantalla de inicio,cambiar icono",
+  "iconShortcutUseCurrent": "Usar el icono actual de la aplicación",
+  "launchRefreshStatus": "Volver a comprobar el estado del motor",
+  "launchWaitingSettings": "Leyendo los ajustes. Si tarda demasiado, vuelve a abrir la app."
 }

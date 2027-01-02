@@ -251,6 +251,70 @@ void main() {
     expect(find.text('page b'), findsOneWidget, reason: 'the home page accepts touch again');
   });
 
+  for (final (system, hide) in [(false, true), (true, true), (false, false), (true, false)]) {
+    final interruption = hide ? 'hiding' : '#547 losing focus';
+    testWidgets('$interruption during an unfinished ${system ? 'system' : 'edge'} swipe restores interaction', (
+      tester,
+    ) async {
+      await _push(tester);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      TestGesture? gesture;
+      if (system) {
+        await _backGesture(tester, 'startBackGesture', {
+          'touchOffset': <double>[5.0, 300.0],
+          'progress': 0.0,
+          'swipeEdge': 0,
+        });
+        await _backGesture(tester, 'updateBackGestureProgress', {'progress': hide ? 0.35 : 0.8, 'swipeEdge': 0});
+      } else {
+        gesture = await tester.startGesture(const Offset(5, 300));
+        await gesture.moveBy(const Offset(50, 0));
+        await gesture.moveBy(Offset(hide ? 110 : 530, 0));
+      }
+      await tester.pump();
+      expect(navigator.userGestureInProgress, isTrue);
+      // A system dialog can take focus without ever hiding the activity.
+      for (final state in [
+        AppLifecycleState.inactive,
+        if (hide) ...[AppLifecycleState.hidden, AppLifecycleState.inactive],
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle();
+      expect(navigator.userGestureInProgress, isFalse);
+      if (system) {
+        await _backGesture(tester, 'updateBackGestureProgress', {'progress': 0.8, 'swipeEdge': 0});
+        await _backGesture(tester, hide ? 'cancelBackGesture' : 'commitBackGesture');
+      } else if (hide) {
+        await gesture!.cancel();
+      } else {
+        await gesture!.up();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('page b'), findsOneWidget);
+      expect(tester.getTopLeft(find.byType(Scaffold).last).dx, closeTo(0, 0.01));
+      navigator.pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('push'));
+      await tester.pumpAndSettle();
+      expect(find.text('page b'), findsOneWidget);
+    });
+  }
+
+  testWidgets('#547 losing focus does not reverse a back swipe released before the dialog', (tester) async {
+    await _push(tester);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    await swipe(tester, 540, 1200);
+    expect(navigator.userGestureInProgress, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(navigator.userGestureInProgress, isFalse);
+    expect(find.text('push'), findsOneWidget);
+    expect(find.text('page b'), findsNothing);
+  });
+
   testWidgets('predictive cancellation finishes its gesture before a later pop', (tester) async {
     await _push(tester);
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));

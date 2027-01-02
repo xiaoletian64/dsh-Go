@@ -4,5 +4,8 @@
   "seamsOverlayNote": "チャット領域に常駐し、メモリ不足時は自動で退避します",
   "seamsSidebarPage": "サイドバー項目",
   "seamsSettingsPage": "プラグイン設定ページ",
-  "seamsDetailPage": "プラグイン詳細拡張"
+  "seamsDetailPage": "プラグイン詳細拡張",
+  "seamsChatPages": "会話にウェブプラグインを表示",
+  "seamsChatPagesNote": "オフにすると、チャットにプラグインのページを表示しません",
+  "seamsOpenPluginPages": "プラグインページを見る"
 }

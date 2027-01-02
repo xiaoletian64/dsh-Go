@@ -112,19 +112,24 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
   static Radius _cut(Radius r) => Radius.circular((r.x * 0.5).clamp(0.0, 10.0));
 
   /// The pack's corner style for a box with these radii.
-  OutlinedBorder shapeFor(BorderRadius radius, [BorderSide side = BorderSide.none]) => switch (shapes.cornerStyle) {
-    ThemeCornerStyle.squircle => SquircleBorder(borderRadius: radius, side: side),
-    ThemeCornerStyle.round => RoundedRectangleBorder(borderRadius: radius, side: side),
-    ThemeCornerStyle.bevel => BeveledRectangleBorder(
-      borderRadius: BorderRadius.only(
-        topLeft: _cut(radius.topLeft),
-        topRight: _cut(radius.topRight),
-        bottomLeft: _cut(radius.bottomLeft),
-        bottomRight: _cut(radius.bottomRight),
+  OutlinedBorder shapeFor(BorderRadius radius, [BorderSide border = BorderSide.none]) {
+    // Flutter paints a solid border of width zero as a one-pixel hairline.
+    // The theme editor uses zero to turn off even a variant's minimum stroke.
+    final side = borderWidth == 0 || border.width == 0 ? BorderSide.none : border;
+    return switch (shapes.cornerStyle) {
+      ThemeCornerStyle.squircle => SquircleBorder(borderRadius: radius, side: side),
+      ThemeCornerStyle.round => RoundedRectangleBorder(borderRadius: radius, side: side),
+      ThemeCornerStyle.bevel => BeveledRectangleBorder(
+        borderRadius: BorderRadius.only(
+          topLeft: _cut(radius.topLeft),
+          topRight: _cut(radius.topRight),
+          bottomLeft: _cut(radius.bottomLeft),
+          bottomRight: _cut(radius.bottomRight),
+        ),
+        side: side,
       ),
-      side: side,
-    ),
-  };
+    };
+  }
 
   /// Clips [child] to [shapeFor] of [radius].
   Widget clipFor(double radius, Widget child) => switch (shapes.cornerStyle) {

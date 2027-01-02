@@ -101,6 +101,28 @@ void main() {
     expect(find.byKey(const ValueKey('tavern-chat-background-remove')), findsNothing);
   });
 
+  testWidgets('a chat can switch its own picture between sharp and softened', (tester) async {
+    final chat = await _open(tester, import: _FakeImport([(_first, null)]));
+    await _quickLook(tester);
+    final toggle = find.byKey(const ValueKey('tavern-chat-background-blur'));
+    expect(toggle, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('tavern-chat-background')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final sharp = _shown(tester)!;
+    expect(sharp.path, _first.path);
+    expect(sharp.blur, 0);
+    expect(sharp.guard, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString('tavern.background.$chat')!)['blur'], 0);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(_shown(tester), _first);
+  });
+
   testWidgets('backing out changes nothing; a picture that can not be used says why', (tester) async {
     final import = _FakeImport([(null, LaunchImportProblem.cancelled), (null, LaunchImportProblem.unsupported)]);
     await _open(tester, import: import);

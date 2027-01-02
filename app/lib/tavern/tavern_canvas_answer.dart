@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 /// The reply sent back to the canvas page that made the call.
-String tavernCanvasAnswerJs(Object? method, Map<String, Object?> reply) {
+String tavernCanvasAnswerJs(int page, Object? method, Map<String, Object?> reply) {
   final argument = method == 'snapshot' && reply['ok'] == true ? _snapshotArgument(reply) : null;
-  return 'window.dsh&&dsh.answer(${argument ?? jsonEncode(reply)})';
+  return '!!window.dsh&&dsh.page===$page&&(dsh.answer(${argument ?? jsonEncode(reply)}),true)';
 }
 
 String? _snapshotArgument(Map<String, Object?> reply) {

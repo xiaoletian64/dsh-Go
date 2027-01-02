@@ -1,3 +1,4 @@
+import 'package:dsh_remote/dsh_remote.dart' show RemoteDirectTiming;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,16 +7,22 @@ import '../../remote/link_status.dart';
 import '../../state/android_features.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/remote_transport.dart';
 import '../common/app_sheet.dart';
+import '../common/expand_reveal.dart';
+import '../common/list_page_row.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
-Future<void> showRemoteNetworkDetails(BuildContext context, HostRef host) => showAppSheet<void>(
-  context,
-  dismissal: SheetDismissal.button,
-  isScrollControlled: true,
-  builder: (_) => RemoteNetworkDetailsSheet(host: host),
-);
+String transportHint(L10n l10n, RemoteTransportPreference? preference, {bool details = false}) => switch (preference) {
+  RemoteTransportPreference.skipTurn => l10n.remoteTransportSkipTurnHint,
+  RemoteTransportPreference.turnFirst => l10n.remoteTransportTurnHint,
+  RemoteTransportPreference.relayOnly => l10n.remoteTransportRelayHint,
+  _ => details ? l10n.remoteNetworkAutomatic : l10n.remoteTransportAutoHint,
+};
+
+Future<void> showRemoteNetworkDetails(BuildContext context, HostRef host) =>
+    showAppSheet<void>(context, isScrollControlled: true, builder: (_) => RemoteNetworkDetailsSheet(host: host));
 
 /// Only route names, timings and IP/protocol enums reach this surface.
 /// Candidate addresses, credentials and raw errors never belong in this sheet.
@@ -59,15 +66,30 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final colors = DshColors.of(context);
+    final theme = Theme.of(context), colors = DshColors.of(context);
+    final note = theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary);
     final status = ref.watch(hostLinkStatusProvider(widget.host)).value ?? HostLinkStatus.idle;
     final name = ref.watch(hostNameProvider(widget.host)) ?? l10n.commonRemoteHost;
     final relay = widget.host.kind == HostKind.relay;
     // No WebRTC there (hostsProvider's peer connector): the relay isn't a fallback.
     final ohos = ref.watch(operatingSystemProvider) == 'ohos';
+    final policy = relay && !ohos ? ref.watch(remoteTransportProvider).value : null;
+    final routeHint = !relay
+        ? l10n.hostDetailsSshNetworkHint
+        : ohos
+        ? l10n.harmonyNetworkRelayOnly
+        : [
+            transportHint(l10n, policy?.mode, details: true),
+            if (policy?.cellularRelay == true) l10n.remoteCellularRelayHint,
+          ].join(' ');
     final connected = status.isConnected;
     final network = connected && relay ? status.network : null;
     final path = connected && relay ? network?.path ?? status.path : null;
+    final canRetryDirect =
+        !ohos &&
+        (path == RelayPath.turn || path == RelayPath.relay) &&
+        (policy?.mode == RemoteTransportPreference.automatic || policy?.mode == RemoteTransportPreference.skipTurn) &&
+        network?.fallbackReason != 'webrtcUnavailable';
     final observedAt = network?.observedAt?.toLocal();
     final material = MaterialLocalizations.of(context);
     final observedLabel = observedAt == null
@@ -87,14 +109,22 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SheetHeader(l10n.remoteNetworkDetails),
+            SheetHeader(
+              l10n.remoteNetworkDetails,
+              actions: [
+                if (status.canRetry)
+                  SheetIconButton(
+                    icon: AppIcons.reconnecting,
+                    tooltip: l10n.shellRetryNow,
+                    onPressed: () => ref.read(remoteConnectionProvider(widget.host).notifier).retry(),
+                  ),
+              ],
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 12),
               child: Text(
-                relay
-                    ? '${ohos ? l10n.harmonyNetworkRelayOnly : l10n.remoteNetworkAutomatic}\n${l10n.remoteNetworkSnapshotHint}'
-                    : l10n.hostDetailsSshNetworkHint,
-                style: TextStyle(color: colors.textTertiary),
+                routeHint,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
             ),
             SheetGroup(
@@ -102,6 +132,20 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
                 _NetworkValue(label: l10n.remoteHost, value: name),
                 _NetworkValue(label: l10n.hostDetailsConnectionType, value: relay ? 'DSH Remote' : 'SSH'),
                 _NetworkValue(label: l10n.commonStatus, value: status.summary),
+                if (status.error case final error? when !connected)
+                  _NetworkValue(
+                    label: l10n.remoteNetworkLastError,
+                    value: [
+                      error.message,
+                      ?error.diagnosticCode?.name,
+                      if (error.closeCode case final code?) 'WS $code',
+                    ].join(' · '),
+                  ),
+                if (status.nextRetryAt?.toLocal() case final time?)
+                  _NetworkValue(
+                    label: l10n.remoteNetworkNextRetry,
+                    value: [time.hour, time.minute, time.second].map((n) => n.toString().padLeft(2, '0')).join(':'),
+                  ),
                 _NetworkValue(
                   label: l10n.remoteNetworkCurrentPath,
                   value: connected && widget.host.kind == HostKind.ssh
@@ -124,6 +168,7 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
                     label: l10n.remoteNetworkFallback,
                     value: _fallbackLabel(l10n, network!.fallbackReason!, ohos: ohos),
                   ),
+                if (network?.directTiming case final direct?) _DirectDetails(direct),
               ],
             ),
             if (relay)
@@ -135,23 +180,119 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
                     if (!connected || _failed) ...[
                       Text(
                         connected ? l10n.remoteNetworkMeasureFailed : l10n.remoteNetworkDisconnected,
-                        style: TextStyle(color: colors.textTertiary),
+                        textAlign: TextAlign.center,
+                        style: note,
                       ),
                       const SizedBox(height: 10),
                     ],
-                    FilledButton.icon(
-                      onPressed: connected && !_measuring ? _measure : null,
-                      icon: _measuring
-                          ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(AppIcons.refresh, size: 18),
-                      label: Text(_measuring ? l10n.remoteNetworkMeasuring : l10n.remoteNetworkMeasure),
+                    Row(
+                      spacing: 10,
+                      children: [
+                        if (connected)
+                          Expanded(
+                            child: FilledButton.tonal(
+                              onPressed: () => ref.read(hostLinkProvider(widget.host))?.retry(),
+                              child: Text(l10n.remoteReconnect, textAlign: TextAlign.center),
+                            ),
+                          ),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: connected && !_measuring ? _measure : null,
+                            child: Text(
+                              _measuring ? l10n.remoteNetworkMeasuring : l10n.remoteNetworkMeasure,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
+                    if (connected) ...[
+                      const SizedBox(height: 14),
+                      if (canRetryDirect) ...[
+                        Text(l10n.remoteNetworkWifiRetry, style: note),
+                        const SizedBox(height: 6),
+                      ],
+                      Text(l10n.pluginsRemoteNativeHint, style: note),
+                    ],
                   ],
                 ),
               ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _DirectDetails extends StatefulWidget {
+  const _DirectDetails(this.timing);
+
+  final RemoteDirectTiming timing;
+
+  @override
+  State<_DirectDetails> createState() => _DirectDetailsState();
+}
+
+class _DirectDetailsState extends State<_DirectDetails> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final timing = widget.timing;
+    final start = timing.requestAtEpochMs;
+    Widget stage(String label, int? observed) => _NetworkValue(
+      label: label,
+      value: observed == null || observed < start
+          ? l10n.remoteNetworkNotObserved
+          : l10n.remoteNetworkMilliseconds(observed - start),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          expanded: _open,
+          child: ListPageRow(
+            title: l10n.remoteNetworkDirectDetails,
+            trailing: AnimatedRotation(
+              turns: _open ? 0.5 : 0,
+              duration: AppMotion.of(context, AppMotion.collapse),
+              curve: AppMotion.collapseCurve,
+              child: Icon(AppIcons.expand, size: 18, color: DshColors.of(context).textTertiary),
+            ),
+            onTap: () => setState(() => _open = !_open),
+          ),
+        ),
+        ExpandReveal(
+          open: _open,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              stage(l10n.remoteNetworkAccepted, timing.acceptedAtEpochMs),
+              stage(l10n.remoteNetworkOffer, timing.offerAtEpochMs),
+              stage(l10n.remoteNetworkLocalCandidate, timing.localHostCandidateAtEpochMs),
+              stage(l10n.remoteNetworkAnswer, timing.answerAtEpochMs),
+              stage(l10n.remoteNetworkRemoteCandidate, timing.remoteHostCandidateAtEpochMs),
+              _NetworkValue(
+                label: l10n.remoteNetworkIceLookup,
+                value: l10n.remoteNetworkMilliseconds(timing.iceLookupMs),
+              ),
+              _NetworkValue(
+                label: l10n.remoteNetworkDirectBudget,
+                value: l10n.remoteNetworkMilliseconds(timing.budgetMs),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Text(
+                  l10n.remoteNetworkDirectExplain,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -164,7 +305,7 @@ class _NetworkValue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

@@ -9,6 +9,7 @@ import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/media_generation.dart';
 import 'package:dsh_app/state/session_modes.dart';
+import 'package:dsh_app/ui/common/app_messenger.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/media/generate_mode.dart';
@@ -116,7 +117,7 @@ void main() {
         await enterMode(tester);
         expect(_capsule, findsNothing);
         expect(find.text('生成模式不可用'), findsOneWidget);
-        expect(find.text('这台主机的图像与视频插件版本不兼容。仍可直接在对话里描述想要的画面。'), findsOneWidget);
+        expect(find.text('主机的图像与视频插件版本不兼容。可以直接在对话里描述画面。'), findsOneWidget);
         await tester.tapAt(const Offset(195, 100));
         await pumpFrames(tester);
         await tester.enterText(find.byType(TextField), '画一只猫');
@@ -186,7 +187,7 @@ void main() {
       await tester.tap(find.widgetWithText(SettingsTile, '编辑后重发'));
       await pumpFrames(tester);
       // The fork's own toast would hold the queue for a few seconds.
-      tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+      tester.state<ScaffoldMessengerState>(find.byType(AppMessenger)).clearSnackBars();
       await pumpFrames(tester);
     }
 
@@ -224,7 +225,7 @@ void main() {
       await tester.tapAt(const Offset(195, 100));
       await pumpFrames(tester);
       // The toast sits over the send key.
-      tester.state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first).clearSnackBars();
+      tester.state<ScaffoldMessengerState>(find.byType(AppMessenger)).clearSnackBars();
       await pumpFrames(tester);
       await tester.tap(find.byIcon(AppIcons.send));
       await pumpFrames(tester);

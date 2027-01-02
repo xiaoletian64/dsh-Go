@@ -9,10 +9,11 @@ import 'dart:io' show Platform;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../app_platform.dart';
 import 'connection_state.dart';
 
 /// Whether the local engine keeps that record. Android's has no such route.
-final durableCallsHostProvider = Provider<bool>((ref) => Platform.isIOS || Platform.operatingSystem == 'ohos');
+final durableCallsHostProvider = Provider<bool>((ref) => Platform.isIOS || appOperatingSystem == 'ohos');
 
 /// A session's record, as read from one client.
 class UnknownResults {

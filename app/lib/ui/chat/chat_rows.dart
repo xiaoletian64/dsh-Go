@@ -1,10 +1,14 @@
 // The row model between DSH ChatItems and the chat list.
 
+import 'dart:collection';
+
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../state/artifacts.dart';
 import '../../state/chat_state.dart';
+import '../../state/settings_state.dart' show AppSettings;
+import 'assistant_text.dart';
 import 'tool_view.dart';
 import 'turn_summary.dart';
 
@@ -145,9 +149,20 @@ final class ArtifactCardRow extends ChatRow {
 /// 运行中插话把一轮切成几片时,每一片各收一行:插话之前的片 [cut] 是那条
 /// 插话的 seq,最后一片(带最终回答和脚注)[cut] 为 null。
 final class TurnProcessRow extends ChatRow {
-  const TurnProcessRow(this.trace, this.rows, {required this.toolCalls, required this.messages, this.cut});
+  const TurnProcessRow(
+    this.trace,
+    this.rows, {
+    required this.toolCalls,
+    required this.messages,
+    this.cut,
+    this.liveTail = const [],
+  });
   final TurnTrace trace;
   final List<ChatRow> rows;
+
+  /// Completed steps still visible below this summary. On completion only
+  /// these steps shrink; the summary stays in place.
+  final List<ChatRow> liveTail;
 
   /// 收进来的工具调用次数。
   final int toolCalls;
@@ -166,7 +181,7 @@ final class TurnProcessRow extends ChatRow {
     null => 'tp${trace.startSeq}',
   };
   @override
-  bool get stable => true;
+  bool get stable => !trace.running;
 }
 
 /// 结束的一轮没有可挂脚注的回复(出错、被停下、只有工具调用):
@@ -208,8 +223,9 @@ int debugDeriveRowsCount = 0;
 ///   的轮再接一张 [ArtifactCardRow](按 `turn/end` 对位);
 /// - 结束了的轮带回合脚注:挂在这一轮最后一条回复的操作行上,没有这样的
 ///   回复时单独一行 [TurnFootnoteRow];
+/// - [foldTurns] 时,生成中保留最近 [liveProcessCount] 条已完成的步骤和所有进行中的操作;
 /// - [foldTurns] 时,正常结束的一轮每一片把过程收进一行 [TurnProcessRow]:
-///   最后一片留最终回答,插话之前的片留它最后说的那句话(回答自己的思考也
+///   [keepFoldedReplies] 留下全部正文，否则最后一片留最终回答(回答自己的思考也
 ///   收进去);用户消息不会被收进去;带原生卡片的调用,工具行收进去、卡片
 ///   本身留在外面(接在过程行后面);
 /// - 斜杠指令按 seq 插进它执行时的位置,本机还没落盘的接在末尾;
@@ -227,8 +243,14 @@ List<ChatRow> deriveRows({
   List<CommandNotice> commands = const [],
   List<TurnTrace> turns = const [],
   bool foldTurns = false,
+  bool keepFoldedReplies = false,
+  bool hideReasoning = false,
+  bool Function(String key)? hasReplyImages,
+  int liveProcessCount = AppSettings.defaultLiveProcessCount,
+  String? revealReply,
   List<TurnArtifacts> artifacts = const [],
   bool compactTools = false,
+  bool expandTools = false,
 }) {
   debugDeriveRowsCount++;
   // Her conversation (伙伴小屋): what she used is folded away, one call or many,
@@ -248,6 +270,7 @@ List<ChatRow> deriveRows({
   // 的几片合起来算,改动卡按整轮出)。
   TurnTrace? turn;
   var turnTools = <ToolChatItem>[];
+  var turnPeers = <ToolChatItem>[];
 
   void flushTools({bool live = false}) {
     if (tools.isEmpty) return;
@@ -255,7 +278,9 @@ List<ChatRow> deriveRows({
     // 带原生卡片的调用单独成行,把前后切成几段,每段照旧(≥ 3 次成组)。
     var run = <ToolChatItem>[];
     void flushRun({bool live = false}) {
-      if (run.length >= groupAt) {
+      // Ordinary tools stay separate in detail mode so the sliver only builds
+      // visible output. Keep image batches on their existing thumbnail budget.
+      if (run.length >= groupAt && (!expandTools || run.any((tool) => ToolView.of(tool).hasImages))) {
         rows.add(ToolGroupRow(run, live: live));
       } else {
         for (final tool in run) {
@@ -267,19 +292,26 @@ List<ChatRow> deriveRows({
 
     for (var i = 0; i < tools.length; i++) {
       final tool = tools[i];
-      if (isPeerTool(tool)) {
+      // Inspect a peer run only at its head. Otherwise a long run of
+      // lookups without a send/wait would copy and scan every suffix.
+      if (isPeerTool(tool) && (i == 0 || !isPeerTool(tools[i - 1]))) {
         var end = i + 1;
         while (end < tools.length && isPeerTool(tools[end])) {
           end++;
         }
         final talk = tools.sublist(i, end);
+        // Retain a fixed prefix for each exchange. Interleaved calls must not
+        // copy the entire conversation so far into each successive wait.
+        final before = turnPeers.length;
+        turnPeers.addAll(talk);
         // Looking who is here, with nobody spoken to, is an ordinary call.
-        if (talk.any((tool) => tool.name == 'peers_send' || tool.name == 'peers_wait')) {
+        if (talk.any((tool) => tool.name == 'peers_send' || tool.name == 'peers_wait') &&
+            (revealReply == null || !talk.any((tool) => tool.key == revealReply))) {
           flushRun();
           rows.add(
             PeerTalkRow(
               talk,
-              earlier: turnTools.takeWhile((tool) => !identical(tool, talk.first)).where(isPeerTool).toList(),
+              earlier: before == 0 ? const [] : UnmodifiableListView(turnPeers.take(before)),
               live: live && end == tools.length,
             ),
           );
@@ -287,7 +319,8 @@ List<ChatRow> deriveRows({
           continue;
         }
       }
-      if (hasToolCard(tool)) {
+      // The agent's ID-based image strip belongs to the individual call.
+      if (tool.hasAgentImages || hasToolCard(tool) || (revealReply != null && tool.key == revealReply)) {
         flushRun();
         rows.add(ToolCallRow(tool));
       } else {
@@ -332,28 +365,101 @@ List<ChatRow> deriveRows({
     final start = pieceStart!;
     // Prefer explicit final answers: a late subagent result can produce another
     // answer in the same turn. Older hosts/models keep the positional fallback.
-    final hasFinalAnswer = rows
-        .getRange(start, pieceEnd)
-        .whereType<AssistantRow>()
-        .any((row) => row.item.isFinalAnswer && row.item.text.trim().isNotEmpty);
-    var answer = hasFinalAnswer ? null : reply;
-    if (answer != null) {
-      for (var i = answer + 1; i < pieceEnd; i++) {
-        final row = rows[i];
-        if (row is ToolCallRow || row is ToolGroupRow || row is AssistantRow) {
-          answer = null;
-          break;
+    bool marked(AssistantRow row) => (keepFoldedReplies || row.item.isFinalAnswer) && row.item.text.trim().isNotEmpty;
+    // Count calls, not groups. Drafts and decisions must stay in the main
+    // list both for interaction and for the streaming cache's in-place patch.
+    final live = trace.running;
+    Set<String>? hide;
+    Set<String>? tail;
+    if (live) {
+      final eligible = <String>[];
+      var active = false;
+      void count(ToolChatItem tool) {
+        if (tool.pendingApproval != null ||
+            tool.status == ToolStatus.running ||
+            tool.status == ToolStatus.streaming ||
+            tool.status == ToolStatus.awaitingApproval) {
+          active = true;
+        } else if (tool.key != revealReply) {
+          eligible.add(tool.key);
         }
       }
+
+      for (var i = start; i < pieceEnd; i++) {
+        switch (rows[i]) {
+          case ToolCallRow(:final item):
+            count(item);
+          case ToolGroupRow(:final tools):
+            tools.forEach(count);
+          case final AssistantRow row:
+            if (row.item.streaming || (i == pieceEnd - 1 && row.item.text.trim().isNotEmpty)) {
+              active = true;
+            } else if (!marked(row) && row.key != revealReply) {
+              eligible.add(row.key);
+            }
+          default:
+            break;
+        }
+      }
+      final n = eligible.length - liveProcessCount;
+      if (n <= 0 || (n == 1 && !active)) return reply;
+      hide = eligible.take(n).toSet();
+      tail = eligible.skip(n).toSet();
     }
-    final end = answer ?? pieceEnd;
+    AssistantRow? fallback;
+    var end = pieceEnd;
+    if (!live && reply != null && !rows.getRange(start, pieceEnd).whereType<AssistantRow>().any(marked)) {
+      // A trailing thought carries no replacement answer. A tool invocation,
+      // however, means the preceding text was a progress update.
+      fallback = rows[reply] as AssistantRow;
+      end = reply + 1;
+      for (var i = end; i < pieceEnd; i++) {
+        final row = rows[i];
+        if (row is ToolCallRow || row is ToolGroupRow) {
+          fallback = null;
+          end = pieceEnd;
+          break;
+        }
+        if (row is AssistantRow) end = i + 1;
+      }
+    }
+    bool keep(AssistantRow row) => identical(row, fallback) || marked(row);
     final process = <ChatRow>[];
     final kept = <ChatRow>[];
     int? keptAnswer;
     var toolCalls = 0;
     var messages = 0;
     for (var i = start; i < end; i++) {
-      switch (rows[i]) {
+      final row = rows[i];
+      if (hide != null) {
+        if (row is ToolGroupRow) {
+          final inside = <ToolChatItem>[];
+          final outside = <ToolChatItem>[];
+          for (final tool in row.tools) {
+            (hide.contains(tool.key) ? inside : outside).add(tool);
+          }
+          toolCalls += inside.length;
+          if (inside.length >= toolGroupThreshold) {
+            process.add(ToolGroupRow(inside));
+          } else {
+            process.addAll(inside.map(ToolCallRow.new));
+          }
+          if (outside.length >= toolGroupThreshold && outside.any((tool) => ToolView.of(tool).hasImages)) {
+            kept.add(ToolGroupRow(outside, live: row.live));
+          } else {
+            kept.addAll(outside.map(ToolCallRow.new));
+          }
+          continue;
+        }
+        if (!hide.contains(row.key)) {
+          if (i == reply) keptAnswer = kept.length;
+          kept.add(row);
+          continue;
+        }
+      }
+      switch (row) {
+        case final ToolCallRow row when row.item.hasAgentImages || (revealReply != null && row.key == revealReply):
+          kept.add(row);
         case final ToolCallRow row when hasToolCard(row.item):
           // 原生卡片是给人看的:工具行收进去,卡片留在外面。
           toolCalls++;
@@ -365,41 +471,49 @@ List<ChatRow> deriveRows({
         case final ToolGroupRow row:
           toolCalls += row.tools.length;
           process.add(row);
-        case final AssistantRow row when row.item.isFinalAnswer && row.item.text.trim().isNotEmpty:
+        case final AssistantRow row when keep(row) || row.key == revealReply:
           var item = row.item;
-          if (item.reasoning.trim().isNotEmpty) {
+          if (!hideReasoning && item.reasoning.trim().isNotEmpty) {
             final (thinking, reply) = _splitReasoning(item);
             process.add(AssistantRow(thinking));
             item = reply;
           }
-          keptAnswer = kept.length;
+          if (keep(row)) {
+            // A search hit can follow the answer. Keep its original index
+            // when there is too little process to replace any rows.
+            reply = i;
+            keptAnswer = kept.length;
+          }
           kept.add(AssistantRow(item));
         case final AssistantRow row:
           if (row.item.text.trim().isNotEmpty) messages++;
           process.add(AssistantRow(row.item));
-        case final NoticeRowData row:
+        case final NoticeRowData row when row.item.kind != 'warning' && row.item.kind != 'error':
           process.add(row);
         case final row:
           kept.add(row);
       }
     }
-    var answerRow = answer == null ? null : rows[answer] as AssistantRow;
-    if (answerRow != null && answerRow.item.reasoning.trim().isNotEmpty) {
-      final (thinking, reply) = _splitReasoning(answerRow.item);
-      process.add(AssistantRow(thinking));
-      answerRow = AssistantRow(reply);
-    }
     // 只有一段思考(普通问答):思考胶囊本来就是一行,不必再收一层。
-    if (toolCalls == 0 && messages == 0 && process.length <= 1) return reply;
+    if (!live && toolCalls == 0 && messages == 0 && process.length <= 1) return reply;
     final replacement = [
-      TurnProcessRow(trace, List.unmodifiable(process), toolCalls: toolCalls, messages: messages, cut: cut),
+      TurnProcessRow(
+        trace,
+        List.unmodifiable(process),
+        toolCalls: toolCalls,
+        messages: messages,
+        cut: cut,
+        liveTail: [
+          if (tail != null)
+            for (final row in kept)
+              if (tail.contains(row.key) || row is ToolGroupRow) row,
+        ],
+      ),
       ...kept,
-      ?answerRow,
     ];
-    final removed = (answer == null ? end : answer + 1) - start;
+    final removed = end - start;
     rows.replaceRange(start, start + removed, replacement);
     pieceEnd += replacement.length - removed;
-    if (answerRow != null) return start + replacement.length - 1;
     return keptAnswer == null ? null : start + 1 + keptAnswer;
   }
 
@@ -415,12 +529,26 @@ List<ChatRow> deriveRows({
     var index = lastText;
     if (foldTurns && done != null && pieceStart != null && (compactTools || (done.endReason?.isCompleted ?? false))) {
       index = fold(done, index, cut: cut);
+    } else if (foldTurns && !compactTools && running && cut != null && trace?.running == true && pieceStart != null) {
+      index = fold(trace!, index, cut: cut);
     }
     final footnote = last ? done : null;
     if (index != null) {
       final row = rows[index] as AssistantRow;
       rows[index] = AssistantRow(row.item, showActions: true, footnote: footnote);
     } else if (footnote != null && rows.isNotEmpty) {
+      // A tool can precede the final model step. Explain a missing answer
+      // only when that step returned reasoning alone and no earlier reply
+      // supplied text, including before an in-turn user message.
+      final finalStep = footnote.spans.lastOrNull;
+      if (footnote.endReason?.isCompleted == true &&
+          finalStep != null &&
+          finalStep.kind == TraceKind.model &&
+          finalStep.hasReasoning &&
+          finalStep.toolCalls == 0 &&
+          footnote.spans.every((s) => !s.hasText && !s.interrupted)) {
+        rows.insert(pieceEnd++, NoticeRowData(NoticeChatItem(seq: footnote.endSeq!, kind: 'reasoning-only', text: '')));
+      }
       rows.insert(pieceEnd, TurnFootnoteRow(footnote));
       pieceEnd++;
     }
@@ -443,6 +571,7 @@ List<ChatRow> deriveRows({
       }
     }
     turnTools = <ToolChatItem>[];
+    turnPeers = <ToolChatItem>[];
     pieceEnd = rows.length;
   }
 
@@ -495,6 +624,9 @@ List<ChatRow> deriveRows({
         rows.add(UserRow(item));
         pieceEnd = rows.length;
       case AssistantChatItem():
+        // Filter before grouping and spacing. A live draft still owns the typing
+        // indicator, and an interrupted reply or an attached image stays visible.
+        if (hideReasoning && _reasoningOnly(item) && hasReplyImages?.call(item.rowKey ?? item.id) != true) break;
         flushTools();
         pieceStart ??= rows.length;
         rows.add(AssistantRow(item));
@@ -514,6 +646,7 @@ List<ChatRow> deriveRows({
   }
   if (running) {
     flushTools(live: true);
+    if (foldTurns && !compactTools && turn?.running == true && pieceStart != null) fold(turn!, lastText);
   } else {
     close();
   }
@@ -535,6 +668,13 @@ List<ChatRow> deriveRows({
     rows.add(PendingRow(prompt));
   }
   return rows;
+}
+
+bool _reasoningOnly(AssistantChatItem item) {
+  if (item.streaming || item.interrupted) return false;
+  if (!item.text.startsWith('<thinking>')) return item.text.trim().isEmpty && item.reasoning.trim().isNotEmpty;
+  final parts = AssistantText(item.text, reasoning: item.reasoning);
+  return parts.original.isEmpty && parts.reasoning.isNotEmpty;
 }
 
 /// 回答自己的思考收进过程行:拆成只有思考的一条和只有正文的一条。

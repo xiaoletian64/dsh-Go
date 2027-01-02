@@ -12,6 +12,10 @@
       "PNG sRGB is an explicit convention",
       "PNG unparsed Exif is not orientation 1",
       "PNG cICP prevents sRGB inference",
+      "PNG plain dates retain default orientation",
+      "PNG plain dates preserve Exif orientation",
+      "PNG dates and XMP leave orientation unknown",
+      "PNG non-date value stays unknown",
       "JPEG baseline structural subset",
       "JPEG missing final EOI byte (no partial facts)",
       "JPEG trailing byte (no partial facts)",
@@ -37,7 +41,7 @@
       "GIF two images",
       "GIF application extension orientation unknown"
     ],
-    "summary": "container facts: 33 finite checks; no pixel decoding"
+    "summary": "container facts: 37 finite checks; no pixel decoding"
   },
   "ladder": {
     "cases": [
@@ -127,8 +131,8 @@
   "frozenTestInputs": [
     {
       "path": "runtime/tests/ohos/image-container-facts.c",
-      "bytes": 12197,
-      "sha256": "e093d395dad3ce91c5fc889c284c888632bc18a8dcb07e41e1a612859681545a",
+      "bytes": 13589,
+      "sha256": "d6a51ada06c5f28db2dfe45953efa6c6434d85b894d148979e4e0a452a7febe2",
       "mode": "0644"
     },
     {

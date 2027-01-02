@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app
 
 import android.content.Context
+import com.cloudwebrtc.webrtc.audio.AudioSwitchManager
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -24,17 +25,24 @@ object DshFlutterEngine {
     fun getOrCreate(context: Context): FlutterEngine {
         val cache = FlutterEngineCache.getInstance()
         cache.get(ENGINE_ID)?.let { return it }
+        // Only SpeechPlugin owns communication mode. Keep data-only peers out of audio routing.
+        AudioSwitchManager.setAudioSessionManagementEnabled(false)
         val appContext = context.applicationContext
         return FlutterEngine(appContext).also { engine ->
             val runtime = RuntimePlugin()
             engine.plugins.add(runtime)
-            engine.plugins.add(PhonePlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.root.RootPlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.phone.skydive.SkydivePlugin())
+            if (!BuildConfig.DSH_REMOTE_CHAT) {
+                engine.plugins.add(PhonePlugin())
+                engine.plugins.add(io.github.ccch1mneyyy.dsh_app.root.RootPlugin())
+                engine.plugins.add(io.github.ccch1mneyyy.dsh_app.phone.skydive.SkydivePlugin())
+                engine.plugins.add(UpdatePlugin())
+                engine.plugins.add(io.github.ccch1mneyyy.dsh_app.pet.PetOverlayPlugin())
+                engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionNoticesPlugin())
+                engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionAlwaysOnPlugin())
+            }
             engine.plugins.add(NotifyPlugin())
             engine.plugins.add(FilesPlugin())
             engine.plugins.add(LinksPlugin())
-            engine.plugins.add(UpdatePlugin())
             engine.plugins.add(VoicePlugin())
             engine.plugins.add(SharePlugin())
             engine.plugins.add(ShortcutsPlugin())
@@ -45,7 +53,6 @@ object DshFlutterEngine {
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.theme.DynamicColorPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.feel.FeelPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.performance.PerformancePlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.pet.PetOverlayPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.islands.IslandsPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.nativemedia.NativeMediaPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.nativefiles.NativeFilesPlugin())
@@ -54,14 +61,13 @@ object DshFlutterEngine {
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.launch.LaunchClipPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.icons.PictureShortcutPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.usage.UsagePlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionVoicePlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.speech.SpeechPlugin())
+            val speech = io.github.ccch1mneyyy.dsh_app.speech.SpeechPlugin()
+            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionVoicePlugin(speech::readAloudUsage))
+            engine.plugins.add(speech)
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionWidgetPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionReminderPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionMapPlugin())
             engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionEmbeddingPlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionNoticesPlugin())
-            engine.plugins.add(io.github.ccch1mneyyy.dsh_app.companion.CompanionAlwaysOnPlugin())
             // A disconnect can arrive after MainActivity has detached from this cached engine.
             MethodChannel(
                 engine.dartExecutor.binaryMessenger, "io.github.ccch1mneyyy.dsh_app/remote_background",

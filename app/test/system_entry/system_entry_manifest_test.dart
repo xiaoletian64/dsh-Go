@@ -38,6 +38,35 @@ void main() {
     expect(share, contains('@android:style/Theme.NoDisplay'));
   });
 
+  test('selecting text offers the unsent share target for plain text only', () {
+    final share = _component('activity', '.share.ShareActivity');
+    final selection = RegExp(r'<intent-filter>[\s\S]*?</intent-filter>')
+        .allMatches(share)
+        .map((m) => m.group(0)!)
+        .singleWhere((filter) => filter.contains('android.intent.action.PROCESS_TEXT'));
+    expect(selection, contains('android.intent.category.DEFAULT'));
+    expect(selection, contains('android:mimeType="text/plain"'));
+    expect(selection, isNot(contains('*/*')));
+  });
+
+  test('Open with sends content-provider PDFs and Office documents to the same unsent draft as ordinary shares', () {
+    final share = _component('activity', '.share.ShareActivity');
+    final view = RegExp(r'<intent-filter>[\s\S]*?</intent-filter>')
+        .allMatches(share)
+        .map((m) => m.group(0)!)
+        .singleWhere((filter) => filter.contains('android.intent.action.VIEW'));
+    expect(view, contains('android.intent.category.DEFAULT'));
+    expect(view, contains('android:scheme="content"'));
+    expect(view, contains('android:mimeType="application/pdf"'));
+    expect(view, contains('application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
+    expect(view, contains('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'));
+    expect(view, contains('application/vnd.openxmlformats-officedocument.presentationml.presentation'));
+    expect(view, isNot(contains('application/vnd.dshgo+json')));
+    expect(view, isNot(contains('application/octet-stream')));
+    expect(view, isNot(contains('*/*')));
+    expect(view, isNot(contains('BROWSABLE')));
+  });
+
   test('share codes still open as files and links, but are no second share target', () {
     final links = _component('activity', '.links.LinkTrampolineActivity');
     expect(links, contains('<data android:scheme="dshgo" />'));

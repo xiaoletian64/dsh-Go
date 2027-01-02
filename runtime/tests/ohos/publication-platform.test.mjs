@@ -93,8 +93,9 @@ for (const mode of ['openharmony', 'unmatched-home', 'linux']) {
     syncBuiltinESMExports();
     const content = Buffer.from('first attachment content');
     const save = () => attachment.saveFileStreamVerbatim(attachmentRoot, { data: [content], name: 'sample.txt' });
-    // 0.3 establishes the durable home before the staging writer's error wrapper.
-    await assert.rejects(save(), error => error === (mode === 'openharmony' ? insideError : outsideError));
+    // Staging also wraps directory setup failures; keep the original filesystem cause.
+    const expected = mode === 'openharmony' ? insideError : outsideError;
+    await assert.rejects(save(), error => error.code === 'ATTACHMENT_WRITE_FAILED' && error.cause === expected);
     await assert.rejects(stat(join(home, 'attachments')), { code: 'ENOENT' });
     if (mode !== 'openharmony') {
       assert.equal(opened.at(-1), outside);

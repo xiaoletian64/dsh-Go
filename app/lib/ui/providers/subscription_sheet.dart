@@ -11,8 +11,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/account_state.dart' show accountBrowserProvider;
 import '../../state/app_foreground.dart';
+import '../../state/hosts_state.dart' show activeHostProvider;
 import '../../state/subscriptions_state.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/field_paste.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/smooth_size.dart';
@@ -22,7 +24,7 @@ import '../theme/theme.dart';
 /// A subscription's monogram letter (a plain letter, no brand mark).
 String subscriptionLetter(Subscription s) => switch (s) {
   Subscription.chatgpt || Subscription.chatgptOfficial => 'G',
-  Subscription.claude => 'C',
+  _ => s.displayName.characters.first.toUpperCase(),
 };
 
 /// Opens the sign-in sheet; true once signed in. Closing it cancels the
@@ -66,7 +68,7 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
   String? _opened;
   bool _browserFailed = false;
 
-  /// Which button just copied (its label reads 「已复制」 for a moment).
+  /// A copy of the old URL must not mark a replacement as already copied.
   String? _copied;
   Timer? _copiedTimer;
   Timer? _doneTimer;
@@ -83,6 +85,21 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
       interval: widget.interval,
     )..addListener(_onStep);
     _session = session;
+    void retire() {
+      session.close();
+      _doneTimer?.cancel();
+      scheduleMicrotask(() => _finish(false));
+    }
+
+    // A host switch matters even if the next host is offline. Opening a
+    // browser can briefly disconnect the same host without changing owners.
+    ref.listenManual(activeHostProvider, (previous, next) {
+      if (previous != next) retire();
+    });
+    Object? owner(SubscriptionBackend? bridge) => bridge is ClientSubscriptionBackend ? bridge.client : bridge;
+    ref.listenManual(subscriptionBackendProvider.select(owner), (_, next) {
+      if (next != null && !identical(owner(backend), next)) retire();
+    });
     unawaited(session.start());
   }
 
@@ -97,40 +114,62 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
     super.dispose();
   }
 
+  // SIWC can replace a consumed authorization code once in the same attempt.
+  // Let the user leave the old browser tab before opening another.
+  bool _replacement(LoginStep step) =>
+      widget.subscription == Subscription.chatgptOfficial && _opened != null && step.url != _opened;
+
   void _onStep() {
     if (!mounted) return;
     final step = _session!.step;
-    if (step.phase == LoginPhase.open && step.url != null && step.url != _opened) {
+    if (step.phase == LoginPhase.open && step.url != null && step.url != _opened && !_replacement(step)) {
       unawaited(_open(step.url!));
     }
     if (step.phase == LoginPhase.done && _doneTimer == null) {
       // Signed in through the browser: close its tab and come back here.
       if (_opened != null) unawaited(ref.read(appForegroundProvider)());
       refreshAfterSubscriptionChange(ref);
-      _doneTimer = Timer(SubscriptionLoginSheet.doneDwell, () {
-        if (mounted) Navigator.of(context).pop(true);
-      });
+      _doneTimer = Timer(SubscriptionLoginSheet.doneDwell, () => _finish(true));
     }
     setState(() {});
   }
 
-  Future<void> _open(String url) async {
-    _opened = url;
-    final ok = await ref.read(accountBrowserProvider).open(Uri.parse(url));
-    if (mounted) setState(() => _browserFailed = !ok);
+  void _finish(bool signedIn) {
+    if (!mounted) return;
+    // A dialog may cover the sheet, or Back may already be dismissing it.
+    final sheet = ModalRoute.of<bool>(context);
+    if (sheet == null || !sheet.isActive) return;
+    if (sheet.isCurrent) {
+      sheet.navigator!.pop(signedIn);
+    } else {
+      sheet.navigator!.removeRoute(sheet, signedIn);
+    }
   }
 
-  Future<void> _copy(String id, String text) async {
+  Future<void> _open(String url) async {
+    _opened = url;
+    final uri = Uri.tryParse(url);
+    final ok =
+        uri != null &&
+        uri.host.isNotEmpty &&
+        (uri.isScheme('https') || uri.isScheme('http')) &&
+        await ref.read(accountBrowserProvider).open(uri);
+    if (mounted && _opened == url) setState(() => _browserFailed = !ok);
+  }
+
+  Future<void> _copy(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     _copiedTimer?.cancel();
-    setState(() => _copied = id);
+    setState(() => _copied = text);
     _copiedTimer = Timer(const Duration(milliseconds: 1500), () {
       if (mounted) setState(() => _copied = null);
     });
   }
 
   void _retry() {
+    // A second tap can arrive before the first frame hides the restart button.
+    if (_session?.step.phase == LoginPhase.starting) return;
     _copiedTimer?.cancel();
     _copiedTimer = null;
     _copied = null;
@@ -149,21 +188,23 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
     final Widget body = switch (step.phase) {
       LoginPhase.starting => _Waiting(
         key: const ValueKey('starting'),
-        label: l10n.engineSubscriptionPreparing,
+        label: _opened == null ? l10n.engineSubscriptionPreparing : l10n.engineAccountFinishingSignIn,
         tall: true,
       ),
       LoginPhase.open => _OpenBody(
         key: const ValueKey('open'),
         browserFailed: _browserFailed,
-        copied: _copied == 'link',
+        replacement: _replacement(step),
+        onRestart: widget.subscription == Subscription.chatgptOfficial ? _retry : null,
+        copied: _copied != null && _copied == step.url,
         onReopen: step.url == null ? null : () => unawaited(_open(step.url!)),
-        onCopy: step.url == null ? null : () => unawaited(_copy('link', step.url!)),
+        onCopy: step.url == null ? null : () => unawaited(_copy(step.url!)),
       ),
       LoginPhase.device => _DeviceBody(
         key: const ValueKey('device'),
         code: step.userCode ?? '',
-        copied: _copied == 'code',
-        onCopy: step.userCode == null ? null : () => unawaited(_copy('code', step.userCode!)),
+        copied: _copied != null && _copied == step.userCode,
+        onCopy: step.userCode == null ? null : () => unawaited(_copy(step.userCode!)),
         onOpen: step.url == null ? null : () => unawaited(_open(step.url!)),
       ),
       LoginPhase.prompt => _PromptBody(
@@ -181,11 +222,11 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
         title: step.phase == LoginPhase.cancelled
             ? l10n.engineSubscriptionCancelled
             : l10n.engineSubscriptionIncomplete,
-        message: step.phase == LoginPhase.cancelled ? null : step.error,
+        message: step.phase == LoginPhase.cancelled ? null : loginStepFailure(step.error),
         onRetry: session == null ? null : _retry,
       ),
     };
-    return SafeArea(
+    final sheet = SafeArea(
       top: false,
       child: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -202,8 +243,15 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
                 duration: quick,
                 switchInCurve: AppMotion.enter,
                 switchOutCurve: AppMotion.exit,
-                layoutBuilder: (current, previous) =>
-                    Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+                // A second tap during the fade must not restart a login
+                // while the old browser callback is still being cancelled.
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.topCenter,
+                  children: [
+                    for (final child in previous) IgnorePointer(child: child),
+                    ?current,
+                  ],
+                ),
                 child: Padding(
                   key: ValueKey(step.phase),
                   padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 20),
@@ -213,6 +261,18 @@ class _SubscriptionLoginSheetState extends ConsumerState<SubscriptionLoginSheet>
             ),
           ],
         ),
+      ),
+    );
+    return PopScope<bool>(
+      onPopInvokedWithResult: (didPop, _) {
+        // A pending poll can still request a browser launch during the exit animation.
+        if (didPop) session?.close();
+      },
+      child: DiscardGuard(
+        listenable: _answer,
+        isDirty: () =>
+            step.phase == LoginPhase.prompt && !(session?.answering ?? false) && _answer.text.trim().isNotEmpty,
+        child: sheet,
       ),
     );
   }
@@ -316,14 +376,18 @@ class _OpenBody extends StatelessWidget {
   const _OpenBody({
     super.key,
     required this.browserFailed,
+    required this.replacement,
     required this.copied,
     required this.onReopen,
+    required this.onRestart,
     required this.onCopy,
   });
 
   final bool browserFailed;
+  final bool replacement;
   final bool copied;
   final VoidCallback? onReopen;
+  final VoidCallback? onRestart;
   final VoidCallback? onCopy;
 
   @override
@@ -338,7 +402,13 @@ class _OpenBody extends StatelessWidget {
         _Head(
           badge: const _Badge(icon: AppIcons.browser),
           title: l10n.engineAccountFinishInBrowser,
-          line: browserFailed
+          line: replacement
+              ? Text(
+                  l10n.engineSubscriptionLinkReplaced,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
+                )
+              : browserFailed
               ? Text(
                   l10n.engineAccountBrowserFailed,
                   textAlign: TextAlign.center,
@@ -348,9 +418,17 @@ class _OpenBody extends StatelessWidget {
         ),
         const SizedBox(height: 28),
         _Pair(
-          left: OutlinedButton(onPressed: onReopen, child: Text(l10n.engineSubscriptionReopen)),
+          left: OutlinedButton(
+            onPressed: onReopen,
+            child: Text(replacement ? l10n.commonOpen : l10n.engineSubscriptionReopen),
+          ),
           right: OutlinedButton(onPressed: onCopy, child: Text(copied ? l10n.commonCopied : l10n.commonCopyLink)),
         ),
+        if (!replacement && onRestart != null) ...[
+          const SizedBox(height: 16),
+          Text(l10n.engineSubscriptionFreshHint, textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
+          TextButton(onPressed: onRestart, child: Text(l10n.engineSubscriptionFreshLogin)),
+        ],
       ],
     );
   }

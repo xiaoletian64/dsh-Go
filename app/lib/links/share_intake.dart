@@ -7,7 +7,8 @@
 // Where a share goes is decided in lib/ui/shell/system_entry_host.dart: a
 // lone `.dshgo` file or a share link to the share-code importer, a hosted
 // conversation link to its replay, everything else into a new conversation's
-// composer (lib/state/compose_inbox.dart).
+// composer (lib/state/compose_inbox.dart). An Android drag-and-drop can
+// instead attach files to the chat visible when the user drops them.
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -49,7 +50,26 @@ class SkippedShare {
 
 /// One arrival from the share sheet.
 class IncomingShare {
-  const IncomingShare({this.text, this.subject, this.files = const [], this.skipped = const [], this.consumption});
+  const IncomingShare({
+    this.text,
+    this.subject,
+    this.files = const [],
+    this.skipped = const [],
+    this.consumption,
+    this.dropTarget,
+    this.sessionHint,
+    this.selection = false,
+  });
+
+  /// The visible chat's draft key captured at Android ACTION_DROP. Ordinary
+  /// shares from other apps never carry a target.
+  final String? dropTarget;
+
+  /// Optional search in the current host's chat picker, never a draft key.
+  final String? sessionHint;
+
+  /// Selected text is quoted for a draft, even when it contains a share link.
+  final bool selection;
 
   /// EXTRA_TEXT (several joined by a blank line).
   final String? text;
@@ -72,14 +92,14 @@ class IncomingShare {
   /// app): opens its replay.
   Uri? get hostedLink {
     final body = text;
-    if (body == null || files.isNotEmpty || skipped.isNotEmpty) return null;
+    if (selection || body == null || files.isNotEmpty || skipped.isNotEmpty) return null;
     return findHostedUrl(body);
   }
 
   /// A share link inside shared text (a 分享码 forwarded from a chat app).
   ShareLink? get shareLink {
     final body = text;
-    if (body == null || files.isNotEmpty || skipped.isNotEmpty) return null;
+    if (selection || body == null || files.isNotEmpty || skipped.isNotEmpty) return null;
     // A forwarded Chinese sentence may put punctuation right next to its
     // link. Split only the extraction copy; the original chat text stays intact.
     final input = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
@@ -132,6 +152,9 @@ class IncomingShare {
     ];
     final share = IncomingShare(
       text: string(raw['text']),
+      dropTarget: string(raw['dropTarget']),
+      sessionHint: string(raw['sessionHint']),
+      selection: raw['selection'] == true,
       subject: string(raw['subject']),
       files: files,
       skipped: skipped,
@@ -147,6 +170,14 @@ class ShareIntake extends NativeInbox<IncomingShare> {
   ShareIntake._(super.channel, bool ohos)
     : super(method: 'share', parse: ohos ? (raw) => _ownedShare(raw, channel) : IncomingShare.parse);
 
+  String? Function()? dropTarget;
+
+  @override
+  Future<Object?> handleCall(MethodCall call) async {
+    if (call.method == 'dropTarget') return dropTarget?.call();
+    return super.handleCall(call);
+  }
+
   static IncomingShare? _ownedShare(Object? raw, MethodChannel channel) {
     final share = IncomingShare.parse(raw);
     if (share == null || raw is! Map || !raw.containsKey('shareId')) return share;
@@ -154,6 +185,7 @@ class ShareIntake extends NativeInbox<IncomingShare> {
     if (lease == null) return null;
     return IncomingShare(
       text: share.text,
+      selection: share.selection,
       subject: share.subject,
       files: share.files,
       skipped: share.skipped,

@@ -29,6 +29,7 @@ import '../../companion/companion_hive.dart';
 import '../../companion/companion_initiative.dart';
 import '../../companion/companion_initiative_owner.dart';
 import '../../companion/companion_memory.dart';
+import '../../companion/companion_host_memory_transport.dart';
 import '../../companion/companion_host_tasks.dart';
 import '../../companion/companion_maps.dart';
 import '../../companion/companion_late_use.dart';
@@ -39,6 +40,7 @@ import '../../companion/companion_reply.dart';
 import '../../companion/companion_signal_consent.dart';
 import '../../companion/companion_signals.dart';
 import '../../companion/companion_state.dart';
+import '../../companion/companion_touch_replies.dart';
 import '../../companion/companion_voice.dart';
 import '../../companion/companion_voice_source.dart';
 import '../../companion/companion_widget.dart';
@@ -51,11 +53,12 @@ import '../../pets/pet_state.dart';
 import '../../speech/speech_settings.dart';
 import '../../speech/voice_cloud.dart';
 import '../../state/agent_backend_state.dart' show agentBackendChoiceProvider;
-import '../../state/android_features.dart' show operatingSystemProvider;
+import '../../state/android_features.dart' show operatingSystemProvider, remoteChatBuild;
 import '../../state/app_mode_state.dart';
-import '../../state/android_features.dart';
+import '../../state/attachments.dart';
 import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
+import '../../state/draft_store.dart' show chatDraftOwnerProvider;
 import '../../state/easter_egg_state.dart';
 import '../../state/hive_state.dart' show hiveProvider;
 import '../../state/hosts_state.dart';
@@ -70,6 +73,8 @@ import '../../state/workshop_catalog_state.dart' show WorkshopKindFilter, worksh
 import '../../usage/usage_stats.dart';
 import '../../state/artifacts.dart' show sessionArtifactsProvider;
 import '../chat/chat_screen.dart';
+import '../chat/widgets/attachments.dart' show ComposerTray, showAttachMenu;
+import '../chat/widgets/plus_panel.dart' show AttachSource, pickChatAttachments;
 import '../chat/artifact_preview.dart' show PreviewHost;
 import '../chat/dsh_ui/dsh_ui_block.dart' show dshUiReplyChip;
 import '../chat/dsh_ui/dsh_ui_reply.dart' show dshUiStateFor;
@@ -77,9 +82,9 @@ import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/model_sheet.dart';
 import '../chat/render/markdown_image.dart' show MarkdownImageScope;
 import '../chat/voice/voice_controller.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/discard_guard.dart';
 import '../common/empty_view.dart';
 import '../common/fade_in.dart';
@@ -97,6 +102,7 @@ import '../theme/surfaces.dart';
 import '../shell/page_frame.dart';
 import '../workshop/workshop_screen.dart';
 import '../workspace/directory_picker.dart';
+import '../workspace/text_prompt.dart';
 import 'companion_adapt_sheet.dart';
 import 'companion_appearance_sheet.dart';
 import 'companion_ask.dart';
@@ -105,10 +111,12 @@ import 'companion_chrome.dart';
 import 'companion_composer.dart';
 import 'companion_assistant_settings.dart';
 import 'companion_draft_inputs.dart';
+import 'companion_form_sheet.dart';
 import 'companion_hive_approval_card.dart';
 import 'companion_hive_dock.dart';
 import 'companion_hive_helpers.dart';
 import 'companion_hive_sheet.dart' show CompanionHiveSheet;
+import 'companion_host_chat.dart';
 import 'companion_keys.dart';
 import 'companion_receipt_inputs.dart';
 import 'companion_log.dart';
@@ -126,6 +134,7 @@ import '../../companion/companion_lines.dart';
 import '../../companion/companion_call.dart';
 import '../../companion/companion_roster.dart';
 import '../speech/voice_call_page.dart' show openVoiceCall;
+import 'companion_vision_model_tile.dart';
 import 'companion_voice_page.dart';
 import 'companion_section_nav.dart';
 import 'companion_shore.dart';
@@ -247,6 +256,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   bool _stageReady = false;
   bool _greetingPending = true;
   bool _installing = false;
+  bool _canRecoverChats = false;
 
   /// This app carries a pack, and the first one is unpacking while she arrives.
   bool _bundledHere = false;
@@ -278,6 +288,9 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
           ref.read(activeConnectionProvider).value?.isLocal == true
       ? _sessionId
       : null;
+  CompanionRoomPhotos? _photos;
+  bool _pickingPhotos = false;
+  bool _sendingPhotos = false;
   bool _sending = false;
   bool _running = false;
   bool _needsAttention = false;
@@ -363,10 +376,6 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   bool _mapChoosing = false;
   bool _bubbleIsError = false;
 
-  /// Lines that became her conversation ([committed]) and lines turned back
-  /// before that ([failed]), counted: whether a line sent from her log got there.
-  int _submitCommits = 0;
-  int _submitFailures = 0;
   String? _myLine;
   String? _lastLine;
   Timer? _bubbleTimer;
@@ -424,6 +433,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   // reports what it is reading, else the text's own rhythm.
   late final CompanionSpeaker _speaker;
   StreamSubscription<CompanionVoiceEvent>? _ttsEvents;
+  StreamSubscription<void>? _ttsStops;
   String? _voiceNotice;
   Timer? _voiceNoticeTimer;
   bool _fallbackNoted = false;
@@ -607,7 +617,8 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       onRecognized: () {
         final current = _currentRoom();
         scheduleMicrotask(() {
-          if (current() && _input.text.trim().isNotEmpty) unawaited(_send());
+          // A late transcription may fill the caption, never send the photo tray.
+          if (current() && _photos == null && _input.text.trim().isNotEmpty) unawaited(_send());
         });
       },
     );
@@ -617,6 +628,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     _agentEvents = ref.read(petEventBusProvider).events.listen(_onAgentEvent);
     _speaker = ref.read(companionSpeakerProvider);
     _ttsEvents = _speaker.events.listen(_onTts);
+    // A voice change may discard downloads before native playback knows their IDs.
+    _ttsStops = _speaker.stops.listen((_) {
+      if (_ttsPending.isEmpty) return;
+      _ttsPending.clear();
+      _stage.command('quiet');
+      _queueObserve();
+    });
     _agent = ref.read(companionAgentProvider);
     _packRoot = widget.storeOverride != null
         ? Future.value(widget.storeOverride!.root)
@@ -685,7 +703,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       return;
     }
     _assistantVoicePending = false;
-    if (_input.text.isNotEmpty || _attachment.preparing) return;
+    if (_input.text.isNotEmpty || _photos != null || _attachment.preparing) return;
     _acted();
     _retireGreeting();
     _hush();
@@ -698,11 +716,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     final identity = await store.characterIdentity();
     final bundled = await _hasBundled();
     final removed = (await SharedPreferences.getInstance()).getBool(_packRemovedKey) ?? false;
+    final recoverChats = removed && !installed && await store.hasNoPacks();
     if (!mounted || !_attachment.isAttached) return;
     setState(() {
       _store = store;
       _setCharacter(identity.character, identity.key);
       _bundledHere = bundled;
+      _canRecoverChats = recoverChats;
       _phase = installed ? _Phase.stage : _Phase.setup;
     });
     _attachment.updateCharacter(_character, _moves, sourceKey: _characterSourceKey);
@@ -744,6 +764,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     unawaited(_muxStates?.cancel());
     _signals.leave();
     unawaited(_ttsEvents?.cancel());
+    unawaited(_ttsStops?.cancel());
     unawaited(_phoneStops?.cancel());
     _voiceNoticeTimer?.cancel();
     _agentPillTimer?.cancel();
@@ -835,7 +856,6 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   CompanionAgentTaskUi tasks({required bool Function() isCurrent}) => _CompanionPageTaskUi(this, isCurrent);
   @override
   void committed(String raw) {
-    _submitCommits++;
     if (!mounted || !_attachment.isAttached) return;
     _replyClearedWidget = false;
     if (_input.text == raw) _input.clear();
@@ -848,7 +868,6 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   @override
   void failed(Object error, {String? retry}) {
     _call?.done();
-    _submitFailures++;
     if (!mounted || !_attachment.isAttached) return;
     if (error is CompanionHostError && error.hostFailure == CompanionHostFailure.interrupted) {
       _notice(context.l10n.activityTraceEngineRestarted);
@@ -879,6 +898,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
 
   @override
   void detached() {
+    _call?.dispose();
     // Retire this window while it still owns the speaker queue. A later
     // dispose must not stop the shared speaker after another visit attached.
     _notesForegroundEpoch++;
@@ -982,6 +1002,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
         !_voice.active &&
         _ttsPending.isEmpty &&
         _input.text.trim().isEmpty &&
+        _photos == null &&
         (_bubble == null || _logOpen);
   }
 
@@ -1216,7 +1237,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     };
     // A hug is affection the way a pat is: the same event for her state.
     if (kind == 'pat' || kind == 'hug') _event('pet');
-    _remember('pet', switch ((zone, kind)) {
+    final note = switch ((zone, kind)) {
       (_, 'hug') => '对方刚才抱了抱你',
       (_, 'tease') => '对方刚才连着戳你',
       (_, 'shake') => '对方刚才摇晃手机，把你晃晕了',
@@ -1224,10 +1245,29 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       ('tail', _) => '对方刚才碰了你的尾巴',
       ('face', _) => '对方刚才戳了戳你的脸',
       _ => null,
-    });
+    };
+    _remember('pet', note);
     if (_running || _sending) return; // Her words first.
     final line = _pick(lines);
-    _say(line);
+    if (ref.read(companionTouchRepliesProvider).value != true) return _say(line);
+    final event =
+        note ??
+        switch (zone) {
+          'head' => '对方刚才碰了碰你的头',
+          'legs' => '对方刚才碰了碰你的腿',
+          _ => '对方刚才轻轻碰了你一下',
+        };
+    unawaited(_answerTouch(zone, event, line));
+  }
+
+  Future<void> _answerTouch(String zone, String event, String fallback) async {
+    final room = _currentRoom();
+    final bubble = _bubbleTimer;
+    bool current() => room() && _routeShown && !_running && !_sending && _bubbleTimer == bubble;
+    final words = await ref
+        .read(companionTouchRepliesProvider.notifier)
+        .reply(zone: zone, event: event, persona: _agent.tellingPersona, current: current);
+    if (current()) _say(words ?? fallback);
   }
 
   /// How long an activity lasts when this host can't keep it (the bridge's
@@ -1583,8 +1623,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   Future<void> _autoAdapt(CompanionProbe probe) async {
     final store = _store;
     if (store == null || !await companionAdaptAuto()) return;
-    // Nothing to ask with: the menu says how to get it.
-    if (!ref.read(settingsProvider).companionMind.configured) return;
+    if (!mounted || _probe != probe) return;
+    // Look up an existing binding locally. No Host request before consent.
+    if (!ref.read(settingsProvider).companionMind.configured) {
+      if (_light || ref.read(activeConnectionProvider).value == null) return;
+      final sessions = ref.read(companionSessionsProvider.notifier);
+      if (await sessions.existingForCharacter(ref.read(activeHostProvider), _characterSourceKey) == null) return;
+    }
     final fingerprint = await companionMocFingerprint(store.pack, probe) ?? probe.moc;
     if (await companionAdaptTried(fingerprint)) return;
     // Nothing goes out on its own until the person has said yes once.
@@ -1632,21 +1677,25 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     if (store == null || probe == null || _adapting) return;
     final l10n = context.l10n;
     final mind = ref.read(settingsProvider).companionMind;
-    if (!mind.configured) {
-      _say(l10n.companionAdaptNoKey);
-      return;
-    }
     setState(() => _adapting = true);
-    _say(l10n.companionAdaptStart);
-    _stage.command('mood', {'mood': 'thinking'});
     final client = ref.read(companionLightClientProvider)();
     try {
+      final current = probe.adapted ? await companionAdapterRead(store.pack) : null;
+      final route = await _agent.auxiliaryRoute();
+      if (!mounted || _probe != probe) return;
+      if (route is! CompanionHostMemoryTransport && !mind.configured) {
+        _say(l10n.companionAdaptNoKey);
+        return;
+      }
+      _say(l10n.companionAdaptStart);
+      _stage.command('mood', {'mood': 'thinking'});
       final adapter = await companionAdaptAsk(
         client: client,
         mind: mind,
+        host: route is CompanionHostMemoryTransport ? route : null,
         probe: probe,
         note: note,
-        current: probe.adapted ? await companionAdapterRead(store.pack) : null,
+        current: current,
         onUsage: (usage) {
           final input = usage.reportedInputTokens;
           if (mounted && (input != null || usage.outputTokens != null)) {
@@ -1661,6 +1710,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
           }
         },
       );
+      if (!mounted || _probe != probe) return;
       await companionAdapterWrite(store.pack, probe, adapter);
       if (!mounted) return;
       _stage.command('adapter');
@@ -1673,6 +1723,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       if (!mounted) return;
       _stage.command('mood', {'mood': 'idle'});
       _say(switch (error) {
+        CompanionHostError() => _failureText(error),
         CompanionLightError(:final failure) =>
           companionLightFailureText(l10n, failure, mind) ?? l10n.companionAdaptFailed(l10n.companionAdaptNetwork),
         CompanionAdaptError(reason: 'empty') => l10n.companionAdaptFailed(l10n.companionAdaptEmpty),
@@ -1795,11 +1846,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
               subtitle: move.label == move.raw ? null : move.raw,
               chevron: false,
               onTap: () async {
-                final label = await showAppDialog<String>(
-                  context: sheet,
-                  builder: (_) => CompanionLabelDialog(initial: move.label, hint: companionMoveLabel(move.raw)),
+                final label = await showTextPrompt(
+                  sheet,
+                  title: l10n.companionMovesRename,
+                  initial: move.label,
+                  hint: companionMoveLabel(move.raw),
                 );
-                if (label != null && label.trim().isNotEmpty) change(move.copyWith(label: label.trim()));
+                if (label != null && label.isNotEmpty) change(move.copyWith(label: label));
               },
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1876,16 +1929,8 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       _hush();
       return;
     }
-    final previous = _ttsSource;
     _ttsSource = settings.source;
-    final preparing = _speaker.ready(settings);
-    // ready's source setter already stops the old queue. Retire this page's
-    // IDs too, including fetched lines that never reached the native player.
-    if (previous != null && previous != settings.source && _ttsPending.isNotEmpty) {
-      _ttsPending.clear();
-      _stage.command('quiet');
-    }
-    final ready = await preparing;
+    final ready = await _speaker.ready(settings);
     // Only the latest preparation decides. Binding her or another role starts
     // a new room but changes nothing about whether her voice can speak.
     if (_attachment.isAttached && attempt == _ttsAttempt) _ttsReady = ready;
@@ -1895,16 +1940,15 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   /// mouth keeps the text's rhythm). [flush] replaces whatever she is saying.
   bool _speakAloud(String text, {bool flush = false}) {
     if (!_attachment.isAttached || !_voiceOn || text.trim().isEmpty) return false;
-    final replaceQueue = flush && companionSpokenContent.hasMatch(text);
-    if (replaceQueue) _ttsPending.clear();
     // Native completion can follow the old window's stop after a new window
     // speaks. Reuse the room identity so its receipt cannot consume our ID.
     final parts = _ttsSource == CompanionVoiceSource.system ? companionSystemSpeechParts(text) : [text];
-    var replace = replaceQueue;
+    var replace = flush && companionSpokenContent.hasMatch(text);
     for (final part in parts) {
       final id = 'v$_page-${++_ttsSerial}';
-      _ttsPending[id] = part.length;
+      // A flush synchronously announces the old queue's stop before admitting this ID.
       _speaker.speak(id, part, flush: replace);
+      _ttsPending[id] = part.length;
       replace = false;
     }
     return true;
@@ -1924,12 +1968,9 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     }
   }
 
-  /// She stops talking at once: the person is typing, talking, stopping her or leaving.
+  /// Sending, using the microphone, stopping her or leaving cuts off speech.
   void _hush() {
-    if (_ttsPending.isEmpty) return;
-    _ttsPending.clear();
-    _speaker.stop();
-    _stage.command('quiet');
+    if (_ttsPending.isNotEmpty) _speaker.stop();
   }
 
   void _onTts(CompanionVoiceEvent event) {
@@ -2066,7 +2107,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     resumed: WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     // While she voices a memory follow-up, the keyboard coming up must not
     // withdraw it; nothing new is offered while it is shown anyway.
-    inputBusy: _memoryFollowupTicket == null && (_focus.hasFocus || _input.text.trim().isNotEmpty),
+    inputBusy: _photos != null || (_memoryFollowupTicket == null && (_focus.hasFocus || _input.text.trim().isNotEmpty)),
     generating: _sending || _running || (_agent.running && _attachment.preparingSignalId == null),
     // Her mouth still settling counts: the words may still be on their way out.
     audioBusy:
@@ -2376,12 +2417,20 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   Future<void> _removeShelved(CompanionRosterEntry entry) async {
     final l10n = context.l10n;
     final name = entry.character.name ?? l10n.companionDefaultName;
-    final ok = await _confirm(l10n.companionRosterRemove, l10n.companionRosterRemoveConfirm(name));
+    final ok = await showConfirm(
+      context,
+      title: l10n.companionRosterRemoveConfirm(name),
+      body: l10n.companionRosterRemoveBody,
+      action: l10n.companionRosterRemoveAction,
+      danger: true,
+    );
     if (!ok || !mounted) return;
     Feel.thud();
+    final bindings = ref.read(companionSessionsProvider.notifier);
     try {
       await _store?.removeShelved(entry.key);
-      unawaited(companionForgetIdentity(ref, entry.key));
+      if (mounted) unawaited(companionForgetIdentity(ref, entry.key));
+      await bindings.releaseRemovedPack(entry.key);
     } on Object {
       if (mounted) _notice(l10n.companionPackStorage);
     }
@@ -2489,6 +2538,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   }
 
   void _resetConversation() {
+    _call?.dispose();
     _mapHandoff.close();
     _bindingEpoch++;
     _greetingPending = true;
@@ -2500,6 +2550,8 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     _settleTimer?.cancel();
     _objectTimer?.cancel();
     _vitals = null;
+    _photos = null;
+    _sendingPhotos = false;
     _sending = false;
     _running = false;
     _needsAttention = false;
@@ -2799,11 +2851,118 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     return sources;
   }
 
-  Future<void> _send() => _submitLine(_input.text);
+  void _setPhotos(List<DraftAttachment> items) {
+    if (items.isEmpty) {
+      _photos = null;
+      return;
+    }
+    final selected = List<DraftAttachment>.unmodifiable(items);
+    _photos = CompanionRoomPhotos(
+      owner: _photos?.owner ?? ref.read(chatDraftOwnerProvider),
+      sessionId: _photos?.sessionId ?? _sessionId,
+      items: selected,
+      onAccepted: () {
+        if (!mounted || !identical(_photos?.items, selected)) return;
+        setState(() {
+          _photos = null;
+          _sendingPhotos = false;
+        });
+      },
+    );
+  }
+
+  Future<void> _pickPhotos({bool chooseSource = false}) async {
+    if (_pickingPhotos || _sendingPhotos || _light || !_attachment.isAttached) return;
+    _acted();
+    _focus.unfocus();
+    final current = _currentRoom();
+    final owner = ref.read(chatDraftOwnerProvider);
+    final held = _photos;
+    final items = held?.items ?? const <DraftAttachment>[];
+    final limit = maxAttachments - items.length;
+    if (limit <= 0) {
+      _notice(context.l10n.chatAttachmentLimit(maxAttachments));
+      return;
+    }
+    _pickingPhotos = true;
+    try {
+      await ref.read(companionSessionsProvider.notifier).ready;
+      if (!mounted || !current()) return;
+      final id = _sessionId;
+      if (owner != ref.read(chatDraftOwnerProvider) ||
+          (held != null && (held.owner != owner || (held.sessionId != null && held.sessionId != id)))) {
+        _notice(context.l10n.companionHostSelectionChanged);
+        return;
+      }
+      bool valid() =>
+          mounted &&
+          current() &&
+          owner == ref.read(chatDraftOwnerProvider) &&
+          id == _sessionId &&
+          identical(_photos, held) &&
+          !_light &&
+          !_sendingPhotos;
+      final source = chooseSource ? await showAttachMenu(context) : AttachSource.gallery;
+      if (!mounted || source == null || !valid()) return;
+      final picked = await pickChatAttachments(
+        context,
+        ref.read(attachmentPickerProvider),
+        source,
+        limit: limit,
+        heldBytes: totalAttachmentBytes(items),
+        current: valid,
+      );
+      if (!mounted || !valid()) return;
+      final images = picked.attachments.where((file) => file.isImage);
+      final (:ok, :problem) = admitDrafts(
+        items,
+        images,
+        problem:
+            picked.problem ?? (images.length == picked.attachments.length ? null : context.l10n.chatReadImageFailed),
+      );
+      if (ok.isNotEmpty) setState(() => _setPhotos([...items, ...ok]));
+      if (problem != null) _notice(problem);
+    } on PlatformException catch (error) {
+      if (mounted && current()) {
+        _notice(
+          error.code.contains('denied') || error.code.contains('permission')
+              ? context.l10n.chatAttachmentPermission
+              : context.l10n.chatReadImageFailed,
+        );
+      }
+    } on Object {
+      if (mounted && current()) _notice(context.l10n.chatReadImageFailed);
+    } finally {
+      _pickingPhotos = false;
+    }
+  }
+
+  Future<void> _send() async {
+    final photos = _photos;
+    if (photos == null) {
+      await _submitLine(_input.text);
+      return;
+    }
+    if (_sendingPhotos) return;
+    setState(() => _sendingPhotos = true);
+    try {
+      final words = _input.text.trim().isEmpty ? '[${context.l10n.chatImage}]' : _input.text;
+      await _submitLine(words, photos: photos);
+    } finally {
+      if (mounted && identical(_photos, photos)) setState(() => _sendingPhotos = false);
+    }
+  }
 
   /// [raw] said in her room: typed, or a view of hers answered in her log.
-  Future<bool> _submitLine(String raw) async {
-    if (raw.trim().isEmpty || _attachment.preparing || !_attachment.isAttached) return false;
+  Future<bool> _submitLine(String raw, {CompanionRoomPhotos? photos}) async {
+    if (!mounted || raw.trim().isEmpty) return false;
+    // Popping a newer room can reveal the old editor with its draft intact.
+    // Never send that draft through the replacement room's session.
+    if (!_attachment.isAttached) {
+      _notice(context.l10n.companionRoomReplaced);
+      return false;
+    }
+    if (_attachment.preparing) return false;
     final page = _assistantPage;
     final returnToApp = _assistantReturnToApp;
     _acted();
@@ -2827,13 +2986,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       _mapResults = const [];
     });
     _stage.command('mood', {'mood': 'thinking'});
-    final failures = _submitFailures;
-    final commits = _submitCommits;
-    await _attachment.submit(raw, assistantPage: page, returnToApp: returnToApp);
-    // A line that became her conversation was sent, though her run failed after;
-    // one turned back before that was not, and a view asking to resend keeps its
-    // button.
-    return _submitCommits != commits || _submitFailures == failures;
+    return _attachment.submit(raw, assistantPage: page, returnToApp: returnToApp, photos: photos);
   }
 
   /// 语音通话 with her: the call page over the room, her as its backdrop,
@@ -2842,12 +2995,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   String? _callBaseline;
 
   Future<void> _openCall() async {
+    final current = _currentRoom();
     _acted();
     _hush();
     _objectTimer?.cancel();
     _focus.unfocus();
     if (_voice.active || _voice.cancelling) await _voice.cancel();
-    if (!mounted) return;
+    if (!mounted || !current() || !ref.read(voiceEntriesProvider).call) return;
     final call = _call = CompanionCallConversation(
       (text) async {
         if (!mounted || _attachment.preparing || !_attachment.isAttached) return false;
@@ -2858,8 +3012,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
           _myLine = text.trim();
         });
         _stage.command('mood', {'mood': 'thinking'});
-        await _attachment.submit(text, voiceCall: true);
-        return true;
+        return _attachment.submit(text, voiceCall: true);
       },
       _stop,
       fullMode: () => mounted && !_light,
@@ -2923,7 +3076,14 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
         l10n.companionPhoneSessionUnavailable,
       CompanionHostError(hostFailure: CompanionHostFailure.deviceConflict) => l10n.companionPhoneToolsConflict,
       CompanionHostError(hostFailure: CompanionHostFailure.retryClosed) => l10n.companionAgentRetryClosed,
+      CompanionHostError(hostFailure: CompanionHostFailure.unconfirmed) => l10n.companionSendUnconfirmed,
+      CompanionHostError(hostFailure: CompanionHostFailure.connectTimeout) => l10n.companionConnectTimeout,
+      CompanionHostError(hostFailure: CompanionHostFailure.writerHeld) => l10n.stateChatWriterHeld,
+      CompanionHostError(hostFailure: CompanionHostFailure.contextRestarted) => l10n.companionMemoryHostRestarted,
+      CompanionHostError(hostFailure: CompanionHostFailure.memoryUnsupported) => l10n.companionMemoryHostUnsupported,
+      CompanionHostError(hostFailure: CompanionHostFailure.memoryChanged) => l10n.companionMemoryContextChanged,
       CompanionHostError(hostFailure: CompanionHostFailure.selectionChanged) => l10n.companionHostSelectionChanged,
+      CompanionHostError(detail: 'companion/full-preset-unavailable') => l10n.companionHostPresetUnavailable,
       CompanionHostError(hostFailure: CompanionHostFailure.disconnected) when local => l10n.companionLocalDisconnected,
       CompanionHostError(hostFailure: CompanionHostFailure.unavailable) when local => l10n.companionLocalUnavailable,
       CompanionHostError(hostFailure: CompanionHostFailure.modelUnavailable) when local =>
@@ -2958,10 +3118,14 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     _notesForegroundEpoch++;
     _mapHandoff.close();
     if (remember) _acted();
+    // A cold Full-mode binding can still be loading. Only an explicit phone
+    // log or a genuinely unbound room may start with just the phone lines.
+    final binding = !phone && !_light ? ref.read(companionSessionsProvider.notifier).ready : null;
     if (_store != null) {
       final history = _lightHistory ??= CompanionLightHistory.at(_store!.root);
       await history.load();
     }
+    if (binding != null) await binding;
     if (!mounted || epoch != _viewEpoch) return;
     _focus.unfocus();
     setState(() {
@@ -3111,6 +3275,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       final role = _attachment.characterId;
       // When it was said, and whether about the screen, for the full log.
       CompanionLogEntry? timed(CompanionLogEntry entry, Map<String, Object?> row) {
+        final session = row['session_id']! as String;
         final ms = row['said_at_utc'];
         final at = ms is int ? DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true) : null;
         final screen = (row['id']! as String).startsWith(companionScreenLinePrefix);
@@ -3119,8 +3284,14 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             : entry.text;
         if (screen && entry.speaker == CompanionLogSpeaker.her && !companionLogHasVisibleText(words)) return null;
         return switch (entry.speaker) {
-          CompanionLogSpeaker.you => CompanionLogEntry.you(entry.text, at: at),
-          CompanionLogSpeaker.her => CompanionLogEntry.her(words, who: entry.who, at: at, screen: screen),
+          CompanionLogSpeaker.you => CompanionLogEntry.you(entry.text, at: at, lightSessionId: session),
+          CompanionLogSpeaker.her => CompanionLogEntry.her(
+            words,
+            who: entry.who,
+            at: at,
+            screen: screen,
+            lightSessionId: session,
+          ),
           _ => entry,
         };
       }
@@ -3348,6 +3519,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   }
 
   Widget _log(String name, {required double bottomInset}) {
+    if (!_phoneLog && !_light) ref.watch(companionSessionsProvider);
     final id = _sessionId;
     final layout = _logFull ? CompanionLogLayout.full : CompanionLogLayout.half;
     final hiveReachable = _watchHiveReachable();
@@ -3361,6 +3533,9 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
 
     if (!_phoneLog && !_light && id != null) {
       final chat = ref.watch(chatProvider(id));
+      // Until the first snapshot arrives the phone's screen lines have no
+      // host timeline to merge into. Keep the existing history spinner up.
+      final initialHistory = chat.loading && chat.items.isEmpty;
       final controller = ref.read(chatProvider(id).notifier);
       late final replies = {
         for (final item in chat.items)
@@ -3382,7 +3557,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
               artifacts: ref.watch(sessionArtifactsProvider(id)),
               turns: chat.turns,
               roomTitleFor: _hiveRoomTitle,
-              olderToCome: chat.hasMoreHistory,
+              olderToCome: initialHistory || chat.hasMoreHistory,
               includeThinking: showProcess,
             ),
             name: name,
@@ -3397,13 +3572,14 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             hiveAutoApprove: hiveAutoApprove,
             onAskCompanion: _askAboutHiveRoom,
             onLoadOlder: chat.hasMoreHistory ? controller.loadOlder : null,
-            loadingOlder: chat.loadingOlder,
+            loadingOlder: initialHistory || chat.loadingOlder,
             history: chat.items.length,
             layout: layout,
             bubbles: bubbles,
             onExpand: _expandLog,
             activity: _activity,
             sessionId: id,
+            sessionOwner: ref.watch(chatDraftOwnerProvider),
             bottomInset: bottomInset,
             onPortrait: _onPortrait,
             onCarry: _onCarry,
@@ -3471,8 +3647,28 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     );
   }
 
-  void _openFullChat() {
-    if (_sessionId case final id?) unawaited(_openChat(id));
+  // Only sends from this room prepare the persona and phone memories for each
+  // turn. Explain that boundary once per binding while this page stays open.
+  ({HostRef host, String? role, String? session})? _confirmedMainChat;
+
+  Future<void> _openFullChat() async {
+    binding() => (host: ref.read(activeHostProvider), role: _characterSourceKey, session: _sessionId);
+    final target = binding();
+    final id = target.session;
+    if (id == null) return;
+    if (_confirmedMainChat != target) {
+      final current = _currentRoom();
+      final l10n = context.l10n;
+      final ok = await showConfirm(
+        context,
+        title: l10n.companionLogOpenChatTitle,
+        body: l10n.companionLogOpenChatHint,
+        action: l10n.commonContinue,
+      );
+      if (!ok || !mounted || !current() || binding() != target) return;
+      _confirmedMainChat = target;
+    }
+    await _openChat(id);
   }
 
   /// The chat opens over the room and 「‹ 伙伴小屋」 comes back to her as she
@@ -3782,6 +3978,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             final l10n = sheet.l10n;
             final chosen = _paceChoice(ref);
             final ready = ref.watch(companionInitiativeEnabledProvider) != null;
+            final touch = ref.watch(companionTouchRepliesProvider).value;
             return SafeArea(
               top: false,
               child: SingleChildScrollView(
@@ -3815,6 +4012,15 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                                     );
                                   },
                           ),
+                        SettingsSwitchTile(
+                          tinted: false,
+                          title: l10n.companionTouchReply,
+                          subtitle: l10n.companionTouchReplyHint,
+                          value: touch ?? false,
+                          onChanged: touch == null
+                              ? null
+                              : (on) => ref.read(companionTouchRepliesProvider.notifier).set(on),
+                        ),
                       ],
                     ),
                   ],
@@ -3984,12 +4190,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                             ),
                           ),
                         if (enabled && !canSee) ...[
-                          SettingsTile(
-                            tinted: false,
-                            title: l10n.companionScreenOpenAccessibility,
-                            subtitle: l10n.companionScreenOpenAccessibilityHint,
-                            onTap: () => unawaited(ref.read(phoneProvider.notifier).openAccessibilitySettings()),
-                          ),
+                          if (state['accessibility_capture_os'] != false)
+                            SettingsTile(
+                              tinted: false,
+                              title: l10n.companionScreenOpenAccessibility,
+                              subtitle: l10n.companionScreenOpenAccessibilityHint,
+                              onTap: () => unawaited(ref.read(phoneProvider.notifier).openAccessibilitySettings()),
+                            ),
                           SettingsTile(
                             tinted: false,
                             title: l10n.companionScreenAllowProjection,
@@ -4014,12 +4221,14 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                             tinted: false,
                             title: l10n.companionScreenFrequency,
                             subtitle: switch (frequency) {
+                              'silent' => l10n.companionScreenSilentHint,
                               'quiet' => l10n.companionScreenQuietHint,
                               'chatty' => l10n.companionScreenChattyHint,
                               'live' => l10n.companionScreenLiveHint,
                               _ => l10n.companionScreenNormalHint,
                             },
                             segments: [
+                              PillSegment('silent', l10n.companionScreenSilent),
                               PillSegment('quiet', l10n.companionScreenQuiet),
                               PillSegment('normal', l10n.companionScreenNormal),
                               PillSegment('chatty', l10n.companionScreenChatty),
@@ -4028,22 +4237,23 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                             selected: frequency,
                             onChanged: (value) => send(screen.configure(frequency: value)),
                           ),
-                          SettingsSegmentTile<int>(
-                            tinted: false,
-                            title: l10n.companionScreenPerHour,
-                            segments: [
-                              // 0 is no limit, the default.
-                              for (final value in const [0, 10, 30, 60])
-                                PillSegment(
-                                  value,
-                                  value == 0
-                                      ? l10n.companionScreenPerHourNone
-                                      : l10n.companionScreenPerHourCount(value),
-                                ),
-                            ],
-                            selected: perHour,
-                            onChanged: (value) => send(screen.configure(seriousPerHour: value)),
-                          ),
+                          if (frequency != 'silent')
+                            SettingsSegmentTile<int>(
+                              tinted: false,
+                              title: l10n.companionScreenPerHour,
+                              segments: [
+                                // 0 is no limit, the default.
+                                for (final value in const [0, 10, 30, 60])
+                                  PillSegment(
+                                    value,
+                                    value == 0
+                                        ? l10n.companionScreenPerHourNone
+                                        : l10n.companionScreenPerHourCount(value),
+                                  ),
+                              ],
+                              selected: perHour,
+                              onChanged: (value) => send(screen.configure(seriousPerHour: value)),
+                            ),
                         ],
                       ),
                     SheetGroup(
@@ -4068,31 +4278,22 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                             onChanged: (on) => send(screen.configure(visionEnabled: on)),
                           ),
                         // Also what she looks at album photos with, screen pictures on or off.
-                        SettingsTile(
-                          tinted: false,
-                          title: l10n.companionScreenVisionModel,
-                          subtitle: visionSelection == null
-                              ? l10n.companionScreenVisionChoose
-                              : modelShortName(visionSelection, null),
-                          onTap: () {
-                            final scope = ref.read(modelSelectionScopeProvider);
-                            final host = companionHostKey(ref.read(activeHostProvider));
-                            unawaited(
-                              showModelSheet(
-                                sheet,
-                                current: state['vision_host'] == host ? visionSelection : null,
-                                onSelected: (selection) {
-                                  if (!mounted || !identical(scope, ref.read(modelSelectionScopeProvider))) {
-                                    return;
-                                  }
-                                  send(screen.configure(visionSelection: selection.toJson(), visionHost: host));
-                                },
-                              ),
-                            );
-                          },
+                        CompanionVisionModelTile(
+                          current: visionSelection,
+                          host: state['vision_host'],
+                          onSelected: (selection, host) =>
+                              send(screen.configure(visionSelection: selection.toJson(), visionHost: host)),
                         ),
+                        if (visionSelection != null)
+                          SettingsSwitchTile(
+                            tinted: false,
+                            title: l10n.companionScreenDetail,
+                            subtitle: l10n.companionScreenDetailHint,
+                            value: state['vision_detail'] == true,
+                            onChanged: (on) => send(screen.configure(visionDetail: on)),
+                          ),
                         // What they watched together becomes her shared memories and diary; off keeps only her lines.
-                        if (enabled)
+                        if (enabled && frequency != 'silent')
                           FutureBuilder<CompanionMemoryOwner>(
                             future: memory,
                             builder: (sheet, snapshot) => switch (snapshot.data) {
@@ -4353,7 +4554,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             },
           ),
           // 她会留意你的通知: only Android has a notification listener.
-          if (ref.read(operatingSystemProvider) == 'android')
+          if (!remoteChatBuild && ref.read(operatingSystemProvider) == 'android')
             SettingsTile(
               tinted: false,
               key: const ValueKey('companion-notices'),
@@ -4451,7 +4652,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
         title: l10n.companionPanelTalk,
         margin: groupMargin,
         children: [
-          if (ref.watch(operatingSystemProvider) == 'android')
+          if (!remoteChatBuild && ref.watch(operatingSystemProvider) == 'android')
             SettingsTile(
               tinted: false,
               icon: AppIcons.companionVoice,
@@ -4503,12 +4704,13 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             title: l10n.companionMemorySearchTitle,
             onTap: () => run(() => unawaited(_openMemorySearch())),
           ),
-          if (!light)
+          // A Host without the companion preset works directly from light mode.
+          if (!light || ref.read(companionRoomConnectionProvider) != null)
             SettingsTile(
               tinted: false,
               key: const ValueKey('companion-bind-session'),
               icon: AppIcons.conversations,
-              title: l10n.companionBindSessionTitle,
+              title: light ? l10n.companionHostChatOpen : l10n.companionBindSessionTitle,
               onTap: () => run(() => unawaited(_openBindSession())),
             ),
           if (hasLightEntries || (!light && _sessionId != null))
@@ -4553,30 +4755,64 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     ];
   }
 
-  Future<bool> _confirm(String action, String message, {String? confirm}) async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(action),
-        content: Text(message),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(dialog.l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(confirm ?? action)),
-        ],
-      ),
-    );
-    return ok ?? false;
-  }
-
   Future<void> _openBindSession() async {
     final l10n = context.l10n;
     final current = _currentRoom();
-    final picked = await showCompanionSessionBindSheet(context, sourceKey: _characterSourceKey);
+    final owner = ref.read(chatDraftOwnerProvider);
+    final client = ref.read(companionRoomConnectionProvider)?.client;
+    final picked = await showCompanionSessionBindSheet(context, sourceKey: _characterSourceKey, hostOnly: _light);
     if (picked == null || !mounted || !current()) return;
-    final ok = await _confirm(
-      l10n.companionBindSessionConfirmTitle,
-      l10n.companionBindSessionConfirmBody(picked.displayTitle(l10n)),
-      confirm: l10n.companionBindSessionConfirmAction,
+    if (picked.hostPreset) {
+      final store = _store;
+      bool sameHost() =>
+          owner == ref.read(chatDraftOwnerProvider) &&
+          identical(client, ref.read(companionRoomConnectionProvider)?.client);
+      if (store == null || client == null || !sameHost()) {
+        _notice(l10n.companionHostChatChanged);
+        return;
+      }
+      final ok = await showConfirm(
+        context,
+        title: picked.displayTitle(l10n),
+        body: l10n.companionHostChatHint,
+        action: l10n.commonContinue,
+      );
+      if (!ok || !mounted || !current() || !sameHost()) return;
+      final SessionProjections? projection;
+      try {
+        projection = await client.projections(picked.sessionId);
+      } on Object {
+        if (mounted && current()) _notice(l10n.companionBindSessionLoadFailed);
+        return;
+      }
+      if (!mounted || !current()) return;
+      if (!sameHost() || !picked.accepts(projection)) {
+        _notice(l10n.companionHostChatChanged);
+        return;
+      }
+      _hush();
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => CompanionHostChat(
+            candidate: picked,
+            client: client,
+            owner: owner,
+            isCurrent: current,
+            moves: _moves,
+            onOpenChat: () => unawaited(_openChat(picked.sessionId)),
+            stageBuilder:
+                widget.stageBuilder ??
+                (controller, events) => CompanionStage(store: store, controller: controller, events: events),
+          ),
+        ),
+      );
+      return;
+    }
+    final ok = await showConfirm(
+      context,
+      title: l10n.companionBindSessionConfirmTitle,
+      body: l10n.companionBindSessionConfirmBody(picked.displayTitle(l10n)),
+      action: l10n.companionBindSessionConfirmAction,
     );
     if (!ok || !mounted || !current()) return;
     _hush();
@@ -4588,6 +4824,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       _notice(switch (error.code) {
         'companion/rebind-unsupported' => l10n.companionBindSessionUnsupported,
         'companion/session-in-use' => l10n.companionBindSessionInUse,
+        'companion/memory-context-stale' => l10n.companionBindSessionStale,
         _ => l10n.companionBindSessionFailed,
       });
       return;
@@ -4604,7 +4841,12 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
   Future<void> _restart() async {
     final l10n = context.l10n;
     final current = _currentRoom();
-    final ok = await _confirm(l10n.companionMenuRestart, l10n.companionMenuRestartLightConfirm);
+    final ok = await showConfirm(
+      context,
+      title: l10n.companionMenuRestartTitle,
+      body: !_light && _sessionId != null ? l10n.companionMenuRestartConfirm : l10n.companionMenuRestartLightConfirm,
+      action: l10n.companionMenuRestartAction,
+    );
     if (!ok || !mounted || !current()) return;
     _hush();
     _settleTimer?.cancel();
@@ -4615,19 +4857,45 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       return;
     }
     if (!mounted || !current()) return;
+    _call?.dispose();
     setState(() {
       _running = false;
       _myLine = null;
+      // Only a successful restart retires the old room's unsent selection.
+      _photos = null;
+      _sendingPhotos = false;
     });
     _refreshMood();
     _say(_firstHello(l10n));
   }
 
+  // Older versions could leave a deleted pack's bindings behind. Wait for
+  // the person's choice, and never detach a character kept on the shelf.
+  Future<void> _recoverChats() async {
+    final l10n = context.l10n;
+    final ok = await showConfirm(
+      context,
+      title: l10n.companionRecoverChatsTitle,
+      body: l10n.companionRecoverChatsHint,
+      action: l10n.companionRecoverChatsAction,
+    );
+    if (!ok || !mounted) return;
+    try {
+      if (!await _store!.hasNoPacks() || !mounted) return;
+      await ref.read(companionSessionsProvider.notifier).forgetAll();
+    } on Object {
+      if (mounted) setState(() => _installError = l10n.companionPackStorage);
+    }
+  }
+
   Future<void> _removePack() async {
     final l10n = context.l10n;
-    final ok = await _confirm(
-      l10n.companionMenuRemovePack,
-      _bundledHere ? l10n.companionMenuRemoveConfirmBundled : l10n.companionMenuRemoveConfirm,
+    final ok = await showConfirm(
+      context,
+      title: l10n.companionMenuRemoveTitle,
+      body: _bundledHere ? l10n.companionMenuRemoveConfirmBundled : l10n.companionMenuRemoveConfirm,
+      action: l10n.companionRosterRemoveAction,
+      danger: true,
     );
     if (!ok || !mounted) return;
     Feel.thud();
@@ -4640,13 +4908,16 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       _probe = null;
     });
     _syncSignals();
+    final bindings = ref.read(companionSessionsProvider.notifier);
+    final key = _characterSourceKey;
     try {
       await _store?.remove();
-      if (!mounted || !_attachment.isAttached) return;
-      // What the person called her and wrote for her goes with her.
-      if (_characterSourceKey case final key?) unawaited(companionForgetIdentity(ref, key));
-      setState(() => _setCharacter(const CompanionCharacter(), null));
-      _attachment.updateCharacter(_character, _moves, sourceKey: _characterSourceKey);
+      if (mounted && _attachment.isAttached) {
+        if (key != null) unawaited(companionForgetIdentity(ref, key));
+        setState(() => _setCharacter(const CompanionCharacter(), null));
+        _attachment.updateCharacter(_character, _moves, sourceKey: _characterSourceKey);
+      }
+      if (key != null) await bindings.releaseRemovedPack(key);
     } on CompanionPackException catch (error) {
       // Something still reads her files (a floating window that wouldn't let
       // go): they stay, and the setup screen says so.
@@ -4682,6 +4953,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     _routeShown = routeShown;
     _accessible = MediaQuery.accessibleNavigationOf(context);
     ref.watch(companionInitiativeEnabledProvider);
+    ref.watch(companionTouchRepliesProvider);
     ref.watch(companionNameProvider);
     ref.listen(
       companionHiveProvider.select((hive) => hive.card),
@@ -4702,14 +4974,10 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
       });
     });
     _queueObserve();
-    final surfaces = DshSurfaces.of(context);
-    final appearance = ref.watch(companionAppearanceProvider);
-    final roomTheme = companionRoomTheme(
-      appearance: appearance,
-      appAccent: surfaces.accent,
-      platformBrightness: MediaQuery.platformBrightnessOf(context),
-      blur: surfaces.blurEnabled,
-      fluid: AppMotion.fluid(context),
+    final roomTheme = companionRoomThemeOf(
+      context,
+      ref.watch(companionAppearanceProvider),
+      overStage: _phase == _Phase.stage && _tab == _CompanionTab.room && !_logOpen,
     );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: dshSystemOverlay(roomTheme.brightness),
@@ -4764,6 +5032,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
     final padding = MediaQuery.paddingOf(context);
     final store = _store;
     final showStage = _phase == _Phase.stage && store != null;
+    final voiceEntries = ref.watch(voiceEntriesProvider);
     if (showStage && _stageReady) _queueReplyPresentation();
     final name = _name(l10n);
     // Her conversation on the host, when there is one: a key to it on the bar.
@@ -4995,6 +5264,7 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
             onSecondary: _import,
             tertiary: ref.read(workshopAvailableProvider) ? l10n.companionSetupWorkshop : null,
             onTertiary: () => unawaited(_workshopFromSetup()),
+            onRecoverChats: _canRecoverChats && ref.watch(companionSessionsProvider).isNotEmpty ? _recoverChats : null,
           ),
         if (_phase == _Phase.failed)
           CompanionWelcome(
@@ -5157,6 +5427,15 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                                 label: Text(l10n.companionAssistantPageAttached),
                                 onDeleted: () => setState(() => _assistantPage = null),
                               ),
+                            if (_photos case final photos?)
+                              IgnorePointer(
+                                ignoring: _sendingPhotos,
+                                child: ComposerTray(
+                                  items: photos.items,
+                                  limit: maxAttachments,
+                                  onRemove: (photo) => setState(() => _setPhotos([...photos.items]..remove(photo))),
+                                ),
+                              ),
                             CompanionComposer(
                               // Reaching for the keyboard is not talking over her: she finishes
                               // her sentence; sending (or the microphone) is what stops her.
@@ -5168,12 +5447,15 @@ class _CompanionPageState extends ConsumerState<CompanionPage>
                               focus: _focus,
                               hint: l10n.companionInputHint(name),
                               running: _running,
-                              busy: _sending,
+                              busy: _sending || _sendingPhotos,
+                              hasPhotos: _photos != null && !_sendingPhotos,
+                              onPhotos: _light ? null : _pickPhotos,
+                              onPhotoSources: _light ? null : () => _pickPhotos(chooseSource: true),
                               listening: _voice.active,
-                              voiceAvailable: _voice.available,
+                              voiceAvailable: voiceEntries.input && _voice.available,
                               onSend: _send,
                               onStop: _stop,
-                              onCall: _openCall,
+                              onCall: voiceEntries.call ? _openCall : null,
                               onVoice: () {
                                 // Reaching for the microphone is already doing something.
                                 _acted();
@@ -5420,26 +5702,20 @@ class _CompanionPageTaskUi implements CompanionAgentTaskUi {
     CompanionAgentSelectionRoute? onRouteChanged,
   }) async {
     if (!this.isCurrent || !isCurrent()) return null;
-    return showAppDialog<String>(
-      context: page.context,
+    return showCompanionPick<String>(
+      page.context,
       onRouteChanged: onRouteChanged,
-      builder: (dialog) => SimpleDialog(
-        title: choices.length == 2 && choices.contains('07:00') && choices.contains('19:00')
-            ? Text(strings.companionFindSeven)
-            : null,
-        children: [
-          for (final time in choices)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog, time),
-              child: Text(switch (time) {
-                '07:00' => strings.companionFindMorningSeven,
-                '19:00' => strings.companionFindEveningSeven,
-                _ => time,
-              }),
-            ),
-          SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(strings.commonCancel)),
-        ],
-      ),
+      title: choices.length == 2 && choices.contains('07:00') && choices.contains('19:00')
+          ? strings.companionFindSeven
+          : strings.companionNotesDeadlineField,
+      options: [
+        for (final time in choices)
+          CompanionPick(time, switch (time) {
+            '07:00' => strings.companionFindMorningSeven,
+            '19:00' => strings.companionFindEveningSeven,
+            _ => time,
+          }),
+      ],
     );
   }
 
@@ -5467,20 +5743,11 @@ class _CompanionPageTaskUi implements CompanionAgentTaskUi {
     CompanionAgentSelectionRoute? onRouteChanged,
   }) async {
     if (!this.isCurrent || !isCurrent()) return null;
-    return showAppDialog<MemoryRow>(
-      context: page.context,
+    return showCompanionPick<MemoryRow>(
+      page.context,
       onRouteChanged: onRouteChanged,
-      builder: (dialog) => SimpleDialog(
-        title: Text(strings.companionFindSavedDirectory),
-        children: [
-          for (final value in directories)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog, value),
-              child: Text(value['displayPath']! as String),
-            ),
-          SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(strings.commonCancel)),
-        ],
-      ),
+      title: strings.companionFindSavedDirectory,
+      options: [for (final value in directories) CompanionPick(value, value['displayPath']! as String)],
     );
   }
 

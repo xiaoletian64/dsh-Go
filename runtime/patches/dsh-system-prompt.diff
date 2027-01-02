@@ -1,4 +1,5 @@
 # Group explicit tool names once; upstream repeatedly filters all tools for longer configured orders (prompt-tool-order.test.mjs).
+# Session hooks can omit section order or produce -0. Reuse registered positions or zero for new sections before sorting and writing strict JSON (session-system-head.test.mjs).
 --- a/node_modules/@deepseek-ai/dsh-system-prompt/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-system-prompt/lib/index.js
 @@ -92,8 +92,22 @@
@@ -26,3 +27,21 @@
  }
  /** Code-unit name comparison — locale-independent, so the order is identical on every machine. */
  function compareNames(a, b) {
+@@ -686,5 +700,12 @@
+-		const presentation = {
+-			...transformed,
+-			sections: [...transformed.sections].sort(comparePromptSections)
+-		};
+-		if (completeSection !== void 0) presentation.sections = [completeSection];
++		const effective = completeSection === void 0 ? [...transformed.sections] : [completeSection];
++		if (session !== void 0) {
++			for (const [index, section] of effective.entries()) {
++				if (section.order !== void 0 && !Object.is(section.order, -0)) continue;
++				const order = section.order ?? sectionByName.get(section.name)?.order;
++				effective[index] = { ...section, order: order || 0 };
++			}
++		}
++		const presentation = {
++			...transformed,
++			sections: effective.sort(comparePromptSections)
++		};

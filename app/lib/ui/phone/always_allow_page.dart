@@ -26,12 +26,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/phone_state.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
 import '../common/list_page_row.dart';
+import '../common/risk_notice.dart';
 import '../features/feature_kit.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
+import 'phone_form_sheet.dart';
 
 /// The row value for 始终允许: 未开启 / 已允许 N 个应用; null while unread.
 String? phoneAlwaysAllowSummary(L10n l10n, PhonePolicies? policies) {
@@ -68,20 +70,18 @@ class _PhoneAlwaysAllowPageState extends ConsumerState<PhoneAlwaysAllowPage> {
     final policies = ref.read(phoneProvider).policies;
     if (policies == null) return;
     if (on) {
-      final confirmed = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          content: Text(context.l10n.phoneAlwaysAllowWarning),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(context.l10n.phoneAlwaysAllowConfirm),
-            ),
-          ],
+      final l10n = context.l10n;
+      final confirmed = await confirmRisk(
+        context,
+        RiskNotice(
+          id: 'phone.always-allow',
+          level: RiskLevel.high,
+          title: l10n.phoneAlwaysAllowAsk,
+          body: l10n.phoneAlwaysAllowWarning,
+          action: l10n.phoneAlwaysAllowConfirm,
         ),
       );
-      if (confirmed != true || !mounted) return;
+      if (!confirmed || !mounted) return;
     }
     // Read again after the dialog: another write may have landed meanwhile.
     final current = ref.read(phoneProvider).policies;
@@ -98,7 +98,7 @@ class _PhoneAlwaysAllowPageState extends ConsumerState<PhoneAlwaysAllowPage> {
   Future<void> _add() async {
     final policies = ref.read(phoneProvider).policies;
     if (policies == null || _busy) return;
-    final picked = await showAppDialog<String>(context: context, builder: (_) => const _AddAppDialog());
+    final picked = await showAppSheet<String>(context, isScrollControlled: true, builder: (_) => const _AddAppSheet());
     if (picked == null || !mounted) return;
     final current = ref.read(phoneProvider).policies;
     if (current == null || current.alwaysAllowPackages.contains(picked)) return;
@@ -192,14 +192,14 @@ class _PhoneAlwaysAllowPageState extends ConsumerState<PhoneAlwaysAllowPage> {
 
 /// A package name to add to 始终允许. The same field and format check as
 /// 应用名单's 添加 App, without the rule picker.
-class _AddAppDialog extends StatefulWidget {
-  const _AddAppDialog();
+class _AddAppSheet extends StatefulWidget {
+  const _AddAppSheet();
 
   @override
-  State<_AddAppDialog> createState() => _AddAppDialogState();
+  State<_AddAppSheet> createState() => _AddAppSheetState();
 }
 
-class _AddAppDialogState extends State<_AddAppDialog> {
+class _AddAppSheetState extends State<_AddAppSheet> {
   final _package = TextEditingController();
 
   static final _pattern = RegExp(r'^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$');
@@ -215,24 +215,23 @@ class _AddAppDialogState extends State<_AddAppDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.phoneAlwaysAllowAdd),
-      content: TextField(
-        controller: _package,
-        autofocus: true,
-        autocorrect: false,
-        decoration: InputDecoration(
-          labelText: l10n.phoneAppRulesPackage,
-          hintText: 'com.taobao.taobao',
-          helperText: l10n.phoneAppRulesPackageHint,
-        ),
-        onChanged: (_) => setState(() {}),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(l10n.commonCancel)),
-        FilledButton(
-          onPressed: _valid ? () => Navigator.pop(context, _package.text.trim()) : null,
-          child: Text(l10n.commonAdd),
+    return PhoneFormSheet(
+      title: l10n.phoneAlwaysAllowAdd,
+      fields: [_package],
+      action: l10n.commonAdd,
+      onSubmit: _valid ? () => Navigator.pop(context, _package.text.trim()) : null,
+      children: [
+        TextField(
+          controller: _package,
+          autofocus: true,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l10n.phoneAppRulesPackage,
+            hintText: 'com.taobao.taobao',
+            helperText: l10n.phoneAppRulesPackageHint,
+            helperMaxLines: 2,
+          ),
+          onChanged: (_) => setState(() {}),
         ),
       ],
     );

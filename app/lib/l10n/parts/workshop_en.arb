@@ -79,7 +79,7 @@
       }
     }
   },
-  "workshopInstalledWithdrawn": "The version you installed has been withdrawn. It still works; update if a newer version is listed, otherwise consider removing it.",
+  "workshopInstalledWithdrawn": "This version was withdrawn but still works. Update if you can; otherwise consider removing it.",
   "workshopPhasePreparing": "Getting ready…",
   "workshopPhaseDownloading": "Downloading",
   "workshopPhaseVerifying": "Verifying…",
@@ -107,7 +107,7 @@
   "workshopThemePreviewLight": "Light",
   "workshopThemePreviewDark": "Dark",
   "workshopThemePreviewApplyApp": "Try across the app",
-  "workshopThemePreviewApplyHint": "In-memory preview only — exiting restores your current theme.",
+  "workshopThemePreviewApplyHint": "Just a preview. Closing it restores your theme.",
   "workshopThemePreviewStop": "Exit preview",
   "workshopThemePreviewInstall": "Install now",
   "workshopThemePreviewActiveBanner": "Previewing across the app — closes cleanly on exit",
@@ -115,7 +115,7 @@
   "workshopInstallCancelled": "Cancelled. Nothing on this phone was changed.",
   "workshopInstallBusy": "Another install or removal is still running. Try again when it finishes.",
   "workshopReplaceTitle": "Replace what's on this phone?",
-  "workshopReplaceMessage": "A same-named item from outside this Workshop entry is already on this phone.\n\nContinuing replaces it with “{title}” and can’t be undone.",
+  "workshopReplaceMessage": "An item with the same name will be replaced by “{title}”. This can’t be undone.",
   "@workshopReplaceMessage": {
     "placeholders": {
       "title": {
@@ -128,7 +128,10 @@
   "workshopErrorNetwork": "No connection. Try again later.",
   "workshopErrorTimeout": "Request timed out. Try again later.",
   "workshopErrorServer": "Workshop service error. Try again later.",
+  "workshopErrorCapacity": "The Workshop server is full. Try again later.",
   "workshopErrorRateLimited": "Too many requests. Try again in a while.",
+  "workshopErrorBadCatalog": "The workshop catalog has an invalid format and could not be updated.",
+  "workshopErrorCatalogRollback": "The new catalog is older than yours, so yours was kept.",
   "workshopErrorBadData": "Unexpected data from the Workshop (ignored). Try again later.",
   "workshopErrorCatalogChanged": "This item just changed. Refresh and look again.",
   "workshopErrorNotFound": "This item can't be found. It may have been taken down.",
@@ -141,8 +144,8 @@
   "workshopErrorStorage": "Couldn't read or write files on this phone.",
   "workshopErrorIntegrity": "Download failed verification and was discarded. Try again.",
   "workshopErrorDowngrade": "A newer version is already installed — won’t downgrade.",
-  "workshopErrorRuntimeMissing": "Invite a character in the Companion Room first before installing other companions.",
-  "workshopErrorReadersBusy": "She’s in use. Exit the Companion Room or close the floating window, then try again.",
+  "workshopErrorRuntimeMissing": "Invite a character in the Companion Room first.",
+  "workshopErrorReadersBusy": "She’s in use. Leave the Companion Room or close the floating window, then retry.",
   "workshopErrorInstallRecord": "Local install record mismatch — nothing changed.",
   "workshopErrorOtherOrigin": "This was installed from a different Workshop.",
   "workshopErrorSignIn": "Sign in with GitHub first.",
@@ -171,19 +174,19 @@
     }
   },
   "workshopDisclosureTitle": "Let the Workshop confirm your GitHub identity",
-  "workshopDisclosureLead": "To submit, manage uploads, or report items, the Workshop verifies your account by sending your GitHub sign-in credential to the service below to check with GitHub.",
+  "workshopDisclosureLead": "The Workshop needs to know who you are. Your GitHub sign-in credential is sent to the service below, which checks it with GitHub.",
   "workshopDisclosureWorker": "Workshop that receives the credential",
   "workshopDisclosureAccount": "Account service that confirms who you are",
-  "workshopDisclosureUse": "Sent only when submitting, managing uploads, or reporting. Used solely to verify your identity with GitHub — never stored.",
-  "workshopDisclosureKept": "Credentials stay on this phone along with your approval of both addresses. You’ll be asked again if either changes.",
+  "workshopDisclosureUse": "Sent when you submit, manage uploads or report. The Workshop doesn’t store it.",
+  "workshopDisclosureKept": "The credential stays on this device. You’ll be asked again if an address changes.",
   "workshopDisclosureStale": "The addresses just changed. Please confirm the ones shown now.",
   "workshopDisclosureAccept": "Agree and continue",
   "workshopDisclosureDecline": "Not now",
-  "workshopDisclosureUnsaved": "Your consent counts for now, but it couldn't be saved on this phone. You may be asked again.",
+  "workshopDisclosureUnsaved": "Your consent counts now but couldn’t be saved. You’ll be asked again.",
   "workshopSignInTitle": "Sign in with GitHub",
-  "workshopSignInLead": "The Workshop identifies authors via GitHub. This only reads your public profile (username and ID) and never touches your repos.",
+  "workshopSignInLead": "The Workshop uses GitHub to identify authors. It only reads your public profile.",
   "workshopSignInPreparing": "Getting a code from GitHub…",
-  "workshopSignInSteps": "Enter this code on GitHub's verification page and authorize, then come back here.",
+  "workshopSignInSteps": "Enter this code on GitHub and authorize, then come back",
   "workshopSignInOpen": "Copy and open GitHub",
   "workshopSignInCopied": "Code copied",
   "workshopSignInWaiting": "Waiting for you to authorize on GitHub…",
@@ -202,5 +205,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "workshopErrorTls": "Couldn’t establish a secure connection to the Workshop. Try again later or switch networks."
 }

@@ -225,12 +225,33 @@ test('SOURCE_INTEGRATION a drained unknown model receipt does not prevent stoppi
   assert.equal(f.counters.links, 0);
 });
 test('SOURCE_INTEGRATION original absolute deadline stops preparation without a physical model request', async t => {
-  const f = await fixture(t, {prepare: async ({signal}) => {
-    await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+  const start = Date.now();
+  let elapsed = 0, abortedAt;
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.method(Date, 'now', () => start + elapsed);
+  t.mock.method(performance, 'now', () => elapsed);
+  const f = await fixture(t, {prepare({signal}) {
+    // Both timers wake one millisecond early. The clipped step reserve is still live.
+    signal.addEventListener('abort', () => {abortedAt = elapsed;}, {once: true});
+    elapsed = 399; t.mock.timers.tick(400);
+    elapsed = 400; t.mock.timers.tick(1);
   }});
-  f.body.deadlineAtMs = Date.now() + 400;
-  await launch(f); await until(() => snapshot(f).state === 'failed', 'original deadline terminal');
-  assert.equal(snapshot(f).waitReason, 'deadline_expired'); assert.equal(f.counters.modelCalls, 0); assert.equal(f.counters.links, 0);
+  f.body.deadlineAtMs = start + 400;
+  const runner = f.start(); await f.store.create(f.body); await runner.wake(f.body.taskId);
+  assert.equal(snapshot(f).state, 'failed'); assert.equal(snapshot(f).waitReason, 'deadline_expired');
+  assert.equal(abortedAt, 400); assert.equal(f.counters.modelCalls, 0); assert.equal(f.counters.links, 0);
+});
+test('SOURCE_INTEGRATION model preparation still stops at its execution reserve without a deadline', async t => {
+  let elapsed = 0;
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.method(performance, 'now', () => elapsed);
+  const f = await fixture(t, {prepare() {
+    elapsed = f.store.read(f.body.taskId).steps.at(-1).reserveMs;
+    t.mock.timers.tick(elapsed);
+  }});
+  const runner = f.start(); await f.store.create(f.body); await runner.wake(f.body.taskId);
+  assert.equal(snapshot(f).state, 'failed'); assert.equal(snapshot(f).waitReason, 'execution_budget_exhausted');
+  assert.equal(f.counters.prepared, 1); assert.equal(f.counters.modelCalls, 0); assert.equal(f.counters.links, 0);
 });
 for (const complete of [false, true]) test('SOURCE_INTEGRATION cancel during model retains old ' + (complete ? 'complete' : 'unconfirmed') + ' outcome without publishing', async t => {
   let ready;
@@ -251,8 +272,9 @@ for (const complete of [false, true]) test('SOURCE_INTEGRATION cancel during mod
   assert.equal(snapshot(f).taskRev, 2); assert.equal(f.counters.links, 0);
 });
 test('SOURCE_INTEGRATION original deadline after dispatch retains unknown original model result', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
   const f = await fixture(t, {async *stream({signal, observer}) {
-    await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+    t.mock.timers.tick(400);
     observer.observe({type: 'usage', event: 'message_delta', raw: {output_tokens: 29}});
     throw signal.reason;
   }});

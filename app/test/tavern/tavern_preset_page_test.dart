@@ -358,7 +358,7 @@ void prefillAndOrder() {
     await _center(tester, open);
     await tester.tap(open);
     await tester.pumpAndSettle();
-    expect(find.text('拖右侧把手排序。提示词按此顺序发出，关闭的项留在原位。'), findsOneWidget);
+    expect(find.text('拖右侧把手排序，按此顺序发送'), findsOneWidget);
     expect(
       find.descendant(of: find.byKey(const ValueKey('tavern-preset-order-jailbreak')), matching: find.text('已关')),
       findsOneWidget,

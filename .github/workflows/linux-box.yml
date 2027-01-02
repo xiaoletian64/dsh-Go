@@ -1,0 +1,39 @@
+# Whether the Linux box has a free slot for a job of the calling workflow. No answer, no free
+# slot or no secrets leave the output empty, and the caller uses GitHub's runner at once.
+name: Linux box
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: box (Ubuntu 24.04), desktop (Ubuntu 22.04) or win (Windows Server 2022 VM)
+        type: string
+        default: box
+    outputs:
+      runner:
+        description: Label of the slot, or empty
+        value: ${{ jobs.reserve.outputs.runner }}
+
+permissions: {}
+
+jobs:
+  reserve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      runner: ${{ steps.reserve.outputs.runner }}
+    steps:
+      - id: reserve
+        env:
+          KIND: ${{ inputs.kind }}
+          BOX_KEY: ${{ secrets.CI_BOX_KEY }}
+          BOX_KNOWN_HOSTS: ${{ secrets.CI_BOX_KNOWN_HOSTS }}
+        run: |
+          [ -n "$BOX_KEY" ] || exit 0
+          (umask 077; printf '%s\n' "$BOX_KEY" > "$RUNNER_TEMP/box"; printf '%s\n' "$BOX_KNOWN_HOSTS" > "$RUNNER_TEMP/box_hosts")
+          # stderr would print the address into a public log.
+          free=$(timeout 40 ssh -i "$RUNNER_TEMP/box" -o UserKnownHostsFile="$RUNNER_TEMP/box_hosts" -o StrictHostKeyChecking=yes \
+            -o BatchMode=yes -o ConnectTimeout=10 "chimney@${BOX_KNOWN_HOSTS%% *}" reserve "$GITHUB_RUN_ID" 1 "$KIND" 2>/dev/null) || free=0
+          echo "Free $KIND slots: $free"
+          case "$KIND" in box) label=dsh-go-box ;; desktop) label=dsh-go-box-desktop ;; win) label=dsh-go-win ;; esac
+          if [ "$free" = 1 ]; then echo "runner=$label" >> "$GITHUB_OUTPUT"; fi

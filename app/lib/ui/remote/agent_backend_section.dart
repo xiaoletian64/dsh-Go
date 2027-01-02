@@ -35,16 +35,16 @@ class AgentBackendSection extends ConsumerWidget {
     final l10n = context.l10n;
     final snapshot = ref.watch(agentBackendsProvider);
     if (snapshot case AsyncData(value: null)) return const SizedBox.shrink();
-    final choice = ref.watch(agentBackendChoiceProvider);
+    final choice = ref.watch(agentEngineChoiceProvider);
     final backends = snapshot.value?.backends ?? const <AgentBackendInfo>[];
     final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
-    final acpDshInstalled = backends.any((b) => b.id == acpDshBackendId && b.installed);
-    final showNativeDsh = hasNativeDsh || !acpDshInstalled;
+    final fallback = dshFallback(backends, hasNativeDsh: hasNativeDsh);
+    final showNativeDsh = fallback == null;
     // Native adapters and agy always show (they explain how to get them);
     // other ACP agents only once installed, the rest fold under 「更多」.
     final shown = [
       for (final b in backends)
-        if ((!showNativeDsh || b.id != acpDshBackendId) && (!b.acp || b.id == 'acp:agy' || b.installed || b.id == choice))
+        if ((!isDshBackend(b.id) || b.id == fallback) && (!b.acp || b.id == 'acp:agy' || b.installed || b.id == choice))
           b,
     ];
     final installs = ref.watch(agentInstallsProvider);

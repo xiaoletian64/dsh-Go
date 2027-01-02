@@ -1,5 +1,6 @@
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/common/liquid_pop.dart';
 import 'package:dsh_app/ui/shell/drawer/session_tile.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -76,7 +77,7 @@ Future<(_RenameHost, ModalRoute<Object?>)> _openRename(WidgetTester tester, {boo
   expect(editable.focusNode.hasFocus, isTrue);
   final route = ModalRoute.of<Object?>(tester.element(find.byType(AlertDialog)))!;
   expect(route.animation!.status, AnimationStatus.completed);
-  if (fluid) expect(route.transitionDuration, AppMotion.popCurve.duration);
+  expect(route.transitionDuration, LiquidPop.duration);
   expect(route.reverseTransitionDuration, greaterThan(Duration.zero));
   return (host, route);
 }

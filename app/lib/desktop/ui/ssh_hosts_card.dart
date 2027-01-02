@@ -246,6 +246,13 @@ class _SshHostRowState extends ConsumerState<_SshHostRow> {
             ),
           ),
           const SizedBox(width: 8),
+          if (active == refHost && pinned && status.canRetry)
+            DesktopKey(
+              key: ValueKey('devices-ssh-reconnect-${host.id}'),
+              icon: AppIcons.reconnecting,
+              tooltip: l10n.remoteReconnect,
+              onPressed: () => ref.read(remoteConnectionProvider(refHost).notifier).retry(),
+            ),
           DesktopKey(
             key: ValueKey('devices-ssh-edit-${host.id}'),
             icon: AppIcons.configure,

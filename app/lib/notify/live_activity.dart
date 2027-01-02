@@ -20,6 +20,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../l10n/l10n.dart';
+import '../state/app_info.dart';
 import '../pets/pet_mood.dart';
 import '../pets/pet_state.dart';
 import 'chat_alerts.dart' show alertTitle;
@@ -145,6 +146,10 @@ class LiveActivity {
   String toString() => 'LiveActivity(${kind.name} "$title" · $text)';
 }
 
+/// Extra work beyond the pet's runs and requests. A remote wait can also
+/// describe a known run, so it can have a kind without adding to the count.
+typedef InboxWork = ({int runs, int waits, bool? firstIsQuestion});
+
 /// What the live activity shows for [pet] (the global pet state); null: nothing.
 ///
 /// [titles] holds the titles of conversations seen running (unmasked), so a
@@ -158,12 +163,49 @@ LiveActivity? liveActivityOf({
   Map<PetTarget, String> titles = const {},
   bool showDone = true,
   bool showFailed = true,
+  bool hideDetails = false,
+  bool showStatusChip = false,
+  bool allowInboxCard = false,
+  InboxWork inbox = (runs: 0, waits: 0, firstIsQuestion: null),
 }) {
   final l10n = appL10n;
   final roots = {for (final r in runs) PetTarget(r.host, r.root)};
   final running = roots.isNotEmpty;
   final fallbackTarget = pet.target ?? (running ? roots.first : null);
-  if (fallbackTarget == null) return null;
+  final active = roots.length + inbox.runs;
+  final waitingBadge =
+      math.max(pending.length, {...roots, for (final p in pending) p.target}.length) + inbox.runs + inbox.waits - 1;
+  // Inbox items have no inline approval ID. Never reuse another session's
+  // target, title or actions, even when that session was previously active.
+  LiveActivity? inboxCard() {
+    final question = inbox.firstIsQuestion;
+    if (!allowInboxCard || (question == null && inbox.runs == 0)) return null;
+    final waiting = question != null;
+    final publicText = waiting ? l10n.livePublicWaiting : l10n.livePublicRunning;
+    final (text, chip, focusChip) = switch (question) {
+      true => (l10n.commonWaitingAnswer, l10n.liveChipQuestion, l10n.liveFocusChipQuestion),
+      false => (l10n.commonWaitingApproval, l10n.liveChipApproval, l10n.liveFocusChipApproval),
+      null => (l10n.liveRunsCount(active), l10n.liveChipWorking, l10n.liveFocusChipWorking),
+    };
+    return LiveActivity(
+      kind: waiting ? LiveKind.waiting : LiveKind.running,
+      title: hideDetails ? AppInfo.name : l10n.remoteAttentionTitle,
+      text: hideDetails ? publicText : text,
+      chip: chip,
+      focusChip: focusChip,
+      publicText: publicText,
+      mood: waiting ? PetStateName.notification : PetStateName.working,
+      hasActiveRuns: active > 0,
+      badgeCount: (waiting ? waitingBadge : active - 1).clamp(0, 99),
+    );
+  }
+
+  if (fallbackTarget == null ||
+      (allowInboxCard &&
+          inbox.firstIsQuestion != null &&
+          (pending.isEmpty || pet.state != PetStateName.notification))) {
+    return inboxCard();
+  }
 
   DateTime? started(PetTarget t) {
     DateTime? first;
@@ -209,15 +251,13 @@ LiveActivity? liveActivityOf({
   }
 
   int badgeCountFor(LiveKind kind) => switch (kind) {
-    LiveKind.done || LiveKind.failed => roots.length.clamp(0, 99),
-    LiveKind.waiting => math
-        .max(pending.length - 1, {...roots, for (final p in pending) p.target}.length - 1)
-        .clamp(0, 99),
-    LiveKind.running => (roots.length - 1).clamp(0, 99),
+    LiveKind.done || LiveKind.failed => (active + inbox.waits).clamp(0, 99),
+    LiveKind.waiting => waitingBadge.clamp(0, 99),
+    LiveKind.running => (active + inbox.waits - 1).clamp(0, 99),
   };
 
   // More conversations than the one it names: 「· 3 个对话在跑」.
-  String counted(String line) => roots.length > 1 ? '$line · ${l10n.liveRunsCount(roots.length)}' : line;
+  String counted(String line) => active > 1 ? '$line · ${l10n.liveRunsCount(active)}' : line;
 
   LiveActivity make(
     LiveKind kind,
@@ -230,32 +270,40 @@ LiveActivity? liveActivityOf({
     String? requestId,
   }) => LiveActivity(
     kind: kind,
-    title: titleFor(target),
-    text: text,
-    chip: chip,
-    focusChip: focusChip,
+    title: hideDetails ? AppInfo.name : titleFor(target),
+    text: hideDetails ? publicText : text,
+    chip: hideDetails && kind == LiveKind.running ? l10n.liveChipWorking : chip,
+    focusChip: hideDetails && kind == LiveKind.running ? l10n.liveFocusChipWorking : focusChip,
     publicText: publicText,
     mood: pet.state,
-    since: kind == LiveKind.running || kind == LiveKind.waiting ? started(target) : null,
+    // Android uses the short status when a running card has no chronometer.
+    since: kind == LiveKind.waiting || (kind == LiveKind.running && !showStatusChip) ? started(target) : null,
     target: target,
     eventId: eventId,
     requestId: requestId,
     approveLabel: requestId != null ? l10n.liveApprove : null,
     declineLabel: requestId != null ? l10n.liveDecline : null,
-    hasActiveRuns: running,
+    hasActiveRuns: active > 0,
     badgeCount: badgeCountFor(kind),
   );
 
   LiveActivity? runningAs(PetStateName state) {
     final target = runningTarget();
-    if (target == null) return null;
+    if (target == null) return inboxCard();
     final (text, chip, focusChip) = switch (state) {
       PetStateName.working => (l10n.liveWorking, l10n.liveChipWorking, l10n.liveFocusChipWorking),
       PetStateName.juggling => (l10n.liveJuggling, l10n.liveChipJuggling, l10n.liveFocusChipJuggling),
       PetStateName.sweeping => (l10n.liveSweeping, l10n.liveChipSweeping, l10n.liveFocusChipSweeping),
       _ => (l10n.liveThinking, l10n.liveChipThinking, l10n.liveFocusChipThinking),
     };
-    return make(LiveKind.running, target, counted(text), chip, focusChip, l10n.livePublicRunning);
+    return make(
+      LiveKind.running,
+      target,
+      counted(text),
+      showStatusChip ? focusChip : chip,
+      focusChip,
+      l10n.livePublicRunning,
+    );
   }
 
   switch (pet.state) {
@@ -264,7 +312,7 @@ LiveActivity? liveActivityOf({
       final target = request?.target ?? fallbackTarget;
       final question = request?.question ?? false;
       final realEventId = request?.realEventId;
-      final requestId = !question && (request?.approvable ?? false) ? realEventId : null;
+      final requestId = !hideDetails && !question && (request?.approvable ?? false) ? realEventId : null;
       final detail = request?.detail;
       final line = detail != null && detail.isNotEmpty
           ? detail

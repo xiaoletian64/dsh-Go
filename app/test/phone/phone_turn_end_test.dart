@@ -2,7 +2,10 @@
 // turn end is the phone's, what goes to the native side, and how the turn's
 // alert follows (lib/state/notify_state.dart).
 
+import 'package:dsh_app/pets/pet_signals.dart' show petAskedProvider;
+import 'package:dsh_app/pets/pet_state.dart' show PetTarget;
 import 'package:dsh_app/phone/phone_channel.dart';
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/chat_reveal.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -26,6 +29,8 @@ ChatAlert _end(
   HostRef host = HostRef.local,
   AlertKind kind = AlertKind.done,
   String? turnEndKind = 'completed',
+  int? turn,
+  int? endSeq,
 }) => ChatAlert(
   host: host,
   sessionId: session,
@@ -34,7 +39,19 @@ ChatAlert _end(
   title: 't',
   text: 'x',
   turnEndKind: turnEndKind,
+  turn: turn,
+  endSeq: endSeq,
 );
+
+class _Chat extends ChatController {
+  _Chat(this.events) : super('s1');
+
+  @override
+  final List<SessionLogEvent> events;
+
+  @override
+  ChatState build() => const ChatState(loading: false);
+}
 
 /// Local sessions as the engine lists them; [running] ones are mid-turn.
 class _Client extends DshClient {
@@ -161,10 +178,16 @@ void main() {
 
     Future<void> settle() => notify.settle();
 
-    Future<PhoneTurnEndController> make({Set<String> running = const {'s1'}, String? viewed}) async {
+    Future<PhoneTurnEndController> make({Set<String> running = const {'s1'}, String? viewed, _Chat? chat}) async {
       SharedPreferences.setMockInitialValues({});
       native = FakePhoneNative(status: phoneStatus(taskActive: false))..install();
-      container = ProviderContainer(overrides: [localConnectionProvider.overrideWith(() => _Local(_Client(running)))]);
+      container = ProviderContainer(
+        overrides: [
+          localConnectionProvider.overrideWith(() => _Local(_Client(running))),
+          if (chat != null) chatProvider('s1').overrideWith(() => chat),
+        ],
+      );
+      if (chat != null) container.listen(chatProvider('s1'), (_, _) {});
       addTearDown(container.dispose);
       await container.read(localConnectionProvider.future);
       if (viewed != null) container.read(currentSessionProvider.notifier).select(viewed);
@@ -179,14 +202,95 @@ void main() {
 
     Map<String, Object?> finishArgs() => (native.callsOf('finishTask').single.arguments as Map).cast<String, Object?>();
 
-    Map<String, Object?> exactStatus({bool ended = false, int selected = 2}) => {
+    Map<String, Object?> exactStatus({bool ended = false, int selected = 2, int id = 1, String run = 'epoch:1'}) => {
       ...phoneStatus(), 'taskProtocol': 1, 'parallelLimit': 1, 'selectedTaskId': selected,
       'tasks': [
-        {'id': 1, 'sessionId': 's1', 'runId': 'epoch:1', 'active': !ended, 'generation': ended ? 3 : 1,
-          if (ended) ...{'endedRunId': 'epoch:1', 'endedGeneration': 3, 'completion': 'completed'}},
+        {'id': id, 'sessionId': 's1', 'runId': run, 'active': !ended, 'generation': ended ? 3 : 1,
+          if (ended) ...{'endedRunId': run, 'endedGeneration': 3, 'completion': 'completed'}},
         {'id': 2, 'sessionId': 's2', 'runId': 'other:4', 'active': true, 'generation': 1},
       ],
     };
+
+    test('a pet question keeps the foreground app even when the reply bubble beats the receipt', () async {
+      await make(running: {'s1', 's2'});
+      const target = PetTarget(HostRef.local, 's1');
+      final asked = container.read(petAskedProvider.notifier);
+      asked.add(target);
+      native.push(exactStatus());
+      await settle();
+      expect(asked.take(target), isTrue);
+      native.push(exactStatus(ended: true));
+      await settle();
+      expect(finishArgs()['reopen'], isFalse);
+      expect(container.read(chatRevealProvider), isNull);
+
+      // The next task in the same chat still follows the regular return preference.
+      native.calls.clear();
+      native.push(exactStatus(ended: true, id: 3, run: 'next:1'));
+      await settle();
+      expect(finishArgs()['reopen'], isTrue);
+    });
+
+    test('an immediate pet receipt leaves the reply for the bubble', () async {
+      await make(running: {'s1'});
+      const target = PetTarget(HostRef.local, 's1');
+      container.read(petAskedProvider.notifier).add(target);
+      native.push(exactStatus(ended: true));
+      await settle();
+      expect(finishArgs()['reopen'], isFalse);
+      expect(container.read(petAskedProvider.notifier).take(target), isTrue);
+    });
+
+    for (final (run, turn, seq, reopen) in [
+      ('epoch:1', 1, 12, false),
+      ('other:1', 1, 12, true),
+      (null, 1, 12, true),
+      ('epoch:1', 2, 12, true),
+      ('epoch:1', 1, 13, true),
+    ]) {
+      test('the bubble precedes the first native snapshot: run=$run turn=$turn end=$seq', () async {
+        final time = DateTime.utc(2026);
+        final phone = await make(
+          chat: _Chat([
+            ToolCallEvent(
+              10,
+              time,
+              {'phoneRunId': ?run},
+              turn: 1,
+              step: 1,
+              callId: 'task',
+              name: 'mcp__phone__task',
+              arguments: '{}',
+            ),
+            TurnEndedEvent(12, time, const {}, turn: 1, reason: const TurnEndReason('completed')),
+          ]),
+        );
+        native.push({...exactStatus(), 'tasks': []});
+        await settle();
+        const target = PetTarget(HostRef.local, 's1');
+        final asked = container.read(petAskedProvider.notifier);
+        asked.add(target);
+        expect(phone.onTurnEnd(_end('s1', turn: turn, endSeq: seq)), isNull);
+        expect(asked.take(target), isTrue);
+        native.push(exactStatus(ended: true));
+        await settle();
+        expect(finishArgs()['reopen'], reopen);
+        expect(asked.take(target), isFalse);
+        native.calls.clear();
+        native.push(exactStatus(ended: true, id: 3, run: 'epoch:2'));
+        await settle();
+        expect(finishArgs()['reopen'], isTrue);
+      });
+    }
+
+    for (final host in [HostRef.local, const HostRef.ssh('other')]) {
+      test('a legacy task respects the full pet target on ${host.kind.name}', () async {
+        final phone = await make(running: {'s1'});
+        container.read(petAskedProvider.notifier).add(PetTarget(host, 's1'));
+        await phone.onTurnEnd(_end('s1'));
+        expect(finishArgs()['reopen'], !host.isLocal);
+      });
+    }
 
     test('exact receipt finishes only its session while another task remains selected and running', () async {
       final phone = await make(running: {'s1', 's2'}, viewed: 's2');
@@ -264,6 +368,57 @@ void main() {
       await settle();
       expect(finishArgs()['reopen'], isFalse);
     });
+
+    for (final exact in [true, false]) {
+      test('#3822 a call opens while the return is awaiting native visibility (exact: $exact)', () async {
+        final phone = await make();
+        native.onFinish = () => container.read(voiceCallOpenProvider.notifier).set(true);
+        if (exact) {
+          native.push(exactStatus(ended: true));
+          await settle();
+        } else {
+          await phone.onTurnEnd(_end('s1'));
+        }
+        expect(finishArgs()['reopen'], isTrue);
+        expect(finishArgs().containsKey('appOnly'), isFalse);
+        expect(container.read(voiceCallOpenProvider), isTrue);
+        expect(container.read(chatRevealProvider), isNull);
+      });
+
+      test('automatic phone return keeps the call page, including a call without a session (exact: $exact)', () async {
+        final phone = await make();
+        container.read(voiceCallOpenProvider.notifier).set(true);
+        if (exact) {
+          native.push(exactStatus());
+          await settle();
+          native.push(exactStatus(ended: true));
+          await settle();
+        } else {
+          await phone.onTurnEnd(_end('s1'));
+        }
+        expect(finishArgs(), {
+          'taskId': 1,
+          'sessionId': 's1',
+          'host': HostRef.local.encode(),
+          'reopen': true,
+          if (exact) ...{'runId': 'epoch:1', 'generation': 3},
+          'appOnly': true,
+        });
+        expect(container.read(chatRevealProvider), isNull);
+        container.read(voiceCallOpenProvider.notifier).set(false);
+        native.calls.clear();
+        if (exact) {
+          native.push(exactStatus(ended: true, id: 3, run: 'next:2'));
+        } else {
+          native.push(phoneStatus(taskActive: true, taskId: 3));
+          await settle();
+          await phone.onTurnEnd(_end('s1'));
+        }
+        await settle();
+        expect(finishArgs().containsKey('appOnly'), isFalse);
+        expect(container.read(chatRevealProvider)?.sessionId, 's1');
+      });
+    }
 
     test('the phone turn ending closes the overlay and brings the app back to that conversation', () async {
       final phone = await make(running: {'s2'}, viewed: 's2');
@@ -387,6 +542,18 @@ void main() {
       await endTurn();
       expect(native.callsOf('finishTask'), hasLength(1));
       expect(channel.shown.single.sessionId, 's1');
+    });
+
+    test('a muted chat still closes phone control and retains its return notice during a call', () async {
+      await make();
+      container.read(voiceCallOpenProvider.notifier).set(true);
+      await container.read(notifyPrefsProvider.notifier).setResultMuted(resultMuteKey(HostRef.local, 's1'), true);
+      native.finish = {'closed': true, 'opened': false, 'launched': false};
+      await endTurn();
+      expect(native.callsOf('finishTask').single.arguments, containsPair('appOnly', true));
+      expect(channel.shown.single.kind, 'phone-result');
+      expect(channel.shown.single.attention, isTrue);
+      expect(container.read(chatRevealProvider), isNull);
     });
 
     test('back in the app on it: no notification', () async {

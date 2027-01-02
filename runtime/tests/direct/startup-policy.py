@@ -13,6 +13,11 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', required=True, type=Path)
 args = parser.parse_args()
+# Resolve a user-installed JDK before dropping the parent PATH for the probes.
+java = shutil.which('java')
+if not java:
+    parser.error('java required')
+java = str(Path(java).resolve())
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
 here = Path(__file__).resolve().parent
@@ -28,7 +33,7 @@ if os.geteuid() == 0:
 identity = {'user': uid, 'group': gid, 'extra_groups': []} if os.geteuid() == 0 else {}
 jar = base / 'startup.jar'
 runtime = repo / 'app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/runtime'
-sources = [runtime / name for name in ['DshProcess.kt', 'LogRedactor.kt', 'CrashClassifier.kt', 'ProotTempFiles.kt', 'LaunchDiagnostics.kt', 'DirectLaunch.kt', 'L2sMigration.kt', 'RuntimeProcessOwnership.kt', 'SpeechGuest.kt', 'TawcrootLaunch.kt', 'TawcrootLinks.kt']]
+sources = [runtime / name for name in ['DshProcess.kt', 'EngineShim.kt', 'LogRedactor.kt', 'CrashClassifier.kt', 'ProotTempFiles.kt', 'LaunchDiagnostics.kt', 'DirectLaunch.kt', 'L2sMigration.kt', 'RuntimeProcessOwnership.kt', 'SpeechGuest.kt', 'TawcrootLaunch.kt', 'TawcrootLinks.kt']]
 sources += list((here / 'startup-probe').glob('*.kt'))
 sources += [here / 'cleanup-probe' / name for name in ['AndroidContext.kt', 'AndroidOs.kt', 'AndroidProcess.kt', 'UnusedPhoneContract.kt']]
 (out / 'inputs.json').write_text(json.dumps([{'path': str(p.relative_to(repo)), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()} for p in sources], indent=2) + '\n')
@@ -46,6 +51,7 @@ try:
         'default-unknown', 'safe-unknown', 'l2s-fallback-unknown', 'direct-unknown',
         'default-owned', 'default-captured-unknown', 'default-owned-reaped',
         'fresh-default-alias', 'prior-direct-alias', 'carried-direct-alias', 'symlink-config-no-alias',
+        'trace-x21', 'trace-native', 'trace-retry',
     ]]
     cases += [('PidHintProbeKt', case) for case in ['stale-hint', 'captured-hidden', 'visible-owned']]
     cases += [('StartupObservationProbeKt', case) for case in [
@@ -63,7 +69,7 @@ try:
         'store-symlink', 'candidate-symlink',
     ]]
     for probe, case in cases:
-        command = ['java', '-cp', str(jar), 'io.github.ccch1mneyyy.dsh_app.runtime.' + probe,
+        command = [java, '-cp', str(jar), 'io.github.ccch1mneyyy.dsh_app.runtime.' + probe,
                    str(owned), case]
         start = datetime.now(timezone.utc).isoformat()
         result = subprocess.run(command, env={'PATH': '/usr/bin:/bin', 'HOME': str(owned)}, cwd=owned,

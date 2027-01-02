@@ -36,6 +36,7 @@ export class RoomLog {
   records = new Map();
   clock = 0;
   #board;
+  #history;
   #sorted;
 
   constructor(node) {
@@ -53,7 +54,7 @@ export class RoomLog {
     this.records.set(record.id, record);
     this.clock = Math.max(this.clock, record.at[0]);
     this.#sorted = undefined;
-    if (record.add || record.on) this.#board = undefined;
+    if (record.add || record.on || record.boardCleared) this.#board = this.#history = undefined;
     return true;
   }
 
@@ -121,10 +122,13 @@ export class RoomLog {
   }
 
   /** Tasks by id, in the order they were added. */
-  board() {
-    if (this.#board) return this.#board;
-    const on = new Map(), adds = new Map();
+  board({ withArchived = false } = {}) {
+    if (this.#board) return withArchived ? this.#history : this.#board;
+    const on = new Map(), adds = new Map(), archived = new Set();
     for (const record of this.all()) {
+      // A concurrent task from another host may sort before this record.
+      // Only retire tasks that the person actually archived.
+      if (Array.isArray(record.boardCleared?.ids)) for (const id of record.boardCleared.ids) archived.add(id);
       if (record.add && !adds.has(record.add.id)) adds.set(record.add.id, record);
       if (record.on) (on.get(record.on) ?? on.set(record.on, []).get(record.on)).push(record);
     }
@@ -140,7 +144,7 @@ export class RoomLog {
       if (done) finishes.push(record);
       return { path: [record, ...(best?.path ?? [])], done: Number(done || Boolean(best?.done)), finishes };
     };
-    this.#board = new Map();
+    this.#history = new Map();
     for (const record of adds.values()) {
       const { path, finishes } = follow(record);
       const task = { steps: [], needs: [], state: 'open', who: null, step: 0, ...record.add, by: record.by };
@@ -154,14 +158,17 @@ export class RoomLog {
       task.rev = path.at(-1).id;
       task.time = path.at(-1).time;
       task.others = finishes.filter(step => !path.includes(step)).map(step => ({ who: step.by, result: step.change.result }));
-      this.#board.set(task.id, task);
+      this.#history.set(task.id, task);
     }
-    return this.#board;
+    this.#board = archived.size
+      ? new Map([...this.#history].filter(([id, task]) => !archived.has(id) || task.state !== 'done'))
+      : this.#history;
+    return withArchived ? this.#history : this.#board;
   }
 
   /** Tasks nobody has, and that wait for no other. */
   ready() {
     const board = this.board();
-    return [...board.values()].filter(task => task.state === 'open' && task.needs.every(id => board.get(id)?.state === 'done'));
+    return [...board.values()].filter(task => task.state === 'open' && task.needs.every(id => this.#history.get(id)?.state === 'done'));
   }
 }

@@ -144,6 +144,9 @@ void main() {
             expect(close, findsOneWidget);
             await tester.tap(close);
             await settle(tester);
+            // What was typed is asked about first.
+            if (find.text('放弃').evaluate().isNotEmpty) await tester.tap(find.text('放弃'));
+            await settle(tester);
             expect(find.byType(SubscriptionLoginSheet), findsNothing);
             expect(find.text('result: false'), findsOneWidget);
           }

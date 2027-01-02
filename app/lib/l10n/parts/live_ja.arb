@@ -1,4 +1,7 @@
 {
+  "notifyHideDetails": "会話の詳細を非表示",
+  "notifyHideDetailsHint": "通知とペットには状態だけを表示。詳細はチャットで",
+  "searchKwNotifyHideDetails": "プライバシー ロック画面 通知 プレビュー 非表示 要約 承認",
   "liveThinking": "思考中",
   "liveWorking": "作業中",
   "liveJuggling": "サブエージェントが作業中",
@@ -28,8 +31,12 @@
   "livePublicFailed": "DSHでエラーが発生しました",
   "liveSettingsTitle": "ライブアクティビティ",
   "liveSettingsSwitch": "ライブアクティビティを表示",
-  "liveSettingsSubtitle": "作業中・確認待ち・スマホ操作中に、進捗をステータスバーやロック画面、Dynamic Islandに表示します",
-  "liveSettingsFooter": "Android 16 Live UpdatesとHyperOSフォーカス通知に対応：Pixel、OPPO／OnePlus／realme ColorOS 16（Fluid Cloud）、Honor MagicOS 10（Magic Capsule）、Xiaomi／Redmi HyperOS 3.1+（Super Island）およびフォーカス通知、Samsung One UI 8+（Now Bar）、グローバル版vivo OriginOS 6をサポートしています。",
+  "liveSettingsSubtitle": "タスクの進行状況をステータスバーやロック画面に表示",
+  "liveChipStatus": "折りたたみ時に状態を表示",
+  "liveChipStatusHint": "チップに時間ではなく状態を表示",
+  "searchKwLiveChipStatus": "ステータスバー,チップ,経過時間,アイランド,ライブアクティビティ",
+  "searchNeedsLiveUpdates": "Android 16 以降でライブアップデートの許可が必要です",
+  "liveSettingsFooter": "Android 16 の Live Updates または HyperOS のフォーカス通知が必要です。表示位置はシステムが決めます。",
   "liveUnsupported": "このシステムではライブアクティビティに対応していません",
   "liveBlockedTitle": "ライブアクティビティの権限がオフです",
   "liveBlockedText": "システム設定でDSH Goの「ライブアクティビティ」をオンにしてください（機種によっては「ライブアラート」などの名称です）。",
@@ -52,8 +59,8 @@
   "liveDiagFocusOff": "フォーカス通知がオフ",
   "liveStop": "停止",
   "liveStale": "更新一時停止・アプリを開いて確認",
-  "liveIosSubtitle": "作業中や確認待ちの間、Dynamic Islandとロック画面にペット・進捗・経過時間を表示します",
-  "liveIosFooter": "iOS 16.2以降が必要です（Dynamic Islandまたはロック画面対応、ロック画面ではタイトル非表示）。iOS 17以降ではカード上からこのターンを直接停止できます。アプリがシステムにより一時停止されると「更新一時停止」と表示されます。",
+  "liveIosSubtitle": "ダイナミックアイランドとロック画面に進行状況を表示",
+  "liveIosFooter": "iOS 16.2 以降が必要です。iOS 17 以降はカードから停止できます。ロック画面にタイトルは表示されず、アプリの停止中は更新も止まります。",
   "liveIosUnsupported": "iOS 16.2以降が必要です",
   "liveIosBlockedText": "「設定」→「DSH Go」で「ライブアクティビティ」をオンにしてください"
 }

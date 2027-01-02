@@ -18,8 +18,7 @@ class ThemeRevealHost extends StatefulWidget {
   /// 揭开过程中:`MaterialApp` 不再交叉淡变配色,下面的新配色一步到位。
   static bool get active => _ThemeRevealHostState._active;
 
-  static bool presentIn(BuildContext context) =>
-      context.findAncestorStateOfType<_ThemeRevealHostState>() != null;
+  static bool presentIn(BuildContext context) => context.findAncestorStateOfType<_ThemeRevealHostState>() != null;
 
   /// 跑 [change](改主题的操作,要等它改完);灵动档且深浅真的变了时带揭开动画。
   static Future<void> run(BuildContext context, Future<void> Function() change) async {
@@ -51,6 +50,7 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
   ui.Image? _image;
   double _pixelRatio = 1;
   Offset? _lastDown;
+  Offset? _revealCenter;
 
   /// 最新一次切换。连着点时,旧的那次看到自己不是最新就不再收尾。
   int _run = 0;
@@ -64,7 +64,8 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
   }
 
   Future<void> _reveal(Future<void> Function() change) async {
-    final run = ++_run;
+    // A later touch belongs to the next switch, even if this host rebuilds.
+    final center = _lastDown;
     final before = Theme.of(context).brightness;
     // 等当前这帧画完:截图要拿到按下之后的画面,而且渲染对象不能还脏着。
     await WidgetsBinding.instance.endOfFrame;
@@ -79,8 +80,11 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
       await change();
       return;
     }
+    // Only retire the preceding reveal once its replacement exists.
+    final run = ++_run;
     final replaced = _image;
     _active = true;
+    _revealCenter = center;
     _pixelRatio = ratio;
     // 先归零:停在上一次的 1 上,遮罩就是全透明的,新配色会在动画开始前露出来闪一下。
     _progress.value = 0;
@@ -125,7 +129,7 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
     final image = _image;
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (event) => _lastDown = event.position,
+      onPointerDown: (event) => _lastDown = event.localPosition,
       child: RepaintBoundary(
         key: _boundary,
         child: Stack(
@@ -136,7 +140,12 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
               Positioned.fill(
                 child: IgnorePointer(
                   child: CustomPaint(
-                    painter: _RevealPainter(image: image, pixelRatio: _pixelRatio, center: _lastDown, progress: _hole),
+                    painter: _RevealPainter(
+                      image: image,
+                      pixelRatio: _pixelRatio,
+                      center: _revealCenter,
+                      progress: _hole,
+                    ),
                   ),
                 ),
               ),

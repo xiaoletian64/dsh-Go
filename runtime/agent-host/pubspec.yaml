@@ -5,7 +5,7 @@ description: The standalone agent host, carried by the app.
 publish_to: none
 
 environment:
-  sdk: ^3.13.4
+  sdk: ^3.13.3
   flutter: any
 
 dependencies:

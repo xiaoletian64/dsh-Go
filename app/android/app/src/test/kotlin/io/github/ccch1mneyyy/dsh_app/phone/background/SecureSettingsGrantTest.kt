@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SecureSettingsGrantTest {
+    @Test fun manualCommandTargetsTheInstallationProfileLikeTheOneTapGrant() {
+        assertEquals("adb shell pm grant --user 666 app.id android.permission.WRITE_SECURE_SETTINGS",
+            SecureSettingsGrant.command("app.id", 666))
+        assertEquals("adb shell pm grant app.id android.permission.WRITE_SECURE_SETTINGS",
+            SecureSettingsGrant.command("app.id", 0))
+    }
+
     @Test fun suiUsesTheExistingPermissionAndGrantRoutesWithoutAnApk() {
         val sui = ShizukuStatus.fromFacts(false, true, true, false)
         val noAdb = AdbStatus(paired = false, wirelessDebugging = false, connected = false)

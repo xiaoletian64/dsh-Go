@@ -1,5 +1,7 @@
 {
   "launchScreenTitle": "시작 화면",
+  "launchPlayOnStartup": "시작할 때 재생",
+  "launchPlaybackOff": "앱이 바로 열려요. 고른 화면은 유지돼요",
   "launchDefault": "기본값",
   "launchCustom": "사용자 지정",
   "launchFit": "맞춤 방식",
@@ -15,7 +17,9 @@
   "launchSoundHint": "동영상 자체 소리를 재생하며 무음/진동 모드에서는 울리지 않아요",
   "launchReplace": "이미지 또는 동영상 변경",
   "launchPreview": "미리보기",
-  "launchFooter": "이미지/움직이는 이미지는 8 MB 이하, 동영상은 30 MB 이하. 콜드 스타트 시 끝까지 한 번 재생되며 탭하면 건너뛸 수 있어요",
+  "launchFooterPictures": "이미지 최대 8 MB. 시작할 때 한 번 재생, 클릭하면 건너뛰기",
+  "launchPickerUnavailable": "파일 선택 창을 열 수 없어요",
+  "launchFooter": "이미지 8 MB, 동영상 30 MB 이하. 시작할 때 한 번 재생, 탭하면 건너뛰기",
   "launchChanged": "시작 화면을 변경했어요",
   "launchChangedSize": "시작 화면을 변경했어요 · {size}",
   "launchTooLarge": "이미지가 8 MB를 초과해요",
@@ -31,7 +35,11 @@
   "iconShortcutHint": "드래그하거나 두 손가락으로 크기 조절",
   "iconShortcutName": "이름",
   "iconShortcutAdd": "홈 화면에 추가",
-  "iconShortcutNote": "Android 정책상 앱 아이콘 자체를 임의 이미지로 바꿀 수 없어 DSH Go를 여는 별도 바로가기를 추가해요. 일부 런처에서는 모서리에 작은 배지가 붙을 수 있어요",
+  "iconShortcutChatAdd": "홈 화면에 사진 바로가기 추가",
+  "iconShortcutChatNote": "누르면 이 대화가 열려요. 다시 추가하면 사진이 바뀌어요.",
+  "iconShortcutChatUnavailable": "지금은 이 대화를 열 수 없어요. 대화 목록에서 다시 시도하세요.",
+  "iconShortcutChatUpdated": "홈 화면 바로가기를 업데이트했어요",
+  "iconShortcutNote": "별도 바로가기를 추가하며 앱 아이콘은 그대로예요",
   "iconShortcutAdded": "홈 화면에 추가했어요",
   "iconShortcutConfirm": "표시되는 팝업 창에서 확인해 주세요",
   "iconShortcutNoDialog": "팝업이 안 뜨나요? 시스템 설정에서 DSH Go의 홈 화면 바로가기 생성 권한을 허용해 주세요",
@@ -39,5 +47,8 @@
   "iconShortcutUnsupported": "이 홈 화면은 바로가기 추가를 지원하지 않아요",
   "iconShortcutFailed": "추가하지 못했어요. 잠시 후 다시 시도해 주세요",
   "searchKwLaunchScreen": "시작 화면,스플래시,실행 화면,시작 애니메이션,환영 화면,시작 소리,시작 동영상,launch screen",
-  "searchKwIconShortcut": "바로가기,사용자 지정 아이콘,홈 화면 이미지,아이콘 변경,shortcut"
+  "searchKwIconShortcut": "바로가기,사용자 지정 아이콘,홈 화면 이미지,아이콘 변경,shortcut",
+  "iconShortcutUseCurrent": "현재 앱 아이콘 사용",
+  "launchRefreshStatus": "엔진 상태 다시 확인",
+  "launchWaitingSettings": "설정을 불러오는 중이에요. 오래 걸리면 앱을 다시 열어 주세요."
 }

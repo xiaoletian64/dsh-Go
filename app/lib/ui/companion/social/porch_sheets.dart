@@ -13,6 +13,7 @@ import '../../../companion/social/social_models.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../common/app_sheet.dart';
+import '../../common/discard_guard.dart';
 import '../../common/brief_notice.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/status_dot.dart';
@@ -24,6 +25,7 @@ import '../../theme/motion.dart';
 import '../../theme/semantic_colors.dart';
 import '../../theme/shapes.dart';
 import '../../whale_island/whale_island_stage_sheet.dart';
+import '../companion_form_sheet.dart';
 import 'outfit_card.dart';
 import 'porch_style.dart';
 import 'social_glyphs.dart';
@@ -92,85 +94,87 @@ class _VisitSendSheetState extends ConsumerState<_VisitSendSheet> {
     final needsCard = ref.watch(companionSocialProvider.select((s) => s.card == null));
     final card = widget.neighbor.card;
     final owner = card.ownerAlias.trim().isEmpty ? card.fishName : card.ownerAlias.trim();
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetHeader(l10n.porchVisitTitle),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 0),
-                child: Row(
-                  children: [
-                    NeighborAvatar(card: card, size: 28),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        l10n.porchVisitTo(owner, card.fishName),
-                        style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    return DiscardGuard(
+      listenable: _note,
+      isDirty: () => _note.text.trim().isNotEmpty,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetHeader(l10n.porchVisitTitle),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 0),
+                  child: Row(
+                    children: [
+                      NeighborAvatar(card: card, size: 28),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          l10n.porchVisitTo(owner, card.fishName),
+                          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              SheetSectionLabel(l10n.porchVisitGiftLabel),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-                child: LayoutBuilder(
-                  builder: (context, box) {
-                    const gap = 8.0;
-                    final width = (box.maxWidth - gap * 2) / 3;
-                    return Wrap(
-                      spacing: gap,
-                      runSpacing: gap,
-                      children: [
-                        for (final gift in VisitGift.values)
-                          SizedBox(
-                            width: width,
-                            child: _GiftChoice(
-                              gift: gift,
-                              selected: gift == _gift,
-                              onTap: () => setState(() => _gift = gift),
+                const SizedBox(height: 6),
+                SheetSectionLabel(l10n.porchVisitGiftLabel),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      const gap = 8.0;
+                      final width = (box.maxWidth - gap * 2) / 3;
+                      return Wrap(
+                        spacing: gap,
+                        runSpacing: gap,
+                        children: [
+                          for (final gift in VisitGift.values)
+                            SizedBox(
+                              width: width,
+                              child: _GiftChoice(
+                                gift: gift,
+                                selected: gift == _gift,
+                                onTap: () => setState(() => _gift = gift),
+                              ),
                             ),
-                          ),
-                      ],
-                    );
-                  },
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-              SheetSectionLabel(l10n.porchVisitNoteLabel),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-                child: TextField(
-                  controller: _note,
-                  maxLength: 40,
-                  textInputAction: TextInputAction.done,
-                  decoration: InputDecoration(hintText: l10n.porchVisitNoteHint, counterText: ''),
+                SheetSectionLabel(l10n.porchVisitNoteLabel),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: TextField(
+                    controller: _note,
+                    maxLength: 40,
+                    textInputAction: TextInputAction.done,
+                    decoration: InputDecoration(hintText: l10n.porchVisitNoteHint, counterText: ''),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 10),
-                child: FilledButton(
-                  onPressed: _leaving || needsCard ? null : () => unawaited(_go()),
-                  child: Text(l10n.porchVisitGo),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 10),
+                  child: FilledButton(
+                    onPressed: _leaving || needsCard ? null : () => unawaited(_go()),
+                    child: Text(l10n.porchVisitGo),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter + 8, 0, kSheetGutter + 8, 16),
-                child: Text(
-                  needsCard
-                      ? '${l10n.porchPairNeedsCard}\n${l10n.porchVisitCost}'
-                      : l10n.porchVisitCost,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.5),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(kSheetGutter + 8, 0, kSheetGutter + 8, 16),
+                  child: Text(
+                    needsCard ? '${l10n.porchPairNeedsCard}\n${l10n.porchVisitCost}' : l10n.porchVisitCost,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary, height: 1.5),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -260,6 +264,7 @@ class _PairSheetState extends ConsumerState<_PairSheet> {
   String? _sentTo;
 
   late final Timer _answer;
+  DateTime? _codeExpiresAt;
 
   @override
   void initState() {
@@ -268,7 +273,12 @@ class _PairSheetState extends ConsumerState<_PairSheet> {
     // and once we've scanned theirs their answer is on its way: fetch either
     // within seconds instead of on the next pulse.
     _answer = Timer.periodic(const Duration(seconds: 5), (_) {
-      final showingCode = !_scan && widget.incoming == null && _sentTo == null;
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          !TickerMode.getValuesNotifier(context).value.enabled) {
+        return;
+      }
+      final showingCode =
+          !_scan && widget.incoming == null && _sentTo == null && (_codeExpiresAt?.isAfter(DateTime.now()) ?? false);
       final sent = _pending(ref.read(companionSocialProvider));
       if (!showingCode && (sent == null || sent.refused != null)) return;
       unawaited(ref.read(companionSocialProvider.notifier).sync().catchError((Object _) {}));
@@ -285,10 +295,11 @@ class _PairSheetState extends ConsumerState<_PairSheet> {
     super.dispose();
   }
 
-  Future<SocialInvite?> _inviteOnce() => _invite ??= runPorchAction<SocialInvite?>(
-    context,
-    () => ref.read(companionSocialProvider.notifier).createInvite(),
-  );
+  Future<SocialInvite?> _inviteOnce() => _invite ??= runPorchAction<SocialInvite?>(context, () async {
+    final invite = await ref.read(companionSocialProvider.notifier).createInvite();
+    _codeExpiresAt = invite?.expiresAt;
+    return invite;
+  });
 
   Future<void> _accept(String text) async {
     if (_busy || text.trim().isEmpty) return;
@@ -694,16 +705,13 @@ class _NeighborSheet extends ConsumerWidget {
 
   Future<void> _remove(BuildContext context, WidgetRef ref, SocialNeighbor neighbor) async {
     final l10n = context.l10n;
-    final choice = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        content: Text(l10n.porchNeighborRemoveBody(neighbor.card.fishName)),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(dialog).pop(), child: Text(l10n.commonCancel)),
-          TextButton(onPressed: () => Navigator.of(dialog).pop(true), child: Text(l10n.porchNeighborBlock)),
-          TextButton(onPressed: () => Navigator.of(dialog).pop(false), child: Text(l10n.porchNeighborRemove)),
-        ],
-      ),
+    final choice = await showCompanionPick<bool>(
+      context,
+      title: l10n.porchNeighborRemoveBody(neighbor.card.fishName),
+      options: [
+        CompanionPick(false, l10n.porchNeighborRemove, danger: true),
+        CompanionPick(true, l10n.porchNeighborBlock, danger: true),
+      ],
     );
     if (choice == null || !context.mounted) return;
     final social = ref.read(companionSocialProvider.notifier);
@@ -773,9 +781,7 @@ class _NeighborSheet extends ConsumerWidget {
                 TextButton.icon(
                   onPressed: () => porchAction(
                     context,
-                    () => ref
-                        .read(companionSocialProvider.notifier)
-                        .setPinned(fishId, pinned: !neighbor.pinned),
+                    () => ref.read(companionSocialProvider.notifier).setPinned(fishId, pinned: !neighbor.pinned),
                   ),
                   icon: Icon(neighbor.pinned ? AppIcons.pinActive : AppIcons.pin, size: 16),
                   label: Text(neighbor.pinned ? l10n.porchNeighborUnpin : l10n.porchNeighborPin),

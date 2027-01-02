@@ -78,6 +78,22 @@ class RuntimeWaiterTest {
         }
     }
 
+    @Test fun aScrollWithSparseNativeTextWaitsForTheNextFrameBeforeOcr() {
+        fun settle(scrolled: Boolean, rows: Int): RuntimeWaitResult<String> {
+            val before = observation("start", rows)
+            val baseline = ActionObservations(before, before, scrolled).waitBaseline
+            val clock = Clock(listOf(Event(20, "moving"), Event(200, "resting")), "start")
+            return RuntimeWaiter(clock).await(since = 0, firstMs = 1_500, quietMs = 300, timeoutMs = 3_000,
+                cancelled = { false }, read = clock::read, ready = { true }, same = { a, b -> a == b },
+                changed = { baseline != null && !observation(it, rows).sameState(baseline) })
+        }
+        val scroll = settle(scrolled = true, rows = 1)
+        assertEquals("resting", scroll.value)
+        assertEquals(500L, scroll.waitMs)
+        assertEquals(120L, settle(scrolled = false, rows = 1).waitMs)
+        assertEquals(120L, settle(scrolled = true, rows = 5).waitMs)
+    }
+
     @Test fun aChangedRowOnANonRepeatedPageAlsoRetainsTheOriginalQuietWindow() {
         val policy = CollectionWaitPolicy(repeatedPage = false)
         val clock = Clock(listOf(Event(20, "first item|placeholder"), Event(200, "first item|second item")), "first item")

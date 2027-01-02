@@ -6,7 +6,7 @@
 //      no longer exists on disk (never normal project dirs, never still-existing dirs).
 import { readFile, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { dshLogs, readDshLog } from './dsh-history.js';
 
 const MAX_PROMPT_TITLE_CHARS = 80;
@@ -125,9 +125,10 @@ async function enrichDshRows(rawRows, home, cache) {
       || firstPrompt
       || (row.title?.source === 'fallback' ? '' : (row.title?.text ?? ''));
     const createdAt = positiveTimestamp(row.createdAt) ?? positiveTimestamp(record?.identity?.createdAt);
-    const updatedAt = positiveTimestamp(r?.sessionListMetadata?.val?.lastPromptAt)
-      ?? positiveTimestamp(r?.timeContext?.val?.lastMessageTime)
-      ?? positiveTimestamp(record?.identity?.createdAt)
+    const activity = r?.sessionListMetadata?.val;
+    const updatedAt = positiveTimestamp(Math.max(
+      positiveTimestamp(activity?.lastPromptAt) ?? 0, positiveTimestamp(activity?.lastReplyAt) ?? 0,
+    )) ?? positiveTimestamp(r?.timeContext?.val?.lastMessageTime)
       ?? positiveTimestamp(row.updatedAt);
     const model = modelNameOf(r?.modelSelection?.val?.lastUsed)
       ?? modelNameOf(r?.compactionAnsweredRoute?.val?.model)
@@ -136,6 +137,8 @@ async function enrichDshRows(rawRows, home, cache) {
   }));
   const kept = enriched.filter(row => row !== null);
   await fillDshMetadata(home, kept, cache);
+  // Creation time is a last resort, after the ACP timestamp and log mtime.
+  for (const row of kept) row.updatedAt ??= row.createdAt;
   kept.sort((a, b) => {
     if (a.updatedAt === undefined && b.updatedAt === undefined) return 0;
     if (a.updatedAt === undefined) return 1;
@@ -171,6 +174,27 @@ async function dropDeadTempRows(rows, tempRoots) {
   return rows.filter((_, index) => keep[index]);
 }
 
+// agy reports URI paths in session/list. Cached conversations from older
+// clients may still carry that spelling when they resume directly.
+export async function agyWorkspace(cwd, platform = process.platform) {
+  if (!cwd) return cwd;
+  const windows = platform === 'win32';
+  if (windows) {
+    if (!/^\/[a-z](?:%3a|:)\//i.test(cwd)) return cwd;
+    cwd = cwd.slice(1).replace(/^([a-z])(?:%3a|:)/i, (_, drive) => drive.toUpperCase() + ':');
+  } else {
+    if (!cwd.includes('%') || await stat(cwd).then(() => true, () => false)) return cwd;
+  }
+  try {
+    // A directory component stays a single component after decoding.
+    cwd = cwd.split('/').map(part => {
+      const decoded = decodeURIComponent(part);
+      return decoded === '..' || decoded.includes('/') || (windows && decoded.includes('\\')) ? part : decoded;
+    }).join('/');
+  } catch { /* literal percent */ }
+  return windows ? win32.normalize(cwd) : cwd;
+}
+
 function mapRow(row) {
   return {
     id: row.id,
@@ -186,6 +210,9 @@ export async function normalizeCatalogRows(rawRows, { backendId, cwd, dshHome, d
   let rows = backendId === 'acp:dsh'
     ? await enrichDshRows(rawRows, dshStoreHome(dshHome), dshCache ?? new Map())
     : rawRows.map(mapRow);
+  if (backendId === 'acp:agy') {
+    await Promise.all(rows.map(async row => { row.cwd = await agyWorkspace(row.cwd); }));
+  }
   if (typeof backendId === 'string' && backendId.startsWith('acp:') && !cwd) {
     rows = await dropDeadTempRows(rows, tempRoots);
   }

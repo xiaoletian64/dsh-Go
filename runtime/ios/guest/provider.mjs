@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { guestMetadataView, guestInstallRequiredMessage, guestSuspendedMessage } from './metadata.mjs';
+import { guestMetadataView, guestFaultedMessage, guestInstallRequiredMessage, guestSuspendedMessage } from './metadata.mjs';
 import { SerialGuestChannel } from './channel.mjs';
 import { GuestPaths, guestEnvironment } from './paths.mjs';
 
@@ -40,6 +40,7 @@ export class GuestProvider {
     if (decision.route === 'unsupported') return fail(unsupported, 2);
     const metadata = this.metadata;
     if (metadata.suspended) return fail(guestSuspendedMessage, 126);
+    if (metadata.state === 'faulted') return fail(guestFaultedMessage, 126);
     if (!this.#queue) return fail(guestUnavailableMessage, 127);
     if (this.#readMetadata) {
       if (metadata.installed !== 'present') return fail(metadata.installed === 'absent' ? guestInstallRequiredMessage :

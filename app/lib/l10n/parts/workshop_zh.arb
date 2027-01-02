@@ -79,7 +79,7 @@
       }
     }
   },
-  "workshopInstalledWithdrawn": "你装的这个版本已经被撤回。它还能用；有新版本就更新，没有的话建议卸载。",
+  "workshopInstalledWithdrawn": "这个版本已撤回，还能用。有新版就更新，没有就建议卸载。",
   "workshopPhasePreparing": "正在准备…",
   "workshopPhaseDownloading": "正在下载",
   "workshopPhaseVerifying": "正在校验…",
@@ -107,7 +107,7 @@
   "workshopThemePreviewLight": "浅色",
   "workshopThemePreviewDark": "深色",
   "workshopThemePreviewApplyApp": "应用到全 App 试看",
-  "workshopThemePreviewApplyHint": "仅内存试看，不写入主题库；关闭预览自动还原。",
+  "workshopThemePreviewApplyHint": "只是试看，关闭后自动还原",
   "workshopThemePreviewStop": "结束预览",
   "workshopThemePreviewInstall": "直接安装",
   "workshopThemePreviewActiveBanner": "正在全 App 试看，关闭后自动还原",
@@ -115,7 +115,7 @@
   "workshopInstallCancelled": "已取消，没有改动本机的内容。",
   "workshopInstallBusy": "上一个安装或卸载还没结束，等它完成再试。",
   "workshopReplaceTitle": "覆盖本机已有的？",
-  "workshopReplaceMessage": "本机已有非本工坊条目安装的同名资源。\n\n继续将用「{title}」覆盖它，且无法恢复。",
+  "workshopReplaceMessage": "本机有一个同名的，会被「{title}」覆盖，不能恢复。",
   "@workshopReplaceMessage": {
     "placeholders": {
       "title": {
@@ -128,7 +128,10 @@
   "workshopErrorNetwork": "网络不通，稍后再试。",
   "workshopErrorTimeout": "请求超时，稍后再试。",
   "workshopErrorServer": "工坊服务暂时异常，稍后再试。",
+  "workshopErrorCapacity": "工坊服务器满了，过些时候再试。",
   "workshopErrorRateLimited": "操作太频繁了，过一会儿再试。",
+  "workshopErrorBadCatalog": "工坊目录格式有误，暂时无法更新。",
+  "workshopErrorCatalogRollback": "收到的目录比现在的旧，已保留原目录。",
   "workshopErrorBadData": "工坊返回数据异常，已忽略，请稍后再试。",
   "workshopErrorCatalogChanged": "这个作品刚刚有变化，请刷新后再看。",
   "workshopErrorNotFound": "找不到这个作品了，可能已经下架。",
@@ -141,8 +144,8 @@
   "workshopErrorStorage": "没能读写手机上的文件。",
   "workshopErrorIntegrity": "文件校验不通过，已丢弃，请重试。",
   "workshopErrorDowngrade": "本机已是更新版本，不支持降级。",
-  "workshopErrorRuntimeMissing": "请先在「伙伴小屋」邀请一位角色，再安装其他伙伴。",
-  "workshopErrorReadersBusy": "她正在使用中，先退出「伙伴小屋」或关闭悬浮窗再试。",
+  "workshopErrorRuntimeMissing": "先在「伙伴小屋」邀请一位角色，再来安装。",
+  "workshopErrorReadersBusy": "她正在使用中。退出「伙伴小屋」或关闭悬浮窗后再试。",
   "workshopErrorInstallRecord": "本机安装记录不匹配，未做更改。",
   "workshopErrorOtherOrigin": "这是从别的工坊装的。",
   "workshopErrorSignIn": "需要先登录 GitHub 账号。",
@@ -171,19 +174,19 @@
     }
   },
   "workshopDisclosureTitle": "让工坊核对你的 GitHub 身份",
-  "workshopDisclosureLead": "投稿、管理投稿或举报需确认身份。你的 GitHub 登录凭据会发给下方工坊服务，由它向 GitHub 核对账号。",
+  "workshopDisclosureLead": "工坊要确认你是谁。你的 GitHub 登录凭据会发给下面的工坊服务，由它向 GitHub 核对。",
   "workshopDisclosureWorker": "收到凭据的工坊",
   "workshopDisclosureAccount": "核对身份的账号服务",
-  "workshopDisclosureUse": "仅在投稿、管理投稿和举报时附带，工坊只用来向 GitHub 核验身份，不会保存。",
-  "workshopDisclosureKept": "凭据仅存于本机，同时记录你已同意上述两个地址；若任一地址变动会重新确认。",
+  "workshopDisclosureUse": "投稿、管理投稿和举报时发送，工坊不会保存。",
+  "workshopDisclosureKept": "凭据存在本机。上面的地址变了会再问你。",
   "workshopDisclosureStale": "地址刚刚有变化，请按现在显示的重新确认。",
   "workshopDisclosureAccept": "同意并继续",
   "workshopDisclosureDecline": "暂不",
-  "workshopDisclosureUnsaved": "这次同意已经生效，但没能记在本机，下次可能再问一遍。",
+  "workshopDisclosureUnsaved": "这次同意有效，但没能记住，下次会再问。",
   "workshopSignInTitle": "用 GitHub 登录",
-  "workshopSignInLead": "工坊用 GitHub 识别作者。本次授权仅读取公开资料（用户名和账号 ID），不会访问你的仓库。",
+  "workshopSignInLead": "工坊用 GitHub 识别作者，只读取你的公开资料。",
   "workshopSignInPreparing": "正在向 GitHub 要验证码…",
-  "workshopSignInSteps": "在 GitHub 验证页输入验证码并授权，再回到这里。",
+  "workshopSignInSteps": "在 GitHub 输入验证码并授权，再回到这里",
   "workshopSignInOpen": "复制并打开 GitHub",
   "workshopSignInCopied": "验证码已复制",
   "workshopSignInWaiting": "等你在 GitHub 上授权…",
@@ -194,7 +197,7 @@
   "workshopSignInAgain": "重新获取验证码",
   "workshopAccountLine": "GitHub 账号 {login}",
   "workshopAccountSignOut": "退出登录",
-  "workshopAccountSignedOut": "已退出。如需彻底撤销授权，请前往 GitHub 设置中的「Applications」移除。",
+  "workshopAccountSignedOut": "已退出。要彻底撤销授权，去 GitHub 设置的「Applications」移除。",
   "workshopAccountSignOutFailed": "没能退出，稍后再试。",
   "@workshopAccountLine": {
     "placeholders": {
@@ -202,5 +205,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "workshopErrorTls": "无法与工坊建立安全连接，请稍后重试或切换网络。"
 }

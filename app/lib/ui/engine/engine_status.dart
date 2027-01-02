@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
+import '../../performance/refresh_rate.dart';
 import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../common/status_dot.dart';
@@ -14,6 +15,14 @@ import '../theme/theme.dart';
 bool isLocalStartupFailure(RuntimeStatus status) =>
     (status.phase == RuntimePhase.stopping || status.phase == RuntimePhase.error) &&
     (status.error?.trim().startsWith('start failed:') ?? false);
+
+/// A failed attempt can remain in diagnostics while the next one is queued.
+String? engineStartingDetail(RuntimeStatus status, L10n l10n) {
+  if (status.inSafeMode) return l10n.phoneEngineStartingSafeEllipsis;
+  if (status.tidyingFiles) return l10n.phoneEngineTidyingFilesEllipsis;
+  if (status.launchSpawned && status.launchFailureReason == null) return l10n.engineWaitingForServer;
+  return null;
+}
 
 /// How the local engine's state reads in the UI. Colour is never the
 /// only signal: every dot comes with one of these labels.
@@ -66,6 +75,7 @@ class EngineStatusView {
                 FailureKind.launchFailed => appL10n.phoneFailureLaunch,
                 FailureKind.startupFailed => appL10n.phoneEngineStartupFailed,
                 FailureKind.crashedEarly || FailureKind.crashedLate => appL10n.phoneEngineCrashed,
+                FailureKind.killed when status.failure!.unconfirmedProcessExit => appL10n.engineExitUnconfirmed,
                 FailureKind.killed =>
                   status.failure!.causeUnknown ? appL10n.harmonyEngineUnclean : appL10n.phoneEngineKilled,
                 FailureKind.noSpace => appL10n.commonStorageFull,
@@ -84,34 +94,43 @@ String? humanizeRuntimeError(String? raw) {
   for (final prefix in const ['install failed: ', 'start failed: ']) {
     if (text.startsWith(prefix)) text = text.substring(prefix.length);
   }
+  if (RuntimeNotice.localized(text, appL10n) case final message?) return message;
   if (text.startsWith('runtime_upgrade_blocked:')) {
-    return switch (text.substring('runtime_upgrade_blocked:'.length)) {
+    // Older diagnostics append the bundled and installed versions after the reason.
+    final reason = text.substring('runtime_upgrade_blocked:'.length).split(',').first;
+    return switch (reason) {
       'base' => appL10n.phoneRuntimeUpgradeBase,
       'running' => appL10n.phoneRuntimeUpgradeRunning,
+      'observation_failed' => appL10n.phoneRuntimeUpgradeObservationFailed,
+      'archive_checksum' => appL10n.phoneEngineRuntimeCorrupt,
+      'archive_extract' => appL10n.phoneRuntimeArchiveExtract,
       'symlink' => appL10n.phoneRuntimeUpgradeSymlink,
       'transaction' || 'legacy_interrupted' => appL10n.phoneRuntimeUpgradeInterrupted,
       _ => appL10n.phoneRuntimeUpgradeManifest,
     };
   }
-  if (text == 'no startup token received within 180s') return appL10n.phoneStartupTokenTimeout;
+  final timeout = RegExp(r'^no startup token received within ([0-9]+)s$').firstMatch(text);
+  if (timeout != null) return appL10n.phoneStartupTokenTimeout(timeout[1]!);
   if (RegExp(r'^token seen but port [0-9]+ never accepted connections$').hasMatch(text)) {
     return appL10n.phoneStartupPortNotReady;
   }
   // l10n:keep native engine error prefix
   if (text == '存储空间不足') return appL10n.commonStorageFull;
-  // RuntimeInstaller supplies integer MB values. Unknown exception text must
-  // not be echoed just because it begins like this known native message.
-  // l10n:keep native engine error format
-  final sizes = RegExp(r'^存储空间不足：需要约 ([0-9]+) MB，当前可用 ([0-9]+) MB$').firstMatch(text);
+  // Only the two integer values can reach the UI. Older Android builds sent Chinese prose.
+  final sizes =
+      RegExp(r'^runtime_storage_insufficient:([0-9]+),([0-9]+)$').firstMatch(text) ??
+      // l10n:keep legacy native engine error format
+      RegExp(r'^存储空间不足：需要约 ([0-9]+) MB，当前可用 ([0-9]+) MB$').firstMatch(text);
   if (sizes != null) return appL10n.phoneEngineStorageDetails(sizes.group(1)!, sizes.group(2)!);
   // l10n:keep native engine checksum error marker
-  if (text.contains('校验失败')) return appL10n.phoneEngineRuntimeCorrupt;
+  if (text.startsWith('运行时包校验失败')) return appL10n.phoneEngineRuntimeCorrupt;
   if (text.contains('No space left') || text.contains('ENOSPC')) {
     return appL10n.commonStorageFull;
   }
   if (text.startsWith('DSH exited unexpectedly')) {
     return appL10n.phoneEngineExited;
   }
+  if (text == 'Compressed data is corrupt') return appL10n.phoneRuntimeArchiveExtract;
   if (text == 'runtime not installed') return appL10n.phoneEngineRuntimeMissing;
   if (text.startsWith('safe mode:')) return appL10n.phoneEngineSafeUnsupported;
   if (text.startsWith('manifest:')) return appL10n.phoneEngineRuntimeIncomplete;
@@ -197,6 +216,7 @@ class EngineRing extends StatefulWidget {
 
 class _EngineRingState extends State<EngineRing> with SingleTickerProviderStateMixin {
   late final AnimationController _loop = AnimationController(vsync: this);
+  final _passive = PassiveMotionHandle();
 
   @override
   void didChangeDependencies() {
@@ -212,7 +232,9 @@ class _EngineRingState extends State<EngineRing> with SingleTickerProviderStateM
 
   void _sync() {
     final moving = widget.tone == StatusTone.ok || widget.tone == StatusTone.busy;
-    if (!moving || AppMotion.reduced(context)) {
+    final animate = moving && !AppMotion.reduced(context);
+    _passive.setActive(animate && TickerMode.valuesOf(context).enabled);
+    if (!animate) {
       _loop
         ..stop()
         ..value = 0;
@@ -231,6 +253,7 @@ class _EngineRingState extends State<EngineRing> with SingleTickerProviderStateM
 
   @override
   void dispose() {
+    _passive.dispose();
     _loop.dispose();
     super.dispose();
   }

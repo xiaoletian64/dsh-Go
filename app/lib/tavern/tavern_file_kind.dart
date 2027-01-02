@@ -3,11 +3,61 @@
 // by asking.
 
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'tavern_st_theme.dart';
 
 enum TavernFileKind { card, preset, lorebook, regex, quickReplies, chat, stTheme, helperScripts, unknown }
+
+/// The shelf and the draft editor accept the same files. Structured formats
+/// take precedence even if the author saved a JSON card with a Markdown suffix.
+Future<({TavernFileKind kind, Uint8List bytes})> prepareTavernImport(String name, Uint8List bytes) async {
+  final kind = await detectTavernFileKind(name, bytes);
+  final lower = name.toLowerCase();
+  if (kind == TavernFileKind.unknown && (lower.endsWith('.md') || lower.endsWith('.markdown'))) {
+    final card = bytes.length > 256 * 1024
+        ? await Isolate.run(() => _markdownCard(name, bytes))
+        : _markdownCard(name, bytes);
+    if (card != null) return (kind: TavernFileKind.card, bytes: card);
+  }
+  return (kind: kind, bytes: bytes);
+}
+
+Uint8List? _markdownCard(String fileName, Uint8List bytes) {
+  final String text;
+  try {
+    text = utf8.decode(bytes);
+  } on FormatException {
+    return null;
+  }
+  if (text.trim().isEmpty || text.contains('\x00')) return null;
+  final heading = RegExp(r'^#[ \t]+(.+)$', multiLine: true).firstMatch(text)?[1]?.trim();
+  final stem = fileName.substring(0, fileName.lastIndexOf('.')).split(RegExp(r'[/\\]')).last.trim();
+  final name = heading != null && heading.isNotEmpty ? heading : stem;
+  if (name.isEmpty) return null;
+  // Keep the complete sheet as prose. Never interpret fenced code or front
+  // matter as card extensions, executable scripts, or a system prompt.
+  return utf8.encode(
+    jsonEncode({
+      'spec': 'chara_card_v3',
+      'spec_version': '3.0',
+      'data': {'name': name, 'description': text, 'first_mes': ''},
+    }),
+  );
+}
+
+/// Parsing a large preset or card just to choose an importer can stall
+/// scrolling. Binary cards and chat archives are identified without decoding.
+Future<TavernFileKind> detectTavernFileKind(String name, Uint8List bytes) async {
+  if (bytes.length > 256 * 1024) {
+    final lower = name.toLowerCase();
+    if (!lower.endsWith('.charx') && !lower.endsWith('.png') && !lower.endsWith('.jsonl')) {
+      return Isolate.run(() => tavernFileKindOf(name, bytes));
+    }
+  }
+  return tavernFileKindOf(name, bytes);
+}
 
 /// What [bytes] (a file named [name]) is.
 TavernFileKind tavernFileKindOf(String name, Uint8List bytes) {

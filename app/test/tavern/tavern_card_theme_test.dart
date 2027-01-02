@@ -235,5 +235,11 @@ void main() {
     expect((picture.path, picture.width, picture.height), (path, 4, 3));
     expect(File(path).existsSync(), isTrue); // not moved or copied
     expect(await read('${dir.path}/missing.png'), isNull);
+
+    final large = File(path).copySync('${dir.path}/large.png');
+    large.openSync(mode: FileMode.append)
+      ..truncateSync(15 * 1024 * 1024 + 1)
+      ..closeSync();
+    expect(await read(large.path), isNull, reason: 'the larger budget only applies to hand-picked wallpaper');
   });
 }

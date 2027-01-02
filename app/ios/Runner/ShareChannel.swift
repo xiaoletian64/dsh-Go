@@ -151,6 +151,32 @@ final class ShareChannel {
     return ["path": file.path, "name": file.lastPathComponent, "mime": mime, "size": size]
   }
 
+  /// The provider URL is valid only inside the callback. Size it like an incoming
+  /// share, and return the bytes directly to the draft that asked for the paste.
+  static func pasteImage(from providers: [NSItemProvider], maxBytes: Int, result: @escaping FlutterResult) {
+    guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }),
+      let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true })
+    else { return result(nil) }
+    provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+      guard let url else { return onMain { result(nil) } }
+      let manager = FileManager.default
+      let slot = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      do {
+        try manager.createDirectory(at: slot, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: slot) }
+        let mime = UTType(type)?.preferredMIMEType ?? "image/unknown"
+        let file = sized(url, mime: mime, in: slot)?.url ?? url
+        if let count = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, count > maxBytes {
+          return onMain { result(FlutterError(code: "too_large", message: nil, details: nil)) }
+        }
+        let bytes = try Data(contentsOf: file)
+        onMain { result(FlutterStandardTypedData(bytes: bytes)) }
+      } catch {
+        onMain { result(nil) }
+      }
+    }
+  }
+
   /// A re-encoded copy of a photo, which also turns HEIC into JPEG, applies the
   /// rotation and leaves the metadata behind. Nil when the original goes as it is: PNG,
   /// JPEG and WebP that fit stay untouched, GIFs keep their animation, and what can't

@@ -30,7 +30,7 @@ mixin _RefreshOnResume<T extends ConsumerStatefulWidget> on ConsumerState<T> {
         ref.invalidate(liveSystemStatusProvider);
         // 实时活动 may have just been allowed there: force-offer the running activity
         // again (bypassing native caches/dedup after returning from settings).
-        unawaited(ref.read(notifyChannelProvider).refreshLive(ref.read(livePushProvider)));
+        unawaited(refreshLiveActivity(ProviderScope.containerOf(context, listen: false)));
       },
     );
   }
@@ -361,7 +361,7 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
           children: [
             SettingsSwitchTile(
               spot: Spots.notifyDone,
-              subtitle: l10n.pluginsReplyPreview,
+              subtitle: prefs.hideDetails ? null : l10n.pluginsReplyPreview,
               value: prefs.done,
               onChanged: on ? (v) => unawaited(notifier.setDone(v)) : null,
             ),
@@ -382,6 +382,12 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
               subtitle: l10n.pluginsQuestionsDescription,
               value: prefs.question,
               onChanged: on ? (v) => unawaited(notifier.setQuestion(v)) : null,
+            ),
+            SettingsSwitchTile(
+              spot: Spots.notifyHideDetails,
+              subtitle: l10n.notifyHideDetailsHint,
+              value: prefs.hideDetails,
+              onChanged: (v) => unawaited(notifier.setHideDetails(v)),
             ),
           ],
         ),
@@ -418,6 +424,13 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
               value: prefs.live && liveSupported,
               onChanged: on && liveSupported ? (v) => unawaited(notifier.setLive(v)) : null,
             ),
+            if (!ohos && !ios && live?.canPromote == true)
+              SettingsSwitchTile(
+                spot: Spots.notifyLiveChipStatus,
+                subtitle: l10n.liveChipStatusHint,
+                value: prefs.liveChipStatus,
+                onChanged: on && prefs.live ? (v) => unawaited(notifier.setLiveChipStatus(v)) : null,
+              ),
           ],
         ),
         SettingsSection(

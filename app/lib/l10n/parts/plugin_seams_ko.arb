@@ -4,5 +4,8 @@
   "seamsOverlayNote": "채팅 화면 위에 유지되며, 메모리가 부족하면 자동으로 자리를 비워요",
   "seamsSidebarPage": "사이드바 항목",
   "seamsSettingsPage": "플러그인 설정 페이지",
-  "seamsDetailPage": "플러그인 상세 확장"
+  "seamsDetailPage": "플러그인 상세 확장",
+  "seamsChatPages": "대화에 웹 플러그인 표시",
+  "seamsChatPagesNote": "끄면 대화에 플러그인 페이지가 보이지 않아요",
+  "seamsOpenPluginPages": "플러그인 페이지 보기"
 }

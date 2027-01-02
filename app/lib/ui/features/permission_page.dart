@@ -16,8 +16,10 @@ import '../../l10n/l10n.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart';
 import '../../state/connection_state.dart';
+import '../../state/draft_store.dart';
 import '../../state/engine_settings_state.dart' show describeSettingsError;
 import '../../state/features_state.dart';
+import '../../state/new_chat_modes.dart';
 import '../../state/settings_state.dart';
 import '../../state/system_actions_state.dart';
 import '../../runtime/runtime_bridge.dart';
@@ -68,6 +70,48 @@ Future<bool> confirmPermission(BuildContext context, String value) => switch (va
   _ => Future.value(true),
 };
 
+/// A manual change supersedes only the permission still owed at the time of
+/// the pick. Keep it through cancellation or rejection, even for full access.
+Future<({DshClient client, VoidCallback? onApplied})?> confirmPermissionWrite(
+  WidgetRef ref,
+  String value,
+  String? Function() currentSession, {
+  bool asDefault = false,
+  String? selected,
+}) async {
+  final context = ref.context;
+  final owner = ref.read(chatDraftOwnerProvider);
+  final sessionId = currentSession();
+  DshClient? liveClient() {
+    final active = ref.read(activeConnectionProvider);
+    // An edited SSH or direct endpoint may still expose the old connection while loading.
+    if ((owner.host.kind == HostKind.ssh || owner.host.kind == HostKind.direct) &&
+        (active.isLoading || active.hasError)) {
+      return null;
+    }
+    return active.value?.client;
+  }
+
+  final client = liveClient();
+  if (client == null) return null;
+  bool current() =>
+      currentSession() == sessionId && ref.read(chatDraftOwnerProvider) == owner && identical(liveClient(), client);
+  VoidCallback? onApplied;
+  if (!asDefault && sessionId != null) {
+    final setups = ref.read(owedSetupsProvider.notifier);
+    await setups.ready;
+    if (!context.mounted || !current()) return null;
+    if (setups.of(owner, sessionId)?.permission case final previous?) {
+      onApplied = () => setups.settled(owner, sessionId, permission: previous);
+    } else if (value == selected) {
+      // Reaffirming the active value is useful only to replace a failed pick.
+      return null;
+    }
+  }
+  if (!await confirmPermission(context, value) || !context.mounted || !current()) return null;
+  return (client: client, onApplied: onApplied);
+}
+
 class PermissionPage extends ConsumerStatefulWidget {
   const PermissionPage({super.key, this.sessionId});
 
@@ -84,41 +128,44 @@ class _PermissionPageState extends ConsumerState<PermissionPage> {
 
   void _toast(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
-  /// Full access (and auto review) skip confirmations: ask first, like the
-  /// official picker.
-  Future<bool> _confirm(String value) => confirmPermission(context, value);
-
   Future<void> _setCurrent(String value) async {
     final sessionId = widget.sessionId;
-    final client = ref.read(activeConnectionProvider).value?.client;
-    if (sessionId == null || client == null || _busy) return;
-    if (!await _confirm(value) || !mounted) return;
+    if (sessionId == null || _busy) return;
+    final pick = await confirmPermissionWrite(ref, value, () => widget.sessionId);
+    if (pick == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final result = await client.setPermissionPreset(sessionId, value);
-      if (!result.success && mounted) _toast(context.l10n.featuresSwitchFailed);
+      final result = await pick.client.setPermissionPreset(sessionId, value);
+      if (result.success) {
+        pick.onApplied?.call();
+      } else if (mounted) {
+        _toast(context.l10n.featuresSwitchFailed);
+      }
     } catch (e) {
       if (mounted) _toast(featureErrorText(context.l10n.featuresSwitchFailed, e));
     } finally {
-      ref.invalidate(permissionStateProvider(sessionId));
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        ref.invalidate(permissionStateProvider(sessionId));
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _setDefault(String value, int? revision) async {
-    final owner = ref.read(activeHostProvider);
-    final client = ref.read(activeConnectionProvider).value?.client;
     final state = ref.read(permissionStateProvider(widget.sessionId)).value;
     final allowed = state?.defaultOptions ?? state?.options.where((o) => o.value != 'auto');
-    if (client == null || _busy || revision == null || allowed?.any((o) => o.value == value) != true) return;
-    if (!await _confirm(value) || !mounted || ref.read(activeHostProvider) != owner) return;
+    if (_busy || revision == null || allowed?.any((o) => o.value == value) != true) return;
+    final pick = await confirmPermissionWrite(ref, value, () => widget.sessionId, asDefault: true);
+    if (pick == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final problem = await writePermissionDefault(ref, client, value, revision);
+      final problem = await writePermissionDefault(ref, pick.client, value, revision);
       if (problem != null && mounted) _toast(problem);
     } finally {
-      ref.invalidate(permissionStateProvider(widget.sessionId));
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        ref.invalidate(permissionStateProvider(widget.sessionId));
+        setState(() => _busy = false);
+      }
     }
   }
 

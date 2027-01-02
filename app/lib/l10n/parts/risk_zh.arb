@@ -32,11 +32,10 @@
     }
   },
   "riskPetOverlayTitle": "显示在其他应用上层？",
-  "riskPetOverlayBody": "在系统设置给 DSH Go 开「显示在其他应用上层」，宠物就能跨 App 出现。",
+  "riskPetOverlayBody": "需要在系统设置里允许 DSH Go「显示在其他应用上层」。",
   "riskPetOverlayAction": "去设置",
   "askAiTooltip": "问 AI",
   "askAiHelpTitle": "使用帮助",
-  "askAiHelpSubtitle": "不懂的地方，问 AI",
   "askAiAboutApp": "关于 DSH Go App：{question}",
   "@askAiAboutApp": {
     "placeholders": {

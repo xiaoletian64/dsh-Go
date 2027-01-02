@@ -677,7 +677,7 @@ class FakeHostLink implements DshMuxLink {
 
 /// [RelayBackend] whose Host connections go to [host] through a metered
 /// fake tunnel, with the mux options of `DshRemoteRelayBackend`.
-class TrafficRelayBackend implements RelayBackend {
+class TrafficRelayBackend extends RelayBackend {
   TrafficRelayBackend(this.host);
 
   final FakeHost host;

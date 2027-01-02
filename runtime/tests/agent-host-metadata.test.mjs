@@ -16,21 +16,21 @@ function view(hub, key) {
   return { model, title, events };
 }
 
-async function fixture(t, seed) {
+async function fixture(t, seed, backendId = 'codex') {
   const root = mkdtempSync(join(tmpdir(), 'agent-metadata-'));
   const listeners = new Set();
   const session = {
-    ref: { backendId: 'codex', sessionId: 's1' }, cwd: '/w', status: 'idle', capabilities: {},
+    ref: { backendId, sessionId: 's1' }, cwd: '/w', status: 'idle', capabilities: {},
     history: async () => seed,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     emit(batch) { for (const listener of listeners) listener(batch); },
     async dispose() { session.status = 'disposed'; },
   };
   const hub = new AgentHub({ dataRoot: root, load: async () => ({
-    claudeBackend: { id: 'claude' }, codexBackend: { id: 'codex', open: async () => session }, ACP_PRESETS: [],
+    claudeBackend: { id: 'claude', open: async () => session }, codexBackend: { id: 'codex', open: async () => session }, ACP_PRESETS: [],
   }) });
   t.after(async () => { await hub.dispose(); rmSync(root, { recursive: true, force: true }); });
-  const key = await hub.start({ backendId: 'codex', target: { kind: 'create', cwd: '/w' } });
+  const key = await hub.start({ backendId, target: { kind: 'create', cwd: '/w' } });
   return { hub, session, key };
 }
 
@@ -58,4 +58,73 @@ test('model and title survive clipping the events that set them', async t => {
   assert.ok(snapshot.events.every(event => event.type === 'notice'));
   assert.deepEqual([snapshot.model, snapshot.title], ['current', 'current title']);
   assert.deepEqual([hub.liveSessions()[0].model, hub.liveSessions()[0].title], ['current', 'current title']);
+});
+
+test('model, mode and effort use the same refreshed menu when a provider resolves a suffix', async t => {
+  const base = 'ccs-claude-demo--flash';
+  const option = { id: base + '[1m]', label: 'Flash' };
+  const { hub, session, key } = await fixture(t, [ready(base)]);
+  let listed = false;
+  session.capabilities.models = {
+    async list() { listed = true; return [option]; },
+    current: () => ({ model: listed ? option.id : base }),
+  };
+  session.capabilities.modes = {
+    list: () => listed ? [{ id: 'auto', label: 'Auto' }] : [],
+    current: () => 'default',
+  };
+  session.capabilities.effort = {
+    levels: () => listed ? [{ id: 'max', label: 'Max' }] : [],
+    current: () => 'max',
+  };
+  const caps = await hub.capabilities(key);
+  assert.equal(caps.models.current, option.id);
+  assert.deepEqual(caps.models.options, [option]);
+  assert.equal(caps.modes.options[0].id, 'auto');
+  assert.equal(caps.effort.levels[0].id, 'max');
+  assert.equal(view(hub, key).model, base); // The raw reply remains intact.
+});
+
+test('a Claude model switch returns the new model’s levels without refreshing the catalog', async t => {
+  const extended = 'ccs-claude-demo--flash[1m]';
+  const { hub, session, key } = await fixture(t, [ready('plain')], 'claude');
+  let active = 'plain';
+  session.capabilities.models = {
+    current: () => ({ model: active }),
+    async set({ model }) {
+      if (model === 'invalid') return { kind: 'refused' };
+      active = model;
+      return { kind: 'switched' };
+    },
+  };
+  const levels = [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }];
+  session.capabilities.effort = {
+    levels: () => active === extended ? levels : [],
+    current: () => active === extended ? 'low' : undefined,
+  };
+  assert.deepEqual(await hub.setModel(key, extended), { kind: 'switched', effort: { current: 'low', levels } });
+  assert.deepEqual(await hub.setModel(key, 'invalid'), { kind: 'refused' });
+  assert.deepEqual(await hub.setModel(key, 'plain'), { kind: 'switched', effort: { current: null, levels: [] } });
+});
+
+test('#4516 Codex reports model-specific levels to connected and cached pickers', async t => {
+  const { hub, session, key } = await fixture(t, [ready('extended')]);
+  const rows = { extended: ['max', 'ultra', 'persistent'], compact: ['low', 'xhigh'], plain: [] };
+  const levels = id => rows[id].map(id => ({ id, label: id }));
+  let active = 'extended';
+  session.capabilities.models = {
+    current: () => ({ model: active }),
+    list: async () => Object.keys(rows).map(id => ({ id, label: id })),
+    async set({ model }) { active = model; return { kind: 'switched' }; },
+  };
+  session.capabilities.effort = {
+    levels: () => levels(active),
+    current: () => rows[active][0],
+    forModel: ({ model }) => ({ levels: levels(model) }),
+  };
+  const { models } = await hub.capabilities(key);
+  assert.deepEqual(models.options.map(row => row.efforts), Object.keys(rows).map(levels));
+  assert.deepEqual((await hub.modelMenu('codex')).models.options, models.options);
+  assert.deepEqual(await hub.setModel(key, 'compact'), { kind: 'switched', effort: { current: 'low', levels: levels('compact') } });
+  assert.deepEqual(await hub.setModel(key, 'plain'), { kind: 'switched', effort: { current: null, levels: [] } });
 });

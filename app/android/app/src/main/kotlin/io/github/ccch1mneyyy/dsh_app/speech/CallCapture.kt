@@ -2,11 +2,14 @@ package io.github.ccch1mneyyy.dsh_app.speech
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import io.github.ccch1mneyyy.dsh_app.voice.StreamingPcm
@@ -37,10 +40,12 @@ class CallCapture(
         fun onSpeechStart(overPlayback: Boolean)
         fun onUtterance(wav: ByteArray, ms: Int)
         fun onLevel(value: Double)
+        fun onSilenced(silenced: Boolean)
         fun onError(reason: String)
     }
 
     private var record: AudioRecord? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
     private var effects = mutableListOf<AudioEffect>()
     private var thread: Thread? = null
     private var gate: TurnGate? = null
@@ -102,8 +107,10 @@ class CallCapture(
             }
         }
         val g = createGate(echoCancelled).also { it.pause = pause }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) watchSilencing(r)
         val started = runCatching { r.startRecording() }.isSuccess && r.recordingState == AudioRecord.RECORDSTATE_RECORDING
         if (!started) {
+            unwatchSilencing(r)
             g.close()
             releaseEffects()
             r.release()
@@ -116,6 +123,39 @@ class CallCapture(
         val mine = ++session
         thread = Thread({ capture(r, g, mine) }, "dsh-speech-call").also { it.start() }
         return true
+    }
+
+    // Android can keep delivering successful reads full of silence when
+    // capture policy changes. Observe only this recorder, before it starts.
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private fun watchSilencing(r: AudioRecord) {
+        val id = r.audioSessionId
+        val changes = object : AudioManager.AudioRecordingCallback() {
+            private var silenced = false
+
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                if (record !== r) return
+                val next = configs.firstOrNull { it.clientAudioSessionId == id }?.isClientSilenced ?: return
+                if (next == silenced) return
+                silenced = next
+                listener.onSilenced(next)
+            }
+        }
+        runCatching { r.registerAudioRecordingCallback({ main.post(it) }, changes) }.onSuccess {
+            recordingCallback = changes
+            // A call can start silenced without a subsequent configuration change.
+            main.post {
+                if (record === r) runCatching { r.activeRecordingConfiguration }.getOrNull()?.let {
+                    changes.onRecordingConfigChanged(listOf(it))
+                }
+            }
+        }
+    }
+
+    private fun unwatchSilencing(r: AudioRecord) {
+        val changes = recordingCallback ?: return
+        recordingCallback = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { r.unregisterAudioRecordingCallback(changes) }
     }
 
     /** The app's own voice started or stopped playing. */
@@ -225,6 +265,7 @@ class CallCapture(
         running = false
         val r = record ?: return
         record = null
+        unwatchSilencing(r)
         gate = null
         runCatching { r.stop() }
         val t = thread

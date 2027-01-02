@@ -51,6 +51,19 @@ void main() {
   });
   tearDown(() => AppLocale.use(AppLocale.zhCN));
 
+  test('a Node thread startup assertion explains the failed step without guessing the cause', () {
+    final failure = RuntimeFailure.fromMap({
+      'kind': 'launchFailed',
+      'exitCode': 255,
+      'summary': '#  Assertion failed: (0) == (uv_thread_create(t.get(), start_thread, this))',
+    })!;
+    final model = FailureCardModel.of(failure, lkgUseful: false);
+    expect(model.body, appL10n.engineThreadStartFailed);
+    expect(model.detail, failure.summary);
+    expect(model.primary, FailureAction.retry);
+    expect(model.culprits, isEmpty);
+  });
+
   test('launch failure crosses the native bridge without blaming memory or plugins', () {
     for (final safe in [false, true]) {
       final f = launchFailure(safe: safe);

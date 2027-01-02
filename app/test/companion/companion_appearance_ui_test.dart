@@ -15,6 +15,8 @@ import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/app_theme.dart';
 import 'package:dsh_app/ui/theme/backdrop.dart';
 import 'package:dsh_app/ui/theme/motion.dart';
+import 'package:dsh_app/ui/theme/surfaces.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
@@ -54,6 +56,29 @@ void main() {
     final follow = original.copyWith(accent: CompanionAccentChoice.follow);
     expect(follow.resolveAccent(AppAccent.turquoise), AppAccent.turquoise);
   });
+
+  testWidgets('the iOS stage uses the solid fallback without changing other room surfaces', (tester) async {
+    late bool normal, stage;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildDarkTheme(glassBlur: true),
+        home: Builder(
+          builder: (context) {
+            bool blurs(bool overStage) => companionRoomThemeOf(
+              context,
+              const CompanionAppearance(),
+              overStage: overStage,
+            ).extension<DshSurfaces>()!.blurEnabled;
+            normal = blurs(false);
+            stage = blurs(true);
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    expect(normal, isTrue);
+    expect(stage, defaultTargetPlatform != TargetPlatform.iOS);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   test('companionStageQuery includes backdrop=custom only when customBackdrop is enabled and not bare', () {
     expect(

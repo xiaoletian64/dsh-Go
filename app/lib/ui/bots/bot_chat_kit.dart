@@ -15,6 +15,8 @@ import '../../l10n/l10n.dart';
 import '../../state/bots_state.dart';
 import '../chat/dsh_ui/dsh_ui.dart';
 import '../chat/render/markdown_body.dart';
+import '../chat/render/markdown_image.dart';
+import '../chat/widgets/attachments.dart' show FileCard;
 import '../chat/widgets/chat_card.dart';
 import '../chat/widgets/message_actions.dart';
 import '../chat/widgets/message_selection.dart';
@@ -256,7 +258,7 @@ class BotChatFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final backdrop = this.backdrop ?? (child) => AppBackdrop(child: child);
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    final page = AnnotatedRegion<SystemUiOverlayStyle>(
       value: dshSystemOverlay(Theme.of(context).brightness),
       child: backdrop(
         Scaffold(
@@ -299,6 +301,9 @@ class BotChatFrame extends StatelessWidget {
         ),
       ),
     );
+    // A group or a card has no implicit workspace. Private replies supply
+    // their own verified session inside this scope.
+    return MarkdownImageScope(sessionId: null, child: page);
   }
 }
 
@@ -371,6 +376,9 @@ List<BotRow> transcriptRows(
   DateTime? last;
   String? speaker;
   for (final item in items) {
+    // Pending show_view is already in the answer dock. A later call can
+    // reuse an old call id, so hide only the host's explicit pending item.
+    if (item.kind == DsBotItemKind.view && item.pending) continue;
     final time = item.time;
     if (time != null && (last == null || time.difference(last) > const Duration(minutes: 15))) {
       rows.add(BotTimeRow(time));
@@ -537,6 +545,28 @@ class BotEventLine extends StatelessWidget {
         textAlign: TextAlign.center,
         style: style,
       ),
+    );
+  }
+}
+
+/// The transcript only displays cards. Without an answer or plugin scope the
+/// existing renderer keeps controls read-only and tables can still expand.
+class BotHistoryView extends StatelessWidget {
+  const BotHistoryView({super.key, required this.item});
+
+  final DsBotItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = item.title?.trim();
+    final parsed = parseDshUiPluginUncached({...?item.view, if (title != null && title.isNotEmpty) 'title': title});
+    if (parsed case DshUiParsed(:final view)) return DshUiCard(view: view);
+    final l10n = context.l10n;
+    return BotEventLine(
+      icon: AppIcons.panel,
+      text: title == null || title.isEmpty
+          ? l10n.viewUiSummaryInvalid
+          : l10n.viewLabeledValue(title, l10n.viewUiSummaryInvalid),
     );
   }
 }
@@ -717,11 +747,19 @@ class BotTypingLine extends StatelessWidget {
 
 /// The person's message.
 class BotUserMessage extends StatelessWidget {
-  const BotUserMessage({super.key, required this.text, this.pending = false, this.images = 0, this.onQuote});
+  const BotUserMessage({
+    super.key,
+    required this.text,
+    this.pending = false,
+    this.images = 0,
+    this.fileNames = const [],
+    this.onQuote,
+  });
 
   final String text;
   final bool pending;
   final int images;
+  final List<String> fileNames;
   final ValueChanged<String>? onQuote;
 
   @override
@@ -733,6 +771,14 @@ class BotUserMessage extends StatelessWidget {
       alignment: Alignment.centerRight,
       child: UserBubble(
         text: shown,
+        attachments: fileNames.isEmpty
+            ? null
+            : Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [for (final name in fileNames) FileCard(name: name)],
+              ),
         pendingLabel: pending ? l10n.botsSending : null,
         onQuote: text.trim().isEmpty ? null : onQuote,
       ),

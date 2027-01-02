@@ -3,17 +3,41 @@ package io.github.ccch1mneyyy.dsh_app.runtime
 import io.github.ccch1mneyyy.dsh_app.files.GuestFiles
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import org.json.JSONObject
+
+/** Inspect a legacy swap without touching either tree. Only log fixed names, never user paths or marker contents. */
+internal fun checkLegacyRootfs(base: File, onLog: (String) -> Unit = {}): File? {
+    fun interrupted(evidence: String): Nothing {
+        onLog("[dsh-app] legacy runtime swap interrupted: $evidence")
+        throw RuntimeUpgradeBlocked("legacy_interrupted")
+    }
+    val rootfs = File(base, "rootfs")
+    if (Files.isSymbolicLink(rootfs.toPath())) interrupted("rootfs is a symbolic link")
+    if (!Files.notExists(File(base, "home.carry").toPath(), NOFOLLOW_LINKS)) interrupted("home.carry present or unreadable")
+    val retired = File(base, "rootfs.old")
+    if (Files.notExists(retired.toPath(), NOFOLLOW_LINKS)) return null
+    if (!Files.isDirectory(retired.toPath(), NOFOLLOW_LINKS) || !rootfs.isDirectory) {
+        interrupted("rootfs.old without a complete rootfs pair")
+    }
+    // Legacy activation published its marker after restoring home and syncing, before deleting rootfs.old.
+    val marker = File(base, "rootfs.version")
+    val committed = if (Files.isRegularFile(marker.toPath(), NOFOLLOW_LINKS)) runCatching { marker.readText() }.getOrNull() else null
+    if (committed.isNullOrEmpty()) interrupted("rootfs.old with missing or unreadable rootfs.version")
+    if (committed != readRuntimeInfo(rootfs).optString("runtimeVersion")) {
+        interrupted("rootfs.old with rootfs.version different from rootfs metadata")
+    }
+    return retired
+}
 
 internal fun checkEngineCompatibility(
     baseDir: File, raw: JSONObject, version: String, abi: String,
     payloadTree: File = File(baseDir, "staging"),
+    onLog: (String) -> Unit = {},
 ): EngineUpgradeSpec {
     val rootfs = File(baseDir, "rootfs")
-    if (Files.isSymbolicLink(rootfs.toPath()) || File(baseDir, "home.carry").exists()) {
-        throw RuntimeUpgradeBlocked("legacy_interrupted")
-    }
+    val retired = checkLegacyRootfs(baseDir, onLog)
     val next = parseUpgrade(raw)
     val shipped = readRuntimeInfo(payloadTree)
     if (parseUpgrade(shipped) != next || shipped.optString("runtimeVersion") != version) {
@@ -24,28 +48,26 @@ internal fun checkEngineCompatibility(
             if (parseBaseCompatibility(shipped) != it) throw RuntimeUpgradeBlocked("manifest")
         }
     } else null
-    val previous = readRuntimeInfo(rootfs)
-    if (File(baseDir, "rootfs.old").exists()) {
-        // Legacy activation wrote this marker after restoring home and syncing data,
-        // before deleting rootfs.old. A matching marker leaves only retired-tree cleanup.
-        val committed = runCatching { File(baseDir, "rootfs.version").readText() }.getOrNull()
-        if (committed.isNullOrEmpty() || committed != previous.optString("runtimeVersion")) {
-            throw RuntimeUpgradeBlocked("legacy_interrupted")
-        }
-        File(baseDir, "rootfs.old").deleteRecursivelySafely()
+    fun incompatible(field: String): Nothing {
+        // Keep the public error stable. Never include values from user-managed files.
+        onLog("[dsh-app] runtime base check failed: $field")
+        throw RuntimeUpgradeBlocked("base")
     }
-    if (previous.optString("abi") != abi || shipped.optString("abi") != abi ||
-        osIdentity(rootfs) != (base?.osRelease ?: osIdentity(payloadTree))) throw RuntimeUpgradeBlocked("base")
+
+    val previous = readRuntimeInfo(rootfs)
+    if (previous.optString("abi") != abi || shipped.optString("abi") != abi) incompatible("abi")
+    val installedOs = osIdentity(rootfs) ?: incompatible("os-release")
+    if (installedOs != (base?.osRelease ?: osIdentity(payloadTree))) incompatible("os-release")
     if (previous.has("upgrade")) {
-        if (parseUpgrade(previous).baseId != next.baseId) throw RuntimeUpgradeBlocked("base")
+        if (parseUpgrade(previous).baseId != next.baseId) incompatible("baseId")
     } else {
         // One-time adoption of old bundles. Do not infer compatibility just
         // from rNN or Node versions. Keep Python and all user pip packages.
-        if (previous.optString("ubuntuVersion") != next.ubuntuVersion ||
-            !(if (base != null) matchesPython(rootfs, base.python3Sha256) else samePython(rootfs, payloadTree))) {
-            throw RuntimeUpgradeBlocked("base")
-        }
+        if (previous.optString("ubuntuVersion") != next.ubuntuVersion) incompatible("ubuntuVersion")
+        val pythonMatches = if (base != null) matchesPython(rootfs, base.python3Sha256) else samePython(rootfs, payloadTree)
+        if (!pythonMatches) incompatible("python3")
     }
+    retired?.deleteRecursivelySafely()
     return next
 }
 
@@ -98,23 +120,22 @@ private fun parseUpgrade(json: JSONObject): EngineUpgradeSpec = try {
     throw RuntimeUpgradeBlocked("manifest")
 }
 
-private fun osIdentity(tree: File): List<String> = try {
-    val file = File(tree, "etc/os-release").takeIf { it.isFile }
-        ?: io.github.ccch1mneyyy.dsh_app.files.GuestFiles.resolve(
-            tree, "/etc/os-release", PhoneStorage.GUEST_PATH,
-        )
-        ?: throw RuntimeUpgradeBlocked("base")
-    val rows = file.readLines()
-    listOf("ID", "VERSION_ID").map { key ->
-        rows.single { it.startsWith("$key=") }.substringAfter('=').trim().trim('"', '\'')
+private fun osIdentity(tree: File): List<String>? = try {
+    GuestFiles.resolve(tree, "/etc/os-release", PhoneStorage.GUEST_PATH)?.readLines()?.let { rows ->
+        listOf("ID", "VERSION_ID").map { key ->
+            rows.single { it.startsWith("$key=") }.substringAfter('=').trim().trim('"', '\'')
+        }
     }
 } catch (_: Exception) {
-    throw RuntimeUpgradeBlocked("base")
+    null
 }
 
 private fun pythonDigest(tree: File): List<Byte> {
     val hash = MessageDigest.getInstance("SHA-256")
-    File(tree, "opt/python/bin/python3").inputStream().use { input ->
+    // A legacy interpreter can already live in tawc's hard-link store.
+    val python = GuestFiles.resolve(tree, "/opt/python/bin/python3", PhoneStorage.GUEST_PATH)
+        ?: throw RuntimeUpgradeBlocked("base")
+    python.inputStream().use { input ->
         val buffer = ByteArray(65536)
         while (true) {
             val count = input.read(buffer)

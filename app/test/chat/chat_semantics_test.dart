@@ -167,7 +167,7 @@ void main() {
           body: Column(
             children: [
               const UserBubble(text: '我的问题'),
-              AssistantMessage(item: assistant(2, '## 步骤\n\n回答')),
+              AssistantMessage(item: assistant(2, '## 步骤\n\n第一段回答\n\n第二段回答')),
             ],
           ),
         ),
@@ -178,6 +178,10 @@ void main() {
     expect(user.flagsCollection.isHeader, isTrue);
     final heading = tester.getSemantics(find.bySemanticsLabel('步骤'));
     expect(heading.flagsCollection.isHeader, isTrue);
+    expect(heading.getSemanticsData().headingLevel, 2);
+    final first = tester.getSemantics(find.bySemanticsLabel('第一段回答'));
+    final second = tester.getSemantics(find.bySemanticsLabel('第二段回答'));
+    expect(first.id, isNot(second.id));
     final root = find.descendant(
       of: find.byType(AssistantMessage),
       matching: find.byWidgetPredicate((w) => w is Semantics && w.container && w.explicitChildNodes),

@@ -34,7 +34,18 @@ void main() {
       expect(find.text('84%'), findsOneWidget);
       expect(find.text('840 / 1K'), findsOneWidget);
 
+      await show(
+        const SessionUsage(pressureTokens: 840, contextWindow: 1000, cacheRead: 75, uncachedInput: 10, cacheWrite: 15),
+      );
+      expect(find.text('75%'), findsOneWidget);
+      expect(tester.widgetList<UsageBar>(find.byType(UsageBar)).map((bar) => bar.fraction), [0.84, if (!sheet) 0.75]);
+
+      await show(const SessionUsage(uncachedInput: 2));
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.byType(UsageBar), sheet ? findsNothing : findsOneWidget);
+
       await show(const SessionUsage(contextWindow: 1000));
+      expect(find.byType(UsageBar), findsNothing);
       expect(find.text('0%'), findsNothing);
       expect(find.text('0 / 1K'), findsNothing);
     });

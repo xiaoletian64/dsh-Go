@@ -62,5 +62,7 @@
   "pluginConfigNameWorktree": "工作树管理",
   "pluginConfigNameWorktreeTools": "工作树工具",
   "pluginConfigNameRalphWorkflow": "工作流引擎",
-  "pluginConfigNameRalphTools": "Ralph 工具"
+  "pluginConfigNameRalphTools": "Ralph 工具",
+  "pluginConfigShortcut": "插件设置",
+  "pluginConfigRelayHint": "在网页版的插件列表里选它"
 }

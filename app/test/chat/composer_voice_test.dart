@@ -13,9 +13,11 @@ import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
 import 'package:dsh_app/ui/chat/voice/voice_widgets.dart';
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
+import 'package:dsh_app/ui/chat/widgets/live_clock.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/composer_fakes.dart';
@@ -55,6 +57,8 @@ class _Rig {
     bool running = false,
     bool busy = false,
     bool withFooter = false,
+    bool holdEmptyFieldToTalk = true,
+    bool sendVoiceOnRelease = false,
   }) async {
     usePhoneView(tester);
     addTearDown(voice.dispose);
@@ -76,6 +80,8 @@ class _Rig {
                   onStop: () {},
                   leading: AttachButton(onPressed: () {}),
                   voice: voice,
+                  holdEmptyFieldToTalk: holdEmptyFieldToTalk,
+                  canSendVoiceOnRelease: () => sendVoiceOnRelease,
                 ),
               ),
             ],
@@ -135,6 +141,29 @@ void main() {
     await tester.pump();
     expect(rig.bridge.calls, ['permission', 'recognizer', 'stop']);
     expect(rig.voice.phase, VoicePhase.transcribing);
+    rig.bridge.emit(const VoiceEnd());
+    await _settle(tester);
+  });
+
+  testWidgets('disabling field dictation restores paste and leaves the mic shortcut available', (tester) async {
+    final rig = _Rig();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.hasStrings') return {'value': true};
+      if (call.method == 'Clipboard.getData') return {'text': '粘贴内容'};
+      return null;
+    });
+    await rig.pump(tester, holdEmptyFieldToTalk: false);
+    await tester.longPress(find.byType(TextField));
+    await _settle(tester);
+    expect(rig.bridge.calls, isEmpty);
+    await tester.tap(find.text('粘贴'));
+    await _settle(tester);
+    expect(rig.input.text, '粘贴内容');
+    rig.input.clear();
+    await _settle(tester);
+    await tester.longPress(_mic);
+    await _settle(tester);
+    expect(rig.bridge.calls, ['permission', 'recognizer', 'stop']);
     rig.bridge.emit(const VoiceEnd());
     await _settle(tester);
   });
@@ -205,6 +234,150 @@ void main() {
       expect(rig.bridge.calls, isEmpty);
     });
   }
+
+  testWidgets('sliding up while holding the mic discards provisional dictation', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester);
+    final touch = await tester.startGesture(tester.getCenter(_mic));
+    await tester.pump(const Duration(milliseconds: 600));
+    rig.bridge.emit(const VoicePartial('先看'));
+    await _settle(tester);
+    expect(rig.input.text, '先看');
+    await touch.moveBy(const Offset(0, -90));
+    await touch.up();
+    await _settle(tester);
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.bridge.calls, ['permission', 'recognizer', 'cancel']);
+    expect(rig.input.text, isEmpty);
+    expect(rig.sent, 0);
+  });
+
+  for (final end in ['send', 'draft', 'swipe', 'pause', 'edit']) {
+    testWidgets('system final before release still respects the gesture: $end', (tester) async {
+      final rig = _Rig();
+      await rig.pump(tester, sendVoiceOnRelease: end != 'draft');
+      final touch = await tester.startGesture(tester.getCenter(end == 'draft' ? find.byType(TextField) : _mic));
+      await tester.pump(const Duration(milliseconds: 600));
+      rig.bridge.emit(const VoicePartial('提前'));
+      rig.bridge.emit(const VoiceFinal('提前完成'));
+      rig.bridge.emit(const VoiceEnd());
+      await _settle(tester);
+      expect(rig.input.text, '提前完成');
+      expect(rig.sent, 0);
+      if (end == 'swipe') await touch.moveBy(const Offset(0, -90));
+      if (end == 'pause') rig.voice.didChangeAppLifecycleState(AppLifecycleState.paused);
+      if (end == 'edit') rig.input.text = '保留手动修改';
+      await touch.up();
+      await _settle(tester);
+      expect(rig.sent, end == 'send' ? 1 : 0);
+      expect(
+        rig.input.text,
+        switch (end) {
+          'swipe' || 'pause' => '',
+          'edit' => '保留手动修改',
+          _ => '提前完成',
+        },
+      );
+      expect(rig.voice.phase, VoicePhase.idle);
+      expect(rig.input.provisional, TextRange.empty);
+      expect(rig.bridge.calls, ['permission', 'recognizer']);
+    });
+  }
+
+  for (final (event, sends) in <(VoiceEvent, bool)>[
+    (const VoiceFinal('确定内容'), true),
+    (const VoiceFinal(''), false),
+    (const VoiceEnd(), false),
+    (const VoiceError(5), false),
+  ]) {
+    testWidgets('release sends only a final result after opt-in: $event $sends', (tester) async {
+      final rig = _Rig();
+      await rig.pump(tester, sendVoiceOnRelease: true);
+      final touch = await tester.startGesture(tester.getCenter(_mic));
+      await tester.pump(const Duration(milliseconds: 600));
+      rig.bridge.emit(const VoicePartial('预览'));
+      await _settle(tester);
+      await touch.up();
+      expect(rig.sent, 0);
+      rig.bridge.emit(event);
+      await _settle(tester);
+      expect(rig.voice.phase, VoicePhase.idle);
+      expect(rig.input.text, sends ? '确定内容' : '预览');
+      expect(rig.sent, sends ? 1 : 0);
+    });
+  }
+
+  testWidgets('a whitespace-only final keeps the last partial without auto-sending', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester, sendVoiceOnRelease: true);
+    final touch = await tester.startGesture(tester.getCenter(_mic));
+    await tester.pump(const Duration(milliseconds: 600));
+    rig.bridge.emit(const VoicePartial('稍后修改'));
+    await _settle(tester);
+    await touch.up();
+    rig.bridge.emit(const VoiceFinal(' \n '));
+    await _settle(tester);
+    expect(rig.input.text, '稍后修改');
+    expect(rig.input.provisional, TextRange.empty);
+    expect(rig.sent, 0);
+  });
+
+  testWidgets('empty partials do not erase speech or resurrect a cancelled recording', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester);
+    await tester.tap(_mic);
+    await _settle(tester);
+    rig.bridge.emit(const VoicePartial('不要复用'));
+    rig.bridge.emit(const VoicePartial('   '));
+    await _settle(tester);
+    expect(rig.input.text, '不要复用');
+    await tester.tap(_cancel);
+    await _settle(tester);
+    expect(rig.input.text, isEmpty);
+    await tester.tap(_mic);
+    await _settle(tester);
+    rig.bridge.emit(const VoicePartial(''));
+    rig.bridge.emit(const VoiceEnd());
+    await _settle(tester);
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.input.text, isEmpty);
+    expect(rig.sent, 0);
+  });
+
+  testWidgets('release does not send a draft edited during recognition', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester, sendVoiceOnRelease: true);
+    await tester.longPress(_mic);
+    rig.input.text = '改主意了';
+    rig.bridge.emit(const VoiceFinal('旧语音'));
+    await _settle(tester);
+    expect(rig.input.text, '改主意了');
+    expect(rig.sent, 0);
+  });
+
+  testWidgets('#1228 a held microphone shows elapsed time even as words replace the hint', (tester) async {
+    final oldClock = runClock;
+    addTearDown(() => runClock = oldClock);
+    var now = DateTime(2026, 12, 1);
+    runClock = () => now;
+    final rig = _Rig();
+    await rig.pump(tester);
+    final touch = await tester.startGesture(tester.getCenter(_mic));
+    await tester.pump(const Duration(milliseconds: 600));
+    await _settle(tester);
+    expect(find.text('0:00'), findsOneWidget);
+    rig.bridge.emit(const VoicePartial('先看'));
+    now = now.add(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('0:02'), findsOneWidget);
+    expect(rig.input.text, '先看');
+    await touch.up();
+    await _settle(tester);
+    expect(find.text('0:02'), findsNothing);
+    rig.bridge.emit(const VoiceFinal('先看一下'));
+    await _settle(tester);
+    expect(rig.sent, 0);
+  });
 
   testWidgets('holding the mic talks until release, as the field does', (tester) async {
     final rig = _Rig();
@@ -315,6 +488,27 @@ void main() {
     expect(_mic, findsNothing);
   });
 
+  testWidgets('the first character in a focused empty field does not stop tap dictation', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester);
+    await tester.tap(find.byType(TextField));
+    await _settle(tester);
+    await tester.tap(_mic);
+    await _settle(tester);
+    rig.bridge.emit(const VoicePartial('帮'));
+    await _settle(tester);
+    expect(rig.input.text, '帮');
+    expect(rig.voice.phase, VoicePhase.listening);
+    expect(_stop, findsOneWidget);
+    expect(rig.bridge.calls, ['permission', 'recognizer']);
+    rig.bridge.emit(const VoicePartial('帮我'));
+    await _settle(tester);
+    rig.bridge.emit(const VoiceFinal('帮我看一下'));
+    await _settle(tester);
+    expect(rig.input.text, '帮我看一下');
+    expect(rig.sent, 0);
+  });
+
   testWidgets('system recognizer: partials stream in, the final stays', (tester) async {
     final rig = _Rig();
     await rig.pump(tester);
@@ -388,6 +582,29 @@ void main() {
     expect(find.text('没有听清，再说一次'), findsOneWidget);
     expect(rig.input.text, '');
     expect(rig.voice.phase, VoicePhase.idle);
+  });
+
+  testWidgets('an unheard message leaves the field and microphone free to retry', (tester) async {
+    final rig = _Rig();
+    await rig.pump(tester);
+    await tester.tap(_mic);
+    await _settle(tester);
+    rig.bridge.emit(const VoiceError(7));
+    await _settle(tester);
+    final note = find.text('没有听清，再说一次');
+    final card = find.descendant(of: find.byType(SnackBar), matching: find.byType(Material)).first;
+    expect(tester.getBottomLeft(card).dy, lessThan(tester.getTopLeft(find.byType(Composer)).dy));
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+    await tester.tap(_mic);
+    await _settle(tester);
+    expect(rig.voice.phase, VoicePhase.listening);
+    expect(note, findsOneWidget);
+    await tester.tap(note);
+    await _settle(tester);
+    expect(note, findsNothing);
+    await rig.voice.cancel();
   });
 
   testWidgets('permission: denied explains, blocked offers Settings', (tester) async {

@@ -11,6 +11,12 @@ import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
+/// A dismissed page stays mounted throughout the back animation. A late
+/// acknowledgement must not dismiss the page the user returned to.
+void closeProviderPage(BuildContext context, [Object? result]) {
+  if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop(result);
+}
+
 /// Dot colour + one word for a provider's state.
 class ProviderHealthView {
   const ProviderHealthView(this.tone, this.label);

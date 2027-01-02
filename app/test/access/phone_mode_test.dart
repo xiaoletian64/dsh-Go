@@ -96,8 +96,8 @@ void main() {
       expect(find.text('这些仍由你来操作'), findsOneWidget);
       expect(
         find.text(
-          '系统设置和权限页面、密码和验证码、DSH Go 自身仍由你来操作；银行、支付类 App 默认不碰，可在设置里调整。\n'
-          '如需让 AI 操作系统设置、密码等，可在 设置 › 手机操控 › 解除限制 中开启。',
+          '系统设置、密码和验证码、DSH Go 自身仍由你操作。银行、支付类 App 默认不碰。\n'
+          '想让 AI 操作这些，到「设置 › 手机操控 › 解除限制」开启。',
         ),
         findsOneWidget,
       );

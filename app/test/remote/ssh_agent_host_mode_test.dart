@@ -581,6 +581,56 @@ void main() {
   });
 
   group('ensureSshHostKeyPinned', () {
+    testWidgets('cancelling a pending fingerprint read closes the transport and ignores its late result', (
+      tester,
+    ) async {
+      final server = FakeSshServer();
+      final unpinned = sampleSsh.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null);
+      final pending = Completer<void>();
+      var cancelled = false;
+      bool? result;
+      late WidgetRef capturedRef;
+      await tester.pumpWidget(
+        testApp(
+          Consumer(
+            builder: (context, ref, _) {
+              capturedRef = ref;
+              return Scaffold(
+                body: TextButton(
+                  onPressed: () async => result = await ensureSshHostKeyPinned(context, ref, unpinned),
+                  child: const Text('read'),
+                ),
+              );
+            },
+          ),
+          overrides: [
+            secretStoreProvider.overrideWithValue(MemorySecretStore()),
+            sshTransportFactoryProvider.overrideWithValue((params, verify) async {
+              unawaited(params.cancelled?.then((_) => cancelled = true));
+              await pending.future;
+              return server.connect(params, verify);
+            }),
+          ],
+        ),
+      );
+      final hosts = capturedRef.read(hostsProvider.notifier);
+      await hosts.ready;
+      await hosts.saveSsh(unpinned);
+      await tester.tap(find.text('read'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('正在读取主机指纹…'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(cancelled, isTrue);
+      expect(result, isFalse);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(HostKeyDialog), findsNothing);
+      expect(server.transports, isEmpty);
+      expect(capturedRef.read(hostsProvider).sshById(unpinned.id)?.hostKeyFingerprint, isNull);
+    });
+
     testWidgets('returns true immediately when already pinned, and prompts+pins when unpinned', (tester) async {
       final server = FakeSshServer();
       final unpinned = sampleSsh.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null);
@@ -627,10 +677,20 @@ void main() {
       expect(alreadyPinnedResult, isTrue);
       expect(server.connects, isEmpty);
 
+      server.failNext.add(const HostLinkError(HostLinkErrorKind.unreachable, 'SSH 握手超时'));
+      await tester.tap(find.text('unpinned'));
+      await tester.pumpAndSettle();
+      expect(find.text('SSH 握手超时'), findsOneWidget);
+      expect(find.text('正在读取主机指纹…'), findsNothing);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(promptedResult, isFalse);
+      expect(capturedRef.read(hostsProvider).sshById(unpinned.id)?.hostKeyFingerprint, isNull);
+
       await tester.tap(find.text('unpinned'));
       await tester.pumpAndSettle();
       expect(find.byType(HostKeyDialog), findsOneWidget);
-      await tester.tap(find.byType(FilledButton));
+      await tester.tap(find.widgetWithText(FilledButton, '信任并连接'));
       await tester.pumpAndSettle();
 
       expect(promptedResult, isTrue);

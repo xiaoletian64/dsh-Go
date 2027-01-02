@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:dsh_client/dsh_client.dart' show CompanionScreenImage;
+import 'package:dsh_client/dsh_client.dart' show CompanionImageLimits, CompanionScreenImage;
 import 'package:flutter/services.dart';
 
 import 'companion_light.dart';
@@ -19,13 +19,16 @@ class CompanionPhotoSight {
   final bool noModel;
 }
 
+/// The selected route supplies its limits before the album decodes the image.
+typedef CompanionReadPhoto = Future<CompanionScreenImage?> Function(CompanionImageLimits limits);
+
 /// Her look at the person's photo album (media/MediaPlugin.kt). They asked her
 /// to, so the only ask is Android's own photo permission, made natively.
 class CompanionAgentPhotoTools {
   CompanionAgentPhotoTools({required this.describe, this.channel = const MethodChannel('dsh/media')});
 
-  /// What the selected picture model sees in [image].
-  final Future<CompanionPhotoSight> Function(CompanionScreenImage image, String question) describe;
+  /// A null result means the selected photo could not be read.
+  final Future<CompanionPhotoSight?> Function(CompanionReadPhoto read, String question) describe;
   final MethodChannel channel;
 
   static const _recent = CompanionAgentTool(
@@ -89,19 +92,24 @@ class CompanionAgentPhotoTools {
     final id = call.input['id'];
     if (id is! String || id.isEmpty) return _error('photo_id_missing', '先用 photos_recent 拿到照片编号。');
     try {
-      final image = CompanionScreenImage.fromNative(
-        await channel.invokeMethod<Object?>('readPhoto', {'id': id, 'maxEdge': 512}),
+      Future<CompanionScreenImage?> read(CompanionImageLimits limits) async => CompanionScreenImage.fromNative(
+        await channel.invokeMethod<Object?>('readPhoto', {
+          'id': id,
+          'maxEdge': limits.maxSide,
+          if (limits.maxBytes < CompanionImageLimits.standard.maxBytes) 'maxBytes': limits.maxBytes,
+        }),
+        limits: limits,
       );
-      if (image == null) return _error('photo_unreadable', '这张照片读不出来，换一张试试。');
       final question = call.input['question'];
       final seen = await describe(
-        image,
+        read,
         question is String && question.trim().isNotEmpty ? question.trim() : '这张照片里有什么？',
       );
+      if (seen == null) return _error('photo_unreadable', '这张照片读不出来，换一张试试。');
       if (seen.noModel) {
         return _error(
           'photo_no_vision',
-          '照片拿到了，但现在没有能看图的模型。请对方在伙伴小屋的「陪你看屏幕」里选「看图使用的模型」'
+          '现在没有能看图的模型。请对方在伙伴小屋的「陪你看屏幕」里选「看图使用的模型」'
               '（要连着电脑上的 DSH），选好再让你看。',
         );
       }

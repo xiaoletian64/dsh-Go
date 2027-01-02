@@ -148,11 +148,8 @@ class TestWebController extends FakeWebViewController {
 
 class TestWebDelegate extends FakeNavigationDelegate {
   TestWebDelegate(super.params);
-  NavigationRequestCallback? navigate;
   HttpResponseErrorCallback? httpError;
 
-  @override
-  Future<void> setOnNavigationRequest(NavigationRequestCallback callback) async => navigate = callback;
   @override
   Future<void> setOnHttpError(HttpResponseErrorCallback callback) async => httpError = callback;
 }

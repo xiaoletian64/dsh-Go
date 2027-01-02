@@ -26,6 +26,8 @@ data class RuntimeManifest(
     val launchEnv: Map<String, String>,
     val raw: JSONObject,
 ) {
+    val shimSha256: String? get() = raw.optJSONObject("launch")?.optString("shimSha256")?.ifEmpty { null }
+
     fun archivesForInstall(hasRootfs: Boolean): List<RuntimeArchive> =
         if (hasRootfs) archives.takeLast(1) else archives
 

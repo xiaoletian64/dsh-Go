@@ -133,6 +133,31 @@ void main() {
   });
   tearDown(() => runClock = DateTime.now);
 
+  testWidgets('web panels fill the safe width on phones and unfolded screens', (tester) async {
+    await _pump(
+      tester,
+      const PluginSeatPage(
+        title: '探针面板',
+        request: SeatRequest(slot: Slots.main, placement: SeatPlacement.page, package: probe, cell: 'k4-panel'),
+      ),
+      seats: seatOverrides(inventory: seatInventory(occupancy: fullOccupancy)),
+    );
+    final island = find.byType(FakeIsland);
+    for (final width in [394.0, 1024.0]) {
+      tester.view.physicalSize = Size(width, 844) * tester.view.devicePixelRatio;
+      await _settle(tester);
+      expect(tester.getRect(island).left, 0);
+      expect(tester.getRect(island).right, width);
+    }
+    for (final (left, right) in [(36.0, 0.0), (0.0, 36.0), (36.0, 18.0)]) {
+      final dpr = tester.view.devicePixelRatio;
+      tester.view.padding = FakeViewPadding(left: left * dpr, right: right * dpr);
+      await _settle(tester);
+      expect(tester.getRect(island).left, left);
+      expect(tester.getRect(island).right, 1024 - right);
+    }
+  });
+
   group('goldens', () {
     for (final brightness in Brightness.values) {
       final mode = brightness == Brightness.dark ? 'dark' : 'light';
@@ -481,6 +506,20 @@ void main() {
       expect((petPanel.title, petPanel.webOnly, petPanel.web), ('桌宠面板', true, const DshWebTarget(sidebar: true)));
     });
 
+    testWidgets('a translated plugin name finds a panel with its own title', (tester) async {
+      await _pump(
+        tester,
+        const AllFeaturesPage(),
+        seats: seatOverrides(inventory: seatInventory(occupancy: fullOccupancy)),
+      );
+      await tester.tap(find.byKey(const ValueKey('all-features-search')));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Desktop pet');
+      await tester.pump();
+      expect(find.text('桌宠面板'), findsOneWidget);
+      expect(find.text('探针面板'), findsNothing);
+    });
+
     testWidgets('a panel with an island opens its page; the other opens DSH Web', (tester) async {
       await _pump(
         tester,
@@ -566,7 +605,12 @@ void main() {
         ],
       );
       try {
-        expect(stopped.read(featureSectionsProvider).expand((s) => s.items).any((i) => i.requiresDsh), isFalse);
+        final items = stopped.read(featureSectionsProvider).expand((s) => s.items);
+        expect(
+          items.where((i) => i.requiresDsh).map((i) => i.id),
+          unorderedEquals(['session-detail', 'artifacts', 'files']),
+          reason: 'Only the three routes backed by the external chat remain available without a DSH host.',
+        );
       } finally {
         stopped.dispose();
       }

@@ -25,6 +25,30 @@ void main() {
     expect(carrier.lastFailure?.code, 'CONNECTION_FAILED');
   });
 
+  test('retries report a changed connection failure even with the same code and no close status', () async {
+    var attempts = 0;
+    final carrier = RemoteTunnelCarrier(
+      hostId: 'host',
+      open: (_) async {
+        final reason = ++attempts <= 2 ? 'Control socket failed.' : 'Relay data socket failed.';
+        throw RemoteConnectException(RemoteFailure('CONNECTION_FAILED', reason, retryable: true));
+      },
+    );
+    final client = DshClient.withCarrier(carrier, muxOptions: const MuxOptions(retryCaps: [Duration(milliseconds: 2)]));
+    carrier.attachMux(client.mux);
+    addTearDown(client.close);
+    final reasons = <String>[];
+    final sub = carrier.states.listen((state) {
+      if (state.failure case final failure?) reasons.add(failure.message);
+    });
+    addTearDown(sub.cancel);
+    final fourth = carrier.failures.skip(3).first;
+    client.mux.ready(timeout: const Duration(seconds: 5)).ignore();
+    await fourth.timeout(const Duration(seconds: 5));
+    expect(reasons, ['Control socket failed.', 'Relay data socket failed.']);
+    expect(carrier.state?.failure?.message, 'Relay data socket failed.');
+  });
+
   test('a protocol mismatch stops after one attempt until a manual retry', () async {
     var attempts = 0;
     final carrier = RemoteTunnelCarrier(

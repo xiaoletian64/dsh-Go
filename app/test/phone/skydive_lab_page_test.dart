@@ -13,6 +13,7 @@ import 'package:dsh_app/ui/theme/motion.dart';
 import 'package:dsh_app/voice/voice_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -122,6 +123,7 @@ class _LabFakeChannel extends SkydiveChannel {
   Future<SkydiveStartResult> startSession({
     required String accessToken,
     String? accountId,
+    SkydiveGateway? gateway,
     required String prompt,
     SkydiveCaptureMode captureMode = SkydiveCaptureMode.backgroundVirtual,
     SkydiveSpeed speed = SkydiveSpeed.standard,
@@ -141,6 +143,7 @@ class _LabFakeChannel extends SkydiveChannel {
     bool pointerGlides = true,
   }) async {
     starts.add({
+      if (gateway != null) 'gateway': gateway.endpoint.host,
       'prompt': prompt,
       'initialPackage': initialPackage,
       'captureMode': captureMode.wire,
@@ -200,6 +203,7 @@ class _LabFakeChannel extends SkydiveChannel {
   Future<SkydiveProbeResult> probe({
     required String accessToken,
     String? accountId,
+    SkydiveGateway? gateway,
     SkydiveSpeed speed = SkydiveSpeed.standard,
     SkydiveReasoning reasoning = SkydiveReasoning.low,
     String? model,
@@ -310,7 +314,37 @@ Future<void> _openMore(WidgetTester tester) async {
 }
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  testWidgets('a custom service is reviewed before sharing and works without ChatGPT', (tester) async {
+    final channel = _LabFakeChannel(const Stream.empty());
+    await _pumpLab(tester, channel: channel, voice: _LabFakeVoiceBridge(VoicePermission.granted));
+    Finder key(String name) => find.byKey(ValueKey('skydive-$name'));
+    await tester.tap(key('service'));
+    await tester.pumpAndSettle();
+    const endpoint = 'https://rtc.example/session';
+    await tester.enterText(key('gateway-endpoint'), endpoint);
+    await tester.enterText(key('gateway-key'), 'private-test-key');
+    await tester.tap(key('gateway-check'));
+    await tester.pumpAndSettle();
+    expect(find.text(endpoint), findsOneWidget);
+    expect(find.textContaining('优先使用 Skydive'), findsOneWidget);
+    expect(channel.starts, isEmpty);
+    expect(await const SkydiveGatewayStore().read(), isNull);
+    await tester.tap(key('gateway-confirm'));
+    await tester.pumpAndSettle();
+    expect(channel.starts, isEmpty);
+    expect((await const SkydiveGatewayStore().read())?.enabled, isTrue);
+    expect(find.text('开始后，屏幕和麦克风声音将共享给 rtc.example'), findsOneWidget);
+    await tester.tap(find.text('打开设置查看电池'));
+    await settlePhone(tester);
+    await tester.tap(key('start-button'));
+    await settlePhone(tester);
+    expect(channel.starts.single['gateway'], 'rtc.example');
+  });
 
   testWidgets('what is picked on the page is what the session starts with', (tester) async {
     SharedPreferences.setMockInitialValues({
@@ -591,6 +625,48 @@ void main() {
     await settlePhone(tester);
     expect(channel.starts.last['liveGrants'], SkydiveGrant.values.toSet()..remove(SkydiveGrant.ownApp));
     expect(channel.starts.last['allowSettings'], isFalse);
+  });
+
+  testWidgets('accessibility status distinguishes a stale connection from an enabled service', (tester) async {
+    SharedPreferences.setMockInitialValues({'skydive_capture_mode_v1': 'main_a11y'});
+    final events = StreamController<SkydiveEvent>.broadcast();
+    addTearDown(events.close);
+    final phone = FakePhoneNative(status: phoneStatus(a11y: false, serviceConnected: true));
+    await _pumpLab(
+      tester,
+      channel: _LabFakeChannel(events.stream),
+      phone: phone,
+      voice: _LabFakeVoiceBridge(VoicePermission.granted),
+    );
+    expect(find.text('先开启无障碍服务'), findsOneWidget);
+    phone.push(phoneStatus(a11y: true, serviceConnected: false));
+    await tester.pumpAndSettle();
+    expect(find.text('无障碍已开启，服务尚未连接'), findsOneWidget);
+    expect(find.text('去开启'), findsNothing);
+    expect(find.text('去设置'), findsOneWidget);
+    phone.push(phoneStatus(a11y: true));
+    await tester.pumpAndSettle();
+    expect(find.text('无障碍已开启，服务尚未连接'), findsNothing);
+  });
+
+  testWidgets('accessibility status can be refreshed when a settings read fails', (tester) async {
+    SharedPreferences.setMockInitialValues({'skydive_capture_mode_v1': 'main_a11y'});
+    final events = StreamController<SkydiveEvent>.broadcast();
+    addTearDown(events.close);
+    final phone = FakePhoneNative(status: phoneStatus(a11y: true))..onStatus = () async => null;
+    await _pumpLab(
+      tester,
+      channel: _LabFakeChannel(events.stream),
+      phone: phone,
+      voice: _LabFakeVoiceBridge(VoicePermission.granted),
+    );
+    expect(find.text('先开启无障碍服务'), findsNothing);
+    expect(find.text('暂时无法确认无障碍状态'), findsOneWidget);
+    phone.onStatus = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(phone.callsOf('openAccessibilitySettings'), isEmpty);
+    expect(find.text('暂时无法确认无障碍状态'), findsNothing);
   });
 
   testWidgets('late Shizuku and accessibility connection events replace the startup snapshot', (tester) async {
@@ -1139,18 +1215,18 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('skydive-start-button')));
     await settlePhone(tester);
     expect(voice.requestCount, 0);
-    expect(find.textContaining('服务器拒绝了连接（403）'), findsOneWidget);
+    expect(find.textContaining('服务器拒绝连接（403）'), findsOneWidget);
     await _openMore(tester);
     await tester.tap(find.text('自检'));
     await settlePhone(tester);
     expect(find.textContaining('forbidden · invalid_request_error'), findsOneWidget);
-    expect(find.textContaining('客户端版本、账号权限或所在地区'), findsOneWidget);
+    expect(find.textContaining('账号权限、所在地区和 App 版本'), findsOneWidget);
     expect(find.textContaining('请检查套餐'), findsNothing);
     channel.probeResult = const SkydiveProbeResult(ok: false, errorCode: 'unauthorized');
     await tester.tap(find.text('自检'));
     await settlePhone(tester);
     expect(find.textContaining('登录已失效'), findsOneWidget);
-    expect(find.textContaining('服务器拒绝了连接（403）'), findsNothing);
+    expect(find.textContaining('服务器拒绝连接（403）'), findsNothing);
     expect(voice.requestCount, 0);
   });
 

@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
 import 'agent_backend_state.dart';
+import 'agent_host_state.dart';
 import 'agent_known_state.dart';
 import 'agent_live_state.dart';
 import 'connection_state.dart';
@@ -21,6 +22,33 @@ import 'engine_error_text.dart';
 import 'hosts_state.dart';
 
 String get _scanLang => appL10n.localeName.startsWith('zh') ? 'zh' : 'en';
+
+// The package's version can be readable even when npm skipped its platform binary.
+final _missingCodexPackage = RegExp(
+  r'Missing optional dependency\s+@openai/codex-(?:linux|darwin|win32)-(?:arm64|x64)(?=[.\s]|$)',
+  caseSensitive: false,
+);
+
+// The Agent channel reports a direct signal or the wrapper's exit code.
+// A warning about another missing program can precede the actual exit.
+final _codexCrash = RegExp(r'\bcodex app-server exited \((?:SIGSEGV|code 139)\)', caseSensitive: false);
+
+enum AgentCliProblem {
+  missingPackage,
+  serverCrash;
+
+  static AgentCliProblem? detect(String backend, String? message) {
+    if (backend != 'codex' || message == null) return null;
+    if (_codexCrash.hasMatch(message)) return serverCrash;
+    if (_missingCodexPackage.hasMatch(message)) return missingPackage;
+    return null;
+  }
+
+  String hint(L10n l10n) => switch (this) {
+    missingPackage => l10n.agentCodexPackageMissing,
+    serverCrash => l10n.agentCodexServerCrash,
+  };
+}
 
 /// Human-readable reason why agent detection failed, preserving actionable
 /// host and transport diagnostics instead of collapsing everything into one line.
@@ -172,6 +200,12 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
   var _inFlightForced = false;
   DateTime? _lastAttemptAt;
   Future<void>? _activeRun;
+  Map<String, AgentBackendInfo> _installedBeforeProbe = const {};
+
+  // Paths are independent per backend. Null is the host-wide WSL switch.
+  final _edits = <String?, Object>{};
+
+  bool _currentEdit(String? key, Object edit) => ref.mounted && _edits[key] == edit;
 
   bool get isActivated => _activated;
 
@@ -179,12 +213,14 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
   AgentBackendsScanState build() {
     _connection = ref.watch(agentBackendsConnectionProvider);
     _host = ref.watch(activeHostProvider);
+    _edits.clear();
     _generation++;
     _activated = false;
     _inFlight = false;
     _inFlightForced = false;
     _lastAttemptAt = null;
     _activeRun = null;
+    _installedBeforeProbe = const {};
 
     ref.listen(agentBackendsRefreshProvider, (previous, next) {
       if (previous != null && next != previous && _activated) {
@@ -241,6 +277,9 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
       await _activeRun;
       return;
     }
+    if (_host.kind == HostKind.ssh && ref.exists(agentHostProvider(_host))) {
+      ref.read(agentHostProvider(_host).notifier).retryDiscovery();
+    }
     await _runScan(force: force, allowSwr: false);
   }
 
@@ -273,9 +312,10 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
     return result;
   }
 
-  Future<void> _persistManualPath(HostRef host, String backendId, String? path) async {
+  Future<void> _persistManualPath(HostRef host, String backendId, String? path, Object edit) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (!_currentEdit(backendId, edit)) return;
       final key = manualPathsPrefsKey(host);
       final map = <String, String>{};
       final raw = prefs.getString(key);
@@ -346,10 +386,11 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
     final host = _host;
     final trimmed = path?.trim();
     final normalized = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    final edit = _edits[backendId] = Object();
     try {
       final result = await connection.client.setAgentBackendPath(backendId, normalized);
-      await _persistManualPath(host, backendId, normalized);
-      if (!ref.mounted) return null;
+      await _persistManualPath(host, backendId, normalized, edit);
+      if (!_currentEdit(backendId, edit)) return null;
       final wasEmpty = state.snapshot == null;
       if (result.item case final item?) {
         applyBackendUpdate(item);
@@ -363,6 +404,8 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
         return error.message.trim();
       }
       return agentDetectErrorReason(appL10n, error);
+    } finally {
+      if (_edits[backendId] == edit) _edits.remove(backendId);
     }
   }
 
@@ -371,9 +414,10 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
   Future<String?> setScanWsl(bool enabled) async {
     final connection = _connection;
     if (connection == null || !connection.client.canReachAgentBackends) return '';
+    final edit = _edits[null] = Object();
     try {
       await connection.client.setAgentHostScanWsl(enabled);
-      if (!ref.mounted) return null;
+      if (!_currentEdit(null, edit)) return null;
       final current = state.snapshot;
       if (current?.wsl case final wsl?) {
         final nextWsl = AgentWslSnapshot(
@@ -388,6 +432,8 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
       return null;
     } on DshException catch (error) {
       return error.message;
+    } finally {
+      if (_edits[null] == edit) _edits.remove(null);
     }
   }
 
@@ -436,6 +482,13 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
       final shouldProbeWsl = phase1.wsl?.available == true && phase1.wsl?.enabled == true;
       final hasPhase2 = toProbe.isNotEmpty || shouldProbeWsl;
 
+      // Fast detection says installed:false while checking. Keep the previous
+      // switcher entry for this connection until its individual probe settles.
+      _installedBeforeProbe = {
+        if (!state.fromCache || host.isLocal || host.isThisComputer)
+          for (final prior in state.snapshot?.backends ?? const <AgentBackendInfo>[])
+            if (prior.installed && toProbe.contains(prior.id)) prior.id: prior,
+      };
       final now = ref.read(agentScanClockProvider)();
       state = state.copyWith(
         snapshot: phase1,
@@ -494,6 +547,7 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
       );
     } finally {
       if (gen == _generation) {
+        _installedBeforeProbe = const {};
         _inFlight = false;
         _inFlightForced = false;
         _activeRun = null;
@@ -586,7 +640,7 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
         fromCache: false,
         clearError: true,
       );
-      ref.read(knownAgentsProvider.notifier).keep(updated.backends);
+      _rememberSnapshot(updated, persist: false);
     } catch (error) {
       if (!ref.mounted || generation != _generation) return;
       final current = state.snapshot;
@@ -625,7 +679,7 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
         updated = updated.copyWith(live: response.live);
       }
       state = state.copyWith(snapshot: updated, fromCache: false);
-      ref.read(knownAgentsProvider.notifier).keep(updated.backends);
+      _rememberSnapshot(updated, persist: false);
     } catch (_) {
       // Non-fatal: keep Phase 1 WSL snapshot without failing native CLI cards.
     }
@@ -687,8 +741,12 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
     hint: backend.hint,
     stale: backend.stale,
     loginInSession: backend.loginInSession,
+    installKind: backend.installKind,
     installVersion: backend.installVersion,
     resumable: backend.resumable,
+    canArchiveSessions: backend.canArchiveSessions,
+    canDeleteSessions: backend.canDeleteSessions,
+    canRemoveComponent: backend.canRemoveComponent,
     apiKey: backend.apiKey,
     activeChannel: backend.activeChannel,
     oauth: backend.oauth,
@@ -704,7 +762,13 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
 
   void _rememberSnapshot(AgentBackendsSnapshot snapshot, {required bool persist}) {
     if (!ref.mounted) return;
-    ref.read(knownAgentsProvider.notifier).keep(snapshot.backends);
+    ref.read(knownAgentsProvider.notifier).keep([
+      for (final backend in snapshot.backends)
+        if (backend.isChecking && state.probingIds.contains(backend.id))
+          _installedBeforeProbe[backend.id] ?? backend
+        else
+          backend,
+    ]);
     if (!persist) return;
     final clean = _stripCheckingFromCache(snapshot);
     ref.read(_agentBackendsMemoryCacheProvider)[_memoryKey(_host)] = clean;
@@ -747,8 +811,12 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
       hint: existing.hint,
       stale: existing.stale,
       loginInSession: existing.loginInSession,
+      installKind: existing.installKind,
       installVersion: existing.installVersion,
       resumable: existing.resumable,
+      canArchiveSessions: existing.canArchiveSessions,
+      canDeleteSessions: existing.canDeleteSessions,
+      canRemoveComponent: existing.canRemoveComponent,
       apiKey: existing.apiKey,
       activeChannel: existing.activeChannel,
       oauth: existing.oauth,
@@ -782,8 +850,12 @@ class AgentBackendsScanController extends Notifier<AgentBackendsScanState> {
               hint: b.hint,
               stale: b.stale,
               loginInSession: b.loginInSession,
+              installKind: b.installKind,
               installVersion: b.installVersion,
               resumable: b.resumable,
+              canArchiveSessions: b.canArchiveSessions,
+              canDeleteSessions: b.canDeleteSessions,
+              canRemoveComponent: b.canRemoveComponent,
               apiKey: b.apiKey,
               activeChannel: b.activeChannel,
               oauth: b.oauth,

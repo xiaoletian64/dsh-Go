@@ -99,6 +99,10 @@ class TawcrootBuildTests(unittest.TestCase):
         for name in ("clang", "llvm-strip"):
             (self.bin / (name + suffix)).write_text("")
         (self.ndk / "source.properties").write_text("Pkg.Revision = 28.2.13676358\n")
+        # The NDK here is a stand-in, so these run on any host, arm64 Linux included.
+        machine = mock.patch.object(BUILD.platform, "machine", return_value="x86_64")
+        machine.start()
+        self.addCleanup(machine.stop)
 
     def fake_tools(self, elf=synthetic_elf):
         def run(argv, **kwargs):

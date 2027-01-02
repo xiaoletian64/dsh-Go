@@ -6,7 +6,10 @@ import '../../l10n/l10n.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/engine_control.dart';
 import '../common/app_dialog.dart';
-import '../theme/theme.dart';
+import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
+import '../phone/phone_form_sheet.dart' show PhoneTextSheet;
+import '../settings/settings_widgets.dart';
 
 /// Shared dialogs and controller calls for Android SAF directory sharing and
 /// rootfs maintenance mode (settings, banners, and startup failure cards).
@@ -16,6 +19,9 @@ abstract final class FileSharingActions {
     PlatformException(code: 'runtime_not_stopped') => l10n.phoneSafeStopIncomplete,
     PlatformException(code: 'saf_share_save_failed') => l10n.fileSharingSaveFailed,
     PlatformException(code: 'root_maintenance_active') => l10n.fileSharingErrorLocked,
+    PlatformException(code: 'home_backup_unavailable') => l10n.fileSharingBackupUnavailable,
+    PlatformException(code: 'home_backup_destination') => l10n.fileSharingBackupDestination,
+    PlatformException(code: 'home_backup_failed') => l10n.fileSharingBackupFailed,
     _ => l10n.fileSharingErrorFailed,
   };
 
@@ -25,26 +31,14 @@ abstract final class FileSharingActions {
     final l10n = context.l10n;
     final container = ProviderScope.containerOf(context, listen: false);
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.fileSharingEnableRootTitle),
-        content: SingleChildScrollView(child: Text(l10n.fileSharingEnableRootBody)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            key: const ValueKey('root-maintenance-confirm'),
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.fileSharingEnableRootConfirm),
-          ),
-        ],
-      ),
+    final confirmed = await showConfirm(
+      context,
+      title: l10n.fileSharingEnableRootTitle,
+      body: l10n.fileSharingEnableRootBody,
+      action: l10n.fileSharingEnableRootConfirm,
+      danger: true,
     );
-    if (confirmed != true) return false;
+    if (!confirmed) return false;
     try {
       await EngineControl.setRootMaintenance(container, enabled: true);
       return true;
@@ -78,6 +72,35 @@ abstract final class FileSharingActions {
     }
   }
 
+  static Future<void> backupHome(BuildContext context) async {
+    final l10n = context.l10n;
+    var dshOnly = false;
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (_) => ConfirmDialog(
+        title: l10n.fileSharingBackupAsk,
+        body: l10n.fileSharingBackupBody,
+        action: l10n.fileSharingBackupConfirm,
+        content: StatefulBuilder(
+          builder: (_, update) => SettingsSwitchTile(
+            key: const ValueKey('saf-backup-dsh-only'),
+            title: l10n.fileSharingBackupDshOnly,
+            subtitle: l10n.fileSharingBackupDshOnlyHint,
+            value: dshOnly,
+            onChanged: (value) => update(() => dshOnly = value),
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final bridge = ProviderScope.containerOf(context, listen: false).read(runtimeBridgeProvider);
+    final result = await bridge.backupHome(dshOnly: dshOnly);
+    if (result != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(l10n.fileSharingBackupSaved(result.files, result.skipped))));
+    }
+  }
+
   /// Attempts to launch Android DocumentsUI for [scope]; falls back to an
   /// explicit manual mount guide when the ROM hides DocumentsUI or no switch is on.
   static Future<void> openExternalFiles(BuildContext context, {required String scope}) async {
@@ -97,16 +120,13 @@ abstract final class FileSharingActions {
   /// Shows clear SAF mounting steps for MT Manager / Material Files.
   static Future<void> showMountGuide(BuildContext context, {bool needsSwitchFirst = false}) {
     final l10n = context.l10n;
-    final body = needsSwitchFirst
-        ? '${l10n.fileSharingMountGuideEnableFirst}\n\n${l10n.fileSharingMountGuideBody}'
-        : l10n.fileSharingMountGuideBody;
-    return showAppDialog<void>(
-      context: context,
-      builder: (dialog) => AlertDialog(
+    return showAppSheet<void>(
+      context,
+      isScrollControlled: true,
+      builder: (_) => PhoneTextSheet(
         key: const ValueKey('file-sharing-mount-guide'),
-        title: Text(l10n.fileSharingMountGuideTitle),
-        content: SingleChildScrollView(child: Text(body)),
-        actions: [FilledButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonClose))],
+        title: l10n.fileSharingMountGuideTitle,
+        paragraphs: [if (needsSwitchFirst) l10n.fileSharingMountGuideEnableFirst, l10n.fileSharingMountGuideBody],
       ),
     );
   }

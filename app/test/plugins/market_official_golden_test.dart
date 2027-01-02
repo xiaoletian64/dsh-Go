@@ -14,11 +14,15 @@ void main() {
   late FakePluginCarrier carrier;
   late DshClient client;
   setUp(() {
+    pluginDetailClock = () => DateTime(2026, 12, 1);
     carrier = FakePluginCarrier();
     client = DshClient.withCarrier(carrier);
     carrier.handlers['pluginManager/listBundles'] = (_) => sampleBundles;
   });
-  tearDown(() => client.close());
+  tearDown(() {
+    pluginDetailClock = DateTime.now;
+    return client.close();
+  });
 
   Future<void> pump(WidgetTester tester, Brightness brightness) async {
     usePhoneView(tester);

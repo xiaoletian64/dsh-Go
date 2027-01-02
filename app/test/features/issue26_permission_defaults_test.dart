@@ -77,6 +77,50 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Host settings changes refresh just the affected default catalog', (tester) async {
+    await client.mux.ready();
+    var preset = 'base';
+    carrier.handlers['agentPresets/list'] = (_) => {
+      'presets': [
+        {'id': preset, 'isDefault': true},
+      ],
+    };
+    final container = ProviderContainer(
+      overrides: [activeConnectionProvider.overrideWithValue(AsyncData(fakeHost(client)))],
+    );
+    addTearDown(container.dispose);
+    final permission = permissionStateProvider(null);
+    container.listen(permission, (_, _) {});
+    container.listen(agentPresetsProvider, (_, _) {});
+    await tester.pump();
+    expect(container.read(permission).requireValue!.hostDefault, 'workspace-write');
+    expect(container.read(agentPresetsProvider).requireValue!.single.id, 'base');
+
+    Future<void> change(String namespace) async {
+      carrier.link!.push({
+        'type': 'emit',
+        'event': 'settings/document-updated',
+        'args': [namespace, 8],
+      });
+      await tester.pump();
+      // A standalone ProviderContainer defers its invalidation to Timer.zero.
+      await tester.pump(Duration.zero);
+    }
+
+    stored = 'danger-full-access';
+    preset = 'replacement';
+    await change('unrelated');
+    expect(carrier.argsOf('settings/describe'), hasLength(1));
+    expect(carrier.argsOf('agentPresets/list'), hasLength(1));
+    await change('permission');
+    expect(container.read(permission).requireValue!.hostDefault, stored);
+    expect(carrier.argsOf('agentPresets/list'), hasLength(1));
+    await change('agent-preset-registry');
+    expect(container.read(agentPresetsProvider).requireValue!.single.id, preset);
+    expect(carrier.argsOf('settings/describe'), hasLength(2));
+    expect(carrier.argsOf('settings/mutate'), isEmpty);
+  });
+
   testWidgets('Auto stays selectable for the current chat but is absent from defaults', (tester) async {
     await pump(tester, sessionId: 's1');
     expect(find.text('自动审查'), findsOneWidget);

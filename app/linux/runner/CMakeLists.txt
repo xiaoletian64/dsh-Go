@@ -23,4 +23,17 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
+# tray_manager also builds against the legacy AppIndicator without activation.
+if(AYATANA_FOUND)
+  target_compile_definitions(${BINARY_NAME} PRIVATE DSH_AYATANA_APPINDICATOR)
+  target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::AYATANA)
+
+  add_executable(tray_activation_test EXCLUDE_FROM_ALL
+    "tray_activation_test.cc" "my_application.cc")
+  apply_standard_settings(tray_activation_test)
+  target_compile_definitions(tray_activation_test PRIVATE DSH_AYATANA_APPINDICATOR)
+  target_include_directories(tray_activation_test PRIVATE "${CMAKE_SOURCE_DIR}")
+  target_link_libraries(tray_activation_test PRIVATE flutter PkgConfig::GTK PkgConfig::AYATANA)
+endif()
+
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")

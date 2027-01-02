@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/easter_egg_state.dart';
@@ -68,10 +69,31 @@ class WorkshopMineSliver extends ConsumerStatefulWidget {
 
 class _WorkshopMineSliverState extends ConsumerState<WorkshopMineSliver> {
   Object? _lastCreatorProgressKey;
+  static const _hideKey = 'workshop.mine.hideWithdrawn';
+  bool? _hideWithdrawn;
+
+  Future<void> _restoreVisibility() async {
+    try {
+      final hide = (await SharedPreferences.getInstance()).getBool(_hideKey);
+      if (mounted && _hideWithdrawn == null && hide == true) setState(() => _hideWithdrawn = true);
+    } on Exception {
+      // Without device preferences the full list is still available.
+    }
+  }
+
+  Future<void> _setHidden(bool hide) async {
+    setState(() => _hideWithdrawn = hide);
+    try {
+      await (await SharedPreferences.getInstance()).setBool(_hideKey, hide);
+    } on Exception {
+      // Keep the choice for this visit even if storage is unavailable.
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    unawaited(_restoreVisibility());
     // Coming to the tab reads the list again (old rows stay up meanwhile).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _load(onlyFirst: false);
@@ -235,6 +257,11 @@ class _WorkshopMineSliverState extends ConsumerState<WorkshopMineSliver> {
 
     final uploadsOff = access.capabilities != null && !access.uploadsEnabled;
     final items = subs.items;
+    // Explicit status filters and pagination always use the server's full page.
+    final canHide = !filtered && items.any((item) => item.status == WorkshopSubmissionStatus.withdrawn);
+    final visible = canHide && _hideWithdrawn == true
+        ? items.where((item) => item.status != WorkshopSubmissionStatus.withdrawn).toList()
+        : items;
     // Nothing was ever sent in: the empty state carries 投稿 itself.
     final none = subs.hasLoaded && items.isEmpty && !filtered;
     final locale = Localizations.localeOf(context).languageCode;
@@ -363,12 +390,21 @@ class _WorkshopMineSliverState extends ConsumerState<WorkshopMineSliver> {
             ),
           )
         else ...[
+          if (canHide)
+            SliverToBoxAdapter(
+              child: SwitchListTile.adaptive(
+                title: Text(l10n.workshopMineHideWithdrawn),
+                subtitle: visible.isEmpty ? Text(l10n.workshopMineAllHidden) : null,
+                value: _hideWithdrawn ?? false,
+                onChanged: (hide) => unawaited(_setHidden(hide)),
+              ),
+            ),
           SliverList.builder(
-            itemCount: items.length,
+            itemCount: visible.length,
             itemBuilder: (context, i) {
               final first = i == 0;
-              final last = i == items.length - 1;
-              final item = items[i];
+              final last = i == visible.length - 1;
+              final item = visible[i];
               return FadeSlideIn(
                 key: ValueKey(item.id),
                 index: i,

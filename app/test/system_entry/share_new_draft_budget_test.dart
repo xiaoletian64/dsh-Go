@@ -1,5 +1,5 @@
-// A share's byte budget, through the real chat screen and draft store. On iOS it is the
-// new-chat draft's, where the share lands; elsewhere the selected conversation's.
+// Shares land in the new-chat draft on every platform. A full attachment
+// tray in the selected chat must not discard a file destined for another.
 // The native side is faked: arrivals held until Dart says `ready`, then pushed as calls.
 
 import 'dart:convert';
@@ -65,6 +65,19 @@ class _Native {
     await _send(args);
   }
 
+  Future<String?> dropTarget() async {
+    const codec = StandardMethodCodec();
+    String? key;
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      codec.encodeMethodCall(const MethodCall('dropTarget')),
+      (reply) {
+        if (reply != null) key = codec.decodeEnvelope(reply) as String?;
+      },
+    );
+    return key;
+  }
+
   Future<void> _send(Map<String, Object?> args) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
     channel.name,
     const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
@@ -74,22 +87,34 @@ class _Native {
 
 /// The home shell's stack, without the rest of the shell.
 class _Shell extends StatelessWidget {
-  const _Shell();
+  const _Shell({this.chatVisible});
+  final bool Function()? chatVisible;
 
   @override
-  Widget build(BuildContext context) =>
-      const Stack(fit: StackFit.expand, children: [LinkHost(), SystemEntryHost(), ChatScreen()]);
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      const LinkHost(),
+      SystemEntryHost(chatVisible: chatVisible),
+      const ChatScreen(),
+    ],
+  );
 }
 
 late _Native _shares;
 late FakeVoiceBridge _voice;
 
-Future<ProviderContainer> _pump(WidgetTester tester, ChatHarness harness, {String? operatingSystem}) async {
+Future<ProviderContainer> _pump(
+  WidgetTester tester,
+  ChatHarness harness, {
+  String? operatingSystem,
+  bool Function()? chatVisible,
+}) async {
   usePhoneView(tester);
   mockClipboard(tester);
   await tester.pumpWidget(
     testApp(
-      const _Shell(),
+      _Shell(chatVisible: chatVisible),
       overrides: [
         ...harness.overrides,
         if (operatingSystem != null) operatingSystemProvider.overrideWithValue(operatingSystem),
@@ -123,6 +148,69 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('the drawer and a covering route hide the selected Android drop target', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _shares = _Native(tester, 'dsh/share', 'share');
+    _Native(tester, 'dsh/shortcuts', 'entry');
+    _voice = FakeVoiceBridge();
+    var visible = false;
+    final harness = ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)});
+    final container = await _pump(tester, harness, operatingSystem: 'android', chatVisible: () => visible);
+    expect(container.read(currentSessionProvider), 's1');
+    expect(await _shares.dropTarget(), isNull);
+    visible = true;
+    expect(await _shares.dropTarget(), 's1');
+    Navigator.of(tester.element(find.byType(ChatScreen)))
+        .push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('cover'))));
+    await pumpFrames(tester);
+    expect(await _shares.dropTarget(), isNull);
+    await _unmount(tester);
+  });
+
+  for (final switched in [false, true]) {
+    testWidgets('Android file drop captures the visible chat before copying (switched: $switched)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final dir = Directory.systemTemp.createTempSync('android-drop');
+      try {
+        _shares = _Native(tester, 'dsh/share', 'share');
+        _Native(tester, 'dsh/shortcuts', 'entry');
+        _voice = FakeVoiceBridge();
+        final harness = ChatHarness(
+          session: 's1',
+          states: {'s1': const ChatState(loading: false), 's2': const ChatState(loading: false)},
+        );
+        final container = await _pump(tester, harness, operatingSystem: 'android');
+        await tester.enterText(find.byType(TextField), 'keep this');
+        await pumpFrames(tester);
+        final target = await _shares.dropTarget();
+        expect(target, 's1');
+        if (switched) {
+          container.read(currentSessionProvider.notifier).select('s2');
+          await pumpFrames(tester);
+        }
+        final file = File('${dir.path}/drop.pdf')..writeAsBytesSync(utf8.encode('%PDF-1.7\nsmall'));
+        await _shares.push({
+          'dropTarget': target,
+          'files': [
+            {'path': file.path, 'name': 'drop.pdf', 'mime': 'application/pdf'},
+          ],
+        });
+        await _settle(tester, () => !file.existsSync());
+        expect(container.read(currentSessionProvider), switched ? isNull : 's1');
+        expect(_tray(tester), ['drop.pdf']);
+        final drafts = container.read(draftStoreProvider).drafts;
+        expect(drafts['s1']!.text, 'keep this');
+        expect(drafts['s1']!.attachments, switched ? isEmpty : hasLength(1));
+        expect(drafts['s2'], isNull);
+        expect(harness.controllers['s1']!.sent, isEmpty);
+        if (switched) expect(await _shares.dropTarget(), isNull);
+      } finally {
+        await _unmount(tester);
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      }
+    });
+  }
+
   for (final platform in ['ios', 'android', 'ohos']) {
     for (final fullTarget in [false, true]) {
       testWidgets('$platform share budget follows target contract; fullTarget=$fullTarget', (tester) async {
@@ -159,14 +247,7 @@ void main() {
           });
           await _settle(tester, () => !file.existsSync());
           expect(container.read(currentSessionProvider), isNull);
-          expect(
-            _tray(tester),
-            fullTarget
-                ? ['first.bin', 'second.bin']
-                : platform == 'ios'
-                ? ['small.pdf']
-                : isEmpty,
-          );
+          expect(_tray(tester), fullTarget ? ['first.bin', 'second.bin'] : ['small.pdf']);
           expect(container.read(draftStoreProvider).drafts[fullTarget ? 'new' : 's1']!.attachments.length, 2);
         } finally {
           await _unmount(tester);

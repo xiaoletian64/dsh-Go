@@ -81,6 +81,15 @@ void main() {
   });
 
   group('a plugin card target', () {
+    test('a package alone is a destination and supplies a label for older bridges', () {
+      const target = DshWebTarget(pluginPackage: 'weather');
+      expect(target.isHome, isFalse);
+      expect(target.toJson(), {
+        'pluginItem': ['weather'],
+        'pluginPackage': 'weather',
+      });
+    });
+
     test('names are trimmed, none empty, each once; only empty names open nothing', () {
       const target = DshWebTarget(pluginItem: [' 天气 ', '', '天气', 'Weather  app', '  ']);
       expect(target.toJson()['pluginItem'], ['天气', 'Weather app']);
@@ -101,6 +110,8 @@ void main() {
         script.substring(script.indexOf('(', script.indexOf('__dshAppOpen(')) + 1, script.length - 2),
       );
       expect((json as Map)['pluginItem'], target.pluginItem);
+      expect(json['pluginPackage'], '@acme/dsh-weather');
+      expect(target.inSession('s2').toJson()['pluginPackage'], '@acme/dsh-weather');
     });
 
     test('names a card already has, or nothing installed knows, stay as they are', () {

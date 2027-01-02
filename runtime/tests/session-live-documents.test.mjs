@@ -242,3 +242,69 @@ test('warm search still waits for the real deletion mutation owner and keeps can
     error => error.code === 'SESSION_QUERY_ABORTED');
   assert.deepEqual(await f.ctx.sessionQuery.searchSessions({ query: 'needle' }), first);
 });
+
+test('bulk indexing scans each FTS table at most once for removals and replacements', options, async t => {
+  const f = await fixture(t);
+  await f.mount();
+  const query = f.ctx.sessionQuery;
+  const search = async text => (await query.searchSessions({ query: text })).items.map(hit => hit.header.id).sort();
+  await search('empty');
+  const scans = [];
+  const db = query._db, prepare = db.prepare.bind(db);
+  t.mock.method(db, 'prepare', sql => {
+    const match = /DELETE FROM (?:temp\.)?(persisted_docs|live_docs)\b/i.exec(sql);
+    if (match) scans.push(match[1]);
+    return prepare(sql);
+  });
+  const ids = [], live = [];
+  for (let i = 0; i < 8; i++) {
+    const id = 'lookup-' + i;
+    const entry = await f.create(id, ['sharedterm']);
+    ids.push(id);
+    if (i % 2) live.push(entry);
+    else {
+      entry.detach();
+      await entry.data.close();
+    }
+  }
+  assert.deepEqual(await search('sharedterm'), ids);
+  assert.ok(scans.length <= 2, 'redundant table scans: ' + scans.join(', '));
+  scans.length = 0;
+  for (const { session } of live) f.append(session, 'freshterm');
+  assert.deepEqual(await search('freshterm'), live.map(({ session }) => session.id));
+  assert.deepEqual(await search('sharedterm'), ids);
+  assert.deepEqual(scans.filter(table => table === 'live_docs'), ['live_docs']);
+  for (const entry of live) {
+    entry.detach();
+    await entry.data.close();
+  }
+  scans.length = 0;
+  assert.deepEqual(await search('freshterm'), live.map(({ session }) => session.id));
+  assert.deepEqual(await search('sharedterm'), ids);
+  assert.deepEqual(scans.sort(), ['live_docs', 'persisted_docs']);
+});
+
+test('cold backfill lets other work run and rolls back a cancelled batch', options, async t => {
+  const f = await fixture(t);
+  await f.mount();
+  const query = f.ctx.sessionQuery;
+  for (const id of ['pending-a', 'pending-b', 'pending-c']) {
+    const entry = await f.create(id, ['backfill']);
+    entry.detach();
+    await entry.data.close();
+  }
+  const abort = new AbortController();
+  const write = query._replacePersistedSession.bind(query);
+  let writes = 0;
+  t.mock.method(query, '_replacePersistedSession', (...args) => {
+    write(...args);
+    if (++writes === 1) globalThis.setImmediate(() => abort.abort());
+  });
+  const request = { query: 'backfill' };
+  await assert.rejects(query.searchSessions(request, { signal: abort.signal }),
+    error => error.code === 'SESSION_QUERY_ABORTED');
+  assert.equal(writes, 1);
+  assert.equal(query._db.prepare('SELECT count(*) AS n FROM persisted_sessions').get().n, 0);
+  assert.equal(query._db.prepare('SELECT count(*) AS n FROM persisted_docs').get().n, 0);
+  assert.equal((await query.searchSessions(request)).items.length, 3);
+});

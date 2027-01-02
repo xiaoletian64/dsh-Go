@@ -212,6 +212,14 @@ class RelayTransport implements LeaseAwareTransport {
   final List<RemoteTransportMode>? _preferredTransports;
   ControlFrameLimits _limits = const ControlFrameLimits();
   String? _connectionId;
+  late int _requestAtEpochMs;
+  late int _acceptedAtEpochMs;
+  int? _offerAtEpochMs;
+  int? _answerAtEpochMs;
+  int? _localHostCandidateAtEpochMs;
+  int? _remoteHostCandidateAtEpochMs;
+
+  ({int lookupMs, int budgetMs})? _directStart;
   List<String> _direct = const [];
   int? _webrtcFallbackMs;
   List<String> _negotiated = const [];
@@ -262,6 +270,27 @@ class RelayTransport implements LeaseAwareTransport {
 
   /// `hello.ack.webrtcFallbackTimeoutMs`, when the Server sets one.
   Duration? get webrtcFallbackTimeout => _webrtcFallbackMs == null ? null : Duration(milliseconds: _webrtcFallbackMs!);
+
+  void markDirectStart(int iceLookupMs, Duration budget) {
+    _directStart = (lookupMs: iceLookupMs, budgetMs: budget.inMilliseconds);
+  }
+
+  /// Capture before selecting a fallback. A second TURN tunnel has its own
+  /// signaling exchange and must not replace the failed direct attempt.
+  RemoteDirectTiming? get directTiming {
+    final start = _directStart;
+    if (start == null) return null;
+    return RemoteDirectTiming(
+      requestAtEpochMs: _requestAtEpochMs,
+      acceptedAtEpochMs: _acceptedAtEpochMs,
+      iceLookupMs: start.lookupMs,
+      budgetMs: start.budgetMs,
+      offerAtEpochMs: _offerAtEpochMs,
+      answerAtEpochMs: _answerAtEpochMs,
+      localHostCandidateAtEpochMs: _localHostCandidateAtEpochMs,
+      remoteHostCandidateAtEpochMs: _remoteHostCandidateAtEpochMs,
+    );
+  }
 
   /// Receives this connection's `signal.answer`, `signal.ice` and
   /// `transport.selected` frames (WebRTC negotiation).
@@ -465,6 +494,7 @@ class RelayTransport implements LeaseAwareTransport {
           lease.tick(force: true);
           return;
         }
+        _requestAtEpochMs = DateTime.now().millisecondsSinceEpoch;
         _sendControl('connect.request', {
           'hostDeviceId': _hostDeviceId,
           'preferredTransports': [..._direct, if (canUseRelay) 'relay'],
@@ -474,6 +504,7 @@ class RelayTransport implements LeaseAwareTransport {
         if (!_controlReady || ready == null || ready.isCompleted || _connectionId != null) {
           throw const ProtocolError('Unexpected connect.accepted.');
         }
+        _acceptedAtEpochMs = DateTime.now().millisecondsSinceEpoch;
         _connectionId = p['connectionId']! as String;
         _recoveryTicket = _negotiated.contains(webRtcResumeCapability) ? asString(p['recoveryTicket']) : null;
         _relayRecoveryTicket = _negotiated.contains(relayResumeCapability) ? asString(p['relayRecoveryTicket']) : null;
@@ -519,7 +550,13 @@ class RelayTransport implements LeaseAwareTransport {
       case 'secure.handshake':
         _receiveHandshake(p);
       case 'signal.answer' || 'signal.ice' || 'transport.selected':
-        if (p['connectionId'] == _connectionId && p['targetDeviceId'] == _deviceId) onSignal?.call(frame);
+        if (p['connectionId'] == _connectionId && p['targetDeviceId'] == _deviceId) {
+          if (frame.type == 'signal.answer') _answerAtEpochMs ??= DateTime.now().millisecondsSinceEpoch;
+          if (_directStart != null && _remoteHostCandidateAtEpochMs == null && _hasHostCandidate(p)) {
+            _remoteHostCandidateAtEpochMs = DateTime.now().millisecondsSinceEpoch;
+          }
+          onSignal?.call(frame);
+        }
       case 'ping':
         _sendControl('pong', {'nonce': p['nonce']});
       default:
@@ -868,10 +905,27 @@ class RelayTransport implements LeaseAwareTransport {
     });
   }
 
+  // Peers can send candidates in the SDP itself or in later ICE signals.
+  // Observe only the first host-type candidate, never the address or SDP.
+  static final _hostCandidate = RegExp(
+    r'^(?:a=)?candidate:[^\r\n]*[ \t]typ[ \t]+host(?=\s|$)',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static bool _hasHostCandidate(JsonMap payload) {
+    final value = payload['sdp'] ?? asMap(payload['candidate'])?['candidate'];
+    return value is String && _hostCandidate.hasMatch(value);
+  }
+
   /// Sends a WebRTC signaling frame ([type] `signal.offer`, `signal.ice` or
   /// `transport.selected`) for this connection to the Host.
   void sendSignal(String type, JsonMap payload) {
     _sendControl(type, {'connectionId': _requireConnection(), 'targetDeviceId': _hostDeviceId, ...payload});
+    if (type == 'signal.offer') _offerAtEpochMs ??= DateTime.now().millisecondsSinceEpoch;
+    if (_directStart != null && _localHostCandidateAtEpochMs == null && _hasHostCandidate(payload)) {
+      _localHostCandidateAtEpochMs = DateTime.now().millisecondsSinceEpoch;
+    }
   }
 
   @override

@@ -66,20 +66,28 @@ class _TunnelHostPeer {
     _noise = null;
     _channel = channel;
     final reader = GatewayFrameReader();
-    channel.input.listen(
-      (chunk) {
-        if (!identical(_channel, channel)) return;
-        for (final message in reader.add(chunk)) {
-          _noise == null ? _handshake(message) : _transport(message);
-        }
-      },
-      onDone: () {
-        if (identical(_channel, channel)) _closeAllSockets();
-      },
-      onError: (_) {
-        if (identical(_channel, channel)) _closeAllSockets();
-      },
-    );
+    // The gateway can send data right after open, before Socket.connect
+    // completes. Preserve frame order instead of losing the first HTTP bytes.
+    channel.input
+        .asyncMap<void>((chunk) async {
+          if (!identical(_channel, channel)) return;
+          for (final message in reader.add(chunk)) {
+            if (_noise == null) {
+              _handshake(message);
+            } else {
+              await _transport(message);
+            }
+          }
+        })
+        .listen(
+          null,
+          onDone: () {
+            if (identical(_channel, channel)) _closeAllSockets();
+          },
+          onError: (_) {
+            if (identical(_channel, channel)) _closeAllSockets();
+          },
+        );
   }
 
   void _handshake(Uint8List message) {
@@ -106,7 +114,7 @@ class _TunnelHostPeer {
     _noise = noise;
   }
 
-  void _transport(Uint8List message) {
+  Future<void> _transport(Uint8List message) async {
     final plain = _noise!.decrypt(message);
     final type = plain[0];
     final id = ByteData.sublistView(plain).getUint32(1);
@@ -116,7 +124,7 @@ class _TunnelHostPeer {
         _send(6, 0);
       case 0: // open
         openedStreams++;
-        unawaited(_openSocket(id));
+        await _openSocket(id);
       case 1: // data
         _sockets[id]?.add(content);
       case 2: // end
@@ -190,11 +198,12 @@ class _MemChannel implements GatewayByteChannel {
   void destroy() => unawaited(_out.close());
 }
 
-Future<HttpServer> _startAgentHttpHost() async {
+Future<HttpServer> _startAgentHttpHost({bool Function(HttpRequest)? hold}) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((request) async {
     await request.drain<void>();
     final path = request.uri.path;
+    if (hold?.call(request) == true) return;
     final body = switch (path) {
       '/dsh-go/v1/agent-host' => {'v': 1, 'version': '0.1.0', 'build': 'p2p-test'},
       '/dsh-go/v1/dsh' => {'v': 1, 'installed': false},
@@ -223,6 +232,80 @@ void main() {
 
     tearDown(() async {
       await httpHost.close(force: true);
+    });
+
+    test('resume finds LAN after a relay-only connection and tolerates the host retiring relay first', () async {
+      final relay = _TunnelHostPeer.create(
+        httpPort: httpHost.port,
+        keys: hostKeys,
+        deviceKey: identity.publicKey,
+        caps: const [],
+      );
+      final lan = _TunnelHostPeer.create(httpPort: httpHost.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final found = Completer<void>();
+      final ready = Completer<void>();
+      final started = Completer<void>();
+      var checks = 0;
+      final road = GatewayRoad(
+        () => relay.connectClient(identity, tagPath: GatewayPath.relay),
+        upgradeToLan: (old) async {
+          checks++;
+          if (!started.isCompleted) started.complete();
+          await ready.future;
+          final next = await lan.connectClient(identity, tagPath: GatewayPath.lan);
+          relay.closeFromHost();
+          await old.done.catchError((Object _) {});
+          return next;
+        },
+        onPath: (path) {
+          if (path == GatewayPath.lan) found.complete();
+        },
+      );
+      final link = ComputerLink(road: road, name: 'Desk');
+      addTearDown(link.close);
+      final phases = <HostLinkPhase>[];
+      link.statuses.listen((s) => phases.add(s.phase));
+      await link.open();
+      final agents = link.agents!;
+      expect(link.status.path, RelayPath.relay);
+      expect(checks, 0);
+      link.kick();
+      await started.future.timeout(const Duration(seconds: 3));
+      await road.recheckLan();
+      await agents.agentHostPing();
+      expect(checks, 1);
+      ready.complete();
+      await found.future.timeout(const Duration(seconds: 3));
+      expect(link.status.path, RelayPath.lan);
+      await agents.agentHostPing();
+      expect(lan.openedStreams, greaterThan(0));
+      expect(phases, isNot(contains(HostLinkPhase.reconnecting)));
+      await road.recheckLan();
+      expect(checks, 1);
+    });
+
+    test('a network change during a P2P attempt waits, then keeps relay if LAN is still absent', () async {
+      final relay = _TunnelHostPeer.create(httpPort: httpHost.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final p2p = Completer<GatewaySession?>();
+      var checks = 0;
+      final road = GatewayRoad(
+        () => relay.connectClient(identity, tagPath: GatewayPath.relay),
+        upgradeToP2p: (_) => p2p.future,
+        upgradeToLan: (_) async {
+          checks++;
+          throw const GatewayException('unreachable');
+        },
+      );
+      final link = ComputerLink(road: road, name: 'Desk');
+      addTearDown(link.close);
+      await link.open();
+      final pending = road.recheckLan();
+      expect(checks, 0);
+      p2p.complete(null);
+      await pending;
+      expect(checks, 1);
+      expect(link.status.path, RelayPath.relay);
+      await link.agents!.agentHostPing();
     });
 
     test('promotes relay to p2p without dropping ComputerLink status and routes subsequent traffic via p2p', () async {
@@ -261,6 +344,7 @@ void main() {
       await link.open();
       expect(link.status.phase, HostLinkPhase.connected);
       expect(paths, [GatewayPath.relay]);
+      expect(link.status.path, RelayPath.relay);
       expect(relayPeer.openedStreams, greaterThan(0));
       expect(p2pPeer.openedStreams, 0);
 
@@ -269,12 +353,12 @@ void main() {
       // Trigger background relay -> p2p handover while link is connected.
       allowUpgrade.complete();
       await upgradeDone.future.timeout(const Duration(seconds: 5));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
 
       expect(paths, [GatewayPath.relay, GatewayPath.p2p]);
       expect(road.currentPath, GatewayPath.p2p);
       expect(relaySession.closed, isTrue);
       expect(p2pSession.closed, isFalse);
+      expect(link.status.path, isNull, reason: 'a DataChannel does not prove a direct ICE path');
 
       // ComputerLink never flickered into reconnecting or failed!
       expect(link.status.phase, HostLinkPhase.connected);
@@ -284,6 +368,95 @@ void main() {
       await link.agents!.agentHostPing();
       expect(p2pPeer.openedStreams, greaterThan(0));
       expect(relayPeer.openedStreams, relayStreamsBeforeHandover);
+    });
+
+    for (final early in [false, true]) {
+      test('an in-flight resume ping on the old relay cannot tear down P2P (early close: $early)', () async {
+        final probe = Completer<void>();
+        var hold = false;
+        final slow = await _startAgentHttpHost(
+          hold: (request) {
+            if (!hold || request.uri.path != '/dsh-go/v1/agent-host') return false;
+            probe.complete();
+            return true;
+          },
+        );
+        addTearDown(() => slow.close(force: true));
+        final relay = _TunnelHostPeer.create(httpPort: slow.port, keys: hostKeys, deviceKey: identity.publicKey);
+        final p2p = _TunnelHostPeer.create(httpPort: httpHost.port, keys: hostKeys, deviceKey: identity.publicKey);
+        final promoted = Completer<void>();
+        final road = GatewayRoad(
+          () => relay.connectClient(identity, tagPath: GatewayPath.relay),
+          upgradeToP2p: (_) async {
+            await probe.future;
+            final next = await p2p.connectClient(identity, tagPath: GatewayPath.p2p);
+            if (early) {
+              relay.closeFromHost();
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+            }
+            return next;
+          },
+          onPath: (path) {
+            if (path == GatewayPath.p2p) promoted.complete();
+          },
+        );
+        final link = ComputerLink(road: road, name: 'Desk');
+        addTearDown(link.close);
+        final phases = <HostLinkPhase>[];
+        link.statuses.listen((status) => phases.add(status.phase));
+        await link.open();
+        hold = true;
+        link.kick();
+        await promoted.future.timeout(const Duration(seconds: 5));
+        expect(phases, isNot(contains(HostLinkPhase.reconnecting)));
+        await link.agents!.agentHostPing();
+        expect(phases, isNot(contains(HostLinkPhase.reconnecting)));
+        expect(link.status.phase, HostLinkPhase.connected);
+        expect(p2p.openedStreams, 1);
+      });
+    }
+
+    test('a real failure of the current resume probe still requests reconnection', () async {
+      final peer = _TunnelHostPeer.create(httpPort: httpHost.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final road = GatewayRoad(() => peer.connectClient(identity, tagPath: GatewayPath.relay));
+      final link = ComputerLink(road: road, name: 'Desk');
+      addTearDown(link.close);
+      await link.open();
+      final lost = link.statuses.firstWhere((status) => status.phase == HostLinkPhase.reconnecting);
+      await httpHost.close(force: true);
+      link.kick();
+      expect((await lost.timeout(const Duration(seconds: 8))).error?.kind, HostLinkErrorKind.unreachable);
+    });
+
+    test('an interrupted in-flight write is reported and never replayed on P2P', () async {
+      final received = Completer<void>();
+      var writes = 0;
+      final server = await _startAgentHttpHost(
+        hold: (request) {
+          if (request.method != 'POST') return false;
+          if (++writes > 1) return false;
+          received.complete();
+          return true;
+        },
+      );
+      addTearDown(() => server.close(force: true));
+      final relay = _TunnelHostPeer.create(httpPort: server.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final p2p = _TunnelHostPeer.create(httpPort: server.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final road = GatewayRoad(
+        () => relay.connectClient(identity, tagPath: GatewayPath.relay),
+        upgradeToP2p: (_) async {
+          await received.future;
+          return p2p.connectClient(identity, tagPath: GatewayPath.p2p);
+        },
+      );
+      final link = ComputerLink(road: road, name: 'Desk');
+      addTearDown(link.close);
+      await link.open();
+      await expectLater(link.agents!.postJson('/write', {'id': 1}), throwsA(isA<DshTransportException>()));
+      expect(road.currentPath, GatewayPath.p2p);
+      await link.agents!.agentHostPing();
+      expect(writes, 1);
+      expect(link.status.phase, HostLinkPhase.connected);
     });
 
     test('survives host closing old relay wire right before upgradeToP2p resolves', () async {
@@ -320,7 +493,6 @@ void main() {
 
       allowUpgrade.complete();
       await upgraded.future.timeout(const Duration(seconds: 5));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
 
       expect(paths, [GatewayPath.relay, GatewayPath.p2p]);
       expect(link.status.phase, HostLinkPhase.connected);
@@ -374,6 +546,7 @@ void main() {
         },
       );
       await lanRoad.connectAgents();
+      expect(lanRoad.observedPath, RelayPath.lan);
       lanRoad.onConnected();
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(upgradeCalls, 0);
@@ -404,9 +577,20 @@ void main() {
       final dshStarted = Completer<void>();
       final slowDshServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => slowDshServer.close(force: true));
+      final writes = <(String?, String?, String)>[];
       slowDshServer.listen((request) async {
-        await request.drain<void>();
         final path = request.uri.path;
+        if (path == '/write' && request.method == 'POST') {
+          writes.add((
+            request.headers.value(HttpHeaders.hostHeader),
+            request.headers.value(HttpHeaders.cookieHeader),
+            await utf8.decoder.bind(request).join(),
+          ));
+          request.response.write('done');
+          await request.response.close();
+          return;
+        }
+        await request.drain<void>();
         if (path == '/dsh-go/v1/agent-host') {
           request.response
             ..statusCode = 200
@@ -430,7 +614,9 @@ void main() {
           request.response
             ..statusCode = 200
             ..headers.contentType = ContentType.json
-            ..write(jsonEncode({'v': 1, 'installed': true, 'running': true, 'port': slowDshServer.port, 'token': 'dsh-tok'}));
+            ..write(
+              jsonEncode({'v': 1, 'installed': true, 'running': true, 'port': slowDshServer.port, 'token': 'dsh-tok'}),
+            );
           await request.response.close();
           return;
         }
@@ -438,8 +624,16 @@ void main() {
         await request.response.close();
       });
 
-      final relayPeer = _TunnelHostPeer.create(httpPort: slowDshServer.port, keys: hostKeys, deviceKey: identity.publicKey);
-      final p2pPeer = _TunnelHostPeer.create(httpPort: slowDshServer.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final relayPeer = _TunnelHostPeer.create(
+        httpPort: slowDshServer.port,
+        keys: hostKeys,
+        deviceKey: identity.publicKey,
+      );
+      final p2pPeer = _TunnelHostPeer.create(
+        httpPort: slowDshServer.port,
+        keys: hostKeys,
+        deviceKey: identity.publicKey,
+      );
 
       final timeline = <String>[];
       final upgraded = Completer<void>();
@@ -463,24 +657,33 @@ void main() {
           expect(dshStarted.isCompleted, isTrue);
           expect(timeline, isEmpty, reason: 'upgradeToP2p must not start before DSH login finishes');
           timeline.add('dsh-login');
-          return DshClient(DshConnection(baseUri, hostHeader: hostHeader));
+          final connection = DshConnection(
+            baseUri,
+            hostHeader: hostHeader,
+            cookie: DshCookie(name: 'test-session', value: 'example', authority: hostHeader),
+          );
+          await connection.agentHostPing(); // Warm the DSH forwarder's own keep-alive.
+          return DshClient(connection);
         },
       );
       addTearDown(link.close);
 
-      await link.open();
+      final client = await link.open();
       expect(link.status.phase, HostLinkPhase.connected);
       expect(link.hasDsh, isTrue, reason: 'in-flight startDshOnComputer/login must not be dropped to agents-only');
       expect(timeline.first, 'dsh-login');
 
       await upgraded.future.timeout(const Duration(seconds: 5));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(timeline, ['dsh-login', 'upgrade-start']);
       expect(road.currentPath, GatewayPath.p2p);
       expect(link.hasDsh, isTrue);
       expect(link.status.phase, HostLinkPhase.connected);
-      await link.agents!.agentHostPing();
-      expect(p2pPeer.openedStreams, greaterThan(0));
+      // Start both in the path notification's turn, before the old TCP
+      // sockets have time to leave the two independent HttpClient pools.
+      final (written, _) = await (client.connection.postJson('/write', {'id': 1}), link.agents!.agentHostPing()).wait;
+      expect(written.text, 'done');
+      expect(writes, [('127.0.0.1:${slowDshServer.port}', 'test-session=example', '{"id":1}')]);
+      expect(p2pPeer.openedStreams, 2);
     });
 
     test('triggers onBroken and reconnects if promoted p2p session later breaks', () async {
@@ -489,6 +692,10 @@ void main() {
 
       final allowUpgrade = Completer<void>();
       final upgraded = Completer<void>();
+      final allowSecond = Completer<void>();
+      final upgradedAgain = Completer<void>();
+      final firstPair = Completer<RemoteTransportMode?>();
+      final nextPair = Completer<RemoteTransportMode?>();
       var dials = 0;
 
       final road = GatewayRoad(
@@ -497,12 +704,13 @@ void main() {
           return relayPeer.connectClient(identity, tagPath: GatewayPath.relay);
         },
         onPath: (path) {
-          if (path == GatewayPath.p2p && !upgraded.isCompleted) upgraded.complete();
+          if (path == GatewayPath.p2p) (upgraded.isCompleted ? upgradedAgain : upgraded).complete();
         },
         upgradeToP2p: (_) async {
-          if (dials > 1) return null;
-          await allowUpgrade.future;
-          return p2pPeer.connectClient(identity, tagPath: GatewayPath.p2p);
+          await (dials == 1 ? allowUpgrade : allowSecond).future;
+          final rtc = await p2pPeer.connectClient(identity, tagPath: GatewayPath.p2p);
+          attachGatewaySessionMetadata(rtc, icePath: (dials == 1 ? firstPair : nextPair).future);
+          return rtc;
         },
       );
 
@@ -529,6 +737,27 @@ void main() {
       expect(phases, contains(HostLinkPhase.reconnecting));
       expect(dials, greaterThanOrEqualTo(2));
       expect(link.status.phase, HostLinkPhase.connected);
+      expect(road.currentPath, GatewayPath.relay);
+      firstPair.complete(RemoteTransportMode.p2p);
+      await firstPair.future;
+      expect(link.status.path, RelayPath.relay, reason: 'the retired session cannot replace the new path');
+      final agents = link.agents!;
+      await agents.agentHostPing();
+
+      final before = p2pPeer.openedStreams;
+      allowSecond.complete();
+      await upgradedAgain.future.timeout(const Duration(seconds: 5));
+      expect(link.status.path, isNull);
+      nextPair.complete(RemoteTransportMode.turn);
+      await agents.agentHostPing();
+      expect(link.status.path, RelayPath.turn);
+      expect(p2pPeer.openedStreams, before + 1);
+      expect(road.currentPath, GatewayPath.p2p);
+      expect(link.agents, same(agents));
+      await link.close();
+      expect(road.currentPath, isNull);
+      expect(road.onHandover, isNull);
+      expect(road.onPathMeasured, isNull);
     });
   });
 
@@ -584,6 +813,7 @@ void main() {
       final road = container.read(computerRoadProvider(HostRef.computer(hostId)));
       expect(road, isA<GatewayRoad>());
       expect((road! as GatewayRoad).upgradeToP2p, isNotNull);
+      expect((road as GatewayRoad).upgradeToLan, isNotNull);
     });
   });
 }

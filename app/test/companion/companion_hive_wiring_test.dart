@@ -1265,11 +1265,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('companion-hive-badge-button')));
         await settle(6);
         expect(find.byType(CompanionHiveSheet), findsOneWidget);
-        expect(find.text('移出成员、删群或开启全部放行前，会先请你确认'), findsOneWidget);
+        expect(find.text('移出成员、删群、全部放行前先问你'), findsOneWidget);
 
         await tester.runAsync(() => container.read(companionHiveAutoApproveProvider.notifier).set(true));
         await settle(5);
-        expect(find.text('已开启：伙伴执行增删成员、改权限和删群不再逐次确认'), findsOneWidget);
+        expect(find.text('改成员、改权限、删群都不再问你'), findsOneWidget);
 
         Navigator.of(tester.element(find.byType(CompanionHiveSheet))).pop();
         await settle(6);

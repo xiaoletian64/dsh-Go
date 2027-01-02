@@ -11,10 +11,15 @@
 import 'dart:async';
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/engine_settings_state.dart';
+import 'package:dsh_app/state/hosts_state.dart'
+    show HostKind, HostRef, HostsState, SshHostConfig, activeHostProvider, hostsProvider;
+import 'package:dsh_app/ui/engine_settings/field_row.dart' show EngineFieldRow;
 import 'package:dsh_app/ui/plugins/connectors_page.dart';
 import 'package:dsh_app/ui/plugins/mcp/mcp_advanced_fields.dart';
 import 'package:dsh_app/ui/plugins/mcp/mcp_server_advanced_page.dart';
+import 'package:dsh_app/ui/plugins/mcp/mcp_server_form_page.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -202,11 +207,17 @@ void main() {
   });
   tearDown(() => client.close());
 
-  Future<void> show(WidgetTester tester, {List<Override> overrides = const []}) async {
+  Future<void> show(WidgetTester tester, {List<Override> overrides = const [], HostKind kind = HostKind.local}) async {
     usePhoneView(tester);
     await client.mux.ready();
     await tester.pumpWidget(
-      testApp(const ConnectorsPage(), overrides: [...pluginOverrides(fakeHost(client)), ...overrides]),
+      testApp(
+        const ConnectorsPage(),
+        overrides: [
+          ...pluginOverrides(fakeHost(client, kind: kind)),
+          ...overrides,
+        ],
+      ),
     );
     await pumpFrames(tester);
   }
@@ -223,6 +234,146 @@ void main() {
     await pumpFrames(tester, 2);
   }
 
+  testWidgets('the Playwright shortcut fills an editable host command only on request', (tester) async {
+    await show(tester, kind: HostKind.ssh);
+    await tapShown(tester, find.text('添加 MCP 服务器'));
+    await tapShown(tester, find.text('本地命令'));
+    final template = find.byKey(const ValueKey('mcp-playwright'));
+    final command = find.byKey(const ValueKey('mcp-command'));
+    await tester.enterText(find.byKey(const ValueKey('mcp-name')), 'research');
+    await tester.enterText(command, 'other-program');
+    await tester.pump();
+    expect(template, findsNothing);
+    await tester.enterText(command, '');
+    await tester.pump();
+    await tapShown(tester, template);
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    expect(template, findsNothing);
+    expect(tester.widget<TextField>(command).controller!.text, 'playwright-mcp');
+    await tester.enterText(command, '/opt/bin/playwright-mcp');
+    await tester.tap(find.text('保存'));
+    await pumpFrames(tester);
+    final draft = host.argsOf('connectors/saveServer').single['draft']! as Map;
+    expect(draft['name'], 'research');
+    expect(draft['transport'], 'stdio');
+    expect(draft['command'], '/opt/bin/playwright-mcp');
+    expect(draft['args'], ['--headless', '--isolated']);
+    expect(draft['env'], isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('Playwright profile and workspace paths remain separate host arguments', (tester) async {
+    await show(tester, kind: HostKind.computer);
+    await tapShown(tester, find.text('添加 MCP 服务器'));
+    await tapShown(tester, find.text('本地命令'));
+    final options = find.byKey(const ValueKey('mcp-playwright-options'));
+    await tapShown(tester, options);
+    await tapShown(tester, find.byTooltip('关闭'));
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('mcp-command'))).controller!.text, isEmpty);
+    await tapShown(tester, options);
+    await tapShown(tester, find.text('Firefox').last);
+    await tester.enterText(find.byKey(const ValueKey('mcp-playwright-profile')), '/home/me/Browser Profiles/Research');
+    await tester.enterText(find.byKey(const ValueKey('mcp-playwright-output')), '/work/project assets/output');
+    await tapShown(tester, find.text('完成'));
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    expect(host.argsOf('mcpManager/probe'), isEmpty);
+    await tester.tap(find.text('保存'));
+    await pumpFrames(tester);
+    final draft = host.argsOf('connectors/saveServer').single['draft']! as Map;
+    expect(draft['name'], 'playwright');
+    expect(draft['command'], 'playwright-mcp');
+    expect(draft['args'], [
+      '--headless',
+      '--browser',
+      'firefox',
+      '--user-data-dir',
+      '/home/me/Browser Profiles/Research',
+      '--output-dir',
+      '/work/project assets/output',
+    ]);
+    expect(draft['env'], isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('a Playwright draft cannot be saved to the phone after a host switch', (tester) async {
+    usePhoneView(tester);
+    final phone = _Host();
+    final local = DshClient.withCarrier(phone);
+    addTearDown(local.close);
+    await local.mux.ready();
+    var selected = HostRef.thisComputer;
+    await tester.pumpWidget(
+      testApp(
+        const McpServerFormPage(
+          initialDraft: McpServerDraft(name: '', transport: McpTransport.stdio),
+        ),
+        overrides: [
+          activeHostProvider.overrideWithBuild((ref, _) => selected),
+          activeConnectionProvider.overrideWith((ref) {
+            final host = ref.watch(activeHostProvider);
+            return AsyncData(
+              host.isLocal
+                  ? fakeHost(local)
+                  : HostConnection(client: client, isLocal: false, kind: host.kind, hostId: host.id),
+            );
+          }),
+        ],
+      ),
+    );
+    await tapShown(tester, find.byKey(const ValueKey('mcp-playwright')));
+    final scope = ProviderScope.containerOf(tester.element(find.byType(McpServerFormPage)), listen: false);
+    final save = find.widgetWithText(FilledButton, '保存');
+    final beforeSwitch = tester.widget<FilledButton>(save).onPressed!;
+    selected = HostRef.local;
+    scope.invalidate(activeHostProvider);
+    beforeSwitch(); // The old button can still receive a tap until the next frame.
+    await pumpFrames(tester);
+    expect(phone.argsOf('connectors/saveServer'), isEmpty);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(find.text(appL10n.engineSettingsHostChanged), findsOneWidget);
+    selected = HostRef.thisComputer;
+    scope.invalidate(activeHostProvider);
+    await pumpFrames(tester);
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('mcp-command'))).controller!.text, 'playwright-mcp');
+    await close(tester);
+  });
+
+  testWidgets('a Playwright command stays with its SSH target when a saved entry is edited', (tester) async {
+    usePhoneView(tester);
+    final other = _Host();
+    final next = DshClient.withCarrier(other);
+    addTearDown(next.close);
+    await next.mux.ready();
+    var config = const SshHostConfig(id: 'fake-host', name: 'work', host: 'first', user: 'me');
+    await tester.pumpWidget(
+      testApp(
+        const McpServerFormPage(
+          initialDraft: McpServerDraft(name: '', transport: McpTransport.stdio),
+        ),
+        overrides: [
+          activeHostProvider.overrideWithBuild((_, _) => HostRef.ssh(config.id)),
+          hostsProvider.overrideWithBuild((_, _) => HostsState(loaded: true, ssh: [config])),
+          activeConnectionProvider.overrideWith((ref) {
+            final target = ref.watch(hostsProvider).ssh.single.host;
+            return AsyncData(fakeHost(target == 'first' ? client : next, kind: HostKind.ssh));
+          }),
+        ],
+      ),
+    );
+    await tapShown(tester, find.byKey(const ValueKey('mcp-playwright')));
+    final scope = ProviderScope.containerOf(tester.element(find.byType(McpServerFormPage)), listen: false);
+    final save = find.widgetWithText(FilledButton, '保存');
+    final beforeChange = tester.widget<FilledButton>(save).onPressed!;
+    config = config.copyWith(host: 'second');
+    scope.invalidate(hostsProvider);
+    beforeChange();
+    await pumpFrames(tester);
+    expect(other.argsOf('connectors/saveServer'), isEmpty);
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await close(tester);
+  });
+
   testWidgets('adding a local command switches the bundle on, then saves the whole draft', (tester) async {
     host.enabled = false;
     await show(tester);
@@ -234,6 +385,7 @@ void main() {
     await tester.tap(find.text('本地命令'));
     await pumpFrames(tester);
     expect(find.text('命令以你的权限在主机上运行，不在沙箱里'), findsOneWidget);
+    expect(find.byKey(const ValueKey('mcp-playwright')), findsNothing);
     await tester.enterText(find.byKey(const ValueKey('mcp-command')), 'npx');
     for (final (index, arg) in ['-y', '@acme/docs-mcp'].indexed) {
       await tapShown(tester, find.text('添加参数'));
@@ -341,6 +493,99 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await pumpFrames(tester);
     expect(host.argsOf('connectors/removeServer').single, {'id': 'mcp-server-docs', 'revision': 'r1'});
+    await close(tester);
+  });
+
+  testWidgets('JSON import validates and previews only the chosen server before a save', (tester) async {
+    await show(tester);
+    await tapShown(tester, find.text('从 JSON 导入'));
+    final input = find.byKey(const ValueKey('mcp-json'));
+    await tester.enterText(input, '{"command":"ignored","args":[3]}');
+    await tapShown(tester, find.text('继续'));
+    expect(find.textContaining('格式不对'), findsOneWidget);
+    await tester.enterText(input, """
+      {"mcpServers":{
+        "search":{"command":"tool","args":["two words","--list"],"env":{"API_KEY":"fixture"},"cwd":"/srv"},
+        "docs":{"url":"https://example.com/mcp"}
+      }}
+    """);
+    await tapShown(tester, find.text('继续'));
+    await tapShown(tester, find.text('search'));
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    expect(find.text('命令以你的权限在主机上运行，不在沙箱里'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('mcp-command')), 'edited');
+    await tapShown(tester, find.text('保存'));
+    final draft = host.argsOf('connectors/saveServer').single['draft']! as Map;
+    expect(draft['name'], 'search');
+    expect(draft['command'], 'edited');
+    expect(draft['args'], ['two words', '--list']);
+    expect(draft['cwd'], '/srv');
+    expect(draft['env'], [
+      {'key': 'API_KEY', 'value': 'fixture', 'secret': true},
+    ]);
+    await close(tester);
+  });
+
+  testWidgets('#4522 cancelling JSON preview leaves the Connectors bundle off', (tester) async {
+    host.enabled = false;
+    await show(tester);
+    await tapShown(tester, find.text('从 JSON 导入'));
+    await tester.enterText(find.byKey(const ValueKey('mcp-json')), '{"name":"docs","command":"tool"}');
+    await tapShown(tester, find.text('继续'));
+    expect(find.byKey(const ValueKey('mcp-command')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await pumpFrames(tester);
+    expect(find.text('从 JSON 导入'), findsOneWidget);
+    expect(host.argsOf('pluginManager/setBundleEnabled'), isEmpty);
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('#4522 disabled and unsupported JSON entries do not block a valid server', (tester) async {
+    host.enabled = false;
+    await show(tester);
+    await tapShown(tester, find.text('从 JSON 导入'));
+    final input = find.byKey(const ValueKey('mcp-json'));
+    await tester.enterText(input, """
+      {"servers":{
+        "legacy":{"type":"sse","url":"https://example.org/old"},
+        "off":{"disabled":true,"command":"other"},
+        "docs":{"type":"http","url":"https://example.org/mcp"}
+      }}
+    """);
+    await tapShown(tester, find.text('继续'));
+    for (final name in ['legacy', 'off']) {
+      final row = tester.widget<EngineFieldRow>(find.widgetWithText(EngineFieldRow, name));
+      expect(row.enabled, isFalse);
+      expect(row.onTap, isNull);
+    }
+    expect(find.text('在原工具里是关着的'), findsOneWidget);
+    await tapShown(tester, find.text('docs'));
+    expect(host.argsOf('pluginManager/setBundleEnabled'), isEmpty);
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    await tapShown(tester, find.text('保存'));
+    expect(host.argsOf('pluginManager/setBundleEnabled').single, {'name': connectorsBundle, 'enabled': true});
+    final draft = host.argsOf('connectors/saveServer').single['draft']! as Map;
+    expect(draft['name'], 'docs');
+    expect(draft['url'], 'https://example.org/mcp');
+    await close(tester);
+  });
+
+  testWidgets('single HTTP JSON opens the add form without linking pasted credential references', (tester) async {
+    await show(tester, kind: HostKind.ssh);
+    await tapShown(tester, find.text('从 JSON 导入'));
+    await tester.enterText(find.byKey(const ValueKey('mcp-json')), r"""
+      {"name":"docs","type":"http","url":"https://example.com/mcp",
+       "headers":{"Authorization":"Bearer ${credential:EXAMPLE}"}}
+    """);
+    await tapShown(tester, find.text('继续'));
+    expect(host.argsOf('connectors/saveServer'), isEmpty);
+    await tapShown(tester, find.text('保存'));
+    final draft = host.argsOf('connectors/saveServer').single['draft']! as Map;
+    expect(draft['url'], 'https://example.com/mcp');
+    expect(draft['headers'], [
+      {'key': 'Authorization', 'value': r'Bearer ${credential:EXAMPLE}', 'secret': true},
+    ]);
     await close(tester);
   });
 

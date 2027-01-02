@@ -76,7 +76,8 @@ export async function resolveGraph({ spec, registryClient, hostPackages = new Ma
       if (edge) Object.defineProperty(node.peers, name, { value: edge, enumerable: true });
       else if (peerMeta[name]?.optional === true) Object.defineProperty(node.omitted, name, {
         value: 'missing optional peer', enumerable: true });
-      else throw registryError(`${manifest.name}: unsupported non-host peer ${name}`);
+      else throw registryError(`${manifest.name}: unsupported non-host peer ${name}. ` +
+        'Try a compatible plugin version or install on a remote host that provides this dependency.');
     }
     const optionalDeps = fields(manifest, 'optionalDependencies');
     const dependencies = { ...fields(manifest, 'dependencies'), ...optionalDeps };

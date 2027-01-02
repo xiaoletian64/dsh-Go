@@ -136,6 +136,27 @@ void main() {
     expect(c.read(phoneProvider).status.task.id, 73);
   });
 
+  test('a late log result cannot replace the action recorded at task completion', () async {
+    final native = FakePhoneNative(status: phoneStatus(taskActive: true, taskId: 42))..install();
+    final c = make();
+    final phone = c.read(phoneProvider.notifier);
+    await settle();
+    final delayed = Completer<List<Map<String, Object?>>>();
+    native.onActionLog = () => delayed.future;
+    final pending = phone.refreshLog();
+    await settle();
+    native.onActionLog = null;
+    native.log = [
+      {'time': 1761000001, 'tool': 'open', 'decision': 'blocked'},
+    ];
+    native.push(phoneStatus(taskActive: false, taskId: 42));
+    await settle();
+    expect(c.read(phoneProvider).log.single.decision, PhoneDecision.blocked);
+    delayed.complete([]);
+    await pending;
+    expect(c.read(phoneProvider).log.single.decision, PhoneDecision.blocked);
+  });
+
   test('loads status, policies and the log; then follows events', () async {
     final native = FakePhoneNative()..install();
     final c = make();

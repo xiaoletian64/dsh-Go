@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,9 +7,34 @@ import '../../l10n/l10n.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/ssh_retention.dart';
+import '../../state/notify_state.dart' show appForegroundProvider;
 import '../common/status_dot.dart';
 import '../engine/engine_status.dart';
 import '../theme/app_icons.dart';
+
+/// Keep presence fresh only while a host list is on screen. Checking the
+/// relay directory never opens an SSH connection or changes the active host.
+void watchRelayPresence(BuildContext context, WidgetRef ref) {
+  if (ModalRoute.isCurrentOf(context) != false) ref.watch(_relayPresenceProvider);
+}
+
+final _relayPresenceProvider = Provider.autoDispose<void>((ref) {
+  if (!ref.watch(appForegroundProvider)) return;
+  void refresh() {
+    if (!ref.mounted) return;
+    final account = ref.read(relayAccountProvider);
+    if (account.isLoading || account.value?.refreshing == true) return;
+    unawaited(ref.read(relayAccountProvider.notifier).refresh());
+  }
+
+  // A cold account already fetches the directory in its own build.
+  if (ref.read(relayAccountProvider).hasValue) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => refresh());
+  }
+  final timer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
+  ref.onDispose(timer.cancel);
+});
 
 /// Dot + words for a host's state. Colour is never the only signal.
 class HostStatusView {
@@ -32,6 +59,22 @@ class HostStatusView {
       : HostStatusView(StatusTone.idle, appL10n.remoteOffline);
 }
 
+/// Only interrupt a pending retry or a recoverable failure. Trust and
+/// credential changes still need the host details page.
+bool watchHostRetry(WidgetRef ref, HostRef host) =>
+    !host.isLocal &&
+    !host.isThisComputer &&
+    ref.watch(hostLinkStatusProvider(host).select((status) => status.value?.canRetry == true));
+
+HostStatusView? watchInactiveSsh(WidgetRef ref, String id) {
+  if (ref.watch(retainSshProvider).value != true) return null;
+  return switch (ref.watch(sshPresenceProvider(id))) {
+    null => HostStatusView(StatusTone.idle, appL10n.commonNotConnected),
+    HostLinkPhase.idle => HostStatusView(StatusTone.error, appL10n.remoteSshReleased),
+    final phase => HostStatusView.ofLink(HostLinkStatus(phase)),
+  };
+}
+
 /// Live status of [host]: the engine for 本机, the link for remote hosts.
 HostStatusView watchHostStatus(WidgetRef ref, HostRef host, {bool showRelayPath = false}) {
   if (host.isLocal) {
@@ -50,6 +93,7 @@ HostStatusView watchHostStatus(WidgetRef ref, HostRef host, {bool showRelayPath 
 IconData hostKindIcon(HostKind kind) => switch (kind) {
   HostKind.local => AppIcons.thisPhone,
   HostKind.ssh => AppIcons.sshHost,
+  HostKind.direct => AppIcons.link,
   HostKind.relay || HostKind.computer => AppIcons.computer,
 };
 
@@ -57,5 +101,6 @@ IconData hostKindIcon(HostKind kind) => switch (kind) {
 int hostKindTint(HostKind kind) => switch (kind) {
   HostKind.local => 0,
   HostKind.ssh => 6,
+  HostKind.direct => 4,
   HostKind.relay || HostKind.computer => 1,
 };

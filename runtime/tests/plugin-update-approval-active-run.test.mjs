@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -86,6 +86,7 @@ function refusedSnapshot(f, record = f.recorded) {
   };
 }
 
+describe('update approval active writer and fallback', { concurrency: 2 }, () => {
 for (const hmr of [false, true]) {
   test('update approval refuses an active recorded writer with HMR ' + hmr, { timeout: 10000 }, async t => {
     const f = await fixture(t, { hmr, active: true });
@@ -103,6 +104,7 @@ for (const hmr of [false, true]) {
     assert.deepEqual(f.facts, { installs: hmr ? 0 : 1, removals: hmr ? 1 : 0 });
   });
 }
+});
 
 test('approval lifetime abort prevents writes after the recorded writer exits', { timeout: 10000 }, async t => {
   const writer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });

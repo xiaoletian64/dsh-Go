@@ -40,13 +40,24 @@ env:
   TZ: Asia/Shanghai
 
 jobs:
+  box:
+    if: >
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.draft == false)
+    uses: ./.github/workflows/linux-box.yml
+    with:
+      kind: desktop
+    secrets: inherit
+
   build:
+    needs: box
     name: Linux x64 desktop bundle
     if: >
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.draft == false)
-    runs-on: ubuntu-22.04
+    runs-on: ${{ needs.box.outputs.runner || 'ubuntu-22.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -79,12 +90,14 @@ jobs:
             desktop-file-utils
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
       - name: Cache pub packages and native hooks
+        if: ${{ !startsWith(runner.name, 'dshgo-') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

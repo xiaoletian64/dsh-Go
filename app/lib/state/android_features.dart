@@ -1,10 +1,13 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../app_platform.dart';
+
+/// The separately installed Android chat package omits device-control services.
+const remoteChatBuild = bool.fromEnvironment('DSH_REMOTE_CHAT');
 
 /// The OS by Dart's name for it, read through here so a test can be on another
 /// one. `Platform.isOhos` only exists on oh-flutter's Dart, hence the string.
-final operatingSystemProvider = Provider<String>((ref) => Platform.operatingSystem);
+final operatingSystemProvider = Provider<String>((ref) => appOperatingSystem);
 
 /// Whether this OS has what only Android has today: 手机操控 (an accessibility
 /// service to drive the phone; HarmonyOS has 系统操作 instead), the pet's windows
@@ -26,6 +29,6 @@ final androidSystemFeaturesProvider = Provider<bool>(
 /// Whether flutter_webrtc has an implementation here, for DSH Remote's direct path.
 final webRtcAvailableProvider = Provider<bool>((ref) => webRtcOn(ref.watch(operatingSystemProvider)));
 
-bool androidSystemFeaturesOn(String os) => os != 'ohos' && os != 'ios';
+bool androidSystemFeaturesOn(String os) => os != 'ohos' && os != 'ios' && !(remoteChatBuild && os == 'android');
 
 bool webRtcOn(String os) => os != 'ohos';

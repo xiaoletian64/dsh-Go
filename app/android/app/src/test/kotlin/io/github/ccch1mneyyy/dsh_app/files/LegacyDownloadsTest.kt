@@ -9,6 +9,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LegacyDownloadsTest {
+    @Test fun chatUsesThePickerWhereDownloadsWouldNeedStoragePermission() {
+        for (sdk in listOf(26, 28, 29, 35)) {
+            assertEquals(sdk < 29, pickDownloadLocation(false, remoteChat = true, sdk))
+            assertFalse(pickDownloadLocation(false, remoteChat = false, sdk))
+            assertTrue(pickDownloadLocation(true, remoteChat = true, sdk))
+            assertTrue(pickDownloadLocation(true, remoteChat = false, sdk))
+        }
+    }
+
     @Test fun keepsExistingNamesAndUsesTheSameSuffixConvention() = withDirectory { dir ->
         File(dir, "report.zip").writeText("original")
         File(dir, "report (2).zip").mkdir()

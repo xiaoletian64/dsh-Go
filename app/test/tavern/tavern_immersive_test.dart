@@ -77,6 +77,34 @@ void main() {
     expect(_hidden(tester, 'tavern-chrome-top'), isFalse);
   });
 
+  testWidgets('小说: sending while reading earlier turns returns to the new reply', (tester) async {
+    await _openLong(tester, 'novel');
+    final transcript = find.byKey(const ValueKey('tavern-transcript'));
+    final scroll = tester.widget<ListView>(transcript).controller!;
+    await _drag(tester, 1200);
+    expect(scroll.offset, greaterThan(240));
+    expect(find.byKey(const ValueKey('bot-back')).hitTestable(), findsNothing);
+    await tester.tapAt(tester.getCenter(transcript));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bot-back')).hitTestable(), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '在阁楼等我。');
+    await tester.pump();
+    await tester.tap(find.byIcon(AppIcons.send));
+    await tester.pump();
+    expect(scroll.offset, 0);
+    for (var i = 0; i < 200; i++) {
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    await tester.pumpAndSettle();
+    expect(find.textContaining('在阁楼等我。'), findsOneWidget);
+
+    await _drag(tester, 12000);
+    await _drag(tester, -12000);
+    expect(scroll.offset, 0);
+    expect(find.textContaining('在阁楼等我。'), findsOneWidget);
+  });
+
   testWidgets('气泡 keeps its header and box while reading back', (tester) async {
     await _openLong(tester, 'bubble');
     await _drag(tester, 500);

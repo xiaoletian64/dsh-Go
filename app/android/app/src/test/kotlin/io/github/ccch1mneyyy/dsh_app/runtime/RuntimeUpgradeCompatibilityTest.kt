@@ -34,8 +34,12 @@ class RuntimeUpgradeCompatibilityTest {
         write("rootfs.version", "old")
     }
     private fun check() = checkEngineCompatibility(base, next, "new", abi)
-    private fun rejected(reason: String) {
-        val error = assertThrows(RuntimeUpgradeBlocked::class.java) { check() }
+    private fun rejected(reason: String, field: String? = null) {
+        val logs = mutableListOf<String>()
+        val error = assertThrows(RuntimeUpgradeBlocked::class.java) {
+            checkEngineCompatibility(base, next, "new", abi, onLog = logs::add)
+        }
+        if (field != null) assertEquals(listOf("[dsh-app] runtime base check failed: $field"), logs)
         assertEquals("runtime_upgrade_blocked:$reason", error.message)
         assertEquals("old", File(base, "rootfs.version").readText())
         assertEquals("user tool", File(base, "rootfs/usr/bin/gh").readText())
@@ -57,25 +61,25 @@ class RuntimeUpgradeCompatibilityTest {
     @Test fun changedFactorySystemStopsWithoutResetting() {
         installed()
         write("rootfs/etc/dsh-app/runtime.json", info("old").put("upgrade", descriptor("b".repeat(64))).toString())
-        rejected("base")
+        rejected("base", "baseId")
     }
 
     @Test fun wrongAbiOrUserDistributionUpgradeIsNotSilentlyAccepted() {
         installed()
         write("rootfs/etc/dsh-app/runtime.json", info("old").put("abi", "x86_64").toString())
-        rejected("base")
+        rejected("base", "abi")
         installed()
         write("rootfs/etc/os-release", "ID=ubuntu\nVERSION_ID=26.04\n")
-        rejected("base")
+        rejected("base", "os-release")
     }
 
     @Test fun legacyPythonOrUbuntuMismatchRequiresBackupAndMigration() {
         installed(layered = false)
         write("rootfs/opt/python/bin/python3", "different binary")
-        rejected("base")
+        rejected("base", "python3")
         installed(layered = false)
         write("rootfs/etc/dsh-app/runtime.json", info("old", false).put("ubuntuVersion", "24.04.4").toString())
-        rejected("base")
+        rejected("base", "ubuntuVersion")
     }
 
     @Test fun unknownMissingOrInconsistentManifestsNeverFallBackToFullRootfsReplacement() {
@@ -122,6 +126,24 @@ class RuntimeUpgradeCompatibilityTest {
         assertEquals("user packages", File(base, "rootfs/var/lib/dpkg/status").readText())
     }
 
+    @Test fun legacyAdoptionChecksThePythonBinaryBehindATawcBackupLink() {
+        layeredAssets(legacy = true)
+        val python = File(base, "rootfs/opt/python/bin/python3").toPath()
+        val target = python.resolveSibling("python3.12")
+        val backup = File(base, "tawcroot/link/456").also { it.parentFile!!.mkdirs() }
+        Files.move(python, backup.toPath())
+        Files.createSymbolicLink(target, java.nio.file.Paths.get(TawcrootLinks.PREFIX + "456"))
+        Files.createSymbolicLink(python, target.fileName)
+
+        assertEquals(ENGINE_PATHS, check().paths)
+        assertEquals("same python binary", backup.readText())
+        assertEquals(TawcrootLinks.PREFIX + "456", Files.readSymbolicLink(target).toString())
+        backup.writeText("different python binary")
+        rejected("base")
+        backup.delete()
+        rejected("base")
+    }
+
     @Test fun legacyAdoptionComparesInstalledPythonWithTheLayerDescriptor() {
         layeredAssets(legacy = true)
         assertEquals("a".repeat(64), check().baseId)
@@ -151,10 +173,10 @@ class RuntimeUpgradeCompatibilityTest {
     @Test fun layeredUpgradeStillRejectsChangedInstalledBase() {
         layeredAssets()
         write("rootfs/etc/os-release", "ID=ubuntu\nVERSION_ID=26.04\n")
-        rejected("base")
+        rejected("base", "os-release")
         layeredAssets()
         write("rootfs/etc/dsh-app/runtime.json", info("old").put("upgrade", descriptor("b".repeat(64))).toString())
-        rejected("base")
+        rejected("base", "baseId")
     }
 
     @Test fun firstInstallChecksBothExtractedLayersBeforeActivation() {

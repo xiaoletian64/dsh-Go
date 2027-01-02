@@ -30,8 +30,13 @@ function layeredItem(item) {
   const layer = ['impression', 'diary'].includes(item.collection) ? item.collection : 'card';
   if (item.layer !== layer || (layer === 'diary' ? typeof item.local_day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(item.local_day) :
     Object.hasOwn(item, 'local_day'))) return false;
-  if (item.collection !== 'recent') return !Object.hasOwn(item, 'source');
   const source = item.source;
+  // The phone marks quoted visits on our_story episodes. Keep the marker
+  // intact so a neighbour's words stay distinct from the user's message.
+  if (item.collection === 'our_story' && item.kind === 'episode' && source?.kind === 'social_visit') {
+    return fields(source, ['kind']);
+  }
+  if (item.collection !== 'recent') return !Object.hasOwn(item, 'source');
   return fields(source, ['kind', 'package', 'app', 'observed_at_ms', 'user_confirmed']) &&
     source.kind === 'notice' && source.user_confirmed === false && nonempty(source.package) &&
     nonempty(source.app) && time(source.observed_at_ms);

@@ -13,6 +13,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:dsh_app/companion/companion_memory_embeddings.dart';
 import 'package:dsh_app/companion/companion_local.dart';
 import 'package:dsh_app/companion/companion_memory.dart';
+import 'package:dsh_app/companion/companion_memory_model_download.dart';
+import 'package:dsh_app/voice/voice_model_download.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +30,41 @@ void main() {
   late List<MethodCall> calls;
   var nextId = 0;
   const now = 1800000000000;
+
+  test('all retrieval files, including the tokenizer, have the same pinned mirror fallback', () {
+    final jobs = CompanionMemoryModelDownload.jobs(directory);
+    const base = '/onnx-community/bge-small-zh-v1.5-ONNX/resolve/${CompanionMemoryModelDownload.revision}';
+    expect(jobs.map((job) => job.urls.first.path), [
+      '$base/onnx/model_quantized.onnx',
+      '$base/onnx/model_quantized.onnx_data',
+      '$base/tokenizer.json',
+    ]);
+    for (final job in jobs) {
+      expect(job.urls.map((url) => url.host), ['huggingface.co', 'hf-mirror.com']);
+      expect(job.urls.first.replace(host: 'hf-mirror.com'), job.urls.last);
+      expect(job.urls.last.scheme, 'https');
+    }
+    expect(jobs.last.bytes, 362603);
+    expect(jobs.last.sha256, '3d09c84ebd10306706a79a8276b3ab736a40d8ec03251c7639f4e52c3a1a4f8e');
+  });
+
+  test('cancelling retrieval setup leaves the live model alone and does not try another source', () async {
+    final live = Directory('${directory.path}/live')..createSync();
+    final file = File('${live.path}/tokenizer.json')..writeAsStringSync('kept');
+    final install = CompanionMemoryModelDownload(
+      directory: live,
+      channel: channel,
+      onProgress: (_) => fail('progress'),
+    );
+    final started = install.run();
+    expect(install.cancel(), isTrue);
+    await expectLater(
+      started,
+      throwsA(isA<VoiceDownloadException>().having((e) => e.kind, 'kind', VoiceDownloadError.cancelled)),
+    );
+    expect(file.readAsStringSync(), 'kept');
+    expect(calls, isEmpty);
+  });
 
   String id() => '00000000-0000-4000-8000-${(++nextId).toString().padLeft(12, '0')}';
   List<double> unit(int axis) => List<double>.filled(512, 0)..[axis] = 1;

@@ -17,6 +17,7 @@ import '../../tavern/tavern_provider.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
 import '../features/feature_kit.dart';
+import '../files/workspace_browser.dart' show WorkspaceCardSliver;
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
@@ -90,6 +91,20 @@ List<TavernBranch> tavernBranches(List<TavernTreeNode> tree) {
   return rows;
 }
 
+/// [tavernBranches] puts every fork after its parent stretch. Count whole
+/// stretches in one pass, even when a reparented node predates its parent.
+int tavernBranchSize(List<TavernBranch> rows, String firstId) {
+  final ends = <String>{};
+  var count = 0;
+  for (final row in rows) {
+    if (row.first.nodeId == firstId || ends.contains(row.first.parentId)) {
+      count += row.nodes.length;
+      ends.add(row.last.nodeId);
+    }
+  }
+  return count;
+}
+
 /// Makes [node] current, with every message above it and the path it last
 /// took below it.
 Future<void> switchTavernBranch(Tavern tavern, String chatId, TavernTreeNode node) =>
@@ -112,7 +127,7 @@ enum _BranchAction { switchTo, name, delete }
 
 class _TavernBranchesPageState extends ConsumerState<TavernBranchesPage> {
   List<TavernBranch>? _rows;
-  List<TavernTreeNode> _tree = const [];
+  bool _loadFailed = false;
   StreamSubscription<void>? _changes;
   int _ticket = 0;
 
@@ -133,12 +148,20 @@ class _TavernBranchesPageState extends ConsumerState<TavernBranchesPage> {
 
   Future<void> _load() async {
     final ticket = ++_ticket;
-    final tree = await _tavern.tree(widget.chatId);
+    if (_loadFailed) setState(() => _loadFailed = false);
+    final List<TavernTreeNode> tree;
+    try {
+      tree = await _tavern.tree(widget.chatId);
+    } on Object {
+      if (!mounted || ticket != _ticket) return;
+      setState(() {
+        _rows = null;
+        _loadFailed = true;
+      });
+      return;
+    }
     if (!mounted || ticket != _ticket) return;
-    setState(() {
-      _tree = tree;
-      _rows = tavernBranches(tree);
-    });
+    setState(() => _rows = tavernBranches(tree));
   }
 
   Future<void> _choose(TavernBranch branch) async {
@@ -195,24 +218,12 @@ class _TavernBranchesPageState extends ConsumerState<TavernBranchesPage> {
     }
   }
 
-  /// How many messages go with [nodeId]: it and everything below it.
-  int _subtree(String nodeId) {
-    final parents = {for (final n in _tree) n.nodeId: n.parentId};
-    bool under(String? id) {
-      for (var at = id; at != null; at = parents[at]) {
-        if (at == nodeId) return true;
-      }
-      return false;
-    }
-
-    return _tree.where((n) => under(n.nodeId)).length;
-  }
-
   /// Asks, then the branch and all that grew from it go; 撤销 brings them back.
   Future<void> _delete(TavernBranch branch) async {
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final count = _subtree(branch.first.nodeId);
+    final count = tavernBranchSize(_rows ?? const [], branch.first.nodeId);
+    if (count == 0) return;
     final ok = await confirmTavernDelete(
       context,
       title: l10n.tavernBranchDeleteTitle,
@@ -220,22 +231,39 @@ class _TavernBranchesPageState extends ConsumerState<TavernBranchesPage> {
     );
     if (!ok || !mounted) return;
     Feel.thud();
+    final tavern = _tavern;
+    final chatId = widget.chatId;
+    final ticket = _ticket;
     final String token;
     try {
-      token = await _tavern.deleteFrom(widget.chatId, branch.first.nodeId);
+      token = await tavern.deleteFrom(chatId, branch.first.nodeId);
     } on Object catch (e) {
       messenger?.showBriefNotice(l10n.tavernBranchFailed('$e'));
       return;
     }
-    await _load();
-    messenger?.showUndoNotice(
-      l10n.tavernDeletedCount(count),
-      undoLabel: l10n.tavernUndo,
-      window: tavernUndoWindow,
-      onUndo: () => unawaited(
-        _tavern.undoDeleteFrom(widget.chatId, token).then((_) => mounted ? _load() : null, onError: (Object _) {}),
-      ),
-    );
+    // The delete already committed. A slow or failed tree read must not
+    // withhold undo, even if the person returns to the chat in the meantime.
+    if (messenger != null && messenger.mounted) {
+      messenger.showUndoNotice(
+        l10n.tavernDeletedCount(count),
+        undoLabel: l10n.tavernUndo,
+        window: tavernUndoWindow,
+        onUndo: () async {
+          final before = _ticket;
+          try {
+            if (await tavern.undoDeleteFrom(chatId, token)) {
+              if (mounted && before == _ticket) await _load();
+              return;
+            }
+          } on Object {
+            // A closed or busy store can reject the undo as well.
+          }
+          if (messenger.mounted) messenger.showBriefNotice(l10n.tavernUndoFailed);
+        },
+      );
+    }
+    // A mutation may already have requested this refresh via pathChanges.
+    if (mounted && ticket == _ticket) await _load();
   }
 
   Future<void> _switch(TavernBranch branch) async {
@@ -274,40 +302,43 @@ class _TavernBranchesPageState extends ConsumerState<TavernBranchesPage> {
       return;
     }
     // Naming does not move the path: read the tree again here.
-    await _load();
+    if (mounted) await _load();
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final rows = _rows;
-    return AppPage.list(
+    final note = Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary);
+    return AppPage(
       title: l10n.tavernBranches,
-      children: [
-        if (rows == null)
-          const QuietSpinner()
-        else if (rows.isEmpty)
-          Padding(
-            key: const ValueKey('tavern-branches-empty'),
-            padding: const EdgeInsets.fromLTRB(28, 8, 28, 16),
-            child: Text(
-              l10n.tavernBranchesEmpty,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
-            ),
+      slivers: [
+        if (_loadFailed)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyView(title: l10n.commonFailedTryAgain, actionLabel: l10n.commonRetry, onAction: _load),
           )
-        else
-          SettingsSection(
-            footer: Text(l10n.tavernBranchesNote),
-            children: [
-              for (final (i, row) in rows.indexed)
-                _BranchRow(
-                  key: ValueKey('tavern-branch-${row.first.nodeId}'),
-                  branch: row,
-                  onTap: () => unawaited(_choose(row)),
-                  joinsAbove: i > 0,
-                ),
-            ],
+        else if (rows == null)
+          const SliverToBoxAdapter(child: QuietSpinner())
+        else ...[
+          if (rows.isNotEmpty)
+            WorkspaceCardSliver(
+              count: rows.length,
+              itemBuilder: (_, i) => _BranchRow(
+                key: ValueKey('tavern-branch-${rows[i].first.nodeId}'),
+                branch: rows[i],
+                onTap: () => unawaited(_choose(rows[i])),
+                joinsAbove: i > 0,
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: Padding(
+              key: rows.isEmpty ? const ValueKey('tavern-branches-empty') : null,
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+              child: Text(rows.isEmpty ? l10n.tavernBranchesEmpty : l10n.tavernBranchesNote, style: note),
+            ),
           ),
+        ],
       ],
     );
   }

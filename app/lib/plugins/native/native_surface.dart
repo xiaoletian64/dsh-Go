@@ -231,6 +231,7 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
   StreamSubscription<DshGoEvent>? _sub;
   StreamSubscription<DshGoLink>? _links;
   String? _rev;
+  Timer? _registrationRetry;
 
   /// What [_rev] stands for: a new subscription from that revision gets no data back (`sync`).
   Object? _data;
@@ -252,6 +253,7 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
     final host = ref.watch(activeHostProvider);
     if (host != _host) {
       _host = host;
+      _registrationRetry = null;
       _retained = null;
       _rev = null;
       _data = null;
@@ -286,6 +288,25 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
       _data = null;
       return const NativeSurfaceState(loading: false, failure: 'not-found');
     }
+    // A pushed panel keeps its original key. Its static view may have
+    // loaded successfully before the plugin registered a data source.
+    if (key.surface == NativeSurface.panel && !key.live) {
+      ref.listen(
+        nativeContributionsProvider.select(
+          (c) => c.plugin(key.package)?.panels.any((p) => p.id == key.id && p.live) ?? false,
+        ),
+        (_, live) {
+          if (live && _sub == null) refresh();
+        },
+      );
+    }
+    // Handlers can return after the host reloads a plugin without changing
+    // its declarations. A completed catalog refresh (even 304) can also
+    // restore an offline view that never got as far as opening a stream.
+    ref.listen(nativeRawContributionsProvider, (_, next) {
+      if (next.isLoading || next.value == null) return;
+      if (nativeHandlerMissing(state.failure) || (_readsView && _sub == null && state.offline)) ref.invalidateSelf();
+    });
     final stream = ref.watch(nativeStreamProvider);
     if (_readsView) {
       unawaited(Future.microtask(_read));
@@ -303,6 +324,12 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
   }
 
   void _set(NativeSurfaceState next) {
+    // Registration can finish after our first read or after a strip has
+    // lost its last subscription. No socket may be left to hear "changed".
+    // Allow one read-only retry until the bridge delivers a view or data.
+    if (nativeHandlerMissing(next.failure)) {
+      _registrationRetry ??= Timer(const Duration(seconds: 1), refresh);
+    }
     state = next;
     _retained = next.view is Map && (next.view as Map)['v'] == 2 ? next : null;
   }
@@ -321,6 +348,7 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
     try {
       final view = await client.view(key.package, key.id, scope: key.scope, caps: ref.read(nativeCapsProvider));
       if (!ref.mounted || read != _reads) return;
+      _recovered();
       _diagnostics.view(key.package, view.bytes);
       _diagnostics.report(key.package, '', [for (final i in view.issues) NativeIssue.fromBridge(i)]);
       _rev = view.rev;
@@ -347,7 +375,19 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
     });
   }
 
+  void _recovered() {
+    _registrationRetry?.cancel();
+    _registrationRetry = null;
+    _diagnostics.recovered(key.package, key.pointer);
+  }
+
   void _stop() {
+    // A catalog refresh may supersede a pending timer. Only a timer that
+    // actually fired has spent this registration's retry.
+    if (_registrationRetry?.isActive == true) {
+      _registrationRetry!.cancel();
+      _registrationRetry = null;
+    }
     _reads++;
     unawaited(_sub?.cancel());
     unawaited(_links?.cancel());
@@ -359,6 +399,7 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
     if (!ref.mounted) return;
     switch (event) {
       case DshGoData(:final data, :final rev):
+        _recovered();
         _rev = rev;
         _data = data;
         _set(
@@ -371,6 +412,8 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
         if (_readsView) unawaited(_read());
       case DshGoEnded(:final reason):
         _stop();
+        // A retry needs a snapshot, not just a sync of the previous revision.
+        if (nativeHandlerMissing(reason)) _rev = null;
         _issue(reason);
         _set(state.copyWith(loading: false, failure: reason));
     }
@@ -387,6 +430,7 @@ class NativeSurfaceController extends Notifier<NativeSurfaceState> {
   /// the stream again (a strip).
   void refresh() {
     if (!ref.mounted) return;
+    _registrationRetry?.cancel();
     if (ref.read(nativeBridgeProvider) == null) {
       _set(state.copyWith(loading: false, offline: true));
       return;

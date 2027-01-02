@@ -73,6 +73,16 @@ class ThemeFonts {
   static final ThemeFonts instance = ThemeFonts._();
   final Map<String, String> _loaded = {};
 
+  String _key(ThemePack pack, String name) => '${pack.id}::${pack.assetRevision}::$name';
+
+  /// Saving a draft does not change its font bytes. Reuse the registered
+  /// preview families instead of loading another copy of a large face.
+  void keepPreviewFonts(ThemePack saved, Map<String, String> families) {
+    for (final name in saved.referencedFonts) {
+      if (families[name] case final family?) _loaded[_key(saved, name)] = family;
+    }
+  }
+
   void forget(String themeId) {
     final prefix = '$themeId::';
     _loaded.removeWhere((key, _) => key.startsWith(prefix));
@@ -84,7 +94,7 @@ class ThemeFonts {
     }
     final result = <String, String>{};
     for (final fileName in pack.referencedFonts) {
-      final cacheKey = '${pack.id}::$fileName';
+      final cacheKey = _key(pack, fileName);
       if (_loaded[cacheKey] case final existing?) {
         result[fileName] = existing;
         continue;
@@ -94,7 +104,7 @@ class ThemeFonts {
         if (!await file.exists()) continue;
         final bytes = await file.readAsBytes();
         if (!isValidThemeFontBytes(bytes)) continue;
-        final family = 'dsh-theme-${pack.id}-$fileName';
+        final family = 'dsh-theme-${pack.id}-${pack.assetRevision}-$fileName';
         final loader = FontLoader(family)
           ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
         await loader.load();

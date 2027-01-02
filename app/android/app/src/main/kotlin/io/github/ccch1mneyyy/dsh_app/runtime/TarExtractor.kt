@@ -5,7 +5,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterInputStream
-import java.io.IOException
+import java.io.EOFException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -257,7 +257,7 @@ class TarExtractor(
 
     private fun readString(input: InputStream, size: Long): String {
         val buf = ByteArray(size.toInt())
-        if (!readFully(input, buf)) throw IOException("truncated tar header data")
+        if (!readFully(input, buf)) throw EOFException("truncated tar header data")
         skip(input, padded(size) - size)
         var end = buf.size
         while (end > 0 && buf[end - 1].toInt() == 0) end--
@@ -272,7 +272,7 @@ class TarExtractor(
         var trailingHole = false
         while (left > 0) {
             val len = minOf(buf.size.toLong(), left).toInt()
-            if (!readFully(input, buf, len)) throw IOException("truncated tar entry")
+            if (!readFully(input, buf, len)) throw EOFException("truncated tar entry")
             var written = 0
             var block = 0
             while (block + PAGE <= len) {
@@ -308,7 +308,7 @@ class TarExtractor(
             val n = input.read(buf, off, len - off)
             if (n < 0) {
                 if (off == 0) return false
-                throw IOException("truncated tar block")
+                throw EOFException("truncated tar block")
             }
             off += n
         }
@@ -320,7 +320,7 @@ class TarExtractor(
         val buf = copyBuffer
         while (left > 0) {
             val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-            if (r < 0) throw IOException("truncated tar padding")
+            if (r < 0) throw EOFException("truncated tar padding")
             left -= r
         }
     }

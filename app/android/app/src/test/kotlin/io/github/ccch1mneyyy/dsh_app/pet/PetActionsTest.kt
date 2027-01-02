@@ -35,6 +35,20 @@ class PetActionsTest {
         assertEquals(AskTarget.VOICE_READY, target.voice)
     }
 
+    @Test fun screenshotTargetRequiresAnExplicitOptInAndKeepsTheOfferedConversation() {
+        val offer = mapOf("offer" to 8L, "current" to mapOf(
+            "host" to "ssh-a", "sessionId" to "work:1", "line" to "OpenCode"),
+            "fresh" to mapOf("host" to "ssh-a", "line" to "New chat"))
+        assertFalse(AskTarget.fromMap(offer)!!.screenshot)
+        val current = AskTarget.fromMap(offer + ("screenshot" to true))!!
+        assertTrue(current.screenshot)
+        assertEquals("work:1", current.chat(current.preferFresh)?.sessionId)
+        val fresh = AskTarget.fromMap(offer + mapOf("screenshot" to true, "preferFresh" to true))!!
+        assertNull(fresh.chat(fresh.preferFresh)?.sessionId)
+        assertEquals("ssh-a", fresh.chat(fresh.preferFresh)?.host)
+        assertEquals(8L, fresh.offer)
+    }
+
     @Test fun cannotSendWhileBusyBlockedOrRecording() {
         assertTrue(AskBarView.canSend("hello", false, false, false))
         assertFalse(AskBarView.canSend("  ", false, false, false))
@@ -78,17 +92,23 @@ class PetActionsTest {
         assertTrue(width <= 304)
         val at = AskPlace.beside(pet, Side.RIGHT, width, 120, area, 8, 8)
         assertTrue(at.x >= 8 && at.x + width <= 312)
-        assertEquals(32, AskPlace.lift(at.y, at.y, 500, 8, area, 8))
+        assertEquals(32, AskPlace.lift(at.y, 120, 100, 8, area, 8))
     }
 
     @Test fun imeUsesWindowOverlapAndRepeatedInsetsDoNotAccumulatePendingMoves() {
         val area = SafeArea(720, 1280, left = 0, top = 48, right = 0, bottom = 48)
         // Observed API 35: bar [679, 871], keyboard begins at 682; local inset is 189.
-        assertEquals(474, AskPlace.lift(679, 679, 189, 16, area, 16))
-        assertEquals(474, AskPlace.lift(679, 679, 189, 16, area, 16))
-        assertEquals(474, AskPlace.lift(679, 474, 0, 16, area, 16))
+        var top: Int? = null
+        fun lift(rest: Int, y: Int, overlap: Int): Int {
+            top = overlayKeyboardTop(true, overlap, y + 192, top)
+            return AskPlace.lift(rest, 192, top, 16, area, 16)
+        }
+        assertEquals(474, lift(679, 679, 189))
+        assertEquals(474, lift(679, 679, 189))
+        assertEquals(474, lift(679, 474, 0))
         // Fully covered bars converge after the next measured inset, too.
-        val first = AskPlace.lift(800, 800, 192, 16, area, 16)
-        assertEquals(474, AskPlace.lift(800, first, 102, 16, area, 16))
+        val first = lift(800, 800, 192)
+        assertEquals(474, lift(800, first, 102))
+        assertEquals(800, AskPlace.lift(800, 192, null, 16, area, 16))
     }
 }

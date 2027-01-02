@@ -53,7 +53,7 @@ SnackBar usageNoticeBar(
   final l10n = context.l10n;
   final scheme = Theme.of(context).colorScheme;
   final style = TextButton.styleFrom(
-    foregroundColor: scheme.inversePrimary,
+    foregroundColor: scheme.primary,
     padding: const EdgeInsets.symmetric(horizontal: _keyPad),
     // No minimum width: a wider box would centre a short label and break the 16.
     minimumSize: const Size(0, 40),

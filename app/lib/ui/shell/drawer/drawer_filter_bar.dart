@@ -1,5 +1,5 @@
 // The drawer's status filters (全部 / 运行中 / 待确认 /
-// 未读) as quiet capsules, and the list's options key.
+// 未读 / 已完成 / 未命名对话) as quiet capsules, and the list's options key.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,7 +25,7 @@ class DrawerFilterBar extends ConsumerWidget {
   /// Gap between capsules on mobile.
   static const gap = 8.0;
 
-  /// Compact gap on desktop so all four filters fit cleanly inside a 256px sidebar.
+  /// Compact gap on desktop so the filters fit cleanly inside a 256px sidebar.
   static const desktopGap = 4.0;
 
   @override
@@ -41,8 +41,18 @@ class DrawerFilterBar extends ConsumerWidget {
     final pending = scope.readOnly
         ? 0
         : ref.watch(pendingInteractionsProvider).keys.where((id) => listed.contains(id)).length;
-    final unread = scope.readOnly ? 0 : ref.watch(unreadSessionIdsProvider).where((id) => listed.contains(id)).length;
+    final unread = scope.readOnly
+        ? 0
+        : drawerRowsForFilter(
+            scope.sessions,
+            DrawerFilter.unread,
+            versions: ref.watch(drawerReplyVersionsProvider),
+            unread: ref.watch(unreadSessionIdsProvider),
+          ).length;
+    final snapshot = scope.snapshotAt;
     String label(DrawerFilter f) => switch (f) {
+      _ when f == filter && scope.readOnly && snapshot != null =>
+        '${readListHeading(f.label, scope.status)} · ${TimeOfDay.fromDateTime(snapshot.toLocal()).format(context)}',
       _ when f == filter && scope.readOnly => readListHeading(f.label, scope.status),
       DrawerFilter.pending when pending > 0 => '${f.label} $pending',
       DrawerFilter.unread when unread > 0 => '${f.label} $unread',
@@ -50,17 +60,31 @@ class DrawerFilterBar extends ConsumerWidget {
     };
     final theme = Theme.of(context);
     final spacing = desktop ? desktopGap : gap;
+    final showUntitled = filter == DrawerFilter.untitled || scope.sessions.any(isUntitledChat);
+    final filters = DrawerFilter.values.where((f) => f != DrawerFilter.untitled || showUntitled);
+    // Keep counts visible and leave the read-only status in the selected label.
+    IconData? desktopIcon(DrawerFilter f) => switch (f) {
+      _ when scope.readOnly => null,
+      DrawerFilter.running when showUntitled => AppIcons.running,
+      DrawerFilter.completed => AppIcons.done,
+      DrawerFilter.untitled => AppIcons.chat,
+      _ => null,
+    };
+
     // On the drawer's glass the chips' opaque canvas would hide their faint
     // fill (the capsule clears it only in dark mode).
     return Theme(
-      data: theme.copyWith(canvasColor: Colors.transparent),
+      data: theme.copyWith(
+        canvasColor: Colors.transparent,
+        chipTheme: theme.chipTheme.copyWith(labelPadding: const EdgeInsets.symmetric(horizontal: 1)),
+      ),
       child: HorizontalEdgeFade(
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
           child: Row(
             children: [
-              for (final (i, f) in DrawerFilter.values.indexed) ...[
+              for (final (i, f) in filters.indexed) ...[
                 if (i > 0) SizedBox(width: spacing),
                 Semantics(
                   label: l10n.shellFilterLabel(label(f)),
@@ -71,6 +95,7 @@ class DrawerFilterBar extends ConsumerWidget {
                   child: desktop
                       ? _DesktopFilterChip(
                           key: ValueKey('drawer-filter-${f.name}'),
+                          icon: desktopIcon(f),
                           label: label(f),
                           selected: f == filter,
                           onSelected: () => ref.read(drawerFilterProvider.notifier).set(f),
@@ -90,15 +115,17 @@ class DrawerFilterBar extends ConsumerWidget {
   }
 }
 
-/// Compact frosted filter capsule sized so all four filters fit inside the 256px desktop sidebar.
+/// Compact frosted filter capsule sized so the filters fit inside the 256px desktop sidebar.
 class _DesktopFilterChip extends StatelessWidget {
   const _DesktopFilterChip({
     super.key,
+    this.icon,
     required this.label,
     required this.selected,
     required this.onSelected,
   });
 
+  final IconData? icon;
   final String label;
   final bool selected;
   final VoidCallback onSelected;
@@ -118,10 +145,9 @@ class _DesktopFilterChip extends StatelessWidget {
         : surfaces != null
         ? surfaces.pill.fill.withValues(alpha: dark ? 0.055 : 0.48)
         : (dark ? Colors.white.withValues(alpha: 0.055) : scheme.onSurface.withValues(alpha: 0.045));
-    final border = selected
-        ? BorderSide(color: scheme.onSurface, width: 0.5)
-        : BorderSide(color: hairline, width: 0.5);
+    final border = selected ? BorderSide(color: scheme.onSurface, width: 0.5) : BorderSide(color: hairline, width: 0.5);
     final hoverBorder = BorderSide(color: scheme.onSurface.withValues(alpha: dark ? 0.16 : 0.13), width: 0.5);
+    final foreground = selected ? scheme.surface : scheme.onSurfaceVariant;
     return DesktopHover(
       onTap: () => Feel.unlessFelt(onSelected, Haptic.tick),
       selected: selected,
@@ -134,20 +160,25 @@ class _DesktopFilterChip extends StatelessWidget {
       child: SizedBox(
         height: 26,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8.5),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Center(
             widthFactor: 1,
-            child: Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              style: theme.textTheme.labelMedium?.copyWith(
-                fontSize: 12,
-                height: 1.1,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected ? scheme.surface : scheme.onSurfaceVariant,
-              ),
-            ),
+            child: icon != null
+                ? Tooltip(
+                    message: label,
+                    child: Icon(icon, size: 16, color: foreground),
+                  )
+                : Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontSize: 12,
+                      height: 1.1,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: foreground,
+                    ),
+                  ),
           ),
         ),
       ),

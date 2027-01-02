@@ -127,8 +127,18 @@ class TestRoom {
 class TestWatch implements HiveWatch {
   TestWatch({this.view = HiveHostView.empty});
 
+  String? preferred;
+  @override
+  Object? get roomOwner => null;
+  @override
+  void preferRoom(String id) => preferred = id;
+  @override
+  bool hasEarlier(String id) => false;
+
   @override
   final HiveHostView view;
+  @override
+  bool get connectionLost => false;
   final asked = <List<Object?>>[];
   final openCalls = <Map<String, Object?>>[];
   final inviteCalls = <({String room, List<RoomMemberSpec> members})>[];

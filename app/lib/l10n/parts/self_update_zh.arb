@@ -1,37 +1,28 @@
 {
-  "selfUpdateTransport": "安装路线",
-  "selfUpdateSystem": "正常安装（默认）",
+  "selfUpdateTransport": "安装方式",
+  "selfUpdateSystem": "默认",
   "selfUpdateShizuku": "Shizuku",
   "selfUpdateAdb": "本机 ADB",
-  "selfUpdateSecurityNote": "所有方式都受签名和系统安全策略限制，不保证跳过扫描。不支持 root，失败也不会自动换路线。",
-  "selfUpdateNativeConfirm": "仅安装校验通过的本应用更新，仍需系统弹窗确认。授权 Shizuku 不等于直接安装，也无需开手机操控。",
-  "selfUpdateAuthorize": "申请更新用 Shizuku 授权",
-  "selfUpdateRefresh": "刷新通道状态",
-  "selfUpdateShizukuStatus": "Shizuku：{status}",
+  "selfUpdateNativeConfirm": "安装前会再弹窗确认。",
+  "selfUpdateAuthorize": "授权 Shizuku",
+  "selfUpdateRefresh": "刷新状态",
   "selfUpdateReady": "已授权",
-  "selfUpdatePermissionRequired": "请先安装、启动并授权 Shizuku",
-  "selfUpdateUnsupportedIdentity": "仅支持 shell (UID 2000)，不支持 root 或其他身份",
-  "selfUpdateAdbHint": "复用本机无线调试配对，点安装才连接，无需开手机操控或 AI Shell。配对码和端口不保存、不记日志。",
-  "selfUpdatePairing": "打开 Android Shell 配对引导",
-  "selfUpdateAdbPaired": "本机 ADB 已配对",
-  "selfUpdateAdbNotPaired": "本机 ADB 尚未配对",
-  "selfUpdatePendingTitle": "正在核实安装结果",
-  "selfUpdatePendingMessage": "系统可能还在安装，不会自动重试或换路线。看一眼系统提示，再点下方核实状态。",
-  "selfUpdateUnknownTitle": "安装结果未知",
-  "selfUpdateUnknownMessage": "超时或断开不代表安装失败，不会自动重试或换路线。先核实一下实际安装状态。",
-  "selfUpdateReadResult": "读取实际安装状态",
-  "selfUpdateVerifiedTitle": "已核实当前安装版本",
-  "selfUpdateVerifiedVersion": "当前已是 {version}（构建 {code}），原生层核验通过。",
-  "selfUpdateFailedTitle": "安装未完成",
-  "selfUpdateFailedMessage": "本次安装失败。先看系统提示和错误码，再手动选一条安装路线重试。",
+  "selfUpdatePermissionRequired": "未就绪，先启动并授权",
+  "selfUpdateUnsupportedIdentity": "仅支持 shell 身份（UID 2000）",
+  "selfUpdateAdbHint": "点安装时才连接，配对码和端口不保存。",
+  "selfUpdatePairing": "无线调试配对",
+  "selfUpdateAdbPaired": "已配对",
+  "selfUpdateAdbNotPaired": "未配对",
+  "selfUpdatePendingTitle": "正在安装",
+  "selfUpdatePendingMessage": "先处理系统弹出的提示，再查看安装结果。",
+  "selfUpdateUnknownTitle": "还不知道装好没有",
+  "selfUpdateUnknownMessage": "和系统的连接断了，查看一下安装结果。",
+  "selfUpdateReadResult": "查看安装结果",
+  "selfUpdateVerifiedTitle": "已更新",
+  "selfUpdateVerifiedVersion": "当前版本 {version}（{code}）",
+  "selfUpdateFailedTitle": "没能安装",
+  "selfUpdateFailedMessage": "重试一次，或换一种安装方式。",
   "selfUpdateErrorCode": "错误码：{code}",
-  "@selfUpdateShizukuStatus": {
-    "placeholders": {
-      "status": {
-        "type": "String"
-      }
-    }
-  },
   "@selfUpdateVerifiedVersion": {
     "placeholders": {
       "version": {
@@ -49,6 +40,5 @@
       }
     }
   },
-  "selfUpdateEndWaiting": "结束本次等待",
-  "selfUpdateEndWaitingNote": "确认系统已经不在安装再点结束。这只是清掉等待记录，不会取消系统安装或自动重试，重装仍需系统确认。"
+  "selfUpdateEndWaiting": "不再等待"
 }

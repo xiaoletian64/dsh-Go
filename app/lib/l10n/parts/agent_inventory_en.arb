@@ -1,4 +1,7 @@
 {
+  "agentInventoryAcpNote": "Lists the MCP servers DSH Go supplies; their connection status isn’t available",
+  "agentInventoryUnread": "Not read",
+  "agentMcpSupplied": "Supplied",
   "agentInventoryGroup": "Extensions & instructions",
   "agentInventoryMcp": "MCP servers",
   "agentInventorySkills": "Skills & subagents",

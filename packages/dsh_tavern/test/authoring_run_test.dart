@@ -13,6 +13,49 @@ import 'p2_slash_test_support.dart';
 const _deadline = Duration(seconds: 10);
 
 void main() {
+  test('DeepSeek authoring replays thinking with tool calls, never in the visible answer', () async {
+    final h = await _fixture(thinking: true);
+    final target = TavernAuthoringTarget(kind: TavernAuthoringTargetKind.character, id: await h.card('Original'));
+    final draft = await h.engine.createAuthoringDraft([target]);
+    final first = h.stream(), second = h.stream();
+    final request = _request('thinking', draft);
+    final run = h.engine.startAuthoringRun(request);
+    final events = run.events.toList();
+    final call = _call('edit', 'card_write', _write(target, 'rename', '/data/name', 'Revised'));
+    await _reply(first, run, reasoning: 'private plan', calls: [call]);
+    await _reply(second, run, reasoning: 'private review', text: 'Done.');
+    final result = await run.result.timeout(_deadline);
+    expect(result.status, TavernAuthoringRunStatus.completed);
+    expect(result.currentRevision, draft.draftRevision + 1);
+    expect(result.answer, 'Done.');
+    expect((await events).map((event) => event.delta).whereType<String>().join(), 'Done.');
+    expect(h.requests.map((r) => r.body['thinking']), [
+      {'type': 'enabled'},
+      {'type': 'enabled'},
+    ]);
+    final messages = (h.requests.last.body['messages']! as List<Object?>).map(scriptMap).toList();
+    expect(messages[2], {
+      'role': 'assistant',
+      'content': null,
+      'reasoning_content': 'private plan',
+      'tool_calls': [call.wire],
+    });
+    expect(messages[3]['tool_call_id'], 'edit');
+    await h.reopen();
+    final replay = await h.engine.startAuthoringRun(request).result;
+    expect(replay.answer, 'Done.');
+    expect(replay.requests.first.reasoning, 'private plan');
+    expect(h.requests, hasLength(2));
+  });
+
+  test('authoring still rejects a non-DeepSeek profile before sending', () async {
+    final h = await _fixture(deepseek: false);
+    final target = TavernAuthoringTarget(kind: TavernAuthoringTargetKind.character, id: await h.card('Original'));
+    final draft = await h.engine.createAuthoringDraft([target]);
+    expect(() => h.engine.startAuthoringRun(_request('other', draft)), throwsA(_error('unsupported_model')));
+    expect(h.requests, isEmpty);
+  });
+
   test('real author HTTP tools edit only drafts and persist exact exchange usage and replayable receipts', () async {
     final h = await _fixture();
     final card = TavernAuthoringTarget(kind: TavernAuthoringTargetKind.character, id: await h.card('Original'));
@@ -106,6 +149,7 @@ void main() {
     expect(scriptMap(usage['completion_tokens'])['total'], 6);
     expect(scriptMap(usage['cache_hit_tokens'])['total'], 0);
     expect(h.requests, hasLength(3));
+    expect(h.requests.first.body['thinking'], {'type': 'disabled'});
     expect(h.keyReads, 3);
     expect(h.requests.first.body, result.requests.first.body);
     final tools = (h.requests.first.body['tools']! as List<Object?>).map(
@@ -814,14 +858,14 @@ void main() {
   );
 }
 
-Future<ScriptFixture> _fixture() async {
+Future<ScriptFixture> _fixture({bool deepseek = true, bool thinking = false}) async {
   final h = await slashFixture(allowModel: true);
   h.config = TavernModelConfig(
     apiKey: h.config.apiKey,
     baseUrl: 'https://author.invalid/v1',
     model: 'author-fixture',
-    deepseek: true,
-    thinking: false,
+    deepseek: deepseek,
+    thinking: thinking,
     headers: {'X-Author-Fixture': 'author-secret-header'},
   );
   await h.reopen();
@@ -961,6 +1005,7 @@ Future<void> _reply(
   TavernAuthoringRun run, {
   List<_Call> calls = const [],
   String? text,
+  String? reasoning,
   int prompt = 1,
   int completion = 1,
 }) async {
@@ -968,6 +1013,7 @@ Future<void> _reply(
   final delta = {
     'role': 'assistant',
     'content': text,
+    'reasoning_content': ?reasoning,
     if (calls.isNotEmpty)
       'tool_calls': [
         for (var i = 0; i < calls.length; i++) {'index': i, ...calls[i].wire},

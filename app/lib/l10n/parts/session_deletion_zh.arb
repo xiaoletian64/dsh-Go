@@ -1,9 +1,9 @@
 {
   "shellDeletePermanently": "永久删除",
-  "shellDeleteNoUndo": "无法撤销，与归档不同",
+  "shellDeleteNoUndo": "无法撤销",
   "shellDeleteChecking": "正在检查此主机是否支持永久删除…",
-  "shellDeleteUnsupported": "这台主机不支持永久删除，可以先用归档。",
-  "shellDeleteUnavailable": "永久删除暂不可用，请重连或更新主机（未自动归档）。",
+  "shellDeleteUnsupported": "这台主机不支持永久删除，可以归档",
+  "shellDeleteUnavailable": "暂时无法删除，请重连或更新主机",
   "shellDeleteChatConfirmation": "永久删除「{title}」？",
   "@shellDeleteChatConfirmation": {
     "placeholders": {
@@ -20,8 +20,8 @@
       }
     }
   },
-  "shellDeleteWarning": "将永久删除所选对话及其子代理对话，无法撤销。\n\n工作目录、文件、分叉对话、共享附件和云端分享都会保留（云端分享需单独删）。运行中或带定时任务的对话会被拒绝删除。",
-  "shellDeleteOwnerChanged": "主机或连接变了，原确认已失效，请取消后重新操作。",
+  "shellDeleteWarning": "所选对话和子代理对话会被删除，无法撤销。文件、分叉对话和共享附件会保留，云端分享需单独删除。",
+  "shellDeleteOwnerChanged": "主机或连接变了，请取消后重新操作",
   "shellDeletingChats": "正在删除对话…",
   "shellChatsDeleted": "已永久删除 {count} 个对话",
   "@shellChatsDeleted": {
@@ -42,14 +42,20 @@
       }
     }
   },
-  "shellDeleteRunning": "请先停掉正在跑的任务（含活动任务和定时任务）。",
-  "shellDeleteRelated": "这个对话还挂着定时任务，主机已拦下删除。",
-  "shellDeleteWriterHeld": "别的进程正占着这个对话，先关掉再试。",
-  "shellDeleteNotFound": "主机上找不到这个对话了，刷新一下列表吧。",
-  "shellDeleteConnectionLost": "连接断了，不确定删没删掉。请刷新列表后再看。",
-  "shellDeleteArchivePending": "这个对话正在归档，先等它完成或撤销后再删。",
+  "shellDeleteRunning": "请先停止运行中的任务和定时任务",
+  "shellDeleteRelated": "请先处理关联的定时任务。子代理对话只能随主对话删除。",
+  "shellDeleteWriterHeld": "其他进程正在使用，请关闭后重试。",
+  "shellDeleteNotFound": "主机上找不到这个对话，请刷新列表。",
+  "shellDeleteConnectionLost": "连接断了，请刷新列表确认是否已删除。",
+  "shellDeleteArchivePending": "正在归档，完成或撤销后再删除。",
   "shellDeleteInventoryChanged": "对话列表刚变过，刷新一下重选吧。",
-  "shellDeleteProtocolError": "不确定有没有删掉，刷新列表确认一下吧。",
+  "shellDeleteProtocolError": "不确定是否已删除，请刷新列表确认。",
   "shellDeleteNotAttempted": "还没执行删除，核对列表后再试。",
-  "shellDeleteFailed": "主机没确认删没删成，先刷新看看再决定。"
+  "shellDeleteFailed": "主机没有确认删除，请刷新列表查看。",
+  "shellDeleteStorageFull": "主机存储空间不足，请清理后刷新列表确认。",
+  "shellDeleteStorageDenied": "主机存储只读或权限不足，请检查后刷新列表确认。",
+  "shellDeleteOtherVersions": "同时删除同组的其他版本",
+  "shellDeleteSchedule": "请先移除关联的定时任务。",
+  "shellDeleteSubagent": "这是子代理对话，会随主对话删除。",
+  "shellDeleteGoal": "还有进行中的目标，请先结束目标。"
 }

@@ -2,6 +2,9 @@
 // the process; every engine run gets its own Environment, so stopping the engine
 // doesn't need the relaunch iOS can't do on its own.
 #include <node.h>
+#if __has_include(<os/proc.h>)
+#include <os/proc.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -84,9 +87,25 @@ struct HeapLimitState {
   bool reached = false;
 };
 
-size_t StopAtHeapLimit(void* data, size_t current, size_t) {
+size_t OnHeapLimit(void* data, size_t current, size_t) {
   auto* state = static_cast<HeapLimitState*>(data);
   if (state->reached) return current;
+  // Grow only the main isolate. Raising the process flag would also raise Worker limits.
+  constexpr size_t MiB = 1024 * 1024;
+  constexpr size_t step = 128 * MiB;
+  constexpr size_t ceiling = 2048 * MiB;
+#if __has_include(<os/proc.h>)
+  const size_t available = os_proc_available_memory();
+#else
+  const size_t available = 0;  // Standalone Linux probe has no iOS process budget.
+#endif
+  // Leave at least as much headroom for Flutter, native allocations and Workers.
+  const size_t next = current < ceiling && available >= 2 * step
+                          ? std::min(current + step, ceiling) : current;
+  std::fprintf(stderr, "IOS_HOST_HEAP oldMiB=%zu availableMiB=%zu nextMiB=%zu\n",
+               current / MiB, available / MiB, next / MiB);
+  if (next > current) return next;
+
   state->reached = true;
   node::Stop(state->environment);
   // Match Node's Worker::NearHeapLimit allowance for completing the current GC.
@@ -140,7 +159,8 @@ int RunEnvironment(const std::vector<std::string>& args, const std::vector<std::
     // HostCore sets TZ outside process.env; refresh the caches for this run.
     tzset();
     isolate->DateTimeConfigurationChangeNotification(v8::Isolate::TimeZoneDetection::kRedetect);
-    isolate->AddNearHeapLimitCallback(StopAtHeapLimit, &heap_limit);
+    isolate->AddNearHeapLimitCallback(OnHeapLimit, &heap_limit);
+    isolate->AutomaticallyRestoreInitialHeapLimit();
     node::SetProcessExitHandler(env, [&](node::Environment* exiting, int code) {
       explicit_exit = code;
       has_explicit_exit = true;
@@ -160,7 +180,7 @@ int RunEnvironment(const std::vector<std::string>& args, const std::vector<std::
       active_environment = nullptr;
       if (stop_requested && !has_explicit_exit) result = 0;
     }
-    isolate->RemoveNearHeapLimitCallback(StopAtHeapLimit, 0);
+    isolate->RemoveNearHeapLimitCallback(OnHeapLimit, 0);
     node::Stop(env);
   }
   if (heap_limit.reached) {
@@ -263,8 +283,7 @@ extern "C" __attribute__((visibility("default"))) int dsh_node_start(int argc, c
       return RejectStartup("ERR_IOS_GUEST_PRELOAD");
     }
   }
-  // Node's defaults assume a server's memory: left alone, the heap grows until iOS ends
-  // the app. These held a five-tool round with a large JSON worker; not yet set on a device.
+  // Keep the small initial heap even after a previous run needed more space.
   run.arguments = {argv[0], argv[1], "--max-old-space-size=256", "--max-semi-space-size=4", "--require", worker_preload, kPlatformImport, argv[2], argv[3]};
   run.arguments.insert(run.arguments.end(), argv + 4, argv + argc);
   // The shared host fixes its own profile. What iOS adds (the phone tools) sits next to

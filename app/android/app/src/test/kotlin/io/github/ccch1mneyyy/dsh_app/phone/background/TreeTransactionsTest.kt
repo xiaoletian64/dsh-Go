@@ -7,6 +7,39 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class TreeTransactionsTest {
+    @Test fun previewDoesNotWaitForAnotherScreensTreeOrRetryItsCleanup() {
+        val owner = Any()
+        val reading = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        var closes = 0
+        val gate = TreeTransactions<Any> { ++closes > 1 }
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val first = pool.submit<Boolean> {
+                runCatching {
+                    gate.read(owner, { owner }) {
+                        reading.countDown()
+                        assertTrue(finish.await(5, TimeUnit.SECONDS))
+                    }
+                }.exceptionOrNull() is TreeTransactions.CleanupPending
+            }
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            val preview = pool.submit<TreeTransactions.Preview> { gate.preview() }
+            assertEquals(TreeTransactions.Preview.BUSY, preview.get(1, TimeUnit.SECONDS))
+            assertEquals(0, closes)
+            finish.countDown()
+            assertTrue(first.get(2, TimeUnit.SECONDS))
+            assertEquals(TreeTransactions.Preview.CLEANUP_PENDING, gate.preview())
+            assertEquals(1, closes)
+            assertTrue(gate.closeOwned(owner))
+            assertEquals(TreeTransactions.Preview.IDLE, gate.preview())
+            assertEquals(2, closes)
+        } finally {
+            finish.countDown()
+            pool.shutdownNow()
+        }
+    }
+
     @Test fun secondConnectionCannotStartBeforeLastLiveNodeAndClose() {
         val first = Any(); val second = Any(); val live = CountDownLatch(1); val finish = CountDownLatch(1)
         val attempted = CountDownLatch(1); val madeSecond = CountDownLatch(1)

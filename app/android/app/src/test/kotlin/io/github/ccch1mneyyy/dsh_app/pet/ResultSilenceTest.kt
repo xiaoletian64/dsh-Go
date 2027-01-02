@@ -8,10 +8,31 @@ class ResultSilenceTest {
     @Test fun resultsGoQuietOnlyWhileThePetSpeaks() {
         val speaks = ResultSilence.petSpeaks(Visibility.SHOWN, attached = true, systemShown = true, quiet = false)
         assertTrue(speaks)
-        // 做完了 / 出错了: silent.
+        // 做完了: silent.
         assertTrue(ResultSilence.silenced(attention = false, petSpeaks = speaks))
         // 等你确认 / 回答: always alert.
         assertFalse(ResultSilence.silenced(attention = true, petSpeaks = speaks))
+    }
+
+    @Test fun notificationsThatNeverReachThePetKeepTheirOwnSound() {
+        for (kind in listOf("dsbot-bot", "dsbot-room")) {
+            assertFalse(kind, ResultSilence.silenced(attention = false, petSpeaks = true, kind = kind))
+        }
+    }
+
+    @Test fun ringingSuppressesOnlyTheMatchingHostAndResult() {
+        val bubble = PetBubble("key", "done", "done", null, "s1", "local", 30_000)
+        ResultSilence.record("local", "s1", "done", 1_000)
+        assertTrue(ResultSilence.rangFor(bubble, 1_001, 5_000))
+        assertFalse(ResultSilence.rangFor(bubble.copy(host = "remote"), 1_001, 5_000))
+        assertFalse(ResultSilence.rangFor(bubble.copy(kind = "failed"), 1_001, 5_000))
+        assertFalse(ResultSilence.rangFor(bubble, 6_000, 5_000))
+    }
+
+    @Test fun keyguardWinsEvenBeforeTheOverlayReceivesScreenOff() {
+        val lastFrame = ResultSilence.petSpeaks(Visibility.SHOWN, attached = true, systemShown = true, quiet = false)
+        assertTrue(ResultSilence.silenced(attention = false, petSpeaks = lastFrame, kind = "done"))
+        assertFalse(ResultSilence.silenced(attention = false, petSpeaks = lastFrame, kind = "done", locked = true))
     }
 
     @Test fun anythingElseAlertsAsUsual() {

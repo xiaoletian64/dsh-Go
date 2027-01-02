@@ -12,6 +12,7 @@ import '../../forum/forum_auth.dart';
 import '../../forum/forum_config.dart';
 import '../../forum/forum_state.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/list_page_row.dart';
 import '../common/overview_card.dart';
 import '../common/page_hero.dart';
@@ -260,7 +261,8 @@ class ForumSettingsSheet extends ConsumerStatefulWidget {
 }
 
 class _ForumSettingsSheetState extends ConsumerState<ForumSettingsSheet> {
-  late final _controller = TextEditingController(text: ref.read(forumBaseUrlProvider));
+  late final _opened = ref.read(forumBaseUrlProvider);
+  late final _controller = TextEditingController(text: _opened);
   String? _error;
   bool _saving = false;
 
@@ -293,60 +295,64 @@ class _ForumSettingsSheetState extends ConsumerState<ForumSettingsSheet> {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final custom = ref.watch(forumBaseUrlProvider) != forumDefaultBaseUrl;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SheetHeader(l10n.remoteForumSettings),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
-              child: TextField(
-                controller: _controller,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: l10n.remoteForumAddress,
-                  hintText: forumDefaultBaseUrl,
-                  errorText: _error,
-                ),
-                onSubmitted: (_) => unawaited(_save()),
-              ),
-            ),
-            if (custom)
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => !_saving && _controller.text != _opened,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SheetHeader(l10n.remoteForumSettings),
               Padding(
-                padding: const EdgeInsets.fromLTRB(kSheetGutter, 8, kSheetGutter, 0),
-                child: Text(
-                  l10n.remoteForumDefaultAddress(Uri.parse(forumDefaultBaseUrl).host),
-                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                child: TextField(
+                  controller: _controller,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: l10n.remoteForumAddress,
+                    hintText: forumDefaultBaseUrl,
+                    errorText: _error,
+                  ),
+                  onSubmitted: (_) => unawaited(_save()),
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                      onPressed: _saving || !custom ? null : () => unawaited(_save('')),
-                      child: Text(l10n.remoteRestoreDefault),
-                    ),
+              if (custom)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(kSheetGutter, 8, kSheetGutter, 0),
+                  child: Text(
+                    l10n.remoteForumDefaultAddress(Uri.parse(forumDefaultBaseUrl).host),
+                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                      onPressed: _saving ? null : () => unawaited(_save()),
-                      child: Text(l10n.commonSave),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(kSheetGutter, 20, kSheetGutter, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                        onPressed: _saving || !custom ? null : () => unawaited(_save('')),
+                        child: Text(l10n.remoteRestoreDefault),
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                        onPressed: _saving ? null : () => unawaited(_save()),
+                        child: Text(l10n.commonSave),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

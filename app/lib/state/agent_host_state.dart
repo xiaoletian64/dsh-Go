@@ -128,6 +128,23 @@ class AgentHostController extends Notifier<AgentHostView> {
     }
   }
 
+  /// A user retry may find a host that finished restarting since the last
+  /// probe. Keep any explicit opt-out and any healthy connection.
+  void retryDiscovery() => _absent = false;
+
+  /// When DSH is down, only attach to a running service. A failed DSH
+  /// login alone never authorizes installing, starting or updating one.
+  Future<bool> attachRunning() async {
+    final link = _link;
+    await _loaded;
+    if (link == null || !_current(link) || _wanted == false || state.work != null) return false;
+    final (:installed, :service) = await link.find();
+    if (!_current(link) || _wanted == false || service == null) return false;
+    _absent = false;
+    state = state.copyWith(on: true, service: () => service, installed: () => installed, error: () => null);
+    return true;
+  }
+
   /// Where this computer's agents are; null when it is off here, and DSH's
   /// bridge is asked instead. Starts the host when it does not run.
   Future<DshConnection?> connect() async {

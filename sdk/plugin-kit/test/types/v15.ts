@@ -14,6 +14,9 @@ import { createTestHost } from '../../types/testing.js'
 const surface: Surface = 'composer.mentions'
 void surface
 
+const rewriteFeature: Feature = 'draft.replace'
+const rewrite: DeferredEffect = effects.replace('new draft')
+void [rewriteFeature, rewrite]
 const appFeature: Feature = 'prompt'
 // @ts-expect-error prompt is a negotiated app feature, not a manifest capability
 const notManifestCap: Capability = 'prompt'
@@ -34,6 +37,9 @@ const manifest: Manifest = {
   },
 }
 void manifest
+
+const openTurn: InvokeEffect = effects.open('session', { sessionId: 's1', turn: 3 })
+void openTurn
 
 const e1: InvokeEffect = effects.open('terminal', { cwd: '/repo', initialInput: 'git status' })
 const e2: InvokeEffect = effects.openCanvas('board', { zoom: 1 })

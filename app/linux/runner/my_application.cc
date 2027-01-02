@@ -1,6 +1,9 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#ifdef DSH_AYATANA_APPINDICATOR
+#include <libayatana-appindicator/app-indicator.h>
+#endif
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -223,9 +226,34 @@ static gboolean my_application_local_command_line(GApplication* application,
   return TRUE;
 }
 
+#ifdef DSH_AYATANA_APPINDICATOR
+// tray_manager owns the indicator and wires only menu items. Ayatana rejects
+// StatusNotifierItem.Activate unless the indicator itself has a handler.
+static void tray_activated(GApplication* application, gint, gint, AppIndicator*) {
+  g_application_activate(application);
+}
+
+static gboolean bind_tray_activation(GSignalInvocationHint*, guint,
+                                     const GValue* values, gpointer) {
+  g_signal_connect_object(g_value_get_object(values), "activate",
+                          G_CALLBACK(tray_activated),
+                          g_application_get_default(), G_CONNECT_SWAPPED);
+  return FALSE;  // Only the first status event of our single tray icon.
+}
+#endif
+
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
+#ifdef DSH_AYATANA_APPINDICATOR
+  // The signal table is registered by class_init, before the first instance.
+  gpointer klass = g_type_class_ref(APP_INDICATOR_TYPE);
+  if (g_signal_lookup("activate", APP_INDICATOR_TYPE)) {
+    g_signal_add_emission_hook(g_signal_lookup("new-status", APP_INDICATOR_TYPE),
+                               0, bind_tray_activation, nullptr, nullptr);
+  }
+  g_type_class_unref(klass);
+#endif
 }
 
 // Implements GApplication::shutdown.

@@ -1,7 +1,7 @@
 {
-  "macAutoStartHint": "登录时自动启动，不弹出窗口，保持本机主机随时在线",
+  "macAutoStartHint": "登录时在后台启动",
   "macCloseToMenuBar": "关闭窗口后继续运行",
-  "macCloseToMenuBarHint": "主机留在后台，点程序坞或菜单栏图标重新打开；关闭此项后，关窗会直接退出",
+  "macCloseToMenuBarHint": "关窗后留在菜单栏，关闭此项则直接退出",
   "macMenuAbout": "关于 DSH Go",
   "macMenuBringAllToFront": "前置全部窗口",
   "macMenuCloseWindow": "关闭窗口",

@@ -10,7 +10,7 @@
 // a page footnote, `PluginTrustNote`) and needs nothing from here. Deletions
 // keep their centred confirm dialogs: an object with a name and one verb.
 //
-// Both tiers look the same: a locked sheet (`SheetDismissal.button`: × and
+// Both tiers look the same: a sheet (`SheetDismissal.button`: ×, beside it and
 // back mean no), the question as its title, the consequence in a sentence,
 // one main key that names the action, and 「✦ 不确定？问 AI」 under it where
 // the guide covers the topic.

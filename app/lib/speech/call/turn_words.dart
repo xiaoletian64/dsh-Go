@@ -28,6 +28,15 @@ const _stop = [
 
 final _noise = RegExp(r'[^\p{L}\p{N} ]', unicode: true);
 
+/// Only a verbatim tail of words already played on the speaker can be echo.
+/// Short interjections and an unfinished reply are not evidence of playback.
+bool matchesPlayback(String text, String played) {
+  if (played.isEmpty) return false;
+  String words(String value) => value.toLowerCase().replaceAll(_noise, '').replaceAll(' ', '');
+  final heard = words(text);
+  return heard.runes.length >= 4 && words(played).endsWith(heard);
+}
+
 /// [text] (recognized) taken as said over the voice.
 OverWords overWords(String text) {
   final plain = text.toLowerCase().replaceAll(_noise, '').trim();

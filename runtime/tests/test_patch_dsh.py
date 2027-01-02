@@ -364,20 +364,44 @@ class PatchDsh(unittest.TestCase):
         overlay = root / "etc/dsh-app/dsh-web.patch.yml"
         overlay.parent.mkdir(parents=True)
         overlay.write_text("- insert:\n    - name: /opt/dsh-go/dsh-go-bridge/lib/index.js\n")
-        manifest = root / "manifest.json"
-        manifest.write_text(json.dumps({"dshVersion": "1.0.0", "dshPatches": load(applied)}))
+        manifest = root / "assets/runtime/manifest.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"abi": "x86_64", "rootfsSha256": "current", "dshVersion": "1.0.0", "dshPatches": load(applied)}))
         script = read(os.path.join(HERE, "..", "test-host.sh"))
         code = script.split('python3 -I - "$ROOT" "$HERE/patches/pins.json" "$MANIFEST" "$HERE" <<\'PY\'', 1)[1]
         code = code.split("\n", 1)[1].split("\nPY\n", 1)[0]
-        verified = subprocess.run([sys.executable, "-I", "-c", code, str(root), pins_path, str(manifest), os.path.join(HERE, "..")],
+        def verify():
+            return subprocess.run([sys.executable, "-I", "-c", code, str(root), pins_path, str(manifest), os.path.join(HERE, "..")],
                                   capture_output=True, text=True)
+
+        verified = verify()
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
+        # The bundle prunes type declarations and source maps after patching.
+        targets = pins["patches"]["aa-later.diff"]["1.0.0"]
+        targets[REL + ".map"] = targets[REL]
+        targets[REL.removesuffix(".js") + ".d.ts"] = targets[REL]
+        Path(pins_path).write_text(json.dumps(pins))
+        report = root / "build-report.json"
+        report.write_text(json.dumps({"dropped": {}}))
+        self.assertNotEqual(verify().returncode, 0, "unpruned bundles require metadata")
+        report.write_text(json.dumps({"archiveSha256": "other", "dropped": {"dev-metadata": 128}}))
+        self.assertNotEqual(verify().returncode, 0, "another bundle's report cannot excuse missing metadata")
+        report.write_text(json.dumps({"archiveSha256": "current", "dropped": {"dev-metadata": 128}}))
+        pruned = verify()
+        self.assertEqual(pruned.returncode, 0, pruned.stderr)
+        source = root / "opt/dsh" / REL
+        sourcemap = source.with_suffix(".js.map")
+        sourcemap.write_text("unexpected")
+        self.assertNotEqual(verify().returncode, 0, "present metadata must match the pin")
+        sourcemap.unlink()
+        source.unlink()
+        self.assertNotEqual(verify().returncode, 0, "missing runtime code must always fail")
+        source.write_text(final)
+
         # The final hash alone cannot reveal an omitted earlier patch.
-        manifest.write_text(json.dumps({"dshVersion": "1.0.0", "dshPatches": ["aa-later.diff"]}))
-        missing = subprocess.run([sys.executable, "-I", "-c", code, str(root), pins_path, str(manifest), os.path.join(HERE, "..")],
-                                 capture_output=True, text=True)
-        self.assertNotEqual(missing.returncode, 0)
+        manifest.write_text(json.dumps({"abi": "x86_64", "rootfsSha256": "current", "dshVersion": "1.0.0", "dshPatches": ["aa-later.diff"]}))
+        self.assertNotEqual(verify().returncode, 0)
 
     def test_invalid_series_fails_before_recording_or_writing(self):
         for names in ([], ["guard.diff", "guard.diff"], ["missing.diff"],

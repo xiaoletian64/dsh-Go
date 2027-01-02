@@ -13,7 +13,8 @@ import 'settings_state.dart';
 // Only the official adapter emits this fixed message after its bounded retry.
 // models/catalog exposes no error code. Unknown failures stay manual-only.
 bool officialCatalogUnavailable(ModelCatalog catalog) => catalog.failures.any(
-  (f) => f.provider == Subscription.chatgptOfficial.wire && f.message == 'OpenAI model catalog temporarily unavailable.',
+  (f) =>
+      f.provider == Subscription.chatgptOfficial.wire && f.message == 'OpenAI model catalog temporarily unavailable.',
 );
 
 // A detail-only snapshot: never splice unconfirmed models into the live picker.
@@ -178,11 +179,10 @@ ModelInfo? findModel(ModelCatalog? catalog, ModelSelection? selection) {
 ModelSelection? accountRouteFor(ModelCatalog? catalog, ModelSelection selection) {
   final model = findModel(catalog, ModelSelection(provider: deepSeekAccountRoute, model: selection.model));
   if (model == null) return null;
-  final keep = selection.reasoningEffort;
   return ModelSelection(
     provider: model.provider,
     model: model.id,
-    reasoningEffort: model.efforts.any((e) => e.id == keep) ? keep : startingEffort(model),
+    reasoningEffort: effortForModel(model, selection.reasoningEffort),
   );
 }
 
@@ -195,7 +195,11 @@ bool isValidModelSelection(ModelCatalog? catalog, ModelSelection? selection) {
   return effort == null || model.efforts.any((entry) => entry.id == effort);
 }
 
-/// The effort [model] starts at when it is picked: the engine's own default
+/// An unpinned effort follows the provider, even when today's default is known.
+String? effortForModel(ModelInfo model, String? previous) =>
+    previous == null || model.efforts.any((e) => e.id == previous) ? previous : startingEffort(model);
+
+/// Fallback for an explicit level the new model lacks: the engine's own default
 /// when the model names one (DeepSeek: 高), else 中, else its lowest level
 /// that thinks, else the first. A custom provider's models name no default
 /// (the adapter only knows a route-wide one), and the engine runs a selection

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_state.dart';
+import 'models_state.dart' show deepSeekAccountRoute;
 import 'settings_state.dart';
 
 /// DeepSeek account balance (`GET https://api.deepseek.com/user/balance`).
@@ -206,13 +207,50 @@ const defaultLowBalanceThreshold = 5.0;
 /// Choices offered for the low-balance line (0 = 不提醒).
 const lowBalanceThresholds = [0.0, 1.0, 5.0, 10.0, 20.0, 50.0];
 
-/// Balance of the key saved in the app.
+/// The warning preference applies to both wallets, even with an API key and a signed-in account.
+final _thresholdProvider = NotifierProvider<_BalanceThreshold, double>(_BalanceThreshold.new);
+
+class _BalanceThreshold extends Notifier<double> {
+  static const _key = 'low_balance_threshold';
+  bool _changed = false;
+
+  @override
+  double build() {
+    unawaited(_load());
+    return defaultLowBalanceThreshold;
+  }
+
+  Future<void> _load() async {
+    final double? saved;
+    try {
+      saved = (await SharedPreferences.getInstance()).getDouble(_key);
+    } catch (_) {
+      // A failed preferences read must not interrupt chat or draft recovery.
+      return;
+    }
+    if (ref.mounted && !_changed && saved != null) state = saved;
+  }
+
+  Future<void> save(double value) async {
+    _changed = true;
+    state = value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_key, value);
+    } catch (_) {
+      // Kept for this run.
+    }
+  }
+}
+
+/// Balance of the key saved in the app or the explicitly selected account.
 ///
 /// [refresh] is called when the chat or settings opens, when the usage sheet
 /// opens and after each turn; it asks the API at most once a minute (a key
 /// change resets that). Offline and server errors are silent.
 class BalanceController extends Notifier<BalanceState> {
-  static const _thresholdKey = 'low_balance_threshold';
+  BalanceController({this.accountOnly = false});
+  final bool accountOnly;
   static const minInterval = Duration(minutes: 1);
 
   /// Overridable clock for tests.
@@ -221,51 +259,37 @@ class BalanceController extends Notifier<BalanceState> {
   String _key = '';
   DateTime? _lastAttempt;
   Future<void>? _inflight;
-  double? _threshold;
   var _generation = 0;
 
   @override
   BalanceState build() {
-    final key = ref.watch(settingsProvider.select((s) => s.apiKey.trim()));
+    final key = accountOnly ? '' : ref.watch(settingsProvider.select((s) => s.apiKey.trim()));
     if (key != _key) {
       _key = key;
       _lastAttempt = null;
       _inflight = null;
       _generation++;
     }
-    if (_threshold == null) unawaited(_loadThreshold());
-    final threshold = _threshold ?? defaultLowBalanceThreshold;
-    if (key.isEmpty) {
-      // Signed in with a DeepSeek account instead of a key: use the account's wallets.
+    final threshold = ref.read(_thresholdProvider);
+    ref.listen(_thresholdProvider, (_, value) => state = state.copyWith(threshold: value));
+    if (accountOnly) {
       final account = ref.watch(accountWalletBalanceProvider);
       final fromAccount = account == null ? null : balanceFromAccount(account);
       if (fromAccount != null) {
         return BalanceState(status: BalanceStatus.ok, balance: fromAccount, checkedAt: now(), threshold: threshold);
       }
-      return BalanceState(status: BalanceStatus.noKey, threshold: threshold);
+      return BalanceState(status: BalanceStatus.unavailable, threshold: threshold);
     }
+    if (key.isEmpty) return BalanceState(status: BalanceStatus.noKey, threshold: threshold);
     Future.microtask(refresh);
     return BalanceState(threshold: threshold, loading: true);
-  }
-
-  Future<void> _loadThreshold() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getDouble(_thresholdKey);
-      _threshold = saved ?? defaultLowBalanceThreshold;
-    } catch (_) {
-      _threshold = defaultLowBalanceThreshold;
-    }
-    if (ref.mounted && state.threshold != _threshold) {
-      state = state.copyWith(threshold: _threshold);
-    }
   }
 
   /// Asks the API unless it was asked less than a minute ago.
   Future<void> refresh() {
     if (!ref.mounted) return Future.value();
     final key = _key;
-    if (key.isEmpty) {
+    if (accountOnly) {
       final last = _lastAttempt;
       if (ref.read(accountProvider).signedIn && (last == null || now().difference(last) >= minInterval)) {
         _lastAttempt = now();
@@ -273,6 +297,7 @@ class BalanceController extends Notifier<BalanceState> {
       }
       return Future.value();
     }
+    if (key.isEmpty) return Future.value();
     if (_inflight case final pending?) return pending;
     final last = _lastAttempt;
     if (last != null && now().difference(last) < minInterval) {
@@ -307,19 +332,25 @@ class BalanceController extends Notifier<BalanceState> {
     }();
   }
 
-  Future<void> setThreshold(double value) async {
-    _threshold = value;
+  Future<void> setThreshold(double value) {
     state = state.copyWith(threshold: value, dismissed: false);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(_thresholdKey, value);
-    } catch (_) {
-      // Kept for this run.
-    }
+    return ref.read(_thresholdProvider.notifier).save(value);
   }
 
   /// Hides the low-balance banner until the app restarts.
   void dismissBanner() => state = state.copyWith(dismissed: true);
 }
 
-final balanceProvider = NotifierProvider<BalanceController, BalanceState>(BalanceController.new);
+typedef BalanceSource = NotifierProvider<BalanceController, BalanceState>;
+
+final balanceProvider = BalanceSource(BalanceController.new);
+final _accountBalance = BalanceSource(() => BalanceController(accountOnly: true));
+
+/// A proxy or another Host can offer the same model without using this device's credentials.
+BalanceSource? chatBalanceSource(String? route, {required bool onDevice}) => !onDevice
+    ? null
+    : switch (route) {
+        'deepseek-official' => balanceProvider,
+        deepSeekAccountRoute => _accountBalance,
+        _ => null,
+      };

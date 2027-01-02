@@ -200,6 +200,7 @@ Future<(FixedCatalog, FixedInstall)> pump(
   bool accepts = true,
   double width = 390,
   double scale = 1,
+  Locale locale = const Locale('zh', 'CN'),
   bool settle = true,
   MarketStatsSnapshot stats = MarketStatsSnapshot.empty,
   List<Override> overrides = const [],
@@ -220,7 +221,7 @@ Future<(FixedCatalog, FixedInstall)> pump(
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: withTestFonts(buildLightTheme()),
-        locale: const Locale('zh', 'CN'),
+        locale: locale,
         supportedLocales: L10n.supportedLocales,
         localizationsDelegates: L10n.localizationsDelegates,
         builder: (context, child) => MediaQuery(
@@ -278,6 +279,57 @@ void main() {
     expect(find.text('1.2k'), findsOneWidget);
     expect(find.byType(MarketSortBar), findsOneWidget);
     expectNoCodes(tester);
+  });
+
+  for (final (width, scale) in [(376.0, 1.0), (320.0, 1.5), (320.0, 2.0), (280.0, 1.5)]) {
+    testWidgets('default and most installed cards stay aligned at $width and $scale×', (tester) async {
+      final cat = entry(category: 'animal', zh: '夜色下捧着一杯热可可的小猫');
+      final fox = entry(id: 'fox', zh: '花园的晚霞', kind: 'theme');
+      await pump(
+        tester,
+        catalog([
+          WorkshopItemState(entry: cat, installed: installed(cat)),
+          WorkshopItemState(entry: fox),
+        ]),
+        stats: MarketStatsSnapshot(
+          generatedAt: DateTime.utc(2026, 12, 10),
+          workshop: const {
+            'pet/cat': ItemEngagementStats(downloads: 8312, likes: 1245),
+            'theme/fox': ItemEngagementStats(downloads: 18321, likes: 4210),
+          },
+        ),
+        width: width,
+        scale: scale,
+      );
+      tester.view.devicePixelRatio = 3;
+      tester.view.physicalSize = Size(width * 3, 2288);
+      await tester.pumpAndSettle();
+      final first = find.text('夜色下捧着一杯热可可的小猫');
+      final second = find.text('花园的晚霞');
+      expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('默认'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最多安装'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(second).dx, lessThan(tester.getTopLeft(first).dx));
+      expect(tester.getTopLeft(find.text('8.3k')).dy, tester.getTopLeft(find.text('1.8w')).dy);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('default and most installed cards keep translated categories inside the preview', (tester) async {
+    await pump(
+      tester,
+      catalog([WorkshopItemState(entry: entry(kind: 'theme', category: 'minimal'))]),
+      locale: const Locale('ru'),
+      width: 320,
+      scale: 2,
+    );
+    final card = find.byType(WorkshopGridCard);
+    final label = find.descendant(of: card, matching: find.text('Минимализм'));
+    expect(tester.getRect(label).left, greaterThanOrEqualTo(tester.getRect(card).left));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('kind chips and search narrow the list; nothing left says so', (tester) async {
@@ -413,7 +465,7 @@ void main() {
     final second = FakeRequest(cat);
     install.show(WorkshopInstallState(phase: WorkshopInstallPhase.awaitingReplacement, entry: cat, replacement: second));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.tap(find.widgetWithText(FilledButton, '取消'));
     await tester.pumpAndSettle();
     expect(identical(install.declined.single, second), isTrue);
   });

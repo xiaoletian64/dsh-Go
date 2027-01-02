@@ -6,6 +6,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShareNamesTest {
+    @Test fun plainSelectionOnlyTakesVisibleTextAndNeverSplitsAnEmojiAtTheShareLimit() {
+        assertNull(plainShareText(null))
+        assertNull(plainShareText(" \t\n"))
+        assertEquals("hello\n你好", plainShareText(StringBuilder(" hello\n你好 ")))
+        val prefix = "x".repeat(SharePlugin.MAX_TEXT_CHARS - 1)
+        assertEquals(prefix, plainShareText(prefix + "😀tail"))
+        assertEquals(prefix + "z", plainShareText(prefix + "z😀"))
+        assertEquals(prefix.dropLast(1) + "😀", plainShareText(prefix.dropLast(1) + "😀"))
+    }
+
+    @Test fun openedDocumentRequiresAnExternalContentUriAndNoConflictingType() {
+        assertTrue(openedDocumentSource("application/pdf", "content", "provider", "app"))
+        assertTrue(openedDocumentSource("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "content", "provider", "app"))
+        assertTrue(openedDocumentSource("application/MSWORD", "content", "provider", "app"))
+        assertFalse(openedDocumentSource(ShareNames.SHARE_CODE_MIME, "content", "provider", "app"))
+        assertFalse(openedDocumentSource("application/octet-stream", "content", "provider", "app"))
+        assertTrue(openedDocumentSource(null, "content", "provider", "app"))
+        assertFalse(openedDocumentSource("text/plain", "content", "provider", "app"))
+        assertFalse(openedDocumentSource("application/pdf", "file", "provider", "app"))
+        assertFalse(openedDocumentSource("application/pdf", "content", "app.files", "app"))
+    }
+
     @Test fun safeNameDropsPathsControlsAndLeadingDots() {
         assertEquals("passwd", ShareNames.safeName("../../etc/passwd"))
         assertEquals("a_b_c.txt", ShareNames.safeName("a:b*c.txt"))
@@ -126,6 +149,17 @@ class ShareNamesTest {
             0 to ShareImages.Upright(0, false),
         )
         expected.forEach { (orientation, turn) -> assertEquals("EXIF $orientation", turn, ShareImages.upright(orientation)) }
+    }
+
+    @Test fun sharesAndDropsOnlyReadAnotherProvidersContent() {
+        val own = "app.dsh"
+        assertTrue(externalShareSource("content", "other.files", own))
+        assertTrue(externalShareSource("content", "10@other.files", own))
+        assertFalse(externalShareSource("file", "other.files", own))
+        assertFalse(externalShareSource("content", null, own))
+        assertFalse(externalShareSource("content", own, own))
+        assertFalse(externalShareSource("content", "$own.files", own))
+        assertFalse(externalShareSource("content", "0@$own.files", own))
     }
 
     @Test fun onlyStillImagesAreScaled() {

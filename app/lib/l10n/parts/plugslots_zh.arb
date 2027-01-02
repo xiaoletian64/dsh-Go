@@ -78,6 +78,8 @@
       }
     }
   },
+  "plugslotsNewCommandTitle": "在新对话中执行这条命令？",
+  "plugslotsNewCommandRun": "新建并执行",
   "plugslotsNeedsChat": "先打开一个对话",
   "plugslotsFromPlugin": "来自「{plugin}」",
   "@plugslotsFromPlugin": {
@@ -88,14 +90,6 @@
     }
   },
   "plugslotsPanelOffline": "连不上插件",
-  "plugslotsIssueTooMany": "最多 {max} 个，其余不显示",
-  "@plugslotsIssueTooMany": {
-    "placeholders": {
-      "max": {
-        "type": "int"
-      }
-    }
-  },
   "plugslotsIssueTrimmed": "超过 {max} 字，已截断",
   "@plugslotsIssueTrimmed": {
     "placeholders": {
@@ -104,16 +98,7 @@
       }
     }
   },
-  "plugslotsIssueNeedsApp": "需要 DSH Go {version} 或更新版本",
-  "@plugslotsIssueNeedsApp": {
-    "placeholders": {
-      "version": {
-        "type": "String"
-      }
-    }
-  },
   "plugslotsIssueNewerProtocol": "需要更新 App",
-  "plugslotsIssueUnknownIcon": "不认识的图标，已换成默认图标",
   "plugslotsIssueUnknownEffect": "不支持的效果「{name}」",
   "@plugslotsIssueUnknownEffect": {
     "placeholders": {
@@ -133,25 +118,8 @@
     }
   },
   "plugslotsIssueThrottled": "提示太频繁，已略过",
-  "plugslotsIssueInvoke": "调用失败：{message}",
-  "@plugslotsIssueInvoke": {
-    "placeholders": {
-      "message": {
-        "type": "String"
-      }
-    }
-  },
-  "plugslotsIssueStream": "数据出错：{message}",
-  "@plugslotsIssueStream": {
-    "placeholders": {
-      "message": {
-        "type": "String"
-      }
-    }
-  },
   "plugslotsIssueMissing": "缺少必填项",
   "plugslotsIssueDuplicate": "id 重复，已略过",
-  "plugslotsIssueNoPlacement": "没有可放的位置",
   "plugslotsWantsMessage": "「{plugin}」要读取这条回复",
   "@plugslotsWantsMessage": {
     "placeholders": {
@@ -200,7 +168,7 @@
       }
     }
   },
-  "plugslotsVoiceWhen": "朗读时你一开口就停。声音只在手机上判断，不保存、不上传",
+  "plugslotsVoiceWhen": "朗读时你一开口就停。声音只在手机上判断。",
   "plugslotsVoiceDeny": "不允许",
   "plugslotsVoiceSwitch": "听你开口",
   "plugslotsPickerUnavailable": "此设备暂不支持文件选择",
@@ -235,5 +203,6 @@
         "type": "String"
       }
     }
-  }
+  },
+  "plugslotsDraftPreserved": "草稿未替换，已保留当前文字。"
 }

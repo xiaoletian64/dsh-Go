@@ -45,7 +45,9 @@ void main() {
 
     carrier.supportsWorkspaceUpload = true;
     expect(client.supportsFileUpload, isTrue);
-    final uploaded = await client.uploadWorkspaceFile('s1', [1, 2], name: 'notes.txt');
+    final progress = <int>[];
+    final uploaded = await client.uploadWorkspaceFile('s1', [1, 2], name: 'notes.txt', onProgress: progress.add);
+    expect(progress, isEmpty, reason: 'legacy carriers have no chunk acknowledgements');
     expect(carrier.calls.single.$1, 's1');
     expect(carrier.calls.single.$2, [1, 2]);
     expect(carrier.calls.single.$3, 'notes.txt');

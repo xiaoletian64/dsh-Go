@@ -1,6 +1,6 @@
 // 自定义壁纸的导入：就是启动画面那条链路（lib/launch/launch_import.dart：系统选择器 → 按字节
 // 上限流式拷进私有目录 → 看文件头认类型 → 解码一遍确认能读、取边缘色），换成壁纸的预算：
-// 图片 15 MB、视频 30 MB 以内，放 `<support>/wallpaper/`。动图（GIF、动画 WebP / PNG）记成动图：
+// 图片 25 MB、视频 30 MB 以内，放 `<support>/wallpaper/`。动图（GIF、动画 WebP / PNG）记成动图：
 // 烘焙只取首帧，播放由 wallpaper_frames.dart 逐帧解码。视频（能播视频的平台才收：鸿蒙没有）
 // 由原生读出长宽、有没有声音，存下第一帧当 poster；播放见 wallpaper_video.dart。
 
@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../app_platform.dart';
+import '../desktop/platform.dart';
 import '../launch/custom_launch.dart' show CustomLaunch, LaunchMediaKind;
 import '../launch/launch_import.dart';
 import '../plugins/native/native_file_platform.dart';
@@ -36,13 +38,13 @@ class WallpaperImport {
          action: 'wallpaper',
        );
 
-  /// Clips are taken where the platform plays them (`dsh/launch_clip`): not on HarmonyOS.
-  static bool get videosHere => Platform.operatingSystem != 'ohos';
+  /// Clips need the native `dsh/launch_clip` player.
+  static bool get videosHere => !isDesktop && appOperatingSystem != 'ohos';
 
   final Future<Directory> Function() directory;
   final LaunchImport _launch;
 
-  /// Clips are taken (a picture up to 15 MB, a clip up to 30).
+  /// Clips are taken (a picture up to 25 MB, a clip up to 30).
   bool get videos => _launch.videos;
 
   /// `<app support>/wallpaper`: the app's own storage, not backed up, not visible to other apps.

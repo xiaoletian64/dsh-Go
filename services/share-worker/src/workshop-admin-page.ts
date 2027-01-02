@@ -105,7 +105,7 @@ const adminLogic = (() => {
         value.nextCursor !== null && !sid(value.nextCursor)) fail();
     const rows = value[field].map((row) => view === 'submissions' ? submission(row) : view === 'reports' ? report(row) :
       object(row) && sid(row.eventId) ? row : fail());
-    return { rows, next: value.nextCursor };
+    return { rows, next: value.nextCursor, ...(view === 'audit' ? { capacity: value.capacity } : {}) };
   }
   function detail(value, id) {
     const item = submission(value && value.submission), inspection = value.inspection;
@@ -489,6 +489,20 @@ const adminLogic = (() => {
     const message = page.loading ? '正在读取…' : page.error ? errorText(page.error) + (page.rows.length ? '\n下面保留上一次读取的内容。' : '') :
       page.loaded && !page.rows.length ? '这一页没有记录。' : '';
     notice(view + '-status', message, !!page.error);
+    if (view === 'audit' && page.capacity && !page.loading && !page.error) {
+      const c = page.capacity, card = node('article', undefined, 'row');
+      card.append(node('h3', '工坊容量（当前快照）'));
+      pair(card, '状态文件', L.size(c.stateBytes) + ' / ' + L.size(c.byteLimit));
+      pair(card, '投稿撤回预留（' + c.liveSubmissions + ' 条）', L.size(c.submissionBytes));
+      pair(card, '发布撤回预留（' + c.activeReleases + ' 条）', L.size(c.releaseBytes));
+      pair(card, '举报处理预留（' + c.openReports + ' 条）', L.size(c.reportBytes));
+      pair(card, '扣除预留后的剩余空间', c.remainingBytes < 0 ? '-' + L.size(-c.remainingBytes) : L.size(c.remainingBytes));
+      pair(card, '审计与撤回账本余量', '审计 ' + c.remainingAuditSlots + ' 条，撤回 ' + c.remainingWithdrawalSlots + ' 条');
+      pair(card, '各类记录余量', '投稿 ' + c.remainingSubmissionSlots + ' 条，发布 ' + c.remainingReleaseSlots +
+        ' 条，在架 ' + c.remainingCurrentSlots + ' 条，举报 ' + c.remainingReportSlots + ' 条');
+      card.append(node('p', '负数表示预留已超出容量。每条新投稿还需容纳记录本身和 24 KiB 的撤回预留。', 'muted'));
+      root.append(card);
+    }
     for (const item of page.rows) {
       const row = node('article', undefined, 'row');
       if (view === 'submissions') {

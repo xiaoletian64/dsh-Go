@@ -54,6 +54,9 @@ enum RefreshRateMode {
   system,
 }
 
+/// Optional Android cap on the automatic V8 old-space budget for the next launch.
+enum EngineHeapCap { auto, mib512, mib1024, mib2048 }
+
 /// Null per-feature values mean "use the current profile". Defaults are never persisted.
 class PerformancePrefs {
   const PerformancePrefs({
@@ -67,6 +70,9 @@ class PerformancePrefs {
     this.dynamicToolbar,
     this.refreshRate = RefreshRateMode.auto,
     this.frameCache = true,
+    this.keepScreenOn = false,
+    this.engineHeapCap = EngineHeapCap.auto,
+    this.slowConnect = false,
     this.loaded = false,
   });
 
@@ -93,6 +99,9 @@ class PerformancePrefs {
   /// HarmonyOS's engine holds back one frame to smooth rate changes, at slightly more touch
   /// delay. A switch because the difference can only be judged on a device.
   final bool frameCache;
+  final bool keepScreenOn;
+  final EngineHeapCap engineHeapCap;
+  final bool slowConnect;
   final bool loaded;
 
   /// Whether any per-effect override is active instead of following the profile.
@@ -116,6 +125,9 @@ class PerformancePrefs {
     bool? dynamicToolbar,
     RefreshRateMode? refreshRate,
     bool? frameCache,
+    bool? keepScreenOn,
+    EngineHeapCap? engineHeapCap,
+    bool? slowConnect,
     bool? loaded,
     bool resetEffects = false,
   }) => PerformancePrefs(
@@ -129,6 +141,9 @@ class PerformancePrefs {
     dynamicToolbar: resetEffects ? null : dynamicToolbar ?? this.dynamicToolbar,
     refreshRate: refreshRate ?? this.refreshRate,
     frameCache: frameCache ?? this.frameCache,
+    keepScreenOn: keepScreenOn ?? this.keepScreenOn,
+    engineHeapCap: engineHeapCap ?? this.engineHeapCap,
+    slowConnect: slowConnect ?? this.slowConnect,
     loaded: loaded ?? this.loaded,
   );
 }
@@ -195,9 +210,6 @@ class PerformanceDefaults {
   final bool autoStartLocal;
   final bool recommendRemote;
 
-  /// Reserved for 7b. No tier opts into extra background residency by default.
-  bool get keepEngineInBackground => false;
-
   Map<String, Object?> toMap() => {
     'lightweight': lightweight,
     'blur': blur,
@@ -210,6 +222,5 @@ class PerformanceDefaults {
     'petEnabledDefault': petEnabled,
     'autoStartLocalDefault': autoStartLocal,
     'recommendRemote': recommendRemote,
-    'keepEngineInBackgroundDefault': keepEngineInBackground,
   };
 }

@@ -19,16 +19,7 @@ Future<void> showLaunchPreview(BuildContext context, {CustomLaunch? custom, Laun
   final size = MediaQuery.sizeOf(context);
   final dpr = MediaQuery.devicePixelRatioOf(context);
   final snapshot =
-      await LaunchSnapshot.fromMap(await (channel ?? const LaunchChannel()).snapshot()) ??
-      // No native side: the page and the wordmark, no icon.
-      LaunchSnapshot(
-        sdk: 35,
-        systemSplash: false,
-        iconPx: (160 * dpr).round(),
-        background: LaunchColors.mistTop,
-        backgroundBottom: LaunchColors.mistBottom,
-        dark: false,
-      );
+      await LaunchSnapshot.fromMap(await (channel ?? const LaunchChannel()).snapshot()) ?? LaunchSnapshot.flutter(dpr);
   final controller = LaunchController(
     snapshot: LaunchSnapshot(
       sdk: snapshot.sdk,

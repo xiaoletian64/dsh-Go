@@ -40,6 +40,27 @@ class FrameClockTest {
         assertEquals(450L, FrameClock.nextBoundary(a, 350))
     }
 
+    @Test fun aStaticLoopSleepsUntilAnActualStateChangeButAReactionStillEnds() {
+        val idle = anim(50, 75, 50, cells = intArrayOf(0, 0, 0))
+        assertNull(FrameClock.nextChange(idle, 124))
+        assertNull(FrameClock.nextChange(anim(50), 1_000))
+        val player = PetPlayer()
+        player.setState(idle, null, null, now = 0)
+        assertNull(player.frame(120)!!.nextInMs)
+        val tap = anim(20, 30, name = "tap", cells = intArrayOf(1, 1))
+        player.react(tap, loop = false, now = 150)
+        assertEquals(40L, player.frame(160)!!.nextInMs)
+        assertEquals(idle, player.frame(200)!!.anim)
+        assertNull(player.frame(200)!!.nextInMs)
+    }
+
+    @Test fun consecutiveCellsAcrossALoopKeepTheRemainingDelay() {
+        val cycle = anim(60, 30, 120, 20, cells = intArrayOf(0, 1, 0, 0))
+        assertEquals(90L, FrameClock.nextChange(cycle, 200))
+        assertEquals(61L, FrameClock.nextChange(cycle, 459))
+        assertNull(FrameClock.nextChange(cycle.copy(loop = false), 200))
+    }
+
     @Test fun repeatedCellsDontWakeTheView() {
         // 20 fps strip that holds cell 0 for four frames: the next real change is 200 ms away.
         val a = anim(50, 50, 50, 50, 50, cells = intArrayOf(0, 0, 0, 0, 1))

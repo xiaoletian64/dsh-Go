@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="phone_a11y_label">DSH 휴대폰 제어</string>
-    <string name="phone_a11y_description">DSH에게 휴대폰 작업을 요청할 때만 작동합니다. 현재 화면의 텍스트를 읽고(필요 시 스크린샷 촬영), 요청에 따라 탭·입력·스와이프를 수행합니다. 화면 내용은 DSH에서 선택한 DeepSeek 모델로 전송됩니다. 작동 중에는 화면 상단 바에서 언제든 일시정지, 중지 또는 추가 지시를 할 수 있으며 전송·결제·삭제 같은 동작은 먼저 확인을 요청합니다. DSH는 비밀번호나 인증 코드를 대신 입력하거나 결제하지 않으며 시스템 설정이나 권한을 변경하지 않습니다.</string>
+    <string name="phone_a11y_description">DSH에게 휴대폰 작업을 요청할 때만 작동합니다. 화면 텍스트를 읽고(필요하면 스크린샷) 요청대로 탭·입력·스와이프합니다. 화면 내용은 선택한 DeepSeek 모델로 전송됩니다. 전송·삭제 전에는 먼저 묻고, 결제와 비밀번호, 인증 코드는 직접 처리합니다.</string>
     <string name="overlay_ball_running">DSH가 휴대폰을 제어 중입니다. 탭하여 펼치기, 길게 눌러 중지</string>
     <string name="overlay_ball_paused">일시정지됨. 탭하여 펼치기, 길게 눌러 중지</string>
     <string name="overlay_ball_waiting">DSH가 확인을 기다리고 있습니다. 탭하여 펼치기</string>
@@ -17,7 +17,7 @@
     <string name="overlay_stop_row">중지</string>
     <string name="overlay_step">%1$d단계</string>
     <string name="overlay_dsh_working">DSH 작업 중</string>
-    <string name="overlay_screen_view">백그라운드 화면(보기 전용). 탭하여 크기 변경</string>
+    <string name="overlay_screen_view">백그라운드 화면(보기 전용). 탭하여 크기를 전환하거나 두 손가락을 오므리거나 벌려 크기를 조절하세요.</string>
     <string name="overlay_screen_minimize">백그라운드 화면 최소화</string>
     <string name="overlay_screen_restore">백그라운드 화면이 최소화됨. 탭하여 펼치기</string>
     <string name="overlay_move_left">왼쪽으로 이동</string>

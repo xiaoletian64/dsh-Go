@@ -6,6 +6,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
+import '../../../l10n/l10n.dart';
+import '../../../state/attachments.dart' show formatBytes;
 import '../../common/app_sheet.dart';
 import '../../common/capsule_chip.dart';
 import '../../theme/app_icons.dart';
@@ -653,7 +655,7 @@ class _FontChoice extends StatelessWidget {
               CapsuleChoiceChip(label: name, selected: shown == value, onSelected: () => c.chooseFont(role, value)),
             for (final file in files)
               CapsuleChoiceChip(
-                label: file,
+                label: c.assets[file] == null ? file : '$file · ${formatBytes(c.assets[file]!.length)}',
                 icon: AppIcons.files,
                 selected: current == file,
                 onSelected: () => c.chooseFont(role, file),
@@ -692,6 +694,17 @@ class StudioTypographyGroup extends _Group {
           role: ThemeFontRole.reading,
           label: _t('回复字体（.ttf / .otf 也可以）', 'Reply font (.ttf / .otf work too)'),
         ),
+        StudioCaption(context.l10n.themeFontBudget),
+        if (ThemeTypographySpec.isCustomFontAsset(t.readingFont) && t.uiFont != t.readingFont)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              key: const ValueKey('theme-studio-apply-font'),
+              icon: const Icon(AppIcons.selectText, size: 18),
+              label: Text(context.l10n.themeApplyFontToUiAndTavern),
+              onPressed: () => c.chooseFont(ThemeFontRole.ui, t.readingFont),
+            ),
+          ),
         StudioChoice<double>(
           label: _t('回复行距', 'Reply line spacing'),
           items: [(1.45, _t('紧凑', 'Compact')), (1.55, _t('标准', 'Standard')), (1.68, _t('舒展', 'Open'))],
@@ -1126,6 +1139,7 @@ class StudioComponentGroup extends _Group {
           onPick: () => unawaited(c.pickImage(ThemeImageSlot.assistantAvatar)),
           onClear: () => c.setImage(ThemeImageSlot.assistantAvatar, null),
         ),
+        if (p.assistantAvatar != null) const AssistantAvatarSizePicker(),
         StudioAssetRow(
           title: _t('我的头像', 'My avatar'),
           pickLabel: _t('选择我的头像', 'Pick my avatar'),

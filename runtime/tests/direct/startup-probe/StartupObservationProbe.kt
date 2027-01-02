@@ -51,8 +51,10 @@ fun main(args: Array<String>) {
         listOf("/usr/bin/env", "-i", "{GUEST_ENV}", "/bin/sh", "-c",
             "echo \$\$ > /tmp/dsh-web.pid; exec /usr/local/bin/dsh web --host 127.0.0.1 --port {PORT} --no-open")
     val done = CountDownLatch(1)
+    val spawns = mutableListOf<Boolean>()
     val runtime = DshProcess(context, RuntimeManifest(launchArgv = argv), root, object : DshProcess.Listener {
         override fun onLog(line: String, stream: String, storageLine: String) { println(line) }
+        override fun onSpawned(source: DshProcess) { spawns += source.launchDiagnostics.spawned }
         override fun onReady(source: DshProcess, baseUrl: String, token: String) {}
         override fun onStartupFailure(source: DshProcess) {}
         override fun onExit(source: DshProcess, code: Int, expected: Boolean) { check(code == 0); done.countDown() }
@@ -78,6 +80,7 @@ fun main(args: Array<String>) {
             runtime.start(emptyMap(), directEngine = !tawc && !links, tawcEngine = tawc,
                 onLaunchMethod = { method = it })
         }.exceptionOrNull()
+        check(spawns == if (failure == null) listOf(true) else emptyList<Boolean>()) { "unexpected spawn marks: $spawns" }
         if (captured || links) {
             check(failure?.message == "runtime cleanup incomplete; stop the engine and retry") { "Unexpected failure: $failure" }
             check(!marker.exists() && method == null && child.isAlive)

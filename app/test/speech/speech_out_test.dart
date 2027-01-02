@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dsh_app/companion/companion_voice.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
@@ -41,6 +42,13 @@ print('不读');
       expect(text, isNot(contains('example.com')));
       expect(text, isNot(contains('**')));
       expect(text, isNot(contains('#')));
+    });
+
+    test('stage directions never swallow short replies in a bracket-aware voice', () {
+      expect(speakable('[表情:开心]好！【动作：点头】嗯。'), '好！嗯。');
+      expect(speakable('[emotion:happy] OK. [action:wave] Bye!'), 'OK. Bye!');
+      expect(speakable('[动作:摇头]'), isEmpty);
+      expect(speakable('[1] See [notes](https://example.org) [pause].'), '[1] See notes [pause].');
     });
 
     test('nothing readable is empty', () => expect(speakable('```\ncode\n```'), isEmpty));
@@ -100,7 +108,121 @@ print('不读');
     });
   });
 
+  for (final source in ['system', 'cloud', 'fallback', 'rejected fallback']) {
+    test('one delayed reading records only the requested and playing voice types: $source', () async {
+      const channel = MethodChannel('dsh/diagnostics');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final events = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'recordVoiceStage') events.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final speaker = _ReadingSpeaker();
+      addTearDown(speaker.native.close);
+      final out = SpeakerOut(speaker, system: source == 'system');
+      final done = out.events.toList();
+      out
+        ..add('First private sentence. Second private sentence.')
+        ..finish();
+      await pumpEventQueue();
+      expect(speaker.ids, hasLength(2));
+      for (final id in speaker.ids) {
+        if (source == 'rejected fallback' && id == speaker.ids.first) {
+          speaker.emit(id, CompanionVoiceEventType.fallback);
+          speaker.emit(id, CompanionVoiceEventType.error);
+          continue;
+        }
+        if (source == 'fallback') speaker.emit(id, CompanionVoiceEventType.fallback);
+        speaker.emit(id, CompanionVoiceEventType.start);
+        speaker.emit(id, CompanionVoiceEventType.done);
+      }
+      await done;
+      expect(events, [
+        {'stage': 'synthesis_requested', 'backend': source == 'system' ? 'system' : 'cloud'},
+        {'stage': 'playback_started', 'backend': source == 'system' || source == 'fallback' ? 'system' : 'cloud'},
+      ]);
+    });
+  }
+
   group('DeepSeekOut', () {
+    test('pause applies stream backpressure and holds the rest of a large PCM response', () async {
+      final speech = _LongStream();
+      final pause = ReadingPause();
+      final audio = _PauseAfterWrite(pause);
+      final out = DeepSeekOut(() async => speech, audio, pause: pause)
+        ..add('One request.')
+        ..finish();
+      addTearDown(out.stop);
+      await pumpEventQueue();
+      final heard = audio.written[out.id]!;
+      expect(heard, hasLength(deepSeekTtsRate));
+      expect(speech.stream.isPaused, isTrue);
+      expect(audio.calls, isNot(contains('end:${out.id}')));
+      speech.stream
+        ..add(Uint8List.fromList([3, 4]))
+        ..close();
+      pause.resume();
+      await pumpEventQueue();
+      expect(heard, [...speech.chunk, 3, 4]);
+      expect(audio.calls.last, 'end:${out.id}');
+      expect(speech.asked, ['One request.']);
+    });
+
+    test('a stream disconnect during pause surfaces on resume and never restarts synthesis', () async {
+      final speech = _LongStream();
+      final pause = ReadingPause();
+      final audio = _PauseAfterWrite(pause);
+      final out = DeepSeekOut(() async => speech, audio, pause: pause);
+      final failed = out.events.firstWhere((event) => event is SpeechOutFailed);
+      out
+        ..add('A long reply.')
+        ..finish();
+      await pumpEventQueue();
+      const error = DeepSeekSpeechError(DeepSeekSpeechFailure.busy);
+      speech.stream.addError(error);
+      pause.resume();
+      expect((await failed as SpeechOutFailed).error, error);
+      expect(speech.asked, ['A long reply.']);
+      expect(audio.calls.last, 'stop');
+      expect(out.ended, isTrue);
+    });
+
+    test('losing native playback during pause cancels the stream without stopping its replacement', () async {
+      final speech = _LongStream();
+      final pause = ReadingPause();
+      final audio = _PauseAfterWrite(pause);
+      final out = DeepSeekOut(() async => speech, audio, pause: pause)
+        ..add('Owner changed.')
+        ..finish();
+      await pumpEventQueue();
+      expect(speech.stream.isPaused, isTrue);
+      audio.emit(PlayEvent(out.id, PlayPhase.stopped));
+      pause.resume();
+      await pumpEventQueue();
+      expect(out.ended, isTrue);
+      expect(speech.stream.hasListener, isFalse);
+      expect(audio.written[out.id], hasLength(deepSeekTtsRate));
+      expect(audio.calls, isNot(contains('stop')));
+    });
+
+    test('stop while holding PCM drops the buffer and cancels the source', () async {
+      final speech = _LongStream();
+      final pause = ReadingPause();
+      final audio = _PauseAfterWrite(pause);
+      final out = DeepSeekOut(() async => speech, audio, pause: pause)
+        ..add('No restart.')
+        ..finish();
+      await pumpEventQueue();
+      expect(speech.stream.isPaused, isTrue);
+      out.stop();
+      pause.resume();
+      await pumpEventQueue();
+      expect(speech.stream.hasListener, isFalse);
+      expect(audio.written[out.id], hasLength(deepSeekTtsRate));
+      expect(audio.calls.last, 'stop');
+    });
+
     test('pending diagnostic persistence never reorders synthesis requests', () async {
       const channel = MethodChannel('dsh/diagnostics');
       final writes = Completer<void>();
@@ -203,6 +325,48 @@ print('不读');
       expect(speech.asked, ['第一句已经够长了。']);
     });
   });
+}
+
+class _ReadingSpeaker extends Fake implements CompanionSpeaker {
+  final native = StreamController<CompanionVoiceEvent>.broadcast();
+  final ids = <String>[];
+
+  @override
+  Stream<CompanionVoiceEvent> get events => native.stream;
+
+  @override
+  Stream<void> get stops => const Stream.empty();
+
+  @override
+  void speak(String id, String text, {bool flush = false, bool call = false, Future<void> Function()? beforePlay}) {
+    ids.add(id);
+  }
+
+  void emit(String id, CompanionVoiceEventType type) => native.add(CompanionVoiceEvent(type, id));
+}
+
+class _LongStream extends FakeDeepSeek {
+  final stream = StreamController<Uint8List>();
+  final chunk = Uint8List(deepSeekTtsRate * 2);
+
+  @override
+  Stream<Uint8List> synthesize(String text, {String voice = 'stella'}) {
+    asked.add(text);
+    stream.add(chunk);
+    return stream.stream;
+  }
+}
+
+class _PauseAfterWrite extends FakeAudio {
+  _PauseAfterWrite(this.pause);
+  final ReadingPause pause;
+
+  @override
+  Future<int> write(String id, Uint8List bytes) async {
+    final queued = await super.write(id, bytes);
+    if (written[id]!.length == deepSeekTtsRate) pause.pause();
+    return queued;
+  }
 }
 
 /// Every piece is 80 ms of 24 kHz PCM.

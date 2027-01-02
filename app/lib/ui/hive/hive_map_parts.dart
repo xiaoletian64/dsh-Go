@@ -163,9 +163,10 @@ class HiveCellMark extends StatelessWidget {
 
 /// A device's name under its cells; tapped, what is on it.
 class HiveDeviceName extends StatelessWidget {
-  const HiveDeviceName({super.key, required this.device, required this.tint, required this.onTap});
+  const HiveDeviceName({super.key, required this.device, required this.tint, required this.onTap, this.hidden = 0});
 
   final HiveSource device;
+  final int hidden;
   final HiveTint tint;
   final VoidCallback onTap;
 
@@ -189,6 +190,7 @@ class HiveDeviceName extends StatelessWidget {
                 color: tint.ink.withValues(alpha: 0.75),
               ),
               Flexible(
+                flex: 3,
                 child: Text(
                   device.name,
                   maxLines: 1,
@@ -197,6 +199,16 @@ class HiveDeviceName extends StatelessWidget {
                   style: theme.textTheme.labelMedium?.copyWith(color: tint.ink, height: 1.2),
                 ),
               ),
+              if (hidden > 0)
+                Flexible(
+                  child: Tooltip(
+                    message: '${device.name} · ${context.l10n.shellPanelMore(hidden)}',
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('+$hidden', style: theme.textTheme.labelMedium?.copyWith(color: tint.ink)),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

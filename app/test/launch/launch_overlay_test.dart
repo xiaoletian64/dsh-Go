@@ -3,6 +3,7 @@
 // splash fades, it plays only after the hand-over, and it plays the whale through before it goes
 // — unless tapped away, or with 减少动画, when it goes the moment the app is ready.
 
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:dsh_app/feel/feel.dart';
@@ -214,6 +215,23 @@ void main() {
       await tester.pump();
       // No plate to dissolve: the whale's scene has no system icon.
       expect(whaleOf(tester).scene.icon, isNull);
+      await _finish(tester, c);
+    });
+
+    testWidgets('a stalled native fade cannot cancel the existing hand-over deadline', (tester) async {
+      final c = await start(tester);
+      channel.fading = Completer<void>();
+      final handing = c.handOver(_systemRect);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(channel.calls, contains('reveal'));
+      await tester.pump(c.handOverWait);
+      expect(c.phase, LaunchPhase.playing);
+      c.skip();
+      channel.fading!.complete();
+      await handing;
+      expect(c.phase, LaunchPhase.leaving);
       await _finish(tester, c);
     });
 

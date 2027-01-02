@@ -98,7 +98,7 @@ export function usageData({ session, ledger }) {
   }
 }
 
-/** The status-strip line (≤ 24 characters): this chat and today. */
+/** The status-strip line (≤ 60 characters): this chat and today. */
 export function stripData({ session, ledger }, locale) {
   const w = words(locale)
   const today = compact(totalTokens(ledger.day(ledger.today()).totals))

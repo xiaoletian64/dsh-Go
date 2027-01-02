@@ -184,6 +184,84 @@ void main() {
       }
     }, RealSyncHttp());
 
+  const continued = {
+    'key': 'userQuestions',
+    'val': {
+      'active': [
+        {'callId': 'waiting', 'state': 'open', 'questions': [{'id': 'a', 'question': 'Still waiting'}]},
+        {'callId': 'late', 'state': 'continued', 'questions': [{'id': 'b', 'question': 'Any notes?'}]},
+      ],
+      'settled': [{'callId': 'answered'}],
+    },
+  };
+  const answer = [QuestionAnswer('b', custom: 'Later')];
+
+  test('continued questions use their own RPC, hide while queued and can return after withdrawal', () =>
+    scenario((peer, probe) async {
+      await probe.value(10);
+      final panels = sessionPanelsProvider('S');
+      List<UserQuestionRequest> cards() => probe.container.read(panels).continuedQuestions;
+      final actions = probe.container.read(panels.notifier);
+      final requests = <Object?>[];
+      peer.host.handlers['userQuestions/answer'] = (args) {
+        requests.add(args);
+        return {'ok': true, 'value': requests.length == 1};
+      };
+      peer.changes(11, [continued]);
+      await waitSync(() => cards().isNotEmpty, 'late question from session/control');
+      final request = cards().single;
+      expect(request.waitCallId, 'late');
+      expect(probe.state.questions, isEmpty, reason: 'normal send and voice must never submit a late answer');
+      peer.changes(12, [continued, {'key': 'plan', 'val': {'active': true}}]);
+      await waitSync(() => probe.container.read(panels).planActive, 'updated projections');
+      expect(cards().single, same(request), reason: 'a new cut with the same form keeps the draft');
+      expect(await actions.answerContinued(request, answer), isTrue);
+      expect(requests.single, {
+        'agentId': 'S', 'callId': 'late',
+        'answer': {'answers': [{'id': 'b', 'selected': [], 'custom': 'Later'}]},
+      });
+      expect(cards(), isEmpty);
+      peer.changes(13, [
+        {'key': 'inbox', 'val': {'next-step': [
+          {'source': {'kind': 'user-question-reply', 'callId': 'late'}}
+        ]}},
+        continued,
+      ]);
+      await probe.settle();
+      expect(cards(), isEmpty);
+      peer.changes(14, [{'key': 'inbox', 'val': {'next-step': []}}]);
+      await waitSync(() => cards().isNotEmpty, 'answer withdrawn');
+      expect(await actions.answerContinued(cards().single, answer), isFalse);
+      expect(cards(), isEmpty, reason: 'the host returned false for a question no longer open');
+      expect(requests, hasLength(2));
+    }));
+
+  test('a continued answer cannot move to the same question on another host', () =>
+    scenario((peer, probe) async {
+      await probe.value(10);
+      final panels = sessionPanelsProvider('S');
+      List<UserQuestionRequest> cards() => probe.container.read(panels).continuedQuestions;
+      peer.changes(11, [continued]);
+      await waitSync(() => cards().isNotEmpty, 'first host question');
+      final old = cards().single;
+      final next = await _Peer.start();
+      addTearDown(next.close);
+      var replies = 0;
+      next.host.handlers['userQuestions/answer'] = (_) {
+        replies++;
+        return {'ok': true, 'value': true};
+      };
+      next.seeds['S'] = next.residents['S'] = {
+        'asOfSeq': 5, 'values': {'userQuestions': continued['val']},
+      };
+      await probe.select(next);
+      await waitSync(() => cards().isNotEmpty && !identical(cards().single, old), 'new host question');
+      expect(await probe.container.read(panels.notifier).answerContinued(old, answer), isFalse);
+      expect(replies, 0);
+      next.baseline({'S': projection(6, null, absent: true)});
+      await waitSync(() => cards().isEmpty, 'missing capability');
+    }));
+
   test('live same-sequence keys update ChatState without restarting follow', () =>
     scenario((peer, probe) async {
       await probe.value(10);

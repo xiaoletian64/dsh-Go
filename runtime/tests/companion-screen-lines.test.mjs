@@ -265,6 +265,10 @@ test('forking a phone-owned Session does not inherit its phone ownership', optio
   const ownership = await createCompanionPhoneOwnership(f.ctx);
   assert.deepEqual(ownership.read(f.agent.session), phone);
   assert.equal(ownership.read(fork), undefined, 'a copied record is not ownership of the child');
+  const registry = f.ctx.sessionProjections;
+  const eligible = session => registry.snapshot(session, registry.summaryKeys()).values.dshGoCompanionPhoneOwnership;
+  assert.equal(eligible(f.agent.session), true);
+  assert.equal(eligible(fork), false);
   assert.throws(() => ownership.bind(fork, phone), error => error.code === 'companion/memory-context-stale');
   assert.equal(f.requests.length, 0);
 });

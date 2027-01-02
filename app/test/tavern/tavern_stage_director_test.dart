@@ -229,6 +229,24 @@ void main() {
     );
   });
 
+  testWidgets('excluding beats keeps automatic suggestions enabled in this chat', (tester) async {
+    final tavern = _Directed((chat) => _view(chat, auto: true, success: _run('r0', beat: '雨更大了')));
+    final chat = await _openDirector(tester, tavern);
+    final beatSwitch = find.byKey(const ValueKey('tavern-director-inject-beat'));
+    bool enabled(Finder row) => tester.widget<Switch>(find.descendant(of: row, matching: find.byType(Switch))).value;
+    expect(enabled(beatSwitch), isTrue);
+    await tester.tap(beatSwitch);
+    await tester.pumpAndSettle();
+    expect(tavern.settings.single.$1, {
+      'director': {'injectBeat': false},
+    });
+    expect(tavern.settings.single.$2, chat);
+    expect(enabled(beatSwitch), isFalse);
+    expect(enabled(find.byKey(const ValueKey('tavern-director-auto'))), isTrue);
+    expect(find.byKey(const ValueKey('tavern-director-suggestion-0')), findsOneWidget);
+    expect(tavern.runs, 0);
+  });
+
   testWidgets('asking now waits for the director, then shows what it thought', (tester) async {
     final tavern = _Directed((chat) => _view(chat))..holding = Completer();
     await _openDirector(tester, tavern);

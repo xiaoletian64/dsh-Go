@@ -373,12 +373,12 @@ def deletion_variants(repo: Path, prefix: Path, output: Path):
     rows = [
         ('runtime/session-deletion/core.mjs',
          'node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/dsh-go-deletion.mjs', 'core.mjs',
-         'ec16ee9056f6f0cfedd548081a7a1b9c19a25c82eed296198fc2fb3a2a8f294e',
-         '8e90566125c80feafc17342b2bc060f7d1f60199339284fe1b15dd9dd7a7db44'),
+         '3974447e310e8e643ca794da76c6065b1495d933fad1de253942a8997eea068c',
+         '12159db27dc4fbef17e697df783e1cb1618fd5d1840d4b70a6b171c56f202a63'),
         ('runtime/bridge/dsh-go-bridge/lib/session-deletion.js',
          'runtime/bridge/dsh-go-bridge/lib/session-deletion.js', 'session-deletion.js',
-         '3f0a8031b4a6c1135b56fd69f25808a5b1228fdd37c2ac8e955f5a5b6d30b818',
-         '63028876a6f3ad3615e18bce0253e3aa9bfc7bfed19aeb5e2080b881bd3eca23'),
+         'b20867abc88f32cc21fc5a927d168845fb9400514baa4baebebabc6dda925193',
+         'f1f5005ba3e6647e69bdf89f254c1bb36b9bc51319778c3d88980228ba91c7e2'),
     ]
     patch = repo / 'runtime/ohos/package/session-deletion-ohos.diff'
     spec = importlib.util.spec_from_file_location('deletion_rtbuild', repo / 'runtime/lib/rtbuild.py')
@@ -565,10 +565,20 @@ def assemble(args):
         expanded = staging / 'expanded/dsh-runtime'
         expanded.parent.mkdir()
         os.rename(raw, expanded)
+        (staging / 'manifest.json').write_bytes(json_bytes(manifest))  # build/test metadata only
+        if args.expanded_only:
+            # Callers such as tooling/ios/prepare-engine.sh specialize the verified expanded
+            # tree and build their own archive; skip Deflate9-compressing a discarded OHOS ZIP.
+            report = {'scope': 'OHOS expanded tree for downstream specialization',
+                      'target': 'ohos', 'runtimeVersion': manifest['runtimeVersion'], 'payloadSha256': identity,
+                      'payloadBytes': sum(row['size'] for row in payload), 'payloadFiles': len(payload),
+                      'expandedRetainedForValidation': True, 'expandedOnly': True}
+            (staging / 'composition-report.json').write_bytes(json_bytes(report))
+            os.rename(staging, output)
+            return report
         raw.mkdir()
         runtime_archive = raw / 'runtime.zip'
         container = write_runtime_archive(expanded, runtime_archive)
-        (staging / 'manifest.json').write_bytes(json_bytes(manifest))  # build/test metadata only
         archive = staging / 'dsh-runtime-rawfile.zip'
         write_transport_archive(runtime_archive, archive)
         if not args.keep_expanded:
@@ -613,13 +623,17 @@ def main():
                         help='Actual RuntimeCore.ets consumer; type syntax is erased for Linux validation')
     parser.add_argument('--keep-expanded', action='store_true',
                         help='Keep the verified expanded tree outside rawfile for build-time inspection only')
+    parser.add_argument('--expanded-only', action='store_true',
+                        help='Stop after verifying the expanded tree without building the OHOS ZIP archives')
     args = parser.parse_args()
     try:
         report = assemble(args)
     except (OSError, ValueError, KeyError, zipfile.LargeZipFile) as error:
         print(f'OHOS composition refused: {error}', file=sys.stderr)
         raise SystemExit(2) from None
-    print(json.dumps({key: report[key] for key in ('runtimeVersion', 'payloadBytes', 'payloadFiles', 'archiveBytes', 'archiveRoundTrip')}))
+    keys = ('runtimeVersion', 'payloadBytes', 'payloadFiles', 'expandedOnly') if args.expanded_only else (
+        'runtimeVersion', 'payloadBytes', 'payloadFiles', 'archiveBytes', 'archiveRoundTrip')
+    print(json.dumps({key: report[key] for key in keys}))
 
 
 if __name__ == '__main__':

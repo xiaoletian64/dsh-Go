@@ -139,6 +139,28 @@ class _ThumbnailCarrier extends DshCarrier {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('stop on removal persists independently from launching the local engine', () async {
+    SharedPreferences.setMockInitialValues({'auto_start_local': false});
+    final perf = _HangingPerformanceChannel()..completer.complete(const PerformanceSnapshot(loaded: true));
+    final c = ProviderContainer(
+      overrides: [
+        performanceChannelProvider.overrideWithValue(perf),
+        providerKeyVaultProvider.overrideWithValue(_MemoryVault({})),
+      ],
+    );
+    addTearDown(c.dispose);
+    await c.read(settingsProvider.notifier).ready;
+    expect(c.read(settingsProvider).stopOnTaskRemoval, isFalse);
+    await c.read(settingsProvider.notifier).setStopOnTaskRemoval(true);
+    expect((await SharedPreferences.getInstance()).getBool('stop_on_task_removal'), isTrue);
+    c.invalidate(settingsProvider);
+    await c.read(settingsProvider.notifier).ready;
+    expect(c.read(settingsProvider).stopOnTaskRemoval, isTrue);
+    expect(c.read(settingsProvider).autoStartLocal, isFalse);
+    await c.read(settingsProvider.notifier).setStopOnTaskRemoval(false);
+    expect((await SharedPreferences.getInstance()).getBool('stop_on_task_removal'), isFalse);
+  });
+
   group('SettingsController cold-start parallelization & resilience', () {
     test('awaits performanceReady concurrently alongside prefs and keystore even when auto_start_local is explicit', () async {
       SharedPreferences.setMockInitialValues({'auto_start_local': false});

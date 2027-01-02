@@ -6,18 +6,29 @@ import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/artifacts.dart';
+import '../../state/attachments.dart';
+import '../../state/bot_attachments.dart';
 import '../../state/bot_draft_quote.dart';
 import '../../state/bots_state.dart';
+import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/settings_state.dart';
 import '../chat/composer.dart';
 import '../chat/dsh_ui/dsh_ui.dart';
 import '../chat/model_sheet.dart';
+import '../chat/render/markdown_image.dart';
 import '../chat/widgets/approval_card.dart';
+import '../chat/widgets/artifact_card.dart';
+import '../chat/widgets/attachments.dart';
+import '../chat/widgets/auto_approve_pill.dart';
+import '../chat/widgets/plus_panel.dart' show AttachSource, pickChatAttachments;
 import '../chat/widgets/quote_chip.dart';
+import '../common/brief_notice.dart';
 import '../common/status_dot.dart';
 import '../common/typing_indicator.dart';
 import '../features/feature_kit.dart';
@@ -49,6 +60,7 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
   late final BotStopGuard _stopGuard;
   final _input = TextEditingController();
   final _focus = FocusNode();
+  List<DraftAttachment> _attachments = const [];
   final _scrolled = ValueNotifier(0.0);
   late final DsBotViewingController _viewing;
 
@@ -79,14 +91,72 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
     return status.ready && status.team?.bot(widget.botId)?.sessionId == part;
   }
 
+  Future<void> _pickAttachments(BotActionScope target, DsBot bot, DsBotTeam team) async {
+    final status = ref.read(dsBotProvider);
+    final files = status.canStageFiles;
+    final photos = status.supports('send-images');
+    bool current() => _sendsTo(target, bot.sessionId);
+    if (!current()) return;
+    final l10n = context.l10n;
+    final limit = (team.maxImagesPerMessage ?? maxAttachments).clamp(1, maxAttachments);
+    final heldImages = _attachments.where((a) => a.isImage);
+    final room = maxAttachments - _attachments.length;
+    if (room <= 0 || (!files && heldImages.length >= limit)) {
+      showBriefNotice(context, l10n.chatAttachmentLimit(room <= 0 ? maxAttachments : limit));
+      return;
+    }
+    final source = photos ? await showAttachMenu(context, files: files) : AttachSource.files;
+    if (source == null || !mounted || !current()) return;
+    if (source != AttachSource.files && heldImages.length >= limit) {
+      showBriefNotice(context, l10n.chatAttachmentLimit(limit));
+      return;
+    }
+    try {
+      final picked = await pickChatAttachments(
+        context,
+        ref.read(attachmentPickerProvider),
+        source,
+        limit: source == AttachSource.files ? room : (limit - heldImages.length).clamp(0, room),
+        heldBytes: totalAttachmentBytes(_attachments),
+        current: current,
+      );
+      if (!mounted || !current()) return;
+      final latest = ref.read(dsBotProvider);
+      final admitted = admitBotDrafts(
+        _attachments,
+        picked,
+        latest.team!,
+        files: latest.canStageFiles,
+        photos: latest.supports('send-images'),
+      );
+      if (admitted.ok.isNotEmpty) setState(() => _attachments = [..._attachments, ...admitted.ok]);
+      if (admitted.problem case final message?) showBriefNotice(context, message);
+    } on PlatformException catch (e) {
+      if (!mounted || !current()) return;
+      final denied = e.code.contains('denied') || e.code.contains('permission');
+      showBriefNotice(context, denied ? l10n.chatAttachmentPermission : l10n.chatOpenAttachmentFailed);
+    } catch (_) {
+      if (mounted && current()) {
+        showBriefNotice(
+          context,
+          source == AttachSource.files ? l10n.stateShareFileUnreadable : l10n.chatReadImageFailed,
+        );
+      }
+    }
+  }
+
   Future<void> _send(BotActionScope target, String part) async {
     if (!_sendsTo(target, part)) return;
+    final attachments = _attachments;
+    if (attachments.isNotEmpty) setState(() => _attachments = const []);
     await sendBotDraft(
       context,
       ref,
       _input,
       botId: widget.botId,
-      send: (text) => ref.read(botChatProvider(widget.botId).notifier).send(text),
+      hasNewAttachments: () => _attachments.isNotEmpty,
+      restoreAttachments: attachments.isEmpty ? null : () => setState(() => _attachments = attachments),
+      send: (text) => ref.read(botChatProvider(widget.botId).notifier).send(text, attachments: attachments),
     );
   }
 
@@ -100,6 +170,9 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final status = ref.watch(dsBotProvider);
+    ref.listen(dsBotProvider.select((s) => (s.host, s.hello?.boot, s.team?.bot(widget.botId)?.sessionId)), (_, _) {
+      _attachments = const [];
+    });
     final team = status.team;
     final bot = team?.bot(widget.botId);
     final mobileUnavailable =
@@ -137,6 +210,8 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
     final topInset = BotChatHeader.heightOf(context);
     final rooms = {for (final room in team.rooms) room.id: room.name};
     final readOnly = status.readOnly != null;
+    final canAttach =
+        status.ready && api != null && !readOnly && (status.supports('send-images') || status.canStageFiles);
     final modelScope = BotActionScope(ref, botId: bot.id);
     final sendTarget = BotActionScope(ref, botId: bot.id);
     final quoteDraft = botDraftQuoteProvider((host: status.host, botId: bot.id, roomId: null));
@@ -148,6 +223,38 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
     }
 
     final onQuote = readOnly || api == null ? null : quoteSelection;
+
+    Widget reply(String text, {DsBotItem? item}) {
+      // Earlier parts may have a different working folder. Only the current
+      // part can resolve a relative link against the Bot's present workDir.
+      final part = item == null ? bot.sessionId : item.sessionId ?? chat.sessionId;
+      final known = part != null && part.isNotEmpty && (part == bot.sessionId || bot.parts.contains(part));
+      final cwd = part == bot.sessionId ? bot.workDir : null;
+      final body = BotReplyText(text: text, streaming: item == null, onQuote: onQuote);
+      final paths = known && item != null && cwd != null
+          ? workspaceReplyFiles(text, cwd).where((path) => artifactKindOf(path) != ArtifactKind.image).toList()
+          : const <String>[];
+      return MarkdownImageScope(
+        key: ValueKey((status.host, status.hello?.boot, part)),
+        sessionId: known ? part : null,
+        baseDir: cwd,
+        child: paths.isEmpty || part == null
+            ? body
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  body,
+                  for (final path in paths)
+                    ArtifactTile(
+                      key: ValueKey(path),
+                      sessionId: part,
+                      artifact: Artifact(path: path, origin: ArtifactOrigin.linked, turn: 0),
+                    ),
+                ],
+              ),
+      );
+    }
+
     return BotChatFrame(
       header: BotChatHeader(
         face: BotAvatar(bot: bot, size: BotChatHeader.faceSize),
@@ -174,26 +281,37 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
                 padding: rowPadding(row),
                 child: switch (row) {
                   BotTimeRow(:final time) => BotTimeLine(time),
-                  BotPendingRow(:final pending) => BotUserMessage(text: pending.text, pending: true),
+                  BotPendingRow(:final pending) => BotUserMessage(
+                    text: pending.text,
+                    images: pending.images,
+                    fileNames: pending.fileNames,
+                    pending: true,
+                  ),
                   BotStreamingRow() => Consumer(
                     builder: (context, ref, _) {
                       final text = ref.watch(feed.select((s) => s.streaming));
                       return text == null || text.isEmpty
                           ? const Align(alignment: Alignment.centerLeft, child: _Thinking())
-                          : BotReplyText(text: text, streaming: true);
+                          : reply(text);
                     },
                   ),
                   BotTypingRow() => const SizedBox.shrink(),
                   BotItemRow(:final item) => switch (item.kind) {
-                    DsBotItemKind.user => BotUserMessage(text: item.text, images: item.images, onQuote: onQuote),
+                    DsBotItemKind.user => BotUserMessage(
+                      text: item.text,
+                      images: item.images,
+                      fileNames: item.fileNames,
+                      onQuote: onQuote,
+                    ),
                     DsBotItemKind.bot => _WithCards(
                       chat: chat,
                       item: item,
                       sessionId: bot.sessionId,
                       running: ownTurn,
                       onReply: readOnly ? null : (text) => _reply(sendTarget, bot.sessionId, text),
-                      child: BotReplyText(text: item.text, onQuote: onQuote),
+                      child: reply(item.text, item: item),
                     ),
+                    DsBotItemKind.view => BotHistoryView(item: item),
                     DsBotItemKind.event => BotEventLine(
                       text: chatEventText(item, roomName: rooms[item.roomId]),
                       icon: AppIcons.swap,
@@ -231,7 +349,11 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
               view: view,
             ),
           ),
-        _OwnApprovals(sessionId: bot.sessionId),
+        _OwnApprovals(
+          key: ValueKey(bot.sessionId),
+          sessionId: bot.sessionId,
+          canAllowAll: status.ready && !readOnly,
+        ),
         BotErrorSlot(
           error: chat.error,
           onDismiss: () => ref.read(botChatProvider(widget.botId).notifier).dismissError(),
@@ -245,11 +367,19 @@ class _BotChatPageState extends ConsumerState<BotChatPage> {
           onSend: () => _send(sendTarget, bot.sessionId),
           onStop: _stopGuard.action(botId: bot.id),
           placeholder: l10n.botsComposerHint(bot.name),
-          tray: quote == null || readOnly
-              ? null
-              : ComposerTrayStack(
-                  quote: QuoteChip(quote: quote, onRemove: ref.read(quoteDraft.notifier).clear),
-                ),
+          leading: canAttach ? AttachButton(onPressed: () => _pickAttachments(sendTarget, bot, team)) : null,
+          hasAttachments: _attachments.isNotEmpty,
+          tray: ComposerTrayStack.maybe(
+            quote: quote == null || readOnly
+                ? null
+                : QuoteChip(quote: quote, onRemove: ref.read(quoteDraft.notifier).clear),
+            attachments: _attachments.isEmpty
+                ? null
+                : ComposerTray(
+                    items: _attachments,
+                    onRemove: (item) => setState(() => _attachments = [..._attachments]..remove(item)),
+                  ),
+          ),
         ),
       ],
     );
@@ -342,9 +472,10 @@ class _Intro extends StatelessWidget {
 /// DSH's own approval requests in the Bot's chat (a member's in a group are
 /// answered in the group's details).
 class _OwnApprovals extends ConsumerStatefulWidget {
-  const _OwnApprovals({required this.sessionId});
+  const _OwnApprovals({super.key, required this.sessionId, required this.canAllowAll});
 
   final String sessionId;
+  final bool canAllowAll;
 
   @override
   ConsumerState<_OwnApprovals> createState() => _OwnApprovalsState();
@@ -353,25 +484,21 @@ class _OwnApprovals extends ConsumerStatefulWidget {
 class _OwnApprovalsState extends ConsumerState<_OwnApprovals> {
   StreamSubscription<HostEvent>? _sub;
   DshClient? _client;
-  List<ApprovalRequest> _requests = const [];
+  bool _hasApproval = false;
+
+  bool _own(HostEvent event) => event is ApprovalRequestedEvent && event.request.sessionId == widget.sessionId;
 
   void _attach(DshClient? client) {
     if (identical(client, _client)) return;
     unawaited(_sub?.cancel());
     _client = client;
-    _sub = client?.hostEvents.listen((_) => _read());
-    _read();
-  }
-
-  void _read() {
-    final client = _client;
-    final next = [
-      for (final event in client?.mux.pendingRequests ?? const <HostEvent>[])
-        if (event is ApprovalRequestedEvent && event.request.sessionId == widget.sessionId) event.request,
-    ];
-    if (!mounted) return;
-    if (next.length != _requests.length || !next.every((r) => _requests.any((o) => o.eventId == r.eventId))) {
-      setState(() => _requests = next);
+    _hasApproval = client?.mux.pendingRequests.any(_own) ?? false;
+    if (!_hasApproval) {
+      // Once needed, the chat controller owns replays, cancellations and
+      // replies. Never maintain a parallel queue of approvals for a Bot.
+      _sub = client?.hostEvents.where(_own).take(1).listen((_) {
+        if (mounted) setState(() => _hasApproval = true);
+      });
     }
   }
 
@@ -385,22 +512,35 @@ class _OwnApprovalsState extends ConsumerState<_OwnApprovals> {
   Widget build(BuildContext context) {
     _attach(ref.watch(activeConnectionProvider.select((c) => c.value?.client)));
     final client = _client;
-    if (_requests.isEmpty || client == null) return const SizedBox.shrink();
+    // Share the conversation's consent and replay checks. A Bot with no
+    // approvals should not start another session/follow for its transcript.
+    final provider = chatProvider(widget.sessionId);
+    if (!_hasApproval && !ref.exists(provider)) return const SizedBox.shrink();
+    final (automatic, answered, pending, error) = ref.watch(
+      provider.select((s) => (s.autoApprove, s.autoAnswered, s.approvals, s.error)),
+    );
+    final controller = ref.read(provider.notifier);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final request in _requests)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: ApprovalCard(
-              key: ValueKey(request.eventId),
-              request: request,
-              onRespond: (request, decision) async {
-                await client.respondApproval(request, decision);
-                _read();
-              },
-            ),
+        if (automatic)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: AutoApprovePill(onDisable: () => controller.setAutoApprove(false)),
           ),
+        if (client != null)
+          for (final request in pending)
+            if (!answered.contains(request.eventId))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ApprovalCard(
+                  key: ObjectKey(request),
+                  request: request,
+                  onRespond: controller.respond,
+                  onAllowAll: widget.canAllowAll && !automatic ? controller.allowAll : null,
+                ),
+              ),
+        if (pending.isNotEmpty && error != null) BotErrorSlot(error: error, onDismiss: controller.dismissError),
       ],
     );
   }

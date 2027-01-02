@@ -11,6 +11,7 @@ import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
+import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -109,6 +110,19 @@ Finder get _mic => find.byIcon(AppIcons.voice);
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('hidden microphone and call leave paste and the attachment panel available', (tester) async {
+    SharedPreferences.setMockInitialValues({'speech_call_v1': '{"showInput":false,"showCall":false}'});
+    final rig = _Rig(system: true);
+    await rig.pump(tester);
+    expect(_mic, findsNothing);
+    expect(find.byKey(const ValueKey('chat-call')), findsNothing);
+    expect(tester.widget<Composer>(find.byType(Composer)).voice, isNull);
+    await tester.tap(find.byType(AttachButton));
+    await pumpFrames(tester);
+    expect(find.byIcon(AppIcons.call), findsNothing);
+    expect(find.text('相册'), findsOneWidget);
+  });
+
   testWidgets('download becoming ready exposes the microphone on the existing local host', (tester) async {
     final rig = _Rig();
     await rig.pump(tester);
@@ -188,6 +202,28 @@ void main() {
     expect(rig.carrier.probes, 1);
   });
 
+  testWidgets('first words survive the empty field and keyboard closing on the local host', (tester) async {
+    final rig = _Rig(system: true);
+    await rig.pump(tester);
+    final field = find.byType(TextField);
+    await tester.showKeyboard(field);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 540);
+    await pumpFrames(tester);
+    await tester.tap(_mic);
+    await pumpFrames(tester);
+    rig.bridge.emit(const VoicePartial('帮'));
+    tester.view.resetViewInsets();
+    await pumpFrames(tester);
+    expect(rig.voice(tester).phase, VoicePhase.listening);
+    expect(tester.widget<TextField>(field).controller!.text, '帮');
+    rig.bridge.emit(const VoicePartial('帮我'));
+    await pumpFrames(tester);
+    rig.bridge.emit(const VoiceFinal('帮我看看'));
+    await pumpFrames(tester);
+    expect(tester.widget<TextField>(field).controller!.text, '帮我看看');
+    expect(rig.bridge.calls, ['permission', 'recognizer']);
+  });
+
   testWidgets('a system microphone stays available without an eager engine query', (tester) async {
     final rig = _Rig(system: true);
     await rig.pump(tester);
@@ -218,6 +254,23 @@ void main() {
     expect(rig.voice(tester).available, isTrue);
     expect(_mic, findsOneWidget);
     expect(rig.carrier.probes, 2);
+  });
+
+  testWidgets('#1231 resuming during a stale lookup rechecks the local microphone', (tester) async {
+    final pending = Completer<Object?>();
+    final rig = _Rig();
+    rig.carrier.pendingCatalog = pending.future;
+    await rig.pump(tester);
+    expect(rig.carrier.probes, 1);
+    final voice = rig.voice(tester);
+    voice.didChangeAppLifecycleState(AppLifecycleState.hidden);
+    rig.carrier.phase = 'standby';
+    voice.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    pending.complete(readySpeechCatalog(phase: 'unprepared'));
+    await pumpFrames(tester);
+    expect(_mic, findsOneWidget);
+    expect(rig.carrier.probes, 2);
+    expect(rig.bridge.calls, isEmpty, reason: 'returning to the app does not open the microphone');
   });
 
   testWidgets('a pending local refresh cannot replay a model event onto a replacement host', (tester) async {

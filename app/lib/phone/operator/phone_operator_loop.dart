@@ -6,6 +6,31 @@ import 'phone_operator_plan.dart';
 import 'phone_operator_stream.dart';
 import 'phone_operator_prelaunch.dart';
 
+final class PhoneOperatorModelError implements Exception {
+  const PhoneOperatorModelError(this.code, [this.status]);
+  final String code;
+  final int? status;
+
+  // A handoff goes into the conversation. Keep provider text, URLs and
+  // credentials out of it, even if an error contains untrusted content.
+  // l10n:keep-begin model handoff
+  String get handoffReason => switch (code) {
+    'http_error' when status != null => '模型请求失败（HTTP $status）',
+    'timeout' => '模型请求超时',
+    'network_error' => '模型连接失败',
+    'incomplete' => '模型响应未完整返回',
+    'invalid_response' => '模型响应格式错误',
+    'provider_error' => '模型服务返回错误',
+    'refused' => '模型拒绝了请求',
+    'unexpected_tool' => '模型返回了不支持的工具调用',
+    _ => '模型请求中断',
+  };
+  // l10n:keep-end
+
+  @override
+  String toString() => 'PhoneOperatorModelError($code${status == null ? '' : ', $status'})';
+}
+
 class PhoneOperatorCancellation {
   PhoneOperatorCancellation() : _deadlineReached = null;
   PhoneOperatorCancellation._round(this._deadlineReached);
@@ -414,6 +439,8 @@ Future<PhoneOperatorResult> runPhoneOperator({
               }
           }
         }
+      } on PhoneOperatorModelError catch (error) {
+        return handoff(interrupted() ?? error.handoffReason);
       } on PhoneOperatorTargetException catch (error) {
         return handoff(interrupted() ?? '计划目标无效：${error.message}'); // l10n:keep
       } on FormatException {

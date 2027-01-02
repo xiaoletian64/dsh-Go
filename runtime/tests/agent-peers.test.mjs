@@ -34,6 +34,35 @@ function stage(agents, play) {
 }
 const idOf = text => /\b(a\d+) from/.exec(text)[1];
 
+test('a saved peer only starts afresh after confirmed loss of its own session', async () => {
+  const options = { model: 'chosen', effort: 'high' };
+  const calls = [];
+  let failure;
+  const peers = new Peers([{
+    agents: async () => [{ id: 'a' }], owns: () => true, describe: () => undefined,
+    open: async (agent, cwd, session, opts) => {
+      calls.push([session, opts]);
+      if (session) throw failure;
+      return 'a/new';
+    },
+  }]);
+  let lost = 0;
+  const resume = () => peers.open('a', '/work', 'a/old', () => lost++, options);
+  for (const error of [new Error('Sign in again'), new Error('session "other" not found'), new Error('ACP timed out')]) {
+    failure = error;
+    await assert.rejects(resume(), thrown => thrown === error);
+    assert.deepEqual(calls.splice(0), [['old', options]]);
+    assert.equal(lost, 0);
+  }
+  for (const code of ['not-found', 'session/not-found', 'NOT_RESUMABLE', undefined]) {
+    failure = code ? Object.assign(new Error('gone'), { code }) : new Error('session "old" not found');
+    assert.equal(await resume(), 'a/new');
+    assert.deepEqual(calls.splice(0), [['old', options], [undefined, options]]);
+    assert.equal(lost, 1);
+    lost = 0;
+  }
+});
+
 test('who waits is told what the one it waits for is at', async () => {
   let done;
   const s = stage(['a', 'b'], async ({ key, agent, call }) => {

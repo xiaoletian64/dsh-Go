@@ -4,7 +4,6 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -286,7 +285,9 @@ class _ActivityStripState extends State<ActivityStrip> {
     final glass = GlassSurface(
       tier: GlassTier.chrome,
       stadium: true,
-      // One backdrop sample with the deck's other bars (chat page).
+      // As on the plugin strip, avoid resampling moving text under the
+      // capsule on Android while retaining the wallpaper and border.
+      style: widget.operatingSystem == 'android' ? DshSurfaces.of(context).chrome.copyWith(blurSigma: 0) : null,
       grouped: true,
       onTap: widget.onTap,
       onLongPress: _showStats,
@@ -440,9 +441,7 @@ class _Line extends StatelessWidget {
       duration: AppMotion.of(context, isDesktop ? AppMotion.standard : AppMotion.quick),
       switchInCurve: isDesktop ? const Interval(0.45, 1.0, curve: AppMotion.enter) : Curves.linear,
       switchOutCurve: isDesktop ? const Interval(0.62, 1.0, curve: Curves.easeOut) : Curves.linear,
-      transitionBuilder: !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
-          ? _fade
-          : AnimatedSwitcher.defaultTransitionBuilder,
+      transitionBuilder: _fade,
       layoutBuilder: (current, previous) => Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
       child: Row(
         key: ValueKey('${a.title}\u0000$second'),

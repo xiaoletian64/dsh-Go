@@ -7,6 +7,7 @@ import 'package:dsh_app/state/reply_versions_state.dart';
 import 'package:dsh_app/state/session_search.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/workspace/workspace_actions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,7 +75,11 @@ void main() {
     await pumpEventQueue();
   }
 
-  List<DrawerBlock> blocks(ProviderContainer container, {DrawerFilter filter = DrawerFilter.all}) {
+  List<DrawerBlock> blocks(
+    ProviderContainer container, {
+    DrawerFilter filter = DrawerFilter.all,
+    Set<String> unread = const {},
+  }) {
     final scope = container.read(drawerScopeProvider)!;
     return drawerBlocks(
       sessions: scope.sessions,
@@ -82,7 +87,7 @@ void main() {
       view: container.read(drawerViewProvider),
       filter: filter,
       pending: const {},
-      unread: const {},
+      unread: unread,
       createdAt: const {},
       now: DateTime(2026, 11, 28),
       scoped: scope.scoped,
@@ -219,9 +224,13 @@ void main() {
     first.read(currentSessionProvider.notifier).select('a');
     await pumpEventQueue();
     expect(drawerSelectableIds(blocks(first)), ['ordinary', 'a']);
+    await first.read(drawerViewProvider.notifier).setGroupVersions(false);
+    expect(drawerSelectableIds(blocks(first)), ['b', 'ordinary', 'a']);
     final second = open(connection);
     await second.read(replyVersionsProvider.future);
     await loadDrawer(second);
+    expect(drawerSelectableIds(blocks(second)), ['b', 'ordinary', 'a']);
+    await second.read(drawerViewProvider.notifier).setGroupVersions(true);
     expect(drawerSelectableIds(blocks(second)), ['ordinary', 'a']);
     expect(rows(second), ['b', 'ordinary', 'a']);
     expect(second.read(hostSessionsProvider).keys, unorderedEquals(['a', 'b', 'ordinary']));
@@ -243,6 +252,7 @@ void main() {
     host.seedSession('b', 'Edited', time.add(const Duration(seconds: 1)));
     final original = host.seedWorkspace('/root/original', sessionIds: ['a']);
     final edited = host.seedWorkspace('/root/edited', sessionIds: ['b']);
+    final both = host.seedWorkspace('/root/both', sessionIds: ['a', 'b']);
     final container = open(await connect(host));
     final versions = container.read(replyVersionsProvider.notifier);
     await fork(versions, 'a', 10, 'b', childSeq: 14);
@@ -252,14 +262,43 @@ void main() {
     expect(container.read(drawerScopeProvider)!.sessions.map((s) => s.sessionId), ['b', 'a']);
     expect(drawerSelectableIds(blocks(container)), ['b']);
     expect(drawerSelectableIds(blocks(container, filter: DrawerFilter.running)), ['a']);
+    List<String> unreadRows(Set<String> unread) =>
+        drawerSelectableIds(blocks(container, filter: DrawerFilter.unread, unread: unread));
+    expect(unreadRows({'a'}), isEmpty);
+    expect(unreadRows({'a', 'b'}), ['b']);
+
+    final counts = container.read(workspaceCountsProvider);
+    expect(counts[null], 1);
+    expect(counts[original['workspaceId']], 1);
+    expect(counts[edited['workspaceId']], 1);
+    expect(counts[both['workspaceId']], 1);
 
     final prefs = container.read(workspacePrefsProvider.notifier);
     await prefs.select(original['workspaceId'] as String);
+    expect(unreadRows({'a', 'b'}), ['a']);
     expect(drawerSelectableIds(blocks(container)), ['a']);
     await prefs.select(edited['workspaceId'] as String);
     await versions.select(local, 'a');
+    expect(unreadRows({'a', 'b'}), ['b']);
     expect(drawerSelectableIds(blocks(container)), ['b']);
     expect(rows(container), ['b', 'a']);
+  });
+
+  test('a manually ordered pin keeps its place when the selected reply changes', () async {
+    final host = FakeWorkspaceHost()..pinned = ['b', 'other'];
+    final time = DateTime.utc(2026, 11, 27);
+    host.seedSession('a', 'First', time);
+    host.seedSession('b', 'Edited', time.add(const Duration(seconds: 1)));
+    host.seedSession('other', 'Other', time.add(const Duration(seconds: 2)));
+    final container = open(await connect(host));
+    final versions = container.read(replyVersionsProvider.notifier);
+    await fork(versions, 'a', 10, 'b', childSeq: 14);
+    await loadDrawer(container);
+    await container.read(drawerViewProvider.notifier).swapPins(['other', 'a'], 1, 0);
+    for (final id in ['a', 'b']) {
+      await versions.select(local, id);
+      expect(drawerSelectableIds(blocks(container)), [id, 'other']);
+    }
   });
 
   test('the displayed branch inherits existing pin and folder assignments without changing its selection id', () async {

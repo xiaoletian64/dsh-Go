@@ -3,8 +3,20 @@
   "fileSharedText": "Shared text.txt",
   "fileChatFallback": "chat",
   "fileUploadToHost": "Send files to the computer",
-  "fileUploadToHostHint": "Into this conversation’s workspace on the computer, uncompressed",
+  "fileUploadToHostHint": "The original goes into the chat’s workspace",
   "fileUploadProgress": "Sending {done}/{total}: {name}",
   "fileUploadDone": "Sent to the computer: {names}",
-  "fileUploadFailed": "Couldn’t send to the computer"
+  "fileUploadFailed": "Couldn’t send to the computer",
+  "fileUploadPercent": "{percent}% · {name}",
+  "fileDisplayOptions": "Sort and display",
+  "fileSortByName": "By name",
+  "fileSortRecent": "Recently modified first",
+  "fileSortLargest": "Largest files first",
+  "fileShowHidden": "Show hidden files and folders",
+  "fileHiddenOnly": "This folder contains only hidden items",
+  "fileWordText": "Preview text",
+  "fileWordLayout": "View PDF layout",
+  "fileWordTextNote": "Text preview omits images and original layout.",
+  "fileRecentlyViewed": "Recently viewed",
+  "fileClearRecentlyViewed": "Clear file history for this chat"
 }

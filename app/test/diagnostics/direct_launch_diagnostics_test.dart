@@ -1,4 +1,5 @@
 import 'package:dsh_app/diagnostics/diagnostics_bundle.dart';
+import 'package:dsh_app/diagnostics/diagnostics_markdown.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
@@ -15,6 +16,22 @@ import 'package:flutter_test/flutter_test.dart';
 import '../support/test_fonts.dart';
 
 void main() {
+  test('a recovered engine reports the scheduled restart without reviving a failure card', () {
+    final restart = {'at': 1795776000000, 'exitCode': 137, 'upSeconds': 82, 'delaySeconds': 15, 'attempt': 2};
+    final status = RuntimeStatus.fromMap({
+      'phase': 'running',
+      'lastAutoRestart': {...restart, 'raw': 'private-output'},
+    });
+    final snapshot = DiagnosticsSnapshot(at: DateTime.utc(2026), status: status, settings: const AppSettings());
+    final runtime = DiagnosticsBundle.summary(snapshot)['runtime'] as Map;
+    expect(runtime['lastAutoRestart'], restart);
+    expect(status.failure, isNull);
+    final text = diagnosticsMarkdown(snapshot);
+    expect(text, contains('退出码 137 · 已运行 82 秒 · 10 分钟内第 2 次 · 等待 15 秒'));
+    expect(text, isNot(contains('private-output')));
+    expect(const RuntimeStatus.unknown().launchDiagnostics, isNot(contains('lastAutoRestart')));
+  });
+
   final cases = <String, Map<String, Object?>>{
     'saved direct but compatible process': {
       'phase': 'running',
@@ -104,32 +121,34 @@ void main() {
     });
   }
 
-  testWidgets('a failed Direct launch shows as the fallback reason, in words', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        locale: AppLocale.zhCN,
-        supportedLocales: AppLocale.supported,
-        localizationsDelegates: const [L10n.delegate, ...GlobalMaterialLocalizations.delegates],
-        home: Scaffold(
-          body: RuntimeLaunchFacts(
-            status: RuntimeStatus.fromMap(const {
-              'phase': 'running',
-              'currentExecutionMode': 'proot',
-              'launchSelectedMode': 'proot',
-              'launchSpawned': true,
-              'directEngineFallbackReason': 'directFailed',
-            }),
+  for (final reason in ['directFailed', 'directSyscallFilter']) {
+    testWidgets('Direct fallback $reason is explained in diagnostics', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: AppLocale.zhCN,
+          supportedLocales: AppLocale.supported,
+          localizationsDelegates: const [L10n.delegate, ...GlobalMaterialLocalizations.delegates],
+          home: Scaffold(
+            body: RuntimeLaunchFacts(
+              status: RuntimeStatus.fromMap({
+                'phase': 'running',
+                'currentExecutionMode': 'proot',
+                'launchSelectedMode': 'proot',
+                'launchSpawned': true,
+                'directEngineFallbackReason': reason,
+              }),
+            ),
           ),
         ),
-      ),
-    );
-    final l10n = lookupL10n(AppLocale.zhCN);
-    final row = tester.widget<InfoRow>(
-      find.byWidgetPredicate((widget) => widget is InfoRow && widget.label == l10n.phoneDirectRejectedReason),
-    );
-    expect(row.value, l10n.phoneDirectLaunchFailed);
-    expect(find.text('directFailed'), findsNothing);
-  });
+      );
+      final l10n = lookupL10n(AppLocale.zhCN);
+      final row = tester.widget<InfoRow>(
+        find.byWidgetPredicate((widget) => widget is InfoRow && widget.label == l10n.phoneDirectRejectedReason),
+      );
+      expect(row.value, reason == 'directFailed' ? l10n.phoneDirectLaunchFailed : l10n.phoneDirectSyscallFilter);
+      expect(find.text(reason), findsNothing);
+    });
+  }
 
   for (final locale in [AppLocale.zhCN, AppLocale.en]) {
     testWidgets('fake-hard-link tidy reasons are said in words (${locale.languageCode})', (tester) async {
@@ -167,6 +186,23 @@ void main() {
       expect(words.values.toSet(), hasLength(3));
     });
   }
+
+  test('#38 startup can report that the process is waiting without claiming readiness', () {
+    const fields = {'phase': 'starting', 'launchSpawned': true};
+    final waiting = RuntimeStatus.fromMap(fields);
+    final l10n = lookupL10n(AppLocale.zhCN);
+    expect(engineDetail(waiting), '进程已启动，正在等待本机引擎就绪…');
+    expect(EngineStatusView.of(LocalRuntimeState(status: waiting, loaded: true)).label, l10n.phoneEngineStarting);
+    expect(engineDetail(RuntimeStatus.fromMap({...fields, 'mode': 'safe'})), l10n.phoneEngineStartingSafeEllipsis);
+    expect(
+      engineDetail(RuntimeStatus.fromMap({...fields, 'tidyingFiles': true})),
+      l10n.phoneEngineTidyingFilesEllipsis,
+    );
+    expect(
+      engineDetail(RuntimeStatus.fromMap({...fields, 'launchFailureReason': 'exit:1'})),
+      l10n.phoneEngineStartingEllipsis,
+    );
+  });
 
   test('the start says when it is tidying plugin files, and only then', () {
     final tidying = RuntimeStatus.fromMap(const {'phase': 'starting', 'tidyingFiles': true});

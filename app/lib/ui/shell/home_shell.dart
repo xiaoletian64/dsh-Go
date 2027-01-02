@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_frame.dart';
+import '../../l10n/l10n.dart';
 import '../../links/app_links.dart';
 import '../../pets/overlay_channel.dart' show petOverlayChannelProvider;
 import '../../pets/pet_overlay_bridge.dart';
@@ -21,9 +22,12 @@ import '../../state/android_features.dart';
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
 import '../../state/hive_state.dart' show hiveAcrossBridgeProvider;
 import '../../state/quick_panel_state.dart';
+import '../../state/workspaces_state.dart' show workspacesProvider;
 import '../../state/agent_backend_state.dart';
+import '../../state/agent_workspace.dart';
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../bots/bot_alerts.dart';
+import '../common/brief_notice.dart' show showBriefNotice;
 import '../common/fluid_bits.dart' show FluidFadeIn;
 import '../chat/agent_chat_screen.dart';
 import '../chat/chat_screen.dart';
@@ -32,6 +36,11 @@ import '../companion/social/social_invite_host.dart';
 import '../engine/engine_screen.dart';
 import '../engine/reset_outcome.dart';
 import '../features/all_features_page.dart';
+import '../features/skills_page.dart';
+import '../files/files_page.dart';
+import '../plugins/config/plugin_settings_page.dart';
+import '../plugins/connectors_page.dart';
+import '../features/schedules_page.dart';
 import '../forum/forum_link_host.dart';
 import '../notify/background_net_host.dart';
 import '../notify/background_pause_host.dart';
@@ -55,6 +64,8 @@ import '../theme/theme.dart';
 import '../update/update_launch_check.dart';
 import '../wallpaper/wallpaper_backdrop.dart';
 import '../web/dsh_web_launcher.dart';
+import '../workspace/workspace_switcher.dart' show showWorkspaceSheet;
+import '../workspace/workspaces_page.dart';
 import 'adaptive/adaptive_layout.dart';
 import 'adaptive/adaptive_rail.dart';
 import 'adaptive/adaptive_scaffold.dart';
@@ -122,6 +133,11 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   void initState() {
     super.initState();
     _drawer.addListener(() => _drawerOpen.value = _drawer.value > 0);
+    // The hidden overlay and the tablet sidebar share one selection. Only
+    // an actual close of the overlay ends it, not the overlay being offstage.
+    _drawerOpen.addListener(() {
+      if (!_drawerOpen.value) ref.read(drawerSelectionProvider.notifier).end();
+    });
     _quickPanel.addListener(() => _quickPanelOpen.value = _quickPanel.value > 0);
     _petSettings = ref.read(petOverlayChannelProvider).settingsRequests.listen((_) {
       if (mounted) unawaited(PetSettingsPage.open(context));
@@ -243,20 +259,44 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   }
 
   void _openDestination(DrawerDestination destination) {
+    final external = ref.read(activeAgentBackendProvider) != null;
+    final session = external ? null : ref.read(currentSessionProvider);
+    final files = destination == DrawerDestination.files && external
+        ? ref.read(activeAgentWorkspaceProvider)?.id
+        : session;
+    if (destination == DrawerDestination.files && files == null) {
+      showBriefNotice(context, external ? context.l10n.botsBrowseUnsupported : context.l10n.catalogOpenChatFirst);
+      return;
+    }
     final page = switch (destination) {
       // The active host's DSH Web, as every other 网页版 entry opens it.
       DrawerDestination.web => null,
       DrawerDestination.remote => const RemoteScreen(),
       DrawerDestination.plugins => const PluginsScreen(),
+      DrawerDestination.pluginSettings => const PluginSettingsPage(),
       DrawerDestination.engine => const EngineScreen(),
       DrawerDestination.settings => const SettingsScreen(),
       DrawerDestination.settingsSearch => const SettingsSearchPage(),
       DrawerDestination.features => const AllFeaturesPage(),
+      DrawerDestination.files => WorkspaceFilesPage(sessionId: files!),
+      DrawerDestination.skills => SkillsPage(sessionId: session),
+      DrawerDestination.connectors => const ConnectorsPage(),
+      DrawerDestination.schedules => const SchedulesPage(),
+      DrawerDestination.workspaces when ref.read(workspacesProvider).ready => null,
+      DrawerDestination.workspaces => const WorkspacesPage(),
     };
-    if (page == null) {
-      openDshWeb(context, ref);
-    } else {
+    if (page != null) {
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    } else if (destination == DrawerDestination.workspaces) {
+      unawaited(
+        showWorkspaceSheet(
+          context,
+          onChatShown: _closeQuickPanel,
+          onManage: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage())),
+        ),
+      );
+    } else {
+      openDshWeb(context, ref);
     }
     // Close once the new page covers us, so "back" lands on the chat.
     Future<void>.delayed(AppMotion.slow, () {
@@ -331,7 +371,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     // Character cards opened with the app: into 酒馆.
     const TavernIntakeHost(),
     // Share sheet, launcher shortcuts, the tile: into the chat (draws nothing).
-    SystemEntryHost(onReveal: _revealChat),
+    SystemEntryHost(onReveal: _revealChat, chatVisible: () => !_drawerOpen.value && !_quickPanelOpen.value),
     // Forum links (sign-in return, topics): registers them with the router.
     const ForumLinkHost(),
     // DS Bot: keeps its feed and notifications alive with the shell.
@@ -347,11 +387,21 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     // opening a DSH conversation from the drawer goes back to DSH.
     final engine = ref.watch(activeAgentBackendProvider);
     final external = engine != null;
+    void enterConversation() => ref.read(layoutPrefsProvider.notifier).enterConversation();
     ref.listen(currentSessionProvider, (previous, next) {
-      if (next != null && next != previous && ref.read(activeAgentBackendProvider) != null) {
+      if (next == null || next == previous) return;
+      enterConversation();
+      if (ref.read(activeAgentBackendProvider) != null) {
         unawaited(ref.read(agentBackendChoiceProvider.notifier).select(null));
       }
     });
+    ref.listen(activeAgentBackendProvider, (_, _) => enterConversation());
+    if (external) {
+      ref.listen(
+        agentChatProvider.select((s) => s.session?.sessionId ?? s.saved?.sessionId),
+        (_, _) => enterConversation(),
+      );
+    }
     // Another engine is another page: an agent's eases in rather than
     // swapping under the finger that picked it.
     final chat =
@@ -406,13 +456,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     // Multi-select in a list on screen (the open drawer, or the sidebar):
     // back ends it before anything else.
     final selecting = ref.watch(drawerSelectionProvider.select((s) => s != null));
-    final layout = _layout = AdaptiveLayout.resolve(
-      window: MediaQuery.sizeOf(context),
-      padding: MediaQuery.paddingOf(context),
-      hasSession: sessionId != null || external,
-      sidebarOpen: prefs.sidebarOpen,
-      panelOpen: prefs.panelOpen,
-    );
+    final layout = _layout = AdaptiveChrome.resolve(context, prefs, hasSession: sessionId != null || external);
     // No quick panel beside a sidebar (the swipes are off there), or once
     // it's turned off: one left open goes, at once, as the window changes.
     final sidebar = layout.left == LeftPane.sidebar;
@@ -420,6 +464,13 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     final quickPanelOn =
         !sidebar &&
         ref.watch(quickPanelProvider.select((p) => p.available || (p.swipe && (sessionId != null || external))));
+    // Switching to a persistent sidebar drops the swipe recognizer. A
+    // partly pulled drawer must not leave its scrim over the new columns.
+    if (sidebar && _drawer.value > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _drawer.value = 0;
+      });
+    }
     if (!quickPanelOn && _quickPanel.value > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _quickPanel.value = 0;
@@ -480,7 +531,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                               // No drawer to pull while the sidebar shows.
                               behavior: HitTestBehavior.translucent,
                               gestures: {if (!sidebar) ..._drawerGestures, if (quickPanelOn) ..._quickPanelGestures},
-                              child: chat,
+                              child: SidewaysFirst(child: chat),
                             ),
                             sidebar: SessionsDrawer(
                               key: const ValueKey('persistent-sidebar'),
@@ -512,7 +563,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                         // back; closed, nothing here is hit.
                         child: RawGestureDetector(
                           behavior: HitTestBehavior.deferToChild,
-                          gestures: _drawerGestures,
+                          gestures: sidebar ? const {} : _drawerGestures,
                           child: _DrawerOverlay(
                             animation: _drawer,
                             width: width,
@@ -679,7 +730,23 @@ class _DrawerOverlay extends StatelessWidget {
                 ignoring: progress == 0,
                 child: GestureDetector(
                   onTap: onClose,
-                  child: ColoredBox(color: scrim.withValues(alpha: scrim.a * progress)),
+                  excludeFromSemantics: true,
+                  child: ColoredBox(
+                    color: scrim.withValues(alpha: scrim.a * progress),
+                    // Keep the dismiss action out of the gaps between items in the panel.
+                    child: progress == 0
+                        ? null
+                        : Padding(
+                            padding: fromRight ? EdgeInsets.only(right: width) : EdgeInsets.only(left: width),
+                            child: Semantics(
+                              container: true,
+                              button: true,
+                              label: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+                              onTap: onClose,
+                              onDismiss: onClose,
+                            ),
+                          ),
+                  ),
                 ),
               ),
             ),

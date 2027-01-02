@@ -2,6 +2,7 @@ import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/plugins_state.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/plugins/market_disclaimer.dart';
 import 'package:dsh_app/ui/plugins/market_tab.dart';
 import 'package:dsh_app/ui/plugins/plugin_widgets.dart';
@@ -73,8 +74,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('允许构建脚本并重试'));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('• esbuild'), findsOneWidget);
+      expect(find.byType(ConfirmDialog), findsOneWidget);
+      expect(find.text('esbuild'), findsOneWidget);
       if (['other', 'roundtrip', 'no-frame'].contains(mode)) {
         c.read(activeHostProvider.notifier).select(HostRef.ssh('fake-host'));
         c.read(switchConnectionProvider.notifier).set(bh);
@@ -101,10 +102,10 @@ void main() {
         await tester.pumpAndSettle();
       }
       await tester.tap(
-        find.widgetWithText(mode == 'cancel' ? TextButton : FilledButton, mode == 'cancel' ? '取消' : '允许并重试'),
+        find.widgetWithText(FilledButton, mode == 'cancel' ? '取消' : '允许并重试'),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(find.text('主机已切换，未执行'), !['same', 'refresh', 'cancel'].contains(mode) ? findsOneWidget : findsNothing);
       if (!['same', 'refresh', 'cancel'].contains(mode)) {
         expect(snackBarOnTop(tester, '主机已切换，未执行'), isTrue, reason: 'never left under the plugin sheet');

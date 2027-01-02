@@ -1,7 +1,7 @@
 {
   "tavernScripts": "Библиотека скриптов",
   "tavernScriptsEmpty": "Глобальных скриптов пока нет",
-  "tavernScriptsEmptyMessage": "Импортируйте JSON-скрипт из Tavern Helper; включённые работают на холсте всей страницы.",
+  "tavernScriptsEmptyMessage": "Импортируйте JSON скриптов Tavern Helper; работают на полном холсте",
   "tavernScriptsImport": "Импорт скриптов",
   "tavernScriptsImported": "{count, plural, one{В библиотеку добавлен {count} скрипт} few{В библиотеку добавлены {count} скрипта} many{В библиотеку добавлено {count} скриптов} other{В библиотеку добавлено {count} скрипта}}",
   "tavernScriptsExportAll": "Экспортировать все",

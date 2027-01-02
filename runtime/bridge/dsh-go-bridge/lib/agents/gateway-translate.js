@@ -41,6 +41,18 @@ const isObj = v => typeof v === 'object' && v !== null && !Array.isArray(v);
 const genId = prefix => `${prefix}_${randomBytes(8).toString('hex')}`;
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+function rememberToolSignature(store, id, name, signature) {
+  if (typeof signature === 'string' && signature) store?.set(id, signature, name);
+  else store?.delete?.(id, name); // An unsigned call can reuse a previous ID.
+}
+
+function replayToolSignature(store, call) {
+  const cached = store?.get(call.id, call.name);
+  // Older clients omit this field. An explicit mismatch belongs to a different call.
+  const echoed = call.thoughtSignature ?? call.echoedSignature;
+  return echoed && echoed !== cached ? undefined : cached;
+}
+
 function safeParseJsonObj(raw) {
   if (isObj(raw)) return raw;
   if (typeof raw !== 'string' || !raw.trim()) return {};
@@ -188,6 +200,53 @@ function normalizeResponsesInputItems(input) {
   return Array.isArray(input) ? [...input] : [];
 }
 
+// Responses can publish tools inside the transcript. Keep the reverse mapping
+// on this request only so another channel cannot reinterpret its tool names.
+function responsesTools(topLevel, items) {
+  const tools = [];
+  const aliases = new Map();
+  const responseTools = new Map();
+  const key = (name, namespace, custom) => JSON.stringify([namespace || '', name, custom]);
+  const wireName = (name, namespace, custom) =>
+    aliases.get(key(name, namespace, custom)) ?? (namespace ? namespace + '__' + name : name);
+
+  function add(declarations, namespace) {
+    if (!Array.isArray(declarations)) return;
+    for (const tool of declarations) {
+      if (!isObj(tool)) continue;
+      if (tool.type === 'namespace' && !namespace && typeof tool.name === 'string' && tool.name) {
+        add(tool.tools, tool.name);
+        continue;
+      }
+      const custom = tool.type === 'custom';
+      if (!custom && tool.type !== 'function') continue; // provider-hosted tool
+      const name = tool.name || tool.function?.name;
+      if (typeof name !== 'string' || !name) continue;
+      const id = key(name, namespace, custom);
+      if (aliases.has(id)) continue;
+      const base = wireName(name, namespace, custom).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+      let alias = base;
+      for (let n = 2; responseTools.has(alias); n++) {
+        const suffix = '_' + n;
+        alias = base.slice(0, 64 - suffix.length) + suffix;
+      }
+      aliases.set(id, alias);
+      responseTools.set(alias, { name, namespace, custom });
+      tools.push({
+        name: alias,
+        description: tool.description ?? tool.function?.description,
+        parameters: custom ? {
+          type: 'object', properties: { input: { type: 'string' } },
+          required: ['input'], additionalProperties: false,
+        } : tool.parameters ?? tool.function?.parameters ?? { type: 'object', properties: {} },
+      });
+    }
+  }
+  add(topLevel);
+  for (const item of items) if (item?.type === 'additional_tools') add(item.tools);
+  return { tools, responseTools, wireName };
+}
+
 function decodeResponsesRequest(body, opts = {}) {
   const rawItems = normalizeResponsesInputItems(body.input);
   let expandedItems = rawItems;
@@ -204,6 +263,7 @@ function decodeResponsesRequest(body, opts = {}) {
     }
   }
 
+  const { tools, responseTools, wireName } = responsesTools(body.tools, expandedItems);
   const system = [];
   if (effectiveInstructions) system.push(effectiveInstructions);
 
@@ -250,10 +310,11 @@ function decodeResponsesRequest(body, opts = {}) {
       continue;
     }
 
-    if (type === 'function_call') {
+    if (type === 'function_call' || type === 'custom_tool_call') {
       const id = item.call_id || item.id || genId('call');
-      const name = item.name || 'tool';
-      const argsStr = stringifyArgs(item.arguments);
+      const custom = type === 'custom_tool_call';
+      const name = wireName(item.name || 'tool', item.namespace, custom);
+      const argsStr = custom ? JSON.stringify({ input: item.input }) : stringifyArgs(item.arguments);
       callIdToName.set(id, name);
       pushMessage(messages, 'assistant', [{
         type: 'tool_call',
@@ -265,7 +326,7 @@ function decodeResponsesRequest(body, opts = {}) {
       continue;
     }
 
-    if (type === 'function_call_output') {
+    if (type === 'function_call_output' || type === 'custom_tool_call_output') {
       const id = item.call_id || item.id || '';
       const name = callIdToName.get(id);
       const output = extractText(item.output);
@@ -290,31 +351,15 @@ function decodeResponsesRequest(body, opts = {}) {
     }
   }
 
-  // Filter to function tools only; strip Codex/OpenAI server-side tools (web_search, custom, etc.).
-  const tools = [];
-  if (Array.isArray(body.tools)) {
-    for (const t of body.tools) {
-      if (!isObj(t)) continue;
-      if (t.type === 'function') {
-        const name = t.name || t.function?.name;
-        if (!name) continue;
-        tools.push({
-          name,
-          description: t.description ?? t.function?.description,
-          parameters: t.parameters ?? t.function?.parameters ?? { type: 'object', properties: {} },
-        });
-      }
-    }
-  }
-
   let toolChoice;
   if (typeof body.tool_choice === 'string') {
     if (body.tool_choice === 'auto' || body.tool_choice === 'none' || body.tool_choice === 'required') {
       toolChoice = { type: body.tool_choice };
     }
-  } else if (isObj(body.tool_choice) && body.tool_choice.type === 'function') {
-    const name = body.tool_choice.name || body.tool_choice.function?.name;
-    if (name) toolChoice = { type: 'tool', name };
+  } else if (isObj(body.tool_choice) && ['function', 'custom'].includes(body.tool_choice.type)) {
+    const choice = body.tool_choice;
+    const name = choice.name || choice.function?.name;
+    if (name) toolChoice = { type: 'tool', name: wireName(name, choice.namespace, choice.type === 'custom') };
   }
 
   let reasoning;
@@ -335,6 +380,7 @@ function decodeResponsesRequest(body, opts = {}) {
     stopSequences: undefined,
     reasoning,
     stream: Boolean(body.stream),
+    responseTools,
     _responsesHistory: { instructions: effectiveInstructions, items: expandedItems },
   };
 }
@@ -482,8 +528,12 @@ function decodeOpenAIChatRequest(body, opts = {}) {
           const id = tc.id || genId('call');
           const name = tc.function?.name || tc.name || 'tool';
           const argsStr = stringifyArgs(tc.function?.arguments ?? tc.arguments);
+          const echoed = tc.extra_content?.google?.thought_signature;
           callIdToName.set(id, name);
-          parts.push({ type: 'tool_call', id, name, arguments: argsStr, argsObj: safeParseJsonObj(argsStr) });
+          parts.push({
+            type: 'tool_call', id, name, arguments: argsStr, argsObj: safeParseJsonObj(argsStr),
+            ...(typeof echoed === 'string' && echoed ? { echoedSignature: echoed } : {}),
+          });
         }
       }
       pushMessage(messages, 'assistant', parts);
@@ -605,10 +655,13 @@ function decodeGeminiRequest(body, opts = {}) {
       } else if (isObj(part.functionResponse)) {
         const fr = part.functionResponse;
         const name = fr.name || 'tool';
+        const queue = callQueueByName.get(name);
         let id = fr.id;
-        if (!id) {
-          const queue = callQueueByName.get(name);
-          id = queue?.shift() || genId('call');
+        if (!id) id = queue?.shift() || genId('call');
+        else if (queue) {
+          // A later result without an ID must not reuse this call.
+          const index = queue.indexOf(id);
+          if (index >= 0) queue.splice(index, 1);
         }
         const resp = fr.response;
         let isError = false;
@@ -625,7 +678,11 @@ function decodeGeminiRequest(body, opts = {}) {
         } else if (resp !== undefined) {
           text = String(resp);
         }
-        parts.push({ type: 'tool_result', id, name, content: text, isError });
+        // Antigravity can put results inside model content. Split at the
+        // result so surrounding assistant text and calls keep their roles.
+        pushMessage(messages, role, parts);
+        parts.length = 0;
+        pushMessage(messages, 'user', [{ type: 'tool_result', id, name, content: text, isError }]);
       }
     }
     pushMessage(messages, role, parts);
@@ -664,8 +721,12 @@ function decodeGeminiRequest(body, opts = {}) {
   const genCfg = body.generationConfig ?? body.generation_config ?? {};
   const thinkCfg = genCfg.thinkingConfig ?? genCfg.thinking_config;
   let reasoning;
-  if (isObj(thinkCfg) && typeof thinkCfg.thinkingBudget === 'number' && thinkCfg.thinkingBudget > 0) {
-    reasoning = { budgetTokens: thinkCfg.thinkingBudget, effort: budgetToEffort(thinkCfg.thinkingBudget) };
+  const budget = thinkCfg?.thinkingBudget ?? thinkCfg?.thinking_budget;
+  const level = thinkCfg?.thinkingLevel ?? thinkCfg?.thinking_level;
+  if (typeof budget === 'number' && budget > 0) {
+    reasoning = { budgetTokens: budget, effort: budgetToEffort(budget) };
+  } else if (typeof level === 'string' && /^(minimal|low|medium|high)$/i.test(level)) {
+    reasoning = { effort: level.toLowerCase() };
   }
 
   return {
@@ -700,6 +761,9 @@ export function decodeRequest(protocol, body, opts = {}) {
 
 function encodeOpenAIChatRequest(ir, opts = {}) {
   const messages = [];
+  // Gemini can put assistant text between parallel results. Chat requires
+  // the matching tool replies to stay together before any further text.
+  let parallelIds, resultAt;
   if (ir.system.length > 0) {
     messages.push({ role: 'system', content: ir.system.join('\n\n') });
   }
@@ -709,11 +773,13 @@ function encodeOpenAIChatRequest(ir, opts = {}) {
       const toolResults = msg.parts.filter(p => p.type === 'tool_result');
       const otherParts = msg.parts.filter(p => p.type === 'text' || p.type === 'image');
       for (const tr of toolResults) {
-        messages.push({
+        const reply = {
           role: 'tool',
           tool_call_id: tr.id,
           content: tr.isError ? `[Error] ${tr.content}` : tr.content,
-        });
+        };
+        if (parallelIds?.delete(tr.id)) messages.splice(resultAt++, 0, reply);
+        else messages.push(reply);
       }
       if (otherParts.length > 0) {
         const hasImage = otherParts.some(p => p.type === 'image');
@@ -737,11 +803,23 @@ function encodeOpenAIChatRequest(ir, opts = {}) {
         content: textParts.length > 0 ? textParts.map(p => p.text).join('') : null,
       };
       if (toolCalls.length > 0) {
-        entry.tool_calls = toolCalls.map(tc => ({
-          id: tc.id,
-          type: 'function',
-          function: { name: tc.name, arguments: tc.arguments || '{}' },
-        }));
+        parallelIds = toolCalls.length > 1 ? new Set(toolCalls.map(tc => tc.id)) : undefined;
+        resultAt = messages.length + 1;
+        // Gemini callers can return opaque signatures only. Never put those
+        // signatures or foreign reasoning into DeepSeek's tool history.
+        if (opts.deepseekChat || /(?:^|\/)deepseek(?:[-.:/]|$)/i.test(opts.model ?? ir.model)) {
+          entry.reasoning_content = '';
+        }
+        entry.tool_calls = toolCalls.map(tc => {
+          // The gateway supplies a Chat store only on Google's official endpoint.
+          const signature = replayToolSignature(opts.googleChatSignatures, tc);
+          return {
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc.arguments || '{}' },
+            ...(signature ? { extra_content: { google: { thought_signature: signature } } } : {}),
+          };
+        });
       }
       messages.push(entry);
     }
@@ -972,7 +1050,7 @@ function encodeGeminiRequest(ir, opts = {}) {
           parts.push({ text: `[image: ${p.url}]` });
         }
       } else if (p.type === 'tool_call') {
-        const sig = p.thoughtSignature ?? sigStore?.get(p.id);
+        const sig = p.thoughtSignature ?? replayToolSignature(sigStore, p);
         parts.push({
           functionCall: {
             ...(p.id ? { id: p.id } : {}),
@@ -1120,6 +1198,7 @@ function decodeResponse(protocol, body, opts = {}) {
       const id = tc.id || genId('call');
       const name = tc.function?.name || 'tool';
       const argsStr = stringifyArgs(tc.function?.arguments);
+      rememberToolSignature(opts.googleChatSignatures, id, name, tc.extra_content?.google?.thought_signature);
       out.toolCalls.push({ id, name, arguments: argsStr, argsObj: safeParseJsonObj(argsStr) });
     }
     out.finishReason = normalizeFinishReason(choice?.finish_reason, out.toolCalls.length > 0);
@@ -1200,11 +1279,12 @@ function decodeResponse(protocol, body, opts = {}) {
         out.text += part.text;
       } else if (isObj(part.functionCall)) {
         const id = part.functionCall.id || genId('call');
+        const name = part.functionCall.name || 'tool';
         const argsObj = isObj(part.functionCall.args) ? part.functionCall.args : {};
-        if (sig && sigStore) sigStore.set(id, sig);
+        rememberToolSignature(sigStore, id, name, sig);
         out.toolCalls.push({
           id,
-          name: part.functionCall.name || 'tool',
+          name,
           arguments: JSON.stringify(argsObj),
           argsObj,
           ...(sig ? { thoughtSignature: sig } : {}),
@@ -1223,6 +1303,27 @@ function decodeResponse(protocol, body, opts = {}) {
   }
 
   throw new TranslateError(500, 'unsupported_protocol', `unsupported response protocol: ${protocol}`);
+}
+
+function responsesToolItem(opts, call, itemId, done) {
+  const meta = opts.responseTools?.get(call.name);
+  const custom = meta?.custom;
+  const item = {
+    id: itemId ?? genId(custom ? 'ctc' : 'fc'),
+    type: custom ? 'custom_tool_call' : 'function_call',
+    status: done ? 'completed' : 'in_progress',
+    call_id: call.id,
+    name: meta?.name ?? call.name,
+    ...(meta?.namespace ? { namespace: meta.namespace } : {}),
+  };
+  if (custom) {
+    const input = done ? safeParseJsonObj(call.arguments).input : '';
+    if (typeof input !== 'string') throw new TranslateError(502, 'invalid_tool_input', 'Custom tool input must be a string.');
+    item.input = input;
+  } else {
+    item.arguments = done ? stringifyArgs(call.arguments) : '';
+  }
+  return item;
 }
 
 function encodeResponse(protocol, resp, opts = {}) {
@@ -1308,14 +1409,7 @@ function encodeResponse(protocol, resp, opts = {}) {
       });
     }
     for (const tc of resp.toolCalls) {
-      output.push({
-        id: genId('fc'),
-        type: 'function_call',
-        status: 'completed',
-        call_id: tc.id,
-        name: tc.name,
-        arguments: tc.arguments || '{}',
-      });
+      output.push(responsesToolItem(opts, tc, undefined, true));
     }
     opts.onResponsesCompleted?.({ responseId: respId, outputItems: output });
     return {
@@ -1441,7 +1535,37 @@ export function createUpstreamStreamDecoder(protocol, opts = {}) {
   };
 
   if (protocol === 'openai') {
-    const openTools = new Map(); // tcIndex -> { id, name }
+    const openTools = new Map();
+    const declared = opts.responseTools ?? new Set(opts.tools?.map(t => t.name));
+    // Chat can split tool headers and interleave their arguments with text.
+    // Stream ready calls in order. Text after a call must wait for its last
+    // argument, since a sequential client cannot reopen a closed tool block.
+    const order = [];
+    let next = 0;
+    const startTool = (state, events) => {
+      state.started = true;
+      state.id ||= genId('call');
+      state.name ||= 'tool';
+      const { index, id, name } = state;
+      events.push({ type: 'tool_call_start', index, id, name });
+      if (state.buffer) {
+        events.push({ type: 'tool_call_delta', index, id, argumentsDelta: state.buffer });
+        state.buffer = '';
+      }
+    };
+    const closeTools = events => {
+      for (const state of order) {
+        if (state.type) {
+          events.push(state);
+          continue;
+        }
+        if (!state.started) startTool(state, events);
+        rememberToolSignature(opts.googleChatSignatures, state.id, state.name, state.signature);
+        events.push({ type: 'tool_call_end', index: state.index, id: state.id });
+      }
+      openTools.clear();
+      order.length = next = 0;
+    };
     let usageId;
     return {
       push(frame) {
@@ -1475,37 +1599,51 @@ export function createUpstreamStreamDecoder(protocol, opts = {}) {
         const choice = chunk.choices?.[0];
         if (choice) {
           const delta = choice.delta ?? {};
+          const textEvents = openTools.size ? order : events;
           const thinking = delta.reasoning_content ?? delta.reasoning;
           if (typeof thinking === 'string' && thinking.length > 0) {
-            events.push({ type: 'thinking_delta', text: thinking });
+            textEvents.push({ type: 'thinking_delta', text: thinking });
           }
           if (typeof delta.content === 'string' && delta.content.length > 0) {
-            events.push({ type: 'text_delta', text: delta.content });
+            textEvents.push({ type: 'text_delta', text: delta.content });
           }
           if (Array.isArray(delta.tool_calls)) {
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0;
               let state = openTools.get(idx);
               if (!state) {
-                const id = tc.id || genId('call');
-                const name = tc.function?.name || 'tool';
-                state = { id, name };
+                state = { index: idx, name: '', joined: '', buffer: '' };
+                order.push(state);
                 openTools.set(idx, state);
                 hadToolCalls = true;
-                events.push({ type: 'tool_call_start', index: idx, id, name });
               }
+              if (!state.started) {
+                state.id ||= tc.id;
+                const name = tc.function?.name;
+                if (!state.buffer && typeof name === 'string' && name) {
+                  // Some proxies repeat a complete or growing name. Keep the
+                  // literal deltas too: s + s + h_exec is a valid split.
+                  state.joined += name;
+                  state.name = name.startsWith(state.name) ? name : state.name + name;
+                  if (declared.has(state.joined)) state.name = state.joined;
+                }
+              }
+              const sig = tc.extra_content?.google?.thought_signature;
+              if (opts.googleChatSignatures && typeof sig === 'string' && sig) state.signature ??= sig;
               const argDelta = tc.function?.arguments;
               if (typeof argDelta === 'string' && argDelta.length > 0) {
-                events.push({ type: 'tool_call_delta', index: idx, id: state.id, argumentsDelta: argDelta });
+                if (state.started) {
+                  events.push({ type: 'tool_call_delta', index: idx, id: state.id, argumentsDelta: argDelta });
+                } else {
+                  state.buffer += argDelta;
+                  while (order[next]?.buffer) startTool(order[next++], events);
+                }
               }
             }
           }
           if (choice.finish_reason) {
             // Defer terminal finish until [DONE]/EOF so trailing stream_options usage chunk is captured.
-            for (const [idx, state] of openTools) {
-              events.push({ type: 'tool_call_end', index: idx, id: state.id });
-            }
-            openTools.clear();
+            closeTools(events);
             pendingFinishReason = normalizeFinishReason(choice.finish_reason, hadToolCalls);
           }
         }
@@ -1515,10 +1653,7 @@ export function createUpstreamStreamDecoder(protocol, opts = {}) {
         if (finished || !started) return [];
         finished = true;
         const events = [];
-        for (const [idx, state] of openTools) {
-          events.push({ type: 'tool_call_end', index: idx, id: state.id });
-        }
-        openTools.clear();
+        closeTools(events);
         events.push({ type: 'finish', reason: normalizeFinishReason(pendingFinishReason ?? 'stop', hadToolCalls) });
         return events;
       },
@@ -1737,10 +1872,11 @@ export function createUpstreamStreamDecoder(protocol, opts = {}) {
               events.push({ type: 'text_delta', text: part.text });
             } else if (isObj(part.functionCall)) {
               const id = part.functionCall.id || genId('call');
-              if (sig && sigStore) sigStore.set(id, sig);
+              const name = part.functionCall.name || 'tool';
+              rememberToolSignature(sigStore, id, name, sig);
               const idx = toolSeq++;
               hadToolCalls = true;
-              events.push({ type: 'tool_call_start', index: idx, id, name: part.functionCall.name || 'tool', ...(sig ? { thoughtSignature: sig } : {}) });
+              events.push({ type: 'tool_call_start', index: idx, id, name, ...(sig ? { thoughtSignature: sig } : {}) });
               events.push({ type: 'tool_call_delta', index: idx, id, argumentsDelta: JSON.stringify(part.functionCall.args ?? {}) });
               events.push({ type: 'tool_call_end', index: idx, id });
             }
@@ -1788,7 +1924,7 @@ export function createDownstreamStreamEncoder(protocol, opts = {}) {
     let outputIndex = 0;
     const completedItems = [];
     let activeText = null; // { kind: 'reasoning' | 'message', outputIndex, itemId, text }
-    const openTools = new Map(); // key -> { outputIndex, itemId, callId, name, arguments }
+    const openTools = new Map(); // key -> { outputIndex, item, id, name, arguments }
 
     const emit = (type, payload) => `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...payload })}\n\n`;
 
@@ -1810,14 +1946,14 @@ export function createDownstreamStreamEncoder(protocol, opts = {}) {
         out.push(emit('response.reasoning_summary_text.done', { item_id: blk.itemId, output_index: blk.outputIndex, summary_index: 0, text: blk.text }));
         out.push(emit('response.reasoning_summary_part.done', { item_id: blk.itemId, output_index: blk.outputIndex, summary_index: 0, part }));
         out.push(emit('response.output_item.done', { output_index: blk.outputIndex, item }));
-        completedItems.push(item);
+        completedItems[blk.outputIndex] = item;
       } else {
         const part = { type: 'output_text', text: blk.text, annotations: [] };
         const item = { id: blk.itemId, type: 'message', status: 'completed', role: 'assistant', content: [part] };
         out.push(emit('response.output_text.done', { item_id: blk.itemId, output_index: blk.outputIndex, content_index: 0, text: blk.text }));
         out.push(emit('response.content_part.done', { item_id: blk.itemId, output_index: blk.outputIndex, content_index: 0, part }));
         out.push(emit('response.output_item.done', { output_index: blk.outputIndex, item }));
-        completedItems.push(item);
+        completedItems[blk.outputIndex] = item;
       }
     };
 
@@ -1825,24 +1961,20 @@ export function createDownstreamStreamEncoder(protocol, opts = {}) {
       const tool = openTools.get(key);
       if (!tool) return;
       openTools.delete(key);
-      const finalArgs = tool.arguments.trim() ? tool.arguments : '{}';
-      const item = {
-        id: tool.itemId,
-        type: 'function_call',
-        status: 'completed',
-        call_id: tool.callId,
-        name: tool.name,
-        arguments: finalArgs,
-      };
-      out.push(emit('response.function_call_arguments.done', {
-        item_id: tool.itemId,
-        output_index: tool.outputIndex,
-        call_id: tool.callId,
-        name: tool.name,
-        arguments: finalArgs,
-      }));
+      const item = responsesToolItem(opts, tool, tool.item.id, true);
+      const at = { item_id: item.id, output_index: tool.outputIndex };
+      if (item.type === 'custom_tool_call') {
+        // JSON escapes can span chunks. Send one decoded text delta only
+        // after validating the complete wrapper.
+        if (item.input) out.push(emit('response.custom_tool_call_input.delta', { ...at, delta: item.input }));
+        out.push(emit('response.custom_tool_call_input.done', { ...at, input: item.input }));
+      } else {
+        out.push(emit('response.function_call_arguments.done', {
+          ...at, call_id: item.call_id, name: item.name, arguments: item.arguments,
+        }));
+      }
       out.push(emit('response.output_item.done', { output_index: tool.outputIndex, item }));
-      completedItems.push(item);
+      completedItems[tool.outputIndex] = item;
     };
 
     const toolKey = ev => (ev.index !== undefined ? `i:${ev.index}` : `id:${ev.id}`);
@@ -1886,26 +2018,24 @@ export function createDownstreamStreamEncoder(protocol, opts = {}) {
           ensureStarted(out);
           closeActiveText(out);
           const key = toolKey(ev);
-          const itemId = genId('fc');
-          const callId = ev.id || genId('call');
+          const call = { id: ev.id || genId('call'), name: ev.name || 'tool', arguments: '' };
+          const item = responsesToolItem(opts, call, undefined, false);
           const idx = outputIndex++;
-          const tool = { outputIndex: idx, itemId, callId, name: ev.name || 'tool', arguments: '' };
-          openTools.set(key, tool);
-          out.push(emit('response.output_item.added', {
-            output_index: idx,
-            item: { id: itemId, type: 'function_call', status: 'in_progress', call_id: callId, name: tool.name, arguments: '' },
-          }));
+          openTools.set(key, { ...call, outputIndex: idx, item });
+          out.push(emit('response.output_item.added', { output_index: idx, item }));
         } else if (ev.type === 'tool_call_delta') {
           const key = toolKey(ev);
-          const tool = openTools.get(key) ?? [...openTools.values()].find(t => t.callId === ev.id);
+          const tool = openTools.get(key) ?? [...openTools.values()].find(t => t.id === ev.id);
           if (tool && ev.argumentsDelta) {
             tool.arguments += ev.argumentsDelta;
-            out.push(emit('response.function_call_arguments.delta', {
-              item_id: tool.itemId,
-              output_index: tool.outputIndex,
-              call_id: tool.callId,
-              delta: ev.argumentsDelta,
-            }));
+            if (tool.item.type === 'function_call') {
+              out.push(emit('response.function_call_arguments.delta', {
+                item_id: tool.item.id,
+                output_index: tool.outputIndex,
+                call_id: tool.id,
+                delta: ev.argumentsDelta,
+              }));
+            }
           }
         } else if (ev.type === 'tool_call_end') {
           closeTool(toolKey(ev), out);

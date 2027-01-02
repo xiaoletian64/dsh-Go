@@ -44,10 +44,14 @@ Future<bool> openCommunityLink(BuildContext context, String url) async {
   return ok;
 }
 
+/// Clock used by [communityDate] when `now` is omitted; tests pin this for
+/// year-stable goldens.
+DateTime Function() communityClock = DateTime.now;
+
 /// `10月24日` this year, `2025年10月` before.
 String communityDate(DateTime t, {DateTime? now}) {
   final local = t.toLocal();
-  return local.year == (now ?? DateTime.now()).year
+  return local.year == (now ?? communityClock()).year
       ? appL10n.monthDay(local)
       : appL10n.botsYearMonth(local.year, local.month.toString());
 }

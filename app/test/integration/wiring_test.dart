@@ -14,10 +14,13 @@ import 'package:dsh_app/ui/share/share_panel.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/session_detail_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/visit_days_state.dart';
 import 'package:dsh_app/state/workspace_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/ui/bots/bot_chat_page.dart';
 import 'package:dsh_app/ui/bots/bots_page.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
@@ -37,6 +40,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../agents/support.dart';
 import '../chat/support/harness.dart' show ChatHarness, loadTestFonts, pumpFrames, testApp, usePhoneView;
@@ -50,6 +54,21 @@ import '../shell/golden_harness.dart'
 class _ReadyBot extends DsBotController {
   @override
   DsBotStatus build() => const DsBotStatus(availability: DsBotAvailability.ready, team: DsBotTeam(revision: 1));
+
+  void addBots() => state = const DsBotStatus(
+    availability: DsBotAvailability.ready,
+    team: DsBotTeam(
+      revision: 1,
+      mainBotIds: ['b2'],
+      bots: [
+        DsBot(id: 'b1', name: 'Writer'),
+        DsBot(id: 'b2', name: 'Chief'),
+      ],
+    ),
+    live: DsBotLive(bots: {'b2': DsBotWork()}),
+  );
+
+  void removeBots() => state = state.copyWith(team: const DsBotTeam(revision: 2));
 }
 
 class _Inbox extends DsBotInboxController {
@@ -61,8 +80,15 @@ class _Inbox extends DsBotInboxController {
   DsBotInbox build() => initial;
 }
 
+class _Workspaces extends WorkspacesController {
+  @override
+  WorkspacesState build() => const WorkspacesState(status: WorkspacesStatus.ready);
+}
+
 /// The drawer over a stand-in chat, with s3 and s5 belonging to DS Bot.
 List<Override> _drawerOverrides({int unread = 3, Set<String>? owned, bool installed = true}) => [
+  // Keep the calendar dot independent of the share test's mock preferences.
+  visitDaysProvider.overrideWithBuild((ref, notifier) => const VisitDays()),
   localRuntimeProvider.overrideWith(() => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus))),
   sessionsProvider.overrideWith(() => FakeSessions(sampleSessions())),
   currentSessionProvider.overrideWith(() => FakeCurrentSession('s2')),
@@ -209,6 +235,33 @@ void main() {
       expect(find.byType(BotsPage), findsOneWidget);
     });
 
+    for (final removed in [false, true]) {
+      testWidgets('holding DS Bot goes directly to an available Bot (removed: $removed)', (tester) async {
+        usePhoneView(tester);
+        await tester.pumpWidget(testApp(_drawer(), overrides: _drawerOverrides()));
+        await pumpFrames(tester, 6);
+        final row = find.byType(DsBotDrawerRow);
+        final container = ProviderScope.containerOf(tester.element(row));
+        final bots = container.read(dsBotProvider.notifier) as _ReadyBot;
+        bots.addBots();
+        await pumpFrames(tester, 3);
+        await tester.longPress(row);
+        await pumpFrames(tester, 10);
+        expect(tester.getTopLeft(find.text('Chief')).dy, lessThan(tester.getTopLeft(find.text('Writer')).dy));
+        expect(find.descendant(of: find.widgetWithText(BotRow, 'Writer'), matching: find.text('3')), findsOneWidget);
+        if (removed) bots.removeBots();
+        await tester.tap(find.text('Writer'));
+        await pumpFrames(tester, 16);
+        expect(find.byType(BotsPage), findsNothing);
+        if (removed) {
+          expect(find.byType(BotChatPage), findsNothing);
+          expect(row, findsOneWidget);
+        } else {
+          expect(tester.widget<BotChatPage>(find.byType(BotChatPage)).botId, 'b1');
+        }
+      });
+    }
+
     testWidgets('no Bot conversations and no DS Bot: no row', (tester) async {
       usePhoneView(tester);
       await tester.pumpWidget(testApp(_drawer(), overrides: [..._drawerOverrides(owned: const {}, installed: false)]));
@@ -219,7 +272,20 @@ void main() {
 
     testWidgets('long press offers one 分享: the share panel at the whole conversation', (tester) async {
       usePhoneView(tester);
-      await tester.pumpWidget(testApp(_drawer(), overrides: _drawerOverrides()));
+      // The action sheet captures the displayed conversation's live Host.
+      SharedPreferences.setMockInitialValues({});
+      final harness = ChatHarness(session: 's2');
+      await tester.pumpWidget(
+        testApp(
+          _drawer(),
+          overrides: [
+            ..._drawerOverrides(),
+            workspacesProvider.overrideWith(_Workspaces.new),
+            for (final override in harness.overrides)
+              if (override.origin == activeConnectionProvider || override.origin == chatProvider) override,
+          ],
+        ),
+      );
       await pumpFrames(tester, 6);
       await tester.longPress(find.text('给设置页加深色模式'));
       await pumpFrames(tester, 8);

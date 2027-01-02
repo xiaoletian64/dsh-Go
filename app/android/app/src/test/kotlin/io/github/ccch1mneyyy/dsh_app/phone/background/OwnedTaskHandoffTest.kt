@@ -7,6 +7,20 @@ class OwnedTaskHandoffTest {
     private val source = OwnedTaskHandoff.Root(7, 1, "owned.app", Any())
     private val complete = BackgroundTaskHandoff(HandoffMoveState.MOVED, source.packageName)
 
+    @Test fun noFocusedRootRequiresASingleVisibleTaskConfirmedOnTheSameDisplay() {
+        val other = source.copy(id = 8)
+        fun select(roots: List<OwnedTaskHandoff.Root>, visible: Boolean = true, current: OwnedTaskHandoff.Root? = source) =
+            OwnedTaskHandoff.source(roots, focused = { false }, visible = { visible }) { it == current }
+        assertEquals(source, select(listOf(source)))
+        assertNull(select(listOf(source), visible = false))
+        assertNull(select(listOf(source, other)))
+        assertNull(select(listOf(source), current = null))
+        assertNull(select(listOf(source), current = source.copy(token = Any())))
+        assertEquals(source, OwnedTaskHandoff.source(listOf(source, other), { it === source }, { true }) {
+            error("the focused task does not need a fallback")
+        })
+    }
+
     @Test fun onlyAHomogeneousSingleLeafRootCanBeTransferredAsAWhole() {
         assertTrue(OwnedTaskHandoff.isSingleLeaf(7, 1, intArrayOf(7), intArrayOf(1)))
         assertFalse(OwnedTaskHandoff.isSingleLeaf(7, 1, intArrayOf(7, 9), intArrayOf(1, 1)))

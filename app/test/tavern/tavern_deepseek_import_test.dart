@@ -1,6 +1,6 @@
+import 'package:dsh_app/tavern/tavern_archive.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
-import 'package:dsh_app/ui/tavern/tavern_backup.dart';
 import 'package:dsh_app/ui/tavern/tavern_home_page.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_tavern/dsh_tavern.dart';
@@ -53,7 +53,7 @@ void main() {
       ProviderScope(
         overrides: [
           tavernProvider.overrideWith((ref) => tavern),
-          tavernBackupPickerProvider.overrideWithValue(() async => '/downloads/deepseek_data.zip'),
+          tavernArchivePickerProvider.overrideWithValue((use) => use('/downloads/deepseek_data.zip')),
         ],
         child: MaterialApp(
           theme: withTestFonts(buildLightTheme()),

@@ -8,6 +8,11 @@
       }
     }
   },
-  "phoneStartupTokenTimeout": "启动超时（180 秒未收到启动标记），请查看日志。",
-  "phoneStartupPortNotReady": "已收到启动标记，但本机端口未就绪，请查看日志。"
+  "phoneStartupTokenTimeout": "引擎 {seconds} 秒内没启动好，查看日志",
+  "@phoneStartupTokenTimeout": {
+    "placeholders": {
+      "seconds": {"type": "String"}
+    }
+  },
+  "phoneStartupPortNotReady": "引擎已启动，但连不上，查看日志"
 }

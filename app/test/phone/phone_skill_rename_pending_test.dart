@@ -222,7 +222,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '保存'));
     await tester.pumpAndSettle();
     expect(native.renames, [_request('query', 'term')]);
-    expect(find.textContaining('这次修改没有覆盖它'), findsOneWidget);
+    expect(find.textContaining('你的修改没保存'), findsOneWidget);
     expect(find.text('〔query〕'), findsOneWidget);
     expect(find.text('〔term〕'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -324,7 +324,7 @@ void main() {
     await pumpPhone(tester, const PhoneSkillScriptPage(name: _name), native: native);
     await tester.tap(find.text('〔query〕'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('关闭'));
+    await tester.tapAt(const Offset(200, 20));
     await tester.pumpAndSettle();
     expect(native.renames, isEmpty);
 

@@ -7,6 +7,7 @@ import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/safe_mode_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/safe_mode/engine_failure_card.dart';
 import 'package:dsh_app/ui/safe_mode/safe_mode_card.dart';
 import 'package:dsh_app/ui/safe_mode/safe_mode_settings.dart';
@@ -120,7 +121,7 @@ void main() {
       await pump(tester, tile, os: 'android', status: spawned);
       await tester.tap(find.text(_zh.phoneSafeStartSettings));
       await pumpFrames(tester);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(runtime.starts, ['safe']);
     });
 

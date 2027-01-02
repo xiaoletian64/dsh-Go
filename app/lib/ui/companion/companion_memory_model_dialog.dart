@@ -5,11 +5,16 @@ import 'package:flutter/material.dart';
 import '../../companion/companion_memory_embeddings.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
+import '../common/expand_reveal.dart';
+import '../common/sheet_title_bar.dart';
+import '../settings/settings_widgets.dart';
+import '../theme/app_icons.dart';
 
 Future<void> showCompanionMemoryModelDialog(BuildContext context, CompanionMemoryEmbeddings embeddings) async {
-  await showAppDialog<void>(
-    context: context,
+  await showAppSheet<void>(
+    context,
+    isScrollControlled: true,
     builder: (_) => _MemoryModelDialog(embeddings: embeddings),
   );
 }
@@ -60,40 +65,60 @@ class _MemoryModelDialogState extends State<_MemoryModelDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final material = MaterialLocalizations.of(context);
     final embeddings = widget.embeddings;
     final state = embeddings.status;
-    final message = switch (state) {
-      CompanionMemoryModelStatus.unavailable => l10n.companionMemorySearchUnavailable,
-      CompanionMemoryModelStatus.downloading => l10n.companionMemorySearchDownloading,
-      CompanionMemoryModelStatus.ready => l10n.companionMemorySearchReady,
-      CompanionMemoryModelStatus.failed => l10n.companionMemorySearchFailed,
-      CompanionMemoryModelStatus.notDownloaded => null,
+    final downloading = state == CompanionMemoryModelStatus.downloading;
+    final (icon, line) = switch (state) {
+      CompanionMemoryModelStatus.unavailable => (AppIcons.info, l10n.companionMemorySearchUnavailable),
+      CompanionMemoryModelStatus.downloading => (AppIcons.download, l10n.companionMemorySearchDownloading),
+      CompanionMemoryModelStatus.ready => (AppIcons.selected, l10n.companionMemorySearchReady),
+      CompanionMemoryModelStatus.failed => (AppIcons.warning, l10n.companionMemorySearchFailed),
+      CompanionMemoryModelStatus.notDownloaded => (AppIcons.search, null),
     };
-    return AlertDialog(
-      title: Text(l10n.companionMemorySearchTitle),
-      content: Column(
+    return SafeArea(
+      top: false,
+      child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(l10n.companionMemorySearchDescription),
-          if (message != null) ...[const SizedBox(height: 16), Text(message)],
-          if (state == CompanionMemoryModelStatus.downloading) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: embeddings.progress),
-          ],
+          SheetTitleBar(l10n.companionMemorySearchTitle),
+          SheetGroup(
+            children: [
+              SettingsTile(
+                icon: icon,
+                tinted: false,
+                title: line ?? l10n.companionMemorySearchDescription,
+                subtitle: line == null || state == CompanionMemoryModelStatus.ready
+                    ? null
+                    : l10n.companionMemorySearchDescription,
+              ),
+              ExpandReveal(
+                open: downloading,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(SettingsMetrics.inset, 4, SettingsMetrics.inset, 12),
+                  child: LinearProgressIndicator(value: embeddings.progress),
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 10, SheetTitleBar.inset, 16),
+            child: downloading
+                ? OutlinedButton(
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    onPressed: embeddings.canCancelDownload ? embeddings.cancelDownload : null,
+                    child: Text(l10n.commonCancel),
+                  )
+                : embeddings.supported && state != CompanionMemoryModelStatus.ready
+                ? FilledButton(
+                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                    onPressed: () => unawaited(_download()),
+                    child: Text(l10n.companionMemorySearchDownload),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
-      actions: [
-        if (state == CompanionMemoryModelStatus.downloading)
-          TextButton(
-            onPressed: embeddings.canCancelDownload ? embeddings.cancelDownload : null,
-            child: Text(material.cancelButtonLabel),
-          )
-        else if (embeddings.supported && state != CompanionMemoryModelStatus.ready)
-          FilledButton(onPressed: _download, child: Text(l10n.companionMemorySearchDownload)),
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(material.closeButtonLabel)),
-      ],
     );
   }
 }

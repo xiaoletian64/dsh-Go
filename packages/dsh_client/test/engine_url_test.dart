@@ -124,6 +124,15 @@ void main() {
       expect(cookies, ['dsh=v1']);
     });
 
+    test('absolute and relative file API images both carry the session cookie', () async {
+      const path = '/api/file?path=%2Froot%2Fworkspace%2Fchart.jpg';
+      for (final url in [path, base.resolve(path).toString()]) {
+        expect(await client.readEngineUrl(url, maxBytes: 1024), png);
+      }
+      expect(paths, ['/api/file', '/api/file']);
+      expect(cookies, ['dsh=v1', 'dsh=v1']);
+    });
+
     test('a root-relative plugin image carries the session cookie', () async {
       const url = '/api/dsh-emoji/a.png?part=a&part=b';
       expect(client.isEngineUrl(url), isTrue);

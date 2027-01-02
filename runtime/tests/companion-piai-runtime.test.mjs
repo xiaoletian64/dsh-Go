@@ -1,4 +1,4 @@
-// Actual 0.3 Cordis/Loader/LlmRuntime/PiAiAdapter + pi-ai 1.9.1 + loopback HTTP.
+// Actual 0.3 Cordis/Loader/LlmRuntime/PiAiAdapter + pi-ai 1.10.0 + loopback HTTP.
 // Configured models, credentials, provider responses and explicit gates are fixtures.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -68,7 +68,7 @@ async function fixture(t, api = 'anthropic-messages', options = {}) {
       expected, 'fixed core SDK ' + relative);
   }
   assert.equal(JSON.parse(await readFile(join(prefix, 'node_modules/@deepseek-ai/dsh-llm-pi-ai/package.json'), 'utf8')).version, '0.3.0-rc.2');
-  assert.equal(JSON.parse(await readFile(join(prefix, 'node_modules/@earendil-works/pi-ai/package.json'), 'utf8')).version, '1.9.1');
+  assert.equal(JSON.parse(await readFile(join(prefix, 'node_modules/@earendil-works/pi-ai/package.json'), 'utf8')).version, '1.10.0');
   const { Context } = await load('cordis'), ctx = new Context();
   const directory = await mkdtemp(join(tmpdir(), 'dsh-piai-runtime-'));
   const requests = [], fetches = [], receipts = [], credentialReads = [];
@@ -137,7 +137,9 @@ for (const api of ['openai-completions', 'openai-responses', 'anthropic-messages
     const f = await fixture(t, api), call = await f.prepare(), image = { ...jpeg };
     assert.deepEqual(await f.ctx.llm.companionScreenCapability(provider, model, f.abort.signal), {
       physicalDispatch: 'fetch-invoked', rawUsage: 'unavailable', maxPhysicalRequests: 1,
-      noTools: true, transientImage: 'jpeg-512-inline',
+      noTools: true, transientImage: 'jpeg-512-inline', maxImageSide: 1024,
+      // The default Pi route spreads 20 MiB of base64 over 20 images.
+      maxImageBytes: 20 * 1024 * 1024 / 20 / 4 * 3,
     });
     assert.equal(f.ctx.llm.companionAuxiliaryCapability(provider).physicalDispatch, 'unknown');
     const stream = call.stream({ system: 'Fixed screen instructions', input: 'SCREEN_ONLY_INPUT', screenImage: image });
@@ -190,16 +192,22 @@ integration('0.3 ordinary PiAI text keeps its public unknown-dispatch capability
   assert.equal(f.receipts[0].boundary, 'adapter-invoked');
 });
 
-for (const [name, profile, image] of [
-  ['resolved raw-byte limit', { requestImageMaxBytes: 1 }, jpeg],
-  ['total image budget allocation', { maxRequestImageBytes: 24, requestImageBudgetCount: 2 }, jpeg],
-  ['pixel budget', { requestImagePixelBudget: 1 }, jpeg2],
-  ['maximum dimension', { requestImageMaxDimension: 1 }, jpeg2],
+for (const [name, profile, image, limits] of [
+  ['resolved raw-byte limit', { requestImageMaxBytes: 1 }, jpeg, [1024, 1]],
+  ['total image budget allocation', { maxRequestImageBytes: 24, requestImageBudgetCount: 2 }, jpeg, [1024, 9]],
+  ['pixel budget', { requestImagePixelBudget: 1 }, jpeg2, [1, 786432]],
+  ['maximum dimension', { requestImageMaxDimension: 1 }, jpeg2, [1, 786432]],
   ['encoded dimensions', {}, { ...jpeg, width: 2 }],
   ['noncanonical base64', {}, { ...jpeg, data: jpeg.data + '=' }],
 ]) {
   integration('0.3 transient image rejects ' + name + ' before a physical request', async t => {
-    const f = await fixture(t, 'anthropic-messages', { profile }), call = await f.prepare();
+    const f = await fixture(t, 'anthropic-messages', { profile });
+    if (limits) {
+      const capability = await f.ctx.llm.companionScreenCapability(provider, model, f.abort.signal);
+      assert.deepEqual([capability.maxImageSide, capability.maxImageBytes], limits);
+      assert.equal(f.credentialReads.length, 0, 'metadata does not prepare a request');
+    }
+    const call = await f.prepare();
     await assert.rejects(Array.fromAsync(call.stream({ system: 'Fixed', input: 'Screen', screenImage: image })), { code: 'UNSUPPORTED_CONTENT' });
     assert.equal(f.fetches.length, 0); assert.equal(f.receipts.length, 0);
   });

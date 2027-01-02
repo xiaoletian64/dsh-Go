@@ -12,9 +12,12 @@ import 'package:dsh_app/state/remote_web_state.dart';
 import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
 import 'package:dsh_app/ui/remote/remote_web/remote_web_error.dart';
 import 'package:dsh_app/ui/remote/remote_web/remote_web_page.dart';
+import 'package:dsh_app/ui/theme/motion.dart';
 import 'package:dsh_app/ui/web/dsh_web_launcher.dart';
 import 'package:dsh_remote/dsh_remote.dart' show RemoteHostSession, RemoteRpcException;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +26,42 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import '../chat/support/harness.dart';
 import '../web/support/fake_webview.dart';
 import 'support.dart';
+
+// Exercise Flutter's platform-view gesture arena without booting a browser.
+class _Touches extends PlatformViewController {
+  final events = <PointerEvent>[];
+  double horizontal = 0;
+  @override
+  int get viewId => 19;
+  @override
+  Future<void> dispatchPointerEvent(PointerEvent event) async => events.add(event);
+  @override
+  Future<void> clearFocus() async {}
+  @override
+  Future<void> dispose() async {}
+}
+
+class _TouchPlatform extends TestWebPlatform {
+  final touches = _Touches();
+  @override
+  PlatformWebViewWidget createPlatformWebViewWidget(PlatformWebViewWidgetCreationParams params) =>
+      _TouchSurface(params, touches);
+}
+
+class _TouchSurface extends PlatformWebViewWidget {
+  _TouchSurface(super.params, this.touches) : super.implementation();
+  final _Touches touches;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onHorizontalDragUpdate: (details) => touches.horizontal += details.delta.dx,
+    child: PlatformViewSurface(
+      controller: touches,
+      hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+      gestureRecognizers: params.gestureRecognizers,
+    ),
+  );
+}
 
 HostConnection? _initial;
 
@@ -88,18 +127,21 @@ void main() {
     await rpc.close();
   });
 
-  Future<ProviderContainer> pump(WidgetTester tester, {String os = 'android'}) async {
+  Future<ProviderContainer> pump(WidgetTester tester, {String os = 'android', bool fluid = false}) async {
     usePhoneView(tester);
     await tester.pumpWidget(
-      testApp(
-        const _Opener(),
-        overrides: [
-          operatingSystemProvider.overrideWithValue(os),
-          readListLiveConnectionProvider.overrideWith((ref) => ref.watch(_live)),
-          activeHostProvider.overrideWith(_RelayActive.new),
-          hostNameProvider.overrideWith((ref, host) => 'studio'),
-          hostLinkStatusProvider.overrideWith((ref, host) => Stream.value(linkStatus)),
-        ],
+      AppMotionScope(
+        fluid: fluid,
+        child: testApp(
+          const _Opener(),
+          overrides: [
+            operatingSystemProvider.overrideWithValue(os),
+            readListLiveConnectionProvider.overrideWith((ref) => ref.watch(_live)),
+            activeHostProvider.overrideWith(_RelayActive.new),
+            hostNameProvider.overrideWith((ref, host) => 'studio'),
+            hostLinkStatusProvider.overrideWith((ref, host) => Stream.value(linkStatus)),
+          ],
+        ),
       ),
     );
     await _frames(tester);
@@ -199,6 +241,28 @@ void main() {
     await _frames(tester);
     expect(find.text(appL10n.commonRetry), findsNothing);
     expect(find.text(appL10n.remoteWebReconnect), findsOneWidget);
+    await remove(tester);
+  });
+
+  testWidgets('fluid page scrolling leaves vertical drags and taps to the remote WebView', (tester) async {
+    final surface = _TouchPlatform();
+    WebViewPlatform.instance = platform = surface;
+    await pump(tester, fluid: true);
+    await open(tester);
+    platform.last.navigation.onPageFinished!(testRoot.toString());
+    await _frames(tester);
+    final view = find.byType(PlatformViewSurface);
+    final touches = surface.touches;
+    await tester.drag(view, const Offset(0, -120));
+    await tester.pump();
+    expect(touches.events.whereType<PointerMoveEvent>(), isNotEmpty);
+    touches.events.clear();
+    await tester.tap(view);
+    expect(touches.events.last, isA<PointerUpEvent>());
+    touches.events.clear();
+    await tester.drag(view, const Offset(120, 0));
+    expect(touches.horizontal, greaterThan(0));
+    expect(touches.events, isEmpty);
     await remove(tester);
   });
 

@@ -1,8 +1,12 @@
 {
-  "marketDisclaimerTitle": "Plugin marketplace risks and disclaimer",
-  "marketDisclaimerBody": "Third-party plugins are submitted and maintained by their developers. Being listed or passing automated checks is not an official DSH Go endorsement or a guarantee of security, privacy, or compatibility. External links, promotions, and paid services within plugins are not official DSH Go services.\n\nPlugins may connect to the internet, load remote content, or read, change, and transmit data within the permissions they run with. Before installing or updating, check the developer, source, permissions, and privacy information. Do not share passwords, API keys, or other sensitive information with untrusted plugins, or sign in or pay through unfamiliar links.\n\nThird-party developers are responsible for their plugins and services as required by law. This disclaimer does not limit your legal rights or exclude any liability DSH Go has under applicable law. If something looks wrong, disable the plugin and report its name, version, and what happened through the project’s feedback channels. Do not include keys or unredacted logs.",
+  "marketDisclaimerTitle": "Plugins come from third parties",
+  "marketDisclaimerBody": "Plugins are made by third-party developers and can run code on this device once installed. Install only ones you trust. If something goes wrong, contact the author.",
   "marketDisclaimerLeave": "Not now",
-  "marketDisclaimerAccept": "I’ve read this. Continue",
+  "marketDisclaimerAccept": "Continue",
+  "marketBookmarks": "Saved plugins",
+  "marketBookmarkDefault": "Default folder",
+  "marketBookmarkNew": "New folder",
+  "marketBookmarkRemove": "Remove from saved",
   "marketSectionOfficial": "Official",
   "marketSectionAdapted": "Made for DSH Go",
   "marketSectionAll": "All",
@@ -14,23 +18,23 @@
   "marketRiskMedium": "Medium risk",
   "marketRiskHigh": "High risk",
   "marketFlagInstallScripts": "Runs install scripts",
-  "marketFlagInstallScriptsBody": "Runs the package's own scripts while installing (preinstall, install or postinstall)",
+  "marketFlagInstallScriptsBody": "Runs the package’s own scripts while installing",
   "marketFlagNativeCode": "Native code",
-  "marketFlagNativeCodeBody": "Contains compiled native code (.node, binding.gyp or binaries) that can't be read as source",
-  "marketFlagShell": "Runs commands",
-  "marketFlagShellBody": "Its code runs system commands (child_process)",
+  "marketFlagNativeCodeBody": "Contains compiled programs whose source can’t be read",
+  "marketFlagShell": "Possible system command execution",
+  "marketFlagShellBody": "Its code appears to run system commands",
   "marketFlagNetwork": "Network access",
-  "marketFlagNetworkBody": "Its code makes network requests (fetch, http, WebSocket)",
-  "marketFlagFilesystem": "Writes outside the workspace",
-  "marketFlagFilesystemBody": "Writes to paths outside the workspace",
+  "marketFlagNetworkBody": "Its code makes network requests",
+  "marketFlagFilesystem": "Contains file-writing code",
+  "marketFlagFilesystemBody": "Writes files, possibly outside the workspace",
   "marketFlagObfuscated": "Hard to review",
   "marketFlagObfuscatedBody": "Has large minified or obfuscated files; hard to tell what they do",
-  "marketFlagNotAdapted": "Not made for DSH Go",
-  "marketFlagNotAdaptedBody": "Declares no DSH Go native protocol, so it has no native screens in the app",
+  "marketFlagNotAdapted": "No native UI detected",
+  "marketFlagNotAdaptedBody": "No native UI found; it may only provide tools",
   "marketFlagOtherBody": "Another trait the automatic checks reported",
   "marketChecksTitle": "Automatic checks",
   "marketChecksClean": "No risky traits found",
-  "marketChecksNote": "Traits the automatic checks found; they don't mean the plugin is malicious",
+  "marketChecksNote": "Found automatically; may include false positives",
   "marketCheckedOn": "Checked {date}",
   "@marketCheckedOn": {
     "placeholders": {
@@ -47,7 +51,7 @@
       }
     }
   },
-  "marketRiskConfirmTitle": "{name} has risky traits",
+  "marketRiskConfirmTitle": "Install “{name}” anyway?",
   "@marketRiskConfirmTitle": {
     "placeholders": {
       "name": {
@@ -68,7 +72,7 @@
   },
   "marketUpdateAvailable": "Update available",
   "marketBlockedTitle": "This version was withdrawn",
-  "marketBlockedMessage": "The installed {version} was withdrawn from the plugin market. Uninstalling it is recommended.",
+  "marketBlockedMessage": "The installed {version} was withdrawn from the market. Consider uninstalling it.",
   "@marketBlockedMessage": {
     "placeholders": {
       "version": {
@@ -80,7 +84,7 @@
   "marketBlockedBadge": "Withdrawn",
   "marketVerifying": "Checking the version…",
   "marketMismatchTitle": "Version check failed",
-  "marketMismatchMessage": "{version} on npm isn't the package the plugin market checked. Nothing was installed.",
+  "marketMismatchMessage": "{version} on npm isn’t the package the market checked. Installation stopped.",
   "@marketMismatchMessage": {
     "placeholders": {
       "version": {
@@ -99,7 +103,7 @@
     }
   },
   "marketVerificationUnavailableTitle": "Could not verify the version",
-  "marketVerificationUnavailableBody": "npm did not return integrity information. Installation has not started. Check your connection and try again.",
+  "marketVerificationUnavailableBody": "Couldn’t verify the version on npm, so nothing was installed. Check your connection and retry.",
   "marketCombinedCount": "{count, plural, =1{1 plugin} other{{count} plugins}}",
   "@marketCombinedCount": {
     "placeholders": {
@@ -116,8 +120,8 @@
   "marketSourcePro": "DSH Market Pro",
   "marketSourceDshfind": "dshfind",
   "marketSwitchSource": "Switch source",
-  "marketSourceNotePro": "Third-party community directory maintained by Bruce Van (MIT). Not an official DSH Go service; listing is not a security review.",
-  "marketSourceNoteDshfind": "Third-party community directory from dshfind. Not an official DSH Go service; listing is not a security review.",
+  "marketSourceNotePro": "Third-party directory by Bruce Van (MIT), not security-reviewed",
+  "marketSourceNoteDshfind": "Third-party directory from dshfind, not security-reviewed",
   "marketOfficialEmpty": "No plugins in the official market yet",
   "marketTagsTitle": "Tags",
   "marketFeaturesTitle": "DSH Go features",
@@ -126,7 +130,7 @@
   "marketFeatureMedia": "Media generation",
   "marketFeatureSettingsPage": "Native settings",
   "marketGitBadge": "Git",
-  "marketGitInstallNote": "This plugin installs from a Git repository and requires access to GitHub.",
+  "marketGitInstallNote": "Installs from a Git repository; needs access to GitHub",
   "marketSortLabel": "Sort",
   "marketSortDefault": "Default",
   "marketSortTrending": "Trending",
@@ -147,5 +151,7 @@
   "marketReactionUseful": "Useful",
   "marketReactionCute": "Great look",
   "marketReactionPolished": "Polished",
-  "marketReactionFun": "Fun"
+  "marketReactionFun": "Fun",
+  "marketSearchCommunity": "Search Community",
+  "marketSearchOfficial": "Search DSH Go Market"
 }

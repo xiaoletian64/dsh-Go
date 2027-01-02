@@ -215,6 +215,19 @@ class RoomSide extends StatelessWidget {
           ],
           if (watch != null) ...[
             const SizedBox(height: 18),
+            if (room.over && room.source.view.boardArchive)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: TextButton.icon(
+                    key: const ValueKey('room-archive-button'),
+                    onPressed: () => unawaited(confirmArchiveBoard(context, room)),
+                    icon: const Icon(AppIcons.archive, size: 17),
+                    label: Text(l10n.roomArchiveDone),
+                  ),
+                ),
+              ),
             if (!view.paused && busy)
               RoomDeleteButton(
                 icon: AppIcons.stop,

@@ -26,6 +26,7 @@ import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'tavern_card_storage_page.dart';
 import 'tavern_character_edit_page.dart';
 import 'tavern_character_page.dart';
 import 'tavern_chat_page.dart';
@@ -220,8 +221,16 @@ class _TavernHomePageState extends ConsumerState<TavernHomePage> with SingleTick
             icon: AppIcons.error,
             title: l10n.tavernOpenFailed,
             message: l10n.tavernOpenFailedMessage,
-            actionLabel: l10n.commonRetry,
-            onAction: () => ref.invalidate(tavernProvider),
+            action: Wrap(
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton(onPressed: () => ref.invalidate(tavernProvider), child: Text(l10n.commonRetry)),
+                TextButton(
+                  onPressed: () => Navigator.of(context).push(TavernCardStoragePage.route()),
+                  child: Text(l10n.tavernCardStorage),
+                ),
+              ],
+            ),
           ),
         )
       else if (list == null)

@@ -580,9 +580,13 @@ extension _ScriptMessageOperations on _ScriptCoordinator {
       engine,
       permit,
       () {
-        _checkChatCapture(capture, expectedRevision: options.expectedPathRevision, requireSamePath: requireSamePath);
+        final current = _checkChatCapture(
+          capture,
+          expectedRevision: options.expectedPathRevision,
+          requireSamePath: requireSamePath,
+        );
         check?.call();
-        plan = _ScriptMessagePlan(this, capture, operation, options);
+        plan = _ScriptMessagePlan(this, capture, operation, options, current.path);
         prepare(plan);
         return plan.commit();
       },
@@ -986,9 +990,8 @@ class _ScriptWorkingPage {
 /// SQL write; later patches see earlier planned changes but retain their
 /// originally captured target ids. Only edited pages load full state.
 class _ScriptMessagePlan {
-  _ScriptMessagePlan(this.owner, this.capture, this.operation, this.options)
+  _ScriptMessagePlan(this.owner, this.capture, this.operation, this.options, this.beforePath)
     : oldRevision = owner._pathRevision(capture.chatId),
-      beforePath = owner.engine._historyTo(capture.chatId, owner.engine._store.chat(capture.chatId).currentLeafId),
       originalLinks = owner.engine._store.treeLinks(capture.chatId) {
     links.addAll({
       for (final entry in originalLinks.entries)
@@ -1007,6 +1010,7 @@ class _ScriptMessagePlan {
   final String operation;
   final TavernScriptWriteOptions options;
   final String oldRevision;
+  // Used only to compare ids and parents. Edited nodes are still read in full by page().
   final List<StoredNode> beforePath;
   final Map<String, StoredTreeLink> originalLinks;
   final links = <String, _ScriptPlannedLink>{};
@@ -1520,7 +1524,9 @@ class _ScriptMessagePlan {
         engine._writeLatestInspection(chatId, null);
       }
     }
-    final after = engine._historyTo(chatId, engine._store.chat(chatId).currentLeafId);
+    // Only script-visible fields go into the delivery. Read inside the write
+    // transaction, before the context's display cache is invalidated.
+    final after = engine._store.scriptHistoryTo(chatId, engine._store.chatCurrentLeafId(chatId));
     final changedIndices = <int, TavernScriptMessageRef?>{};
     for (var index = 0; index < max(beforePath.length, after.length); index++) {
       final oldId = index < beforePath.length ? beforePath[index].message.nodeId : null;

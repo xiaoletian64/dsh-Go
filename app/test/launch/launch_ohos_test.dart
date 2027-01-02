@@ -36,6 +36,17 @@ void main() {
     snapshot.icon!.dispose();
   });
 
+  testWidgets('an already ready app does not wait for the fallback timer on its first frame', (tester) async {
+    final snapshot = (await tester.runAsync(() => LaunchSnapshot.fromMap(_answer())))!;
+    final controller = LaunchController(snapshot: snapshot, channel: FakeLaunchChannel());
+    addTearDown(controller.dispose);
+    addTearDown(snapshot.icon!.dispose);
+    controller
+      ..ready()
+      ..firstFrame();
+    expect(controller.phase, LaunchPhase.playing);
+  });
+
   testWidgets('the motion starts once the app is ready, with nothing to take away', (tester) async {
     final channel = FakeLaunchChannel();
     final snapshot = (await tester.runAsync(() => LaunchSnapshot.fromMap(_answer())))!;

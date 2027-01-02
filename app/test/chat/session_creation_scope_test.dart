@@ -14,6 +14,7 @@ import 'package:dsh_app/state/drawer_view_state.dart';
 import 'package:dsh_app/state/hosts_state.dart' show HostRef, activeHostProvider;
 import 'package:dsh_app/state/models_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/ui/chat/chat_header.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/widgets/notice_row.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -70,6 +71,7 @@ class _CreationHarness {
             override.origin != chatProvider &&
             override.origin != sessionsProvider)
           override,
+      networkKicksProvider.overrideWithValue(const Stream.empty()),
       sessionsProvider.overrideWith(() => sessions),
     ];
     late SyncHarness h;
@@ -267,7 +269,13 @@ void main() {
             await tester.pump();
           }
           expect(c.busy(tester), isTrue);
-          final syncingMessage = next == 'sync' ? tester.widget<ErrorBanner>(find.byType(ErrorBanner)).message : null;
+          if (next == 'sync') {
+            expect(c.h.container.read(chatProvider('T')).syncing, isTrue);
+            expect(find.byType(ErrorBanner), findsNothing, reason: 'Normal sync is already shown in the header');
+            // The send wait has its own 10-second deadline. Complete this
+            // request late but while the newer wait still owns the composer.
+            if (fail) await tester.pump(const Duration(seconds: 8));
+          }
           c.sessions.finish(0, fail: fail);
           await pumpFrames(tester);
           c.trace(tester, 'old-${fail ? 'failure' : 'success'}-new-$next');
@@ -278,8 +286,10 @@ void main() {
           expect(c.drafts['S'], isNull);
           expect(fixture.writes(c.h), isEmpty);
           if (next == 'sync') {
-            // The existing informational synchronizing banner is legitimate.
-            expect(tester.widget<ErrorBanner>(find.byType(ErrorBanner)).message, syncingMessage);
+            expect(c.h.container.read(chatProvider('T')).syncing, isTrue);
+            final header = tester.widget<ChatHeader>(find.byType(ChatHeader));
+            expect((header.sessionStatus ?? header.status).label, appL10n.stateChatSynchronizing);
+            expect(find.byType(ErrorBanner), findsNothing);
             expect(c.h.container.read(chatProvider('T')).error, isNull);
             expect(c.h.container.read(chatProvider('T')).notice, isNull);
           } else {
@@ -339,6 +349,77 @@ void main() {
     }
   });
 
+  testWidgets('a missing first snapshot keeps the unsent draft in view without replacing another draft', (
+    tester,
+  ) async {
+    final c = await _CreationHarness.start(tester);
+    try {
+      await c.typeAndSend(tester, 'first message');
+      c.sessions.finish(0);
+      await tester.pump();
+      expect(c.selected, 'S');
+      expect(c.busy(tester), isTrue);
+      c.h.container.read(draftStoreProvider.notifier).save('new', 'another draft', const []);
+      final watch = c.h.follows.first;
+      await tester.runAsync(() async {
+        watch.socket.send({
+          'type': 'error',
+          'streamId': watch.id,
+          'error': {'code': 'session/not-found', 'message': 'gone before first snapshot'},
+        });
+      });
+      await fixture.settleIo(tester, () => c.selected == null || c.h.state.streamLost);
+      expect(c.selected, 'S');
+      expect(c.input(tester), 'first message');
+      expect(c.drafts['S']!.text, 'first message');
+      expect(c.drafts['new']!.text, 'another draft');
+      expect(c.h.state.syncError, isNotNull);
+      expect(fixture.writes(c.h), isEmpty);
+
+      c.h.followMode = 'snapshot';
+      await pumpFrames(tester);
+      await tester.tap(find.widgetWithText(TextButton, appL10n.stateChatSyncRetry));
+      await fixture.settleIo(tester, () => c.h.state.controlReady);
+      expect(c.h.follows, hasLength(2));
+      expect(c.input(tester), 'first message');
+      expect(fixture.writes(c.h), isEmpty);
+      await c.typeAndSend(tester, 'first message');
+      await fixture.settleIo(tester, () => fixture.writes(c.h).isNotEmpty);
+      _expectPrompt(c, 'S', 'first message');
+      expect(c.drafts['S'], isNull);
+      expect(c.drafts['new']!.text, 'another draft');
+    } finally {
+      await c.close(tester);
+    }
+  });
+
+  testWidgets('a missing first snapshot ignores a draft for the same ID on another host', (tester) async {
+    final c = await _CreationHarness.start(tester);
+    try {
+      final remote = chatDraftKey(const HostRef.ssh('elsewhere'), 'S');
+      final store = c.h.container.read(draftStoreProvider.notifier);
+      store.save(remote, 'remote message', const []);
+      c.select('S');
+      await tester.pump();
+      store.save('new', 'new draft', const []);
+      final watch = c.h.follows.first;
+      await tester.runAsync(() async {
+        watch.socket.send({
+          'type': 'error',
+          'streamId': watch.id,
+          'error': {'code': 'session/not-found', 'message': 'session removed'},
+        });
+      });
+      await fixture.settleIo(tester, () => c.selected == null || c.h.state.streamLost);
+      expect(c.selected, isNull);
+      expect(c.input(tester), 'new draft');
+      expect(c.drafts[remote]!.text, 'remote message');
+      expect(fixture.writes(c.h), isEmpty);
+    } finally {
+      await c.close(tester);
+    }
+  });
+
   testWidgets('a create failure the App has no words for folds out its Host code and message', (tester) async {
     final c = await _CreationHarness.start(tester);
     try {
@@ -371,7 +452,7 @@ void main() {
       expect(find.byType(ErrorBanner), findsNothing);
       expect(find.textContaining('EACCES'), findsNothing);
 
-      // Another host on the same client (an unknown SSH host falls back to this one).
+      // Use a different host identity with the same client.
       await c.typeAndSend(tester, 'again');
       c.sessions.finish(1, error: const DshRemoteException('gateway/internal', 'EACCES again'));
       await pumpFrames(tester);
@@ -392,7 +473,7 @@ void main() {
       try {
         await c.typeAndSend(tester, 'hello');
         expect(c.busy(tester), isTrue);
-        // Same client: an unknown SSH host falls back to this one.
+        // Keep the fake client unchanged across the host switch.
         c.h.container.read(activeHostProvider.notifier).select(const HostRef.ssh('gone'));
         await pumpFrames(tester);
         expect(c.busy(tester), isFalse);
@@ -524,6 +605,47 @@ void main() {
         expect(c.drafts['S']!.text, edit == 'text' ? 'edited B' : 'original A');
         expect(c.drafts['S']!.attachments, hasLength(edit == 'attachment' ? 1 : 0));
         expect(fixture.writes(c.h), isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await c.close(tester);
+      }
+    });
+  }
+
+  for (final (code, offersSwitch) in const [
+    ('session/model-unavailable', true),
+    ('session/provider-models-unavailable', true),
+    ('session/attachment-invalid', false),
+  ]) {
+    testWidgets('direct prompt refusal $code keeps the draft and never replays it on a model change', (tester) async {
+      final c = await _CreationHarness.start(tester);
+      try {
+        c.select('S');
+        await tester.pump();
+        await c.baseline(tester, 'S');
+        c.h.host.handlers['session/prompt'] = (_) => {
+          'ok': false,
+          'error': {'code': code, 'message': 'session/model-unavailable'},
+        };
+        await c.typeAndSend(tester, 'keep this draft');
+        await fixture.settleIo(tester, () => c.h.state.error != null && c.input(tester) == 'keep this draft');
+        await pumpFrames(tester);
+        final button = find.descendant(
+          of: find.byType(ErrorBanner),
+          matching: find.widgetWithText(TextButton, appL10n.chatSwitchModel),
+        );
+        expect(button, offersSwitch ? findsOneWidget : findsNothing);
+        if (offersSwitch) {
+          await tester.tap(button);
+          await pumpFrames(tester, 4);
+          await tester.tap(find.text('V41 Flash'));
+          await fixture.settleIo(tester, () => c.h.methods.contains('session/selectModel') && c.h.state.error == null);
+          await pumpFrames(tester);
+          expect(button, findsNothing);
+        }
+        expect(c.input(tester), 'keep this draft');
+        expect(c.drafts['S']!.text, 'keep this draft');
+        expect(fixture.writes(c.h), ['session/prompt']);
         expect(tester.takeException(), isNull);
       } finally {
         await c.close(tester);

@@ -197,6 +197,9 @@ void main() {
     expect(bumpedForkTitle('修复登录 (1)'), '修复登录 (2)');
     expect(bumpedForkTitle('修复登录（9）'), '修复登录（10）');
     expect(bumpedForkTitle('v(99999999999999999999)'), 'v(100000000000000000000)');
+    expect(bumpedForkTitle('T', existingTitles: ['T (3)', 'T (1)', 'T2 (4)', 'T(5)']), 'T (4)');
+    expect(bumpedForkTitle('修复（9）', existingTitles: ['修复（11）', '修复(20)']), '修复（12）');
+    expect(bumpedForkTitle('v(8)', existingTitles: ['v(2)', 'v(3)']), 'v(9)');
   });
 
   group('forkAt', () {

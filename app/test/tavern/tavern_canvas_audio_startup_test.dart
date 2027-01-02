@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/tavern/tavern_canvas.dart';
 import 'package:dsh_app/tavern/tavern_canvas_audio.dart';
 import 'package:dsh_app/tavern/tavern_canvas_calls.dart';
@@ -182,6 +183,84 @@ Future<String> _firstCard(WidgetTester tester, _Page controller, List<String> co
 }
 
 void main() {
+  testWidgets('return to latest only while reading back, addressed to this document', (tester) async {
+    final (page, _, _, _) = await _open(tester);
+    page.results = (_) => true;
+    page.post('DshTavern', '{"page":1,"type":"ready"}');
+    await tester.pumpAndSettle();
+    final down = find.byTooltip(appL10n.chatBackToBottom);
+    expect(down, findsNothing);
+    page.post('DshTavern', '{"page":1,"type":"reading","node":"first","top":20}');
+    await tester.pump();
+    await tester.tap(down);
+    await tester.pump();
+    expect(page.scripts.where((s) => s.contains('dsh.jumpTo(null)')).single, contains('dsh.page===1'));
+    page.post('DshTavern', '{"page":1,"type":"reading","node":null}');
+    await tester.pump();
+    expect(down, findsNothing);
+  });
+
+  testWidgets('the finished document can recover a missed ready, without starting a second time', (tester) async {
+    final (page, _, _, _) = await _open(tester);
+    final draws = <String>[];
+    var current = false;
+    page.results = (script) {
+      if (script.contains('dsh.render(')) draws.add(script);
+      return current;
+    };
+    page.delegate!.onPageFinished?.call('about:blank');
+    await tester.pumpAndSettle();
+    expect(draws, isEmpty);
+    current = true;
+    page.delegate!.onPageFinished?.call('about:blank');
+    await tester.pumpAndSettle();
+    expect(draws.single, contains('"first"'));
+    page.delegate!.onPageFinished?.call('about:blank');
+    await tester.pumpAndSettle();
+    expect(draws, hasLength(1));
+    expect(page.scripts.where((s) => s.contains('dsh.setAudioState(')), hasLength(1));
+  });
+
+  for (final rejected in [false, true]) {
+    testWidgets('retry a lost initial draw once without reloading the card (throws: $rejected)', (tester) async {
+      final (page, _, _, _) = await _open(tester);
+      final draws = <String>[];
+      page.results = (script) {
+        if (!script.contains('dsh.render(')) return true;
+        draws.add(script);
+        if (rejected) throw StateError('lost draw');
+        return draws.length > 1;
+      };
+      page.post('DshTavern', '{"page":1,"type":"ready"}');
+      await tester.pumpAndSettle();
+      expect(draws, hasLength(2));
+      expect(draws.last, draws.first);
+      expect(page.calls.where((c) => c == 'loadHtmlString'), hasLength(1));
+    });
+  }
+
+  testWidgets('a dropped snapshot reply settles its page promise without calling the engine again', (tester) async {
+    final (page, _, _, _) = await _open(tester);
+    final answers = <String>[];
+    page.results = (script) {
+      if (script.contains('dsh.answer(')) {
+        answers.add(script);
+        throw StateError('snapshot delivery failed');
+      }
+      return true;
+    };
+    page.post('DshTavern', '{"page":1,"type":"ready"}');
+    await tester.pumpAndSettle();
+    page.post('DshTavern', '{"page":1,"type":"call","id":3,"method":"snapshot","params":{}}');
+    await tester.pumpAndSettle();
+    expect(answers.single, contains('dsh.page===1'));
+    final fallback = page.scripts.singleWhere((s) => s.contains('dsh.answer('));
+    expect(fallback, contains('dsh.page===1'));
+    expect(fallback, contains('"id":3'));
+    expect(fallback, contains('"ok":false'));
+    expect(fallback, isNot(contains('"messages"')));
+  });
+
   for (final accept in [false, true]) {
     testWidgets('ready waits for the earlier same-chat platform write (accepted: $accept)', (tester) async {
       final (page, _, _, _) = await _open(tester);

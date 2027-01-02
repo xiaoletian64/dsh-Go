@@ -148,7 +148,7 @@ export async function generateMedia(request, context) {
             directory: store.stagingDirectory, signal, maxBytes: context.limits.maxVideoBytes,
             ownDownload: store.ownDownload,
           });
-          const info = await inspectVideo(staged.path, signal);
+          const info = await inspectVideo(staged.path, signal).catch(storageFailure);
           const path = await store.stageDownloaded(staged, info.extension).catch(storageFailure);
           meta.items.push({ path, mime: info.mime, width: info.width, height: info.height,
             bytes: staged.bytes, duration: info.duration, codec: info.codec });

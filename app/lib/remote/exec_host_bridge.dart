@@ -35,7 +35,7 @@ class ExecHostBridge {
   static const path = '/dsh-go/v1/exec-hosts/channel';
   static const chunkSize = 32768;
   final Future<WebSocket> Function() connect;
-  final Future<SshSecrets> Function(String id) loadSecrets;
+  final Future<SshSecrets> Function(SshHostConfig host) loadSecrets;
   final SshTransportFactory transportFactory;
   final void Function(Map<String, ExecHostBridgeStatus>)? onStatus;
   final Duration ackTimeout;
@@ -328,7 +328,7 @@ class ExecHostBridge {
     final SshSecrets secrets;
     try {
       secrets = await Future.any<SshSecrets>([
-        loadSecrets(config.id).timeout(const Duration(seconds: 30)),
+        loadSecrets(config).timeout(const Duration(seconds: 30)),
         owner.cancelled.future.then<SshSecrets>((_) => throw _channelClosed),
       ]);
     } catch (_) {

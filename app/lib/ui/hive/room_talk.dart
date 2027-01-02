@@ -53,7 +53,7 @@ class _RoomTalkState extends State<RoomTalk> {
   /// What was there before the page opened does not come in.
   final _old = <String>{};
   late List<RoomEntry> _entries;
-  bool _away = false;
+  bool _away = false, _loading = false;
 
   @override
   void initState() {
@@ -68,7 +68,18 @@ class _RoomTalkState extends State<RoomTalk> {
   void didUpdateWidget(RoomTalk old) {
     super.didUpdateWidget(old);
     final before = _entries.length;
+    final anchor = _settled > 0 ? _entries[_settled - 1].id : null;
     _entries = roomEntries(widget.room, widget.model.events);
+    if (_away && anchor != null) {
+      // Prepending history moves the index of the last settled row. Only
+      // messages after that row count towards the jump-to-latest badge.
+      final at = _entries.lastIndexWhere((entry) => entry.id == anchor);
+      if (at >= 0) {
+        if (at + 1 > _settled) _old.addAll(_entries.take(at + 1).map((entry) => entry.id));
+        _settled = at + 1;
+        return;
+      }
+    }
     if (_settled > _entries.length || !_away && _settled == before) _settled = _entries.length;
   }
 
@@ -76,6 +87,19 @@ class _RoomTalkState extends State<RoomTalk> {
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  bool get _hasEarlier {
+    final room = widget.room;
+    return room.source.direct && room.source.watch?.hasEarlier(room.id) == true;
+  }
+
+  Future<void> _earlier() async {
+    if (!mounted || _loading || !_hasEarlier) return;
+    final room = widget.room;
+    setState(() => _loading = true);
+    await hiveTry(context, () => room.source.watch!.earlier(room.id));
+    if (mounted) setState(() => _loading = false);
   }
 
   void _scrolled() {
@@ -159,9 +183,19 @@ class _RoomTalkState extends State<RoomTalk> {
         HiveFade(
           top: 26,
           bottom: 14,
-          child: NotificationListener<ScrollEndNotification>(
-            onNotification: (_) {
-              if (settled < entries.length) WidgetsBinding.instance.addPostFrameCallback((_) => _settle());
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notice) {
+              if (notice.depth != 0) return false;
+              if (notice is ScrollUpdateNotification &&
+                  (notice.scrollDelta ?? 0) > 0 &&
+                  notice.metrics.extentAfter < 72 &&
+                  _hasEarlier &&
+                  !_loading) {
+                WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_earlier()));
+              }
+              if (notice is ScrollEndNotification && settled < entries.length) {
+                WidgetsBinding.instance.addPostFrameCallback((_) => _settle());
+              }
               return false;
             },
             child: CustomScrollView(
@@ -180,6 +214,18 @@ class _RoomTalkState extends State<RoomTalk> {
                   padding: EdgeInsets.fromLTRB(18, 0, 18, since > 0 ? 0 : 14),
                   sliver: list(settled, (index) => settled - 1 - index),
                 ),
+                if (_hasEarlier)
+                  SliverToBoxAdapter(
+                    child: Center(
+                      child: TextButton(
+                        key: const ValueKey('room-earlier'),
+                        onPressed: _loading ? null : () => unawaited(_earlier()),
+                        child: _loading
+                            ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : Text(context.l10n.agentLaneEarlier),
+                      ),
+                    ),
+                  ),
                 RoomSlackHead(_slack, extent: 26),
               ],
             ),

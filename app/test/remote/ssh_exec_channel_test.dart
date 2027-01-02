@@ -9,6 +9,7 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:dartssh2/src/message/msg_channel.dart';
 // ignore: implementation_imports
 import 'package:dartssh2/src/ssh_channel.dart';
+import 'package:dsh_app/remote/ssh/isolated_ssh_transport.dart';
 import 'package:dsh_app/remote/ssh/ssh_transport.dart';
 import 'package:dsh_app/remote/ssh/ssh_host_config.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,7 @@ class _MemorySocket extends SSHSocket {
     unawaited(outgoing.close());
     return done;
   }
+
   @override
   void destroy() => unawaited(close());
 }
@@ -78,6 +80,14 @@ class _Client extends SSHClient {
     unawaited(done.then<void>((_) {}, onError: (Object _) {}));
   }
   final Future<SSHSession> execution;
+  late SSHForwardChannel forward;
+  @override
+  Future<SSHForwardChannel> forwardLocal(
+    String remoteHost,
+    int remotePort, {
+    String localHost = 'localhost',
+    int localPort = 0,
+  }) async => forward;
   String? command;
   @override
   Future<SSHSession> execute(String command, {SSHPtyConfig? pty, SSHX11Config? x11, Map<String, String>? environment}) {
@@ -98,6 +108,42 @@ Future<void> _until(bool Function() ready) async {
 }
 
 void main() {
+  test('tunnel input waits for peer window before accepting all writes', () async {
+    final sent = <Object>[];
+    final controller = SSHChannelController(
+      localId: 0,
+      remoteId: 0,
+      localMaximumPacketSize: 32768,
+      remoteMaximumPacketSize: 32768,
+      localInitialWindowSize: 1 << 20,
+      remoteInitialWindowSize: 0,
+      sendMessage: sent.add,
+    );
+    final client = _Client(Completer<SSHSession>().future)..forward = SSHForwardChannel(controller.channel);
+    final transport = DartSshTransport.fromClient(client);
+    addTearDown(transport.close);
+    final channel = await transport.openTunnel('127.0.0.1', 1);
+    addTearDown(channel.destroy);
+    const chunkSize = 32768;
+    const count = 32;
+    var written = 0;
+    final writing = () async {
+      for (var i = 0; i < count; i++) {
+        await channel.write(Uint8List(chunkSize)..fillRange(0, chunkSize, i));
+        written++;
+      }
+      await channel.end();
+    }();
+    await Future<void>.delayed(Duration.zero);
+    final queued = written;
+    expect(sent.whereType<SSH_Message_Channel_Data>(), isEmpty);
+    controller.handleMessage(SSH_Message_Channel_Window_Adjust(recipientChannel: 0, bytesToAdd: chunkSize * count));
+    await writing.timeout(const Duration(seconds: 2));
+    await _until(() => sent.whereType<SSH_Message_Channel_EOF>().isNotEmpty);
+    expect(sent.whereType<SSH_Message_Channel_Data>().map((m) => m.data.first), List.generate(count, (i) => i));
+    expect(queued, lessThan(count), reason: 'accepted entire input before first peer window grant');
+  });
+
   test('raw exec preserves bytes with bounded SSH input and EOF at an exact window boundary', () async {
     final session = _Session();
     final client = _Client(Future.value(session.session));
@@ -113,7 +159,9 @@ void main() {
     expect(client.command, command);
 
     const chunkSize = 32768;
-    final chunks = [for (final value in [0, 255, 128]) Uint8List(chunkSize)..fillRange(0, chunkSize, value)];
+    final chunks = [
+      for (final value in [0, 255, 128]) Uint8List(chunkSize)..fillRange(0, chunkSize, value),
+    ];
     var completed = 0;
     final writing = () async {
       for (final chunk in chunks) {
@@ -178,31 +226,33 @@ void main() {
     await session.session.done;
   });
 
-  test('cancelling authentication closes a loopback socket before the SSH handshake deadline', () async {
-    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(server.close);
-    final accepted = Completer<Socket>();
-    final listener = server.listen(accepted.complete);
-    addTearDown(listener.cancel);
-    final cancelled = Completer<void>();
-    final opening = DartSshTransport.connect(
-      SshConnectParams(
-        host: '127.0.0.1',
-        port: server.port,
-        username: 'synthetic-user',
-        auth: SshAuthMethod.password,
-        secrets: const SshSecrets(password: 'synthetic-unused-password'),
-        cancelled: cancelled.future,
-      ),
-      (_) => false,
-    );
-    final result = expectLater(opening, throwsA(isA<SshExecClosed>()));
-    final peer = await accepted.future;
-    addTearDown(peer.destroy);
-    final peerClosed = Completer<void>();
-    peer.listen((_) {}, onError: (Object _) {}, onDone: peerClosed.complete);
-    cancelled.complete();
-    await result.timeout(const Duration(seconds: 2));
-    await peerClosed.future.timeout(const Duration(seconds: 2));
-  });
+  for (final (name, connect) in [('direct', DartSshTransport.connect), ('isolated', IsolatedSshTransport.connect)]) {
+    test('cancelling $name authentication closes a loopback socket before the SSH handshake deadline', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final accepted = Completer<Socket>();
+      final listener = server.listen(accepted.complete);
+      addTearDown(listener.cancel);
+      final cancelled = Completer<void>();
+      final opening = connect(
+        SshConnectParams(
+          host: '127.0.0.1',
+          port: server.port,
+          username: 'synthetic-user',
+          auth: SshAuthMethod.password,
+          secrets: const SshSecrets(password: 'synthetic-unused-password'),
+          cancelled: cancelled.future,
+        ),
+        (_) => false,
+      );
+      final result = expectLater(opening, throwsA(isA<SshExecClosed>()));
+      final peer = await accepted.future;
+      addTearDown(peer.destroy);
+      final peerClosed = Completer<void>();
+      peer.listen((_) {}, onError: (Object _) {}, onDone: peerClosed.complete);
+      cancelled.complete();
+      await result.timeout(const Duration(seconds: 2));
+      await peerClosed.future.timeout(const Duration(seconds: 2));
+    });
+  }
 }

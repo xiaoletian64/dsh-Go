@@ -30,6 +30,56 @@ class _Passes {
 }
 
 void main() {
+  testWidgets('reasoning and reply bursts coalesce without delaying the first word', (tester) async {
+    final live = TavernLiveDisplay((text) async => TavernDisplayResult(text: text));
+    final stream = TavernStreamBuffer(live);
+    addTearDown(live.dispose);
+    addTearDown(stream.dispose);
+    var changes = 0;
+    stream.addListener(() => changes++);
+    for (var i = 0; i < 4096; i++) {
+      stream.append(reasoning: '想');
+    }
+    expect(changes, 1);
+    expect(stream.value.reasoning, '想');
+    // Entering the body publishes all pending thoughts, including the tail.
+    stream.append(text: '起');
+    expect(stream.value, (text: '起', reasoning: '想' * 4096));
+    expect(live.text, '起');
+    for (var i = 0; i < 4096; i++) {
+      stream.append(text: '承');
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(changes, 3);
+    expect(live.text, '起${'承' * 4096}');
+    expect(stream.value.text, live.text);
+    stream.reset();
+  });
+
+  testWidgets('a replacement snapshot or new speaker supersedes an unsent batch', (tester) async {
+    final live = TavernLiveDisplay((text) async => TavernDisplayResult(text: text));
+    final stream = TavernStreamBuffer(live);
+    addTearDown(live.dispose);
+    addTearDown(stream.dispose);
+    stream.append(text: '甲');
+    stream.append(text: '旧字');
+    stream.reset(
+      TavernMessage(nodeId: 'b', role: TavernRole.character, speaker: '乙', text: '新', at: DateTime.utc(2026)),
+    );
+    stream.append(text: '句');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(live.text, '新句');
+    stream.append(text: '旧尾');
+    stream.reset();
+    stream.append(reasoning: '丙');
+    stream.append(reasoning: '想');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(stream.value, (text: '', reasoning: '丙想'));
+    expect(live.text, isEmpty);
+    stream.append(reasoning: '未完');
+    stream.reset();
+  });
+
   testWidgets('the first piece is passed at once; the next ones wait a beat and go as one', (tester) async {
     final passes = _Passes();
     final live = TavernLiveDisplay(passes.call);

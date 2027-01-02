@@ -15,11 +15,13 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/android_features.dart';
 import '../../state/connection_state.dart';
+import '../../state/draft_store.dart' show chatDraftOwnerProvider;
 import '../../state/features_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/notify_state.dart' show notifyPrefsProvider, resultMuteKey;
 import '../../state/schedule_editor_state.dart';
 import '../../state/sessions_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/feature_tile.dart';
 import '../common/list_page_row.dart';
 import '../common/page_hero.dart';
@@ -85,6 +87,7 @@ class _SchedulesPageState extends ConsumerState<SchedulesPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final connected = ref.watch(activeConnectionProvider).value?.hasDsh == true;
     final tasks = ref.watch(schedulesProvider);
     final list = tasks.value;
     final shown = [
@@ -98,8 +101,8 @@ class _SchedulesPageState extends ConsumerState<SchedulesPage> {
           t,
     ];
     final Widget body;
-    if (ref.watch(activeConnectionProvider).value == null) {
-      body = const FeatureOffline();
+    if (!connected) {
+      body = const DshFeatureOffline();
     } else if (list == null && tasks.hasError) {
       body = FeatureMessage.error(
         title: l10n.featuresSchedulesReadFailed,
@@ -137,10 +140,16 @@ class _SchedulesPageState extends ConsumerState<SchedulesPage> {
       title: l10n.featuresSchedules,
       subtitle: Text(l10n.featuresSchedulesSubtitle),
       actions: [
+        if (connected)
+          GlassIconButton(
+            icon: AppIcons.refresh,
+            tooltip: l10n.featuresSchedulesRefresh,
+            onPressed: tasks.isLoading ? null : () => ref.invalidate(schedulesProvider),
+          ),
         GlassIconButton(
           icon: AppIcons.add,
           tooltip: l10n.featuresNew,
-          onPressed: ref.watch(activeConnectionProvider).value == null ? null : () => unawaited(_create()),
+          onPressed: connected ? () => unawaited(_create()) : null,
         ),
       ],
       children: [
@@ -262,16 +271,29 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
     final task = _current();
     setState(() => _busy = true);
     try {
-      await runScheduleNow(client, task, timeZone: ref.read(deviceTimeZoneProvider).value);
-      if (!mounted) return;
+      final sent = await runScheduleNow(client, task, timeZone: ref.read(deviceTimeZoneProvider).value);
+      if (!mounted || !identical(client, ref.read(activeConnectionProvider).value?.client)) return;
+      final deliveredTo = sent?.lastDeliveryTargetSessionId ?? sent?.sessionId ?? task.sessionId;
+      ref.invalidate(scheduleHistoryProvider(widget.task));
+      if (sent != null && task.sessionId == null && sent.sessionId != null) {
+        // A new_once target just became a fixed delivery chat.
+        _task = sent;
+        ref.invalidate(schedulesProvider);
+      }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(context.l10n.featuresScheduleSent),
           persist: false,
-          action: SnackBarAction(
-            label: context.l10n.featuresView,
-            onPressed: () => openSessionInChat(context, ref, task.sessionId),
-          ),
+          action: deliveredTo == null
+              ? null
+              : SnackBarAction(
+                  label: context.l10n.featuresView,
+                  onPressed: () {
+                    if (mounted && identical(client, ref.read(activeConnectionProvider).value?.client)) {
+                      openSessionInChat(context, ref, deliveredTo);
+                    }
+                  },
+                ),
         ),
       );
     } catch (error) {
@@ -283,35 +305,28 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
     }
   }
 
-  Future<void> _delete() async {
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.featuresScheduleDeleteTitle),
-        content: Text(context.l10n.featuresScheduleDeleteHint),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+  Future<void> _delete(ScheduleTask task) async {
+    // Confirm the displayed revision. A catalog refresh while the dialog is
+    // open must not supply a newer expectedUpdatedAt for this deletion.
     final client = ref.read(activeConnectionProvider).value?.client;
     if (client == null) return _toast(context.l10n.commonEngineUnreachable);
+    final ok = await showConfirm(
+      context,
+      title: context.l10n.featuresScheduleDeleteTitle,
+      body: context.l10n.featuresScheduleDeleteHint,
+      action: context.l10n.commonDelete,
+      danger: true,
+    );
+    if (!ok || !mounted) return;
+    if (!identical(client, ref.read(activeConnectionProvider).value?.client)) {
+      return _toast(context.l10n.pluginsOperationHostChanged);
+    }
     Feel.thud();
     setState(() => _busy = true);
-    final task = _current();
     try {
       final deleted = await client.deleteSchedule(task);
-      ref.invalidate(schedulesProvider);
       if (!mounted) return;
+      ref.invalidate(schedulesProvider);
       if (deleted) {
         showBriefNotice(context, context.l10n.featuresScheduleDeleted);
       } else {
@@ -338,11 +353,21 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
-    final task = ref.watch(schedulesProvider).value?.where((t) => t.id == _task.id).firstOrNull ?? _task;
+    final current = ref.watch(schedulesProvider).value?.where((t) => t.id == _task.id).firstOrNull;
+    final task = current ?? _task;
     final sessions = ref.watch(sessionsProvider).value;
     final session = sessions?.where((s) => s.sessionId == task.sessionId).firstOrNull;
     final sessionTitle = session?.projections.title?.trim();
     final history = ref.watch(scheduleHistoryProvider(widget.task));
+    final available = {for (final s in sessions ?? const <SessionSummary>[]) s.sessionId};
+    VoidCallback? openRun(ScheduleRun run) {
+      // Legacy history was queried for a single chat. Target-based tasks
+      // can deliver each run to a different chat, so only trust its receipt.
+      final target = run.targetSessionId ?? (widget.task.usesTargetProtocol ? null : widget.task.sessionId);
+      if (target == null || !available.contains(target)) return null;
+      return () => openSessionInChat(context, ref, target);
+    }
+
     const gap = SizedBox(height: 24);
     return AppPage(
       title: task.title.isEmpty ? l10n.featuresScheduleUntitled : task.title,
@@ -393,15 +418,17 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
                 ListPageRow(
                   icon: AppIcons.chat,
                   title: l10n.featuresScheduleLinkedChat,
-                  subtitle: sessions == null
-                      ? null
-                      : session == null
-                      ? l10n.featuresScheduleChatDeleted
-                      : sessionTitle == null || sessionTitle.isEmpty
-                      ? l10n.commonUntitledChat
-                      : sessionTitle,
+                  subtitle: switch (task.target?['kind']) {
+                    'new' => l10n.featuresScheduleChatEachRun,
+                    'new_once' => l10n.featuresScheduleChatFirstRun,
+                    _ when sessions == null => null,
+                    _ when session == null => l10n.featuresScheduleChatDeleted,
+                    _ when sessionTitle == null || sessionTitle.isEmpty => l10n.commonUntitledChat,
+                    _ => sessionTitle,
+                  },
                   onTap: session == null ? null : () => openSessionInChat(context, ref, task.sessionId),
                 ),
+                if (current != null && session != null) _ResultNotifications(sessionId: session.sessionId),
               ],
             ),
             gap,
@@ -450,6 +477,7 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
                       icon: AppIcons.history,
                       title: run.deliveredAt == null ? '—' : formatWhen(run.deliveredAt!, now: widget.now),
                       subtitle: run.prompt?.split('\n').first,
+                      onTap: openRun(run),
                     ),
                 ],
                 AsyncError(:final error) => [
@@ -478,13 +506,36 @@ class _ScheduleDetailPageState extends ConsumerState<ScheduleDetailPage> {
                   danger: true,
                   title: l10n.featuresScheduleDelete,
                   chevron: false,
-                  onTap: _busy ? null : () => unawaited(_delete()),
+                  onTap: _busy ? null : () => unawaited(_delete(task)),
                 ),
               ],
             ),
           ],
         ),
       ],
+    );
+  }
+}
+
+/// The Host's turn results identify the conversation, not the task that triggered it.
+class _ResultNotifications extends ConsumerWidget {
+  const _ResultNotifications({required this.sessionId});
+
+  final String sessionId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final owner = ref.watch(chatDraftOwnerProvider);
+    final key = resultMuteKey(owner.host, sessionId, sshTarget: owner.sshTarget);
+    final prefs = ref.watch(notifyPrefsProvider);
+    final muted = prefs.mutedResults.contains(key);
+    return ListPageRow(
+      icon: muted ? AppIcons.notificationsOn : AppIcons.notificationsOff,
+      title: muted ? context.l10n.shellUnmuteResults : context.l10n.shellMuteResults,
+      subtitle: context.l10n.featuresScheduleMuteChatHint,
+      subtitleMaxLines: 3,
+      chevron: false,
+      onTap: prefs.loaded ? () => unawaited(ref.read(notifyPrefsProvider.notifier).setResultMuted(key, !muted)) : null,
     );
   }
 }

@@ -29,6 +29,7 @@ export const WSL_CLI_TARGETS = [
   { backendId: 'acp:opencode', command: 'opencode' },
   { backendId: 'acp:gemini', command: 'gemini' },
   { backendId: 'acp:qwen', command: 'qwen' },
+  { backendId: 'acp:minimax', command: 'mcode' },
   { backendId: 'acp:pi', command: 'pi-acp' },
   { backendId: 'acp:agy', command: 'agy' },
   { backendId: 'acp:dsh', command: 'dsh' },

@@ -6,9 +6,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/state/balance_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/commands_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/usage_state.dart';
@@ -32,6 +34,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 import 'support/sample_chat.dart';
@@ -176,6 +179,7 @@ Future<void> _openUsageSheet(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   setUpAll(() async {
     await loadTestFonts();
     await WhaleSprites.load();
@@ -264,6 +268,46 @@ void main() {
       await tester.tap(find.text('执行 1 条命令 · 改了 2 个文件 · 读了 1 个文件 · 搜索 1 次'));
       await pumpFrames(tester, 4);
       expect(find.byType(ToolRow), findsNWidgets(6));
+    });
+
+    testWidgets('the plus panel inserts a host shortcut without submitting or overwriting text', (tester) async {
+      final harness = _changesHarness();
+      await pumpChat(tester, harness);
+      await tester.tap(find.byType(AttachButton));
+      await pumpFrames(tester, 8);
+      final shortcut = find.byKey(const ValueKey('plus-slash-goal'));
+      expect(shortcut, findsOneWidget);
+      await tester.tap(shortcut);
+      await pumpFrames(tester, 8);
+      final field = tester.widget<TextField>(find.byType(TextField)).controller!;
+      expect(field.text, '/goal ');
+      expect(field.selection.extentOffset, field.text.length);
+      expect(harness.controllers['s1']!.commandLines, isEmpty);
+      expect(harness.controllers['s1']!.sent, isEmpty);
+      await tester.tap(find.byType(AttachButton));
+      await pumpFrames(tester, 8);
+      expect(shortcut, findsNothing);
+      expect(field.text, '/goal ');
+    });
+
+    testWidgets('the plus panel prefers acompact and only offers available host commands', (tester) async {
+      final harness = ChatHarness(
+        session: 's1',
+        states: {'s1': const ChatState(loading: false)},
+        hostCommands: const [
+          SlashCommand(name: 'acompact', label: 'acompact', description: ''),
+          SlashCommand(name: 'compact', label: 'compact', description: ''),
+        ],
+      );
+      await pumpChat(tester, harness);
+      await tester.tap(find.byType(AttachButton));
+      await pumpFrames(tester, 8);
+      expect(find.byKey(const ValueKey('plus-slash-goal')), findsNothing);
+      expect(find.byKey(const ValueKey('plus-slash-compact')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('plus-slash-acompact')));
+      await pumpFrames(tester, 8);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text.trim(), '/acompact');
+      expect(harness.controllers['s1']!.commandLines, isEmpty);
     });
 
     testWidgets('slash palette filters, runs, inserts and hints', (tester) async {
@@ -393,6 +437,101 @@ void main() {
       expect(harness.controllers['fresh']!.commandLines, ['/compact']);
     });
 
+    ChatHarness fullContext() => ChatHarness(
+      session: 's1',
+      hostCommands: const [],
+      usage: const {
+        's1': SessionUsage(
+          uncachedInput: 800,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 90,
+          pressureTokens: 800,
+          projectedTokens: 890,
+          contextWindow: 1000,
+        ),
+      },
+    );
+
+    testWidgets('usage sheet follows the context warning while the sheet stays open', (tester) async {
+      final harness = ChatHarness(session: 's1', hostCommands: const [], usage: const {'s1': _usage});
+      await pumpChat(tester, harness);
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      final source = container.read(sessionUsageProvider('s1').notifier) as FakeUsage;
+      await _openUsageSheet(tester);
+      final button = find.byKey(const ValueKey('usage-compact'));
+      expect(button, findsNothing);
+      source.updateUsage(fullContext().usage['s1']!);
+      await pumpFrames(tester, 3);
+      expect(button, findsOneWidget);
+      source.updateUsage(_usage);
+      await pumpFrames(tester, 3);
+      expect(button, findsNothing);
+      expect(harness.controllers['s1']!.commandLines, isEmpty);
+    });
+
+    testWidgets('the context warning leaves normal sending available', (tester) async {
+      final harness = fullContext();
+      await pumpChat(tester, harness);
+      await _openUsageSheet(tester);
+      expect(find.text(appL10n.activityUsageContextFull), findsOneWidget);
+      expect(appL10n.activityUsageContextFull, isNot(contains('/compact')));
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester, 8);
+      await tester.enterText(find.byType(TextField), 'continue');
+      await pumpFrames(tester, 2);
+      await tester.tap(find.byIcon(AppIcons.send));
+      await pumpFrames(tester, 2);
+      expect(harness.controllers['s1']!.sent, ['continue']);
+    });
+
+    testWidgets('full context keeps /compact executable when commands/list omits it', (tester) async {
+      final harness = fullContext();
+      await pumpChat(tester, harness);
+      await tester.enterText(find.byType(TextField), '/comp');
+      await pumpFrames(tester, 3);
+      await tester.tap(find.descendant(of: find.byType(SlashPalette), matching: find.textContaining('/compact')).first);
+      await pumpFrames(tester, 3);
+      final chat = harness.controllers['s1']!;
+      expect(chat.commandLines, ['/compact']);
+      expect(chat.sent, isEmpty);
+    });
+
+    for (final (name, hint, command) in [
+      ('acompact', null, '/acompact'),
+      ('acompact', 'arguments', '/compact'),
+      ('acp', null, '/compact'),
+    ]) {
+      testWidgets('usage shows the exact supported recovery command: $name ($hint)', (tester) async {
+        final harness = ChatHarness(
+          session: 's1',
+          hostCommands: [SlashCommand(name: name, label: name, description: '', hint: hint)],
+          usage: fullContext().usage,
+        );
+        await pumpChat(tester, harness);
+        await _openUsageSheet(tester);
+        final button = find.byKey(const ValueKey('usage-compact'));
+        expect(find.descendant(of: button, matching: find.textContaining(command)), findsOneWidget);
+        await tester.tap(button);
+        await pumpFrames(tester, 8);
+        expect(harness.controllers['s1']!.commandLines, [command]);
+        expect(harness.controllers['s1']!.sent, isEmpty);
+      });
+    }
+
+    testWidgets('full context can compact from usage without losing a draft', (tester) async {
+      final harness = fullContext();
+      await pumpChat(tester, harness);
+      final field = find.byType(TextField);
+      await tester.enterText(field, '继续这一段');
+      await _openUsageSheet(tester);
+      await tester.tap(find.byKey(const ValueKey('usage-compact')));
+      await pumpFrames(tester, 8);
+      expect(harness.controllers['s1']!.commandLines, ['/compact']);
+      expect(harness.controllers['s1']!.sent, isEmpty);
+      expect(tester.widget<TextField>(field).controller!.text, '继续这一段');
+    });
+
     testWidgets('the ring on ＋ shows the context; its panel opens the usage sheet with the balance', (tester) async {
       final harness = _changesHarness();
       await pumpChat(tester, harness);
@@ -401,10 +540,58 @@ void main() {
       await _openUsageSheet(tester);
       expect(find.text('用量'), findsOneWidget);
       expect(find.text('6%'), findsOneWidget);
+      expect(find.byKey(const ValueKey('usage-compact')), findsNothing);
       expect(find.text('71K'), findsOneWidget); // input incl. cache
       expect(find.text('74%'), findsOneWidget); // cache hit rate
       expect(find.text('¥110.00'), findsOneWidget);
       expect(harness.balanceRequests, [testKey], reason: 'throttled');
+    });
+
+    testWidgets('the account route does not fetch a saved API key balance', (tester) async {
+      final harness = ChatHarness(
+        session: 's1',
+        states: {'s1': fileChangesState().copyWith(model: testAccountCatalog.defaultSelection)},
+        catalog: testAccountCatalog,
+        usage: const {'s1': _usage},
+        balance: lowBalance,
+      );
+      await pumpChat(tester, harness);
+      expect(find.textContaining('余额仅剩'), findsNothing);
+      await _openUsageSheet(tester);
+      expect(harness.balanceRequests, isEmpty);
+      expect(find.text('¥3.20'), findsNothing);
+    });
+
+    testWidgets('custom channels do not fetch or show a DeepSeek wallet, even for a DeepSeek model', (tester) async {
+      const custom = ModelSelection(provider: 'my-proxy', model: 'deepseek-v4-pro');
+      final harness = ChatHarness(
+        session: 's1',
+        states: {'s1': fileChangesState().copyWith(model: custom)},
+        usage: const {'s1': _usage},
+        balance: lowBalance,
+        catalog: ModelCatalog(
+          defaultSelection: testCatalog.defaultSelection,
+          routableProviders: const ['my-proxy', 'deepseek-official'],
+          groups: [...testCatalog.groups, const ProviderGroup('my-proxy', '工作渠道', [])],
+          failures: const [],
+        ),
+      );
+      await pumpChat(tester, harness);
+      expect(find.textContaining('余额仅剩'), findsNothing);
+      await _openUsageSheet(tester);
+      expect(find.text('工作渠道'), findsOneWidget);
+      expect(find.text('此渠道暂不支持查询余额'), findsOneWidget);
+      expect(find.text('DeepSeek 余额'), findsNothing);
+      expect(harness.balanceRequests, isEmpty);
+      Navigator.of(tester.element(find.text('用量'))).pop();
+      await pumpFrames(tester, 8);
+      await harness.controllers['s1']!.setModel(testCatalog.defaultSelection!);
+      await pumpFrames(tester);
+      expect(find.textContaining('余额仅剩 ¥3.20'), findsOneWidget);
+      expect(harness.balanceRequests, [testKey]);
+      await harness.controllers['s1']!.setModel(custom);
+      await pumpFrames(tester);
+      expect(find.textContaining('余额仅剩'), findsNothing);
     });
 
     testWidgets('low balance banner: top-up link and dismiss', (tester) async {

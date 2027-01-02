@@ -106,7 +106,6 @@
   "accessRestrictedTitle": "Allow restricted settings first",
   "accessRestrictedTap": "In Accessibility, tap “DSH Phone Control”; when “Restricted setting” appears, tap OK",
   "accessRestrictedMenu": "In App info, tap the three dots at the top right and choose “Allow restricted settings”",
-  "accessRestrictedAdvanced": "In App info, open “Advanced settings” and turn on “Allow restricted settings”",
   "accessRestrictedBack": "Back in Accessibility, turn on “DSH Phone Control”",
   "accessRestrictedHelp": "See how",
   "accessOpenA11y": "Open accessibility",
@@ -126,7 +125,7 @@
   },
   "accessSummaryMessage": "Turn on the rest anytime in Settings › General › System permissions",
   "accessFinishFailed": "Couldn’t finish setup",
-  "accessVoiceDownload": "The voice model (about {size} MB) starts downloading once the engine is ready. Follow it in Settings › General › Voice input.",
+  "accessVoiceDownload": "The voice model (about {size} MB) downloads once the engine is ready. See Settings › General › Voice input",
   "@accessVoiceDownload": {
     "placeholders": {
       "size": {
@@ -135,5 +134,6 @@
     }
   },
   "accessPageTitle": "System permissions",
-  "accessPageSubtitle": "What each feature needs from Android"
+  "accessPageSubtitle": "What each feature needs from Android",
+  "accessRestrictedXiaomi": "HyperOS 4: ⋮ in App info. HyperOS 3: ⋮ in Permissions. Older MIUI: see the diagrams."
 }

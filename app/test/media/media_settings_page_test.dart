@@ -6,6 +6,7 @@
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/engine_settings_state.dart';
 import 'package:dsh_app/state/media_generation.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/settings/media_settings_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -642,7 +643,7 @@ void main() {
     await flush(tester);
     await tester.tap(find.text(_zh.mediaSettingsDelete));
     await settle(tester);
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
     await tester.tap(find.text(_zh.commonDelete));
     await flush(tester);
 

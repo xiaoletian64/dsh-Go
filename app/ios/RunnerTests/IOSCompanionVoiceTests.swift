@@ -397,6 +397,23 @@ final class IOSCompanionVoiceTests: XCTestCase {
     XCTAssertTrue(f.session.activations.isEmpty)
   }
 
+  func testVoiceWatchdogFollowsTheEarliestActiveDeadlineAndStopsWhenIdle() {
+    let f = Fixture(); defer { f.engine.dispose() }
+    XCTAssertNil(f.engine.nextDeadline)
+    f.ready(); XCTAssertTrue(f.say("voice", "abcd"))
+    XCTAssertEqual(f.engine.nextDeadline, 400)
+    f.time = 101; f.play("clip")
+    XCTAssertEqual(f.engine.nextDeadline, 106)
+    let clip = Clip(duration: 8); f.loader.finish(0, clip)
+    XCTAssertEqual(f.engine.nextDeadline, 112)
+    f.time = 102; f.speech.send(0, .range(NSRange(location: 0, length: 2)))
+    XCTAssertEqual(f.engine.nextDeadline, 112)
+    clip.end()
+    XCTAssertEqual(f.engine.nextDeadline, 402)
+    f.engine.stop()
+    XCTAssertNil(f.engine.nextDeadline)
+  }
+
   func testSpeechDeadlineEndsItsQueueButLeavesTheIndependentClip() {
     let f = Fixture(); defer { f.engine.dispose() }
     f.ready(); XCTAssertTrue(f.say("a")); XCTAssertTrue(f.say("b"))

@@ -9,6 +9,155 @@ import 'support/t24_engine_harness.dart';
 // New r2 regression source. These semantic checks must pass on both the
 // recovered parent and the optimization; no timing or old-red requirement.
 void main() {
+  test('opening panels reads the selected state and receipts without decoding the imported message', () async {
+    final h = await T24Harness.open();
+    addTearDown(h.dispose);
+    final latest = await h.reply('latest');
+    final db = sqlite3.open('${h.root.path}/tavern.sqlite3');
+    addTearDown(db.close);
+    // The imported original is only for export. A large request inspection
+    // must not be copied into the state, story or event projections.
+    final extra = {
+      'dshgo': {
+        'inspection': {'trace': 'p' * 1000000},
+        'tavernState': {
+          'variables': {'chapter': 3},
+        },
+        'stateChanges': [
+          {'key': 'chapter', 'after': 3},
+        ],
+      },
+    };
+    db.execute('UPDATE nodes SET extra = ?, original = ? WHERE id = ?', [jsonEncode(extra), '{broken', latest.nodeId]);
+    final state = await h.engine.readState(h.chatId);
+    expect(state.nodeId, latest.nodeId);
+    expect(state.values, {'chapter': 3});
+    expect(state.changes.single['after'], 3);
+    final director = await h.engine.readDirector(h.chatId);
+    expect(director.issues, isEmpty);
+    expect(director.story, isNull);
+    expect(director.eventRules, isNull);
+    final row = db.select('SELECT extra, original FROM nodes WHERE id = ?', [latest.nodeId]).single;
+    expect(row['original'], '{broken');
+    expect(jsonDecode(row['extra'] as String), extra);
+  });
+
+  test('#2119 regenerating an earlier answer keeps its own macro identity and leaves its inspection alone', () async {
+    final h = await T24Harness.open();
+    addTearDown(h.dispose);
+    final target = await h.reply('first');
+    await h.reply('later');
+    final db = sqlite3.open('${h.root.path}/tavern.sqlite3');
+    addTearDown(db.close);
+    Map<String, Object?> own(String id) {
+      final row = db.select('SELECT extra FROM nodes WHERE id = ?', [id]).single;
+      final extra = jsonDecode(row['extra'] as String) as Map<String, Object?>;
+      return extra['dshgo'] as Map<String, Object?>;
+    }
+
+    final saved = own(target.nodeId);
+    (saved['tavernState'] as Map<String, Object?>)['stChatId'] = 'earlier-branch';
+    saved['inspection'] = {'trace': 'private-' * 100000};
+    db.execute('UPDATE nodes SET extra = ? WHERE id = ?', [
+      jsonEncode({'dshgo': saved}),
+      target.nodeId,
+    ]);
+    final call = h.model.prepare();
+    final run = h.engine.regenerate(h.chatId, target.nodeId).toList();
+    await Future.any([call.listening.future, run]);
+    if (call.listening.isCompleted) {
+      call.add(ModelText('regenerated'));
+      await call.finish();
+    }
+    final next = (await run).whereType<TavernTurnDone>().single.message;
+    expect((own(next.nodeId)['tavernState'] as Map<String, Object?>)['stChatId'], 'earlier-branch');
+    expect(own(target.nodeId), saved);
+    expect(jsonEncode(call.body), isNot(contains('private-')));
+  });
+
+  test('#4092 dynamic prompts do not parse old inspection documents', () async {
+    final h = await T24Harness.open();
+    addTearDown(h.dispose);
+    final old = await h.reply('first');
+    await h.engine.sendOnly(h.chatId, 'latest');
+    final db = sqlite3.open('${h.root.path}/tavern.sqlite3');
+    addTearDown(db.close);
+    db.execute('UPDATE nodes SET extra = ? WHERE id = ?', ['{"dshgo":{"inspection":', old.nodeId]);
+
+    final call = h.model.prepare();
+    final run = h.engine.send(h.chatId, '{{lastMessage}} again').toList();
+    await Future.any([call.listening.future, run]);
+    if (call.listening.isCompleted) {
+      call.add(ModelText('ok'));
+      await call.finish();
+    }
+    expect((await run).whereType<TavernTurnDone>().map((event) => event.message.text), ['ok']);
+    expect(jsonEncode(call.body), contains('latest again'));
+    expect(jsonEncode(call.body), isNot(contains('inspection')));
+  });
+
+  test('#4092 input history retains imported identity and director receipts only when needed', () {
+    final store = ChatStore.inMemory(clock: () => T24Harness.at);
+    addTearDown(store.close);
+    final chat = store.createChat(characterId: 'card');
+    const source = {'sourceFileName': 'alice.jsonl'};
+    const group = {
+      'directorEventIds': ['evt-1'],
+    };
+    final extra = {
+      'dshgo': {
+        'group': group,
+        'chatJsonl': source,
+        'inspection': {'trace': 'x' * 1000000},
+      },
+    };
+    store.append(
+      chat,
+      id: 'full',
+      parentId: null,
+      role: TavernRole.character,
+      speaker: 'Alice',
+      text: 'hello',
+      reasoning: 'private',
+      extra: extra,
+      original: {'is_system': true, 'mes': 'copy'},
+    );
+    final row = store.inputHistoryTo(chat, 'full').single;
+    expect(row.message.text, 'hello');
+    expect(row.message.reasoning, isNull);
+    expect(row.original, {'is_system': true});
+    expect(row.extra['dshgo'], {'chatJsonl': source});
+    final director = store.inputHistoryTo(chat, 'full', includeGroup: true).single;
+    expect(director.extra['dshgo'], {'chatJsonl': source, 'group': group});
+    expect(store.rawNodeExtra(chat, 'full'), extra);
+  });
+
+  test('branch previews keep stream text and labels without decoding imported documents or usage', () async {
+    final h = await T24Harness.open();
+    addTearDown(h.dispose);
+    final message = await h.reply('completed');
+    final db = sqlite3.open('${h.root.path}/tavern.sqlite3');
+    addTearDown(db.close);
+    final text = '\ufeff海\u0000${'🌊' * 70}';
+    final extra = jsonEncode({
+      'dshgo': {
+        'branchName': '\ufeffisland',
+        'inspection': {'large': 'a' * 1900000},
+      },
+    });
+    db.execute("UPDATE nodes SET stream_text = ?, extra = ?, hidden = 1, original = '{', usage = '{' WHERE id = ?", [
+      text,
+      extra,
+      message.nodeId,
+    ]);
+    final node = (await h.engine.tree(h.chatId)).last;
+    expect(node.preview, '\ufeff海\u0000${'🌊' * 61}');
+    expect(node.branchName, '\ufeffisland');
+    expect(node.hidden, isTrue);
+    expect(node.isCurrentPath, isTrue);
+    expect(db.select('SELECT original FROM nodes WHERE id = ?', [message.nodeId]).single['original'], '{');
+  });
+
   test('selecting an indexed swipe leaves unrelated stored documents unread', () async {
     final h = await T24Harness.open();
     addTearDown(h.dispose);

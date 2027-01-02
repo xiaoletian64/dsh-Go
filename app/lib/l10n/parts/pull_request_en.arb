@@ -39,14 +39,14 @@
   "pullRequestOpenFailed": "Couldn't open the browser",
   "pullRequestRefresh": "Refresh",
   "pullRequestStale": "Can't reach GitHub right now. This is what it said last.",
-  "pullRequestRateLimited": "Without a sign-in, GitHub allows 60 requests an hour per network; more at {time}. Signed in, it’s 5000 an hour.",
-  "pullRequestSignInNeeded": "{repo} may be private. Sign in to GitHub to see its pull request and checks.",
-  "pullRequestNoAccess": "The GitHub account @{login} can't see {repo}. An organization may need to approve this app on GitHub first, or use an account with access.",
+  "pullRequestRateLimited": "GitHub’s request limit is reached until {time}. Signing in raises it",
+  "pullRequestSignInNeeded": "Can’t see pull requests in {repo}. Sign in to GitHub and try again",
+  "pullRequestNoAccess": "@{login} has no access to {repo}. Use another account, or have the organization approve this app",
   "pullRequestSignIn": "Sign in to GitHub",
   "pullRequestSwitchAccount": "Use another account",
   "pullRequestSignedIn": "Checked as @{login} on GitHub",
-  "pullRequestAnonymous": "Not signed in to GitHub: public repositories only, and GitHub allows 60 requests an hour per network",
+  "pullRequestAnonymous": "Not signed in: public repositories only",
   "pullRequestSignOut": "Sign out",
   "pullRequestSignInTitle": "Sign in to GitHub for PRs",
-  "pullRequestSignInLead": "Signed in, private repositories' pull requests and CI show too. GitHub's repo scope also allows writing; the app only uses it to read pull requests, checks and reviews. The token stays on this device and only goes to api.github.com. Revoke it any time in GitHub's Settings › Applications."
+  "pullRequestSignInLead": "See pull requests and CI in private repositories. The permission includes writing, but the app only reads; the token stays on this device and goes only to GitHub. Revoke it any time in Settings › Applications."
 }

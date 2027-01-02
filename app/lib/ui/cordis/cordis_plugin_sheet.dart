@@ -15,7 +15,7 @@ import '../../l10n/l10n.dart';
 import '../../state/connection_state.dart';
 import '../../state/cordis_state.dart';
 import '../../state/sessions_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/expand_reveal.dart';
 import '../common/list_page_row.dart';
@@ -102,28 +102,14 @@ class _CordisPluginSheetState extends ConsumerState<CordisPluginSheet> {
     if (client == null || _busy != null) return;
     final plugin = _plugin;
     final versions = plugin.packages.length;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) {
-        final l10n = dialog.l10n;
-        return AlertDialog(
-          title: Text(l10n.catalogCordisRemoveTitle(plugin.name)),
-          content: Text(versions > 1 ? l10n.catalogCordisRemoveVersions(versions) : l10n.catalogCordisRemoveOne),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: DshColors.of(dialog).danger,
-                foregroundColor: DshColors.of(dialog).onDanger,
-              ),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l10n.catalogCordisRemove),
-            ),
-          ],
-        );
-      },
+    final ok = await showConfirm(
+      context,
+      title: context.l10n.catalogCordisRemoveTitle(plugin.name),
+      body: versions > 1 ? context.l10n.catalogCordisRemoveVersions(versions) : context.l10n.catalogCordisRemoveOne,
+      action: context.l10n.catalogCordisRemove,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     Feel.thud();
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);

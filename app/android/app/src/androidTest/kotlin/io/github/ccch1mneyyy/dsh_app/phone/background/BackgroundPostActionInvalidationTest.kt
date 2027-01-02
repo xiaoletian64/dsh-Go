@@ -245,7 +245,8 @@ class BackgroundPostActionInvalidationTest : AndroidTestCase() {
             val empty = f.driver.observe(false, false)
             assertNull(empty.packageName)
             assertTrue(empty.text, empty.text.contains("现在没有应用界面"))
-            assertTrue(empty.text, empty.text.contains("现在在主屏上"))
+            assertTrue(empty.text, empty.text.contains("example.app 在其他屏幕"))
+            assertFalse(empty.text, empty.text.contains("现在在主屏"))
         } finally { f.finish() }
     }
 

@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../theme/theme.dart';
-import 'app_dialog.dart';
+import 'confirm_dialog.dart';
 import 'sheet_dismissal.dart';
 
 /// Wraps an edit page: while [isDirty], back (button, gesture or a
@@ -30,26 +29,13 @@ class DiscardGuard extends StatefulWidget {
   /// One dialog at a time: a second ask while it is up gets the same answer.
   static Future<bool> _confirm(BuildContext context) => _asking ??= _ask(context).whenComplete(() => _asking = null);
 
-  static Future<bool> _ask(BuildContext context) async {
-    final discard = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(context.l10n.botsDiscardTitle),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.botsKeepEditing)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(context.l10n.botsDiscard),
-          ),
-        ],
-      ),
-    );
-    return discard ?? false;
-  }
+  static Future<bool> _ask(BuildContext context) => showConfirm(
+    context,
+    title: context.l10n.botsDiscardTitle,
+    action: context.l10n.botsDiscard,
+    cancel: context.l10n.botsKeepEditing,
+    danger: true,
+  );
 
   @override
   State<DiscardGuard> createState() => _DiscardGuardState();

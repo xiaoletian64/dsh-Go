@@ -5,10 +5,13 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dsh_app/companion/companion_pack.dart';
+import 'package:dsh_app/tavern/tavern_archive.dart';
 import 'package:dsh_app/tavern/tavern_live2d.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
+import 'package:dsh_app/ui/plugins/islands/island_platform.dart';
 import 'package:dsh_app/ui/tavern/tavern_character_page.dart';
+import 'package:dsh_app/ui/tavern/tavern_chat_page.dart';
 import 'package:dsh_app/ui/tavern/tavern_vn_view.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_tavern/dsh_tavern.dart';
@@ -17,8 +20,14 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
+import '../chat/support/harness.dart' show testApp;
+import '../plugins/islands/support/fakes.dart';
 import '../support/test_fonts.dart';
+
+class _UnavailableWeb extends WebViewPlatform {}
 
 /// A stand-in runtime: what the app checks is its digest, not what it runs.
 final _runtime = {
@@ -166,6 +175,57 @@ void main() {
     });
   });
 
+  testWidgets('replacing a Live2D pack in the open novel mounts the new stage at the same path', (tester) async {
+    final previousWeb = WebViewPlatform.instance;
+    final previousIslands = IslandPlatform.instance;
+    final web = FakeWebViewPlatform();
+    WebViewPlatform.instance = web;
+    IslandPlatform.instance = FakeIslandPlatform();
+    final root = Directory.systemTemp.createTempSync('tavern-stage');
+    addTearDown(() {
+      WebViewPlatform.instance = previousWeb ?? _UnavailableWeb();
+      IslandPlatform.instance = previousIslands;
+      root.deleteSync(recursive: true);
+    });
+
+    SharedPreferences.setMockInitialValues({'tavern.layout': 'visualNovel'});
+    const id = 'sample-innkeeper';
+    final tavern = PreviewTavern(tick: Duration.zero);
+    final chat = await tavern.createChat(id);
+    final store = await tavernLive2dStore(() async => root, id, expectedRuntime: _runtimeDigest);
+    final zip = File('${root.path}/model.zip')..writeAsBytesSync(_wholePack());
+    await tester.runAsync(() => store.install(zip.path));
+    await tester.pumpWidget(
+      testApp(
+        TavernChatPage(chatId: chat),
+        overrides: [
+          tavernProvider.overrideWithValue(tavern),
+          tavernLive2dRootProvider.overrideWithValue(() async => root),
+          tavernLive2dRuntimeProvider.overrideWithValue(_runtimeDigest),
+        ],
+      ),
+    );
+    Future<void> waitForStage(int count) async {
+      for (var i = 0; i < 100; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+        if (web.controllers.length == count && web.controllers.last.loads.isNotEmpty) break;
+      }
+      expect(web.controllers, hasLength(count));
+      expect(web.controllers.last.loads.single.queryParameters['bare'], '1');
+    }
+
+    await waitForStage(1);
+    final container = ProviderScope.containerOf(tester.element(find.byType(TavernChatPage)), listen: false);
+    zip.writeAsBytesSync(_bareModel());
+    await tester.runAsync(() => store.install(zip.path));
+    container.invalidate(tavernLive2dProvider(id));
+    await waitForStage(2);
+    expect(File('${store.pack.path}/character/lin.model3.json').existsSync(), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   group('the visual novel', () {
     TavernMessage m(String id, TavernRole role, String text) =>
         TavernMessage(nodeId: id, role: role, speaker: '林晚', text: text, at: DateTime(2026));
@@ -221,10 +281,11 @@ void main() {
           tavernCompanionPackProvider.overrideWithValue(() async => companion),
           tavernBundledPackProvider.overrideWithValue(() async => null),
           tavernLive2dRuntimeProvider.overrideWithValue(_runtimeDigest),
-          tavernLive2dPickerProvider.overrideWithValue(() async {
+          tavernArchivePickerProvider.overrideWithValue((use) async {
             if (withRuntime) _writeRuntime(companion);
-            return File('${tmp.path}/pick-${DateTime.now().microsecondsSinceEpoch}.zip')
-              ..writeAsBytesSync(_bareModel());
+            final zip = File('${tmp.path}/model.zip')..writeAsBytesSync(_bareModel());
+            await use(zip.path);
+            expect(zip.existsSync(), isTrue);
           }),
         ],
         child: MaterialApp(
@@ -261,7 +322,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('tavern-live2d')));
     await drain(() => find.textContaining('运行库').evaluate().isNotEmpty);
-    expect(find.text('手机还没装 Live2D 运行库，先去伙伴小屋装个形象或导完整素材包吧。'), findsOneWidget);
+    expect(find.text('还没有 Live2D 运行库，先去伙伴小屋装一个形象。'), findsOneWidget);
     expect(find.text('未导入'), findsOneWidget);
 
     withRuntime = true;
@@ -269,5 +330,18 @@ void main() {
     await drain(() => find.text('已导入').evaluate().isNotEmpty);
     expect(find.text('已导入'), findsOneWidget);
     expect(find.text('导入好了，切到视觉小说排版就能看到她。'), findsOneWidget);
+
+    final container = ProviderScope.containerOf(tester.element(find.byKey(const ValueKey('tavern-live2d'))));
+    final installed = container.read(tavernLive2dProvider('sample-innkeeper')).requireValue!;
+    final detach = installed.beforeChanges(() async => throw StateError('reader busy'));
+    addTearDown(detach);
+    await tester.tap(find.byKey(const ValueKey('tavern-live2d')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('去掉 Live2D 形象'));
+    await drain(() => find.text('没能完成，再试一次').evaluate().isNotEmpty);
+    expect(tester.takeException(), isNull);
+    expect(find.text('没能完成，再试一次'), findsOneWidget);
+    expect(find.text('已导入'), findsOneWidget);
+    expect(installed.pack.existsSync(), isTrue);
   });
 }

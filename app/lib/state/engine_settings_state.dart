@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
+import '../plugins/native/native_state.dart' show nativeLocaleProvider;
 import 'connection_state.dart';
 import 'engine_error_text.dart';
 import 'media_catalog.dart' show mediaKeyRefsOf;
@@ -404,7 +405,7 @@ String describeSettingsError(Object error) {
       case 'settings/conflict':
         return appL10n.stateSettingsRefreshed;
       case 'credential/rejected':
-        return appL10n.stateCredentialFromEnvironment;
+        return credentialRejectionReason(message);
     }
     if (engineErrorReason(error) case final reason?) return reason;
     if (message.contains('overridden by a home patch')) return appL10n.stateSettingsFromFile;
@@ -583,7 +584,7 @@ class EngineSettingsController extends AsyncNotifier<EngineSettings?> {
     _writable = true;
     _pending.clear();
     _queues.clear();
-    if (conn == null) return null;
+    if (conn == null || (conn.isThisComputer && !conn.hasDsh)) return null;
     final client = conn.client;
     final sub = client.hostEvents.listen((event) {
       if (!ref.mounted || !identical(origin, _origin)) return;
@@ -1070,8 +1071,7 @@ class InventoryItem {
   /// Presets that compose it (global rows provided per session).
   final List<String> enabledIn;
 
-  /// The package carries no Chinese name: an internal component, listed
-  /// under 「系统组件」 by its package id.
+  /// An internal component shown by package id when no display title is available.
   final bool system;
 
   /// The bundle row id, which is also its settings namespace.
@@ -1098,12 +1098,17 @@ String? chineseText(LocalizedText? text) {
   return plain != null && _cjk.hasMatch(plain) ? plain.trim() : null;
 }
 
-/// The inventory joined with the bundle list: titles in Chinese, the bundle
+/// The inventory joined with the bundle list: localized titles, the bundle
 /// and version each entry comes from. Pure for testing.
 ({List<InventoryItem> global, Map<String, List<InventoryItem>> presets}) inventoryItems(
   PluginInventory inventory,
-  List<PluginBundle> bundles,
-) {
+  List<PluginBundle> bundles, {
+  String? locale,
+}) {
+  final language = locale ?? AppLocale.current.toLanguageTag();
+  // Keep untranslated implementation details folded in the Chinese UI.
+  String? label(LocalizedText? text) => language.startsWith('zh') ? chineseText(text) : text?.resolve(language).trim();
+
   ({String? source, String? bundle, String? version}) origin(String? entryId, String moduleName) {
     PluginBundle? owner;
     for (final b in bundles) {
@@ -1116,13 +1121,11 @@ String? chineseText(LocalizedText? text) {
       }
       return (source: null, bundle: null, version: null);
     }
-    final title = owner.meta?.title?.resolve('zh');
+    final title = owner.meta?.title?.resolve(language);
     final name =
         _bundleNames[owner.name] ?? (title == null || title == owner.name ? shortModuleName(owner.name) : title);
     return (source: name, bundle: owner.name, version: owner.version);
   }
-
-  String titleOf(PluginDisplayMeta? meta, String moduleName) => chineseText(meta?.title) ?? shortModuleName(moduleName);
 
   final providedBy = <String, List<String>>{};
   for (final preset in inventory.presets) {
@@ -1137,12 +1140,13 @@ String? chineseText(LocalizedText? text) {
     for (final e in inventory.entries)
       () {
         final from = origin(e.entryId, e.moduleName);
+        final title = label(e.meta?.title);
         return InventoryItem(
           entryId: e.entryId,
           moduleName: e.moduleName,
-          title: titleOf(e.meta, e.moduleName),
-          description: chineseText(e.meta?.description),
-          system: chineseText(e.meta?.title) == null,
+          title: title ?? shortModuleName(e.moduleName),
+          description: label(e.meta?.description),
+          system: title == null,
           icon: e.meta?.icon,
           status: inventoryStatus(enabled: e.enabled, fiberPhase: e.fiberPhase),
           source: from.source,
@@ -1159,12 +1163,13 @@ String? chineseText(LocalizedText? text) {
         for (final row in preset.rows)
           () {
             final from = origin(row.entryId == null ? null : 'include:${row.entryId}', row.moduleName);
+            final title = label(row.meta?.title);
             return InventoryItem(
               entryId: row.entryId ?? row.moduleName,
               moduleName: row.moduleName,
-              title: titleOf(row.meta, row.moduleName),
-              description: chineseText(row.meta?.description),
-              system: chineseText(row.meta?.title) == null,
+              title: title ?? shortModuleName(row.moduleName),
+              description: label(row.meta?.description),
+              system: title == null,
               icon: row.meta?.icon,
               status: inventoryStatus(enabled: row.enabled, fiberPhase: row.fiberPhase, conditional: row.conditional),
               source: from.source,
@@ -1196,7 +1201,8 @@ class InventorySnapshot {
 /// refreshed on plugin changes. Null while not connected.
 final pluginInventoryProvider = FutureProvider.autoDispose<InventorySnapshot?>((ref) async {
   final conn = ref.watch(activeConnectionProvider.select((c) => c.value));
-  if (conn == null) return null;
+  if (conn == null || (conn.isThisComputer && !conn.hasDsh)) return null;
+  final locale = ref.watch(nativeLocaleProvider);
   final client = conn.client;
   final sub = client.pluginManagerEvents.listen((event) {
     if (event is PluginManagerChangedEvent) ref.invalidateSelf();
@@ -1220,6 +1226,6 @@ final pluginInventoryProvider = FutureProvider.autoDispose<InventorySnapshot?>((
     }
   }
   final bundles = await ref.watch(installedPluginsProvider.future).catchError((Object _) => null) ?? const [];
-  final items = inventoryItems(inventory, bundles);
+  final items = inventoryItems(inventory, bundles, locale: locale);
   return InventorySnapshot(inventory: inventory, global: items.global, presets: items.presets);
 }, retry: (_, _) => null);

@@ -125,27 +125,112 @@ void main() {
     expect(alerts.single.endSeq, 15);
   });
 
-  test('external cold probes are capped to the 5 newest sessions', () async {
-    final source = FakeAlertSource()
-      ..sessions = [
-        for (var i = 0; i < 8; i++)
-          externalColdSession('ext-$i', updatedAt: DateTime.utc(2026, 12, 18, 9, i)),
-      ];
-    final alerts = <ChatAlert>[];
-    final tracker = HostAlertTracker(
-      host: const HostRef.computer('pc-win'),
-      source: source,
-      onAlert: alerts.add,
-      onWithdraw: (_, _, _) {},
-      onSessionGone: (_, _) {},
-      announceDelay: Duration.zero,
-      externalPollInterval: Duration.zero,
-    )..start();
-    addTearDown(tracker.dispose);
+  group('external Desktop probe rotation', () {
+    late FakeAlertSource source;
+    late HostAlertTracker tracker;
+    late List<ChatAlert> alerts;
 
-    await settle();
-    expect(source.lastTurnCalls.toSet(), {'ext-7', 'ext-6', 'ext-5', 'ext-4', 'ext-3'});
-    expect(alerts, isEmpty);
+    SessionSummary cold(int i, {int? minute}) =>
+        externalColdSession('ext-$i', updatedAt: DateTime.utc(2026, 12, 18, 9, minute ?? i));
+
+    Future<void> checkPoll(Set<String> expected) async {
+      source.lastTurnCalls.clear();
+      await tracker.resync();
+      await settle();
+      expect(source.lastTurnCalls, unorderedEquals(expected));
+    }
+
+    setUp(() async {
+      source = FakeAlertSource()..sessions = [for (var i = 0; i < 8; i++) cold(i)];
+      for (var i = 0; i < 8; i++) {
+        source.outcomes['ext-$i'] = outcome(10 + i, 'completed', reply: 'Historical $i');
+      }
+      alerts = [];
+      tracker = HostAlertTracker(
+        host: const HostRef.computer('pc-win'),
+        source: source,
+        onAlert: alerts.add,
+        onWithdraw: (_, _, _) {},
+        onSessionGone: (_, _) {},
+        announceDelay: Duration.zero,
+        externalPollInterval: Duration.zero,
+      )..start();
+      addTearDown(tracker.dispose);
+      await settle();
+      expect(source.lastTurnCalls, unorderedEquals({'ext-7', 'ext-6', 'ext-5', 'ext-4', 'ext-3'}));
+      expect(alerts, isEmpty);
+    });
+
+    test('five reads per poll still catch a fresh reply with a frozen timestamp below the top five', () async {
+      const hottest = {'ext-7', 'ext-6', 'ext-5', 'ext-4'};
+      for (final i in [2, 1, 0]) {
+        source.sessions = [for (var j = 7; j >= 0; j--) cold(j)];
+        await checkPoll({...hottest, 'ext-$i'});
+        expect(alerts, isEmpty, reason: 'first read of ext-$i only establishes its baseline');
+      }
+      source.outcomes['ext-0'] = outcome(99, 'completed', reply: 'Fresh desktop reply');
+      for (var sweep = 0; sweep < 2; sweep++) {
+        for (final i in [3, 2, 1, 0]) {
+          source.sessions = [for (var j = 0; j < 8; j++) cold(j)];
+          await checkPoll({...hottest, 'ext-$i'});
+        }
+        expect(alerts.single.sessionId, 'ext-0');
+        expect(alerts.single.endSeq, 99);
+      }
+    });
+
+    test('refreshing timestamps for the whole list does not bypass the budget or replay old replies', () async {
+      for (var i = 0; i < 3; i++) {
+        source.sessions = [for (var j = 0; j < 8; j++) cold(j, minute: (i + 1) * 10 + j)];
+        await checkPoll({'ext-7', 'ext-6', 'ext-5', 'ext-4', 'ext-${2 - i}'});
+        expect(alerts, isEmpty);
+      }
+    });
+
+    test('a second computer with matching session IDs seeds its own queue and reply sequences', () async {
+      const hottest = {'ext-7', 'ext-6', 'ext-5', 'ext-4'};
+      await checkPoll({...hottest, 'ext-2'});
+      final other = FakeAlertSource()
+        ..sessions = source.sessions
+        ..outcomes['ext-7'] = outcome(99, 'completed', reply: 'Already seen on another host');
+      final otherTracker = HostAlertTracker(
+        host: const HostRef.computer('pc-other'),
+        source: other,
+        onAlert: alerts.add,
+        onWithdraw: (_, _, _) {},
+        onSessionGone: (_, _) {},
+        externalPollInterval: Duration.zero,
+      )..start();
+      addTearDown(otherTracker.dispose);
+      await settle();
+      expect(other.lastTurnCalls, unorderedEquals({...hottest, 'ext-3'}));
+      expect(alerts, isEmpty);
+
+      source.outcomes['ext-7'] = outcome(99, 'completed', reply: 'New on the original host');
+      await checkPoll({...hottest, 'ext-1'});
+      expect(alerts.single.host, const HostRef.computer('pc-win'));
+      expect(alerts.single.endSeq, 99);
+    });
+
+    test('rank and membership changes skip retired IDs and reconnect starts at the newest five', () async {
+      source.sessions = [
+        cold(0, minute: 10),
+        cold(1),
+        session('ext-2', title: 'Opened', updatedAt: DateTime.utc(2026, 12, 18, 9, 2)),
+        for (var i = 3; i <= 6; i++) cold(i),
+      ];
+      const hottest = {'ext-0', 'ext-6', 'ext-5', 'ext-4'};
+      await checkPoll({...hottest, 'ext-1'});
+      expect(alerts, isEmpty, reason: 'promotion before the first read must not announce a historical turn');
+      await checkPoll({...hottest, 'ext-3'});
+      source.lastTurnCalls.clear();
+      source.emit(const HostReadyEvent('next-generation', '/root'));
+      await settle();
+      expect(source.lastTurnCalls, unorderedEquals({...hottest, 'ext-3'}));
+      expect(alerts, isEmpty);
+      await checkPoll({...hottest, 'ext-1'});
+      expect(alerts, isEmpty);
+    });
   });
 
   test('periodic poll does not interrupt an in-flight live lastTurn or downgrade freshness to reconciled', () async {

@@ -19,24 +19,46 @@ void main() {
   group('EasedKeyboardInset', () {
     late MediaQueryData seen;
 
-    Future<void> pump(WidgetTester tester, double keyboard, {bool still = false}) => tester.pumpWidget(
-      MediaQuery(
-        data: MediaQueryData(
-          viewInsets: EdgeInsets.only(bottom: keyboard),
-          viewPadding: const EdgeInsets.only(top: 30, bottom: 20),
-          padding: EdgeInsets.only(top: 30, bottom: keyboard > 0 ? 0 : 20),
-          disableAnimations: still,
-        ),
-        child: EasedKeyboardInset(
-          child: Builder(
-            builder: (context) {
-              seen = MediaQuery.of(context);
-              return const SizedBox();
-            },
+    Future<void> pump(WidgetTester tester, double keyboard, {bool still = false, TextEditingController? composer}) =>
+        tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              viewInsets: EdgeInsets.only(bottom: keyboard),
+              viewPadding: const EdgeInsets.only(top: 30, bottom: 20),
+              padding: EdgeInsets.only(top: 30, bottom: keyboard > 0 ? 0 : 20),
+              disableAnimations: still,
+            ),
+            child: EasedKeyboardInset(
+              composer: composer,
+              child: Builder(
+                builder: (context) {
+                  seen = MediaQuery.of(context);
+                  return const SizedBox();
+                },
+              ),
+            ),
           ),
-        ),
-      ),
-    );
+        );
+
+    testWidgets('Android follows IME frames but eases a candidate bar shrinking after text commits', (tester) async {
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      Future<void> keyboard(double height) => pump(tester, height, composer: controller);
+      for (final height in [0.0, 120.0, 250.0, 360.0]) {
+        await keyboard(height);
+        expect(seen.viewInsets.bottom, height);
+      }
+      controller.value = const TextEditingValue(text: 'ni', composing: TextRange(start: 0, end: 2));
+      controller.text = '你';
+      await keyboard(312);
+      expect(seen.viewInsets.bottom, 360);
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(seen.viewInsets.bottom, inExclusiveRange(312, 360));
+      await tester.pumpAndSettle();
+      expect(seen.viewInsets.bottom, 312);
+      await keyboard(0);
+      expect(seen.viewInsets.bottom, 0);
+    });
 
     testWidgets('a one-shot report eases up and back', (tester) async {
       await pump(tester, 0);
@@ -171,7 +193,10 @@ void main() {
     });
 
     test('counts for nothing upright, or when it is not a cutout', () {
-      expect(MirroredSideInsets.cutoutInset(on(const Size(400, 800), [cutout(const Rect.fromLTRB(180, 10, 220, 50))])), 0);
+      expect(
+        MirroredSideInsets.cutoutInset(on(const Size(400, 800), [cutout(const Rect.fromLTRB(180, 10, 220, 50))])),
+        0,
+      );
       final fold = DisplayFeature(
         bounds: const Rect.fromLTRB(10, 0, 50, 400),
         type: DisplayFeatureType.hinge,

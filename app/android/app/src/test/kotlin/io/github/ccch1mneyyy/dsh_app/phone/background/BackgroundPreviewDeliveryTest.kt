@@ -39,6 +39,24 @@ class BackgroundPreviewDeliveryTest {
         assertNull(state.accept("protected", 42, 0, 0, null))
     }
 
+    @Test fun onlyKnownCaptureReasonsReachTheUnavailablePreview() {
+        val delivery = BackgroundPreviewDelivery()
+        delivery.reset(7)
+        for ((index, reason) in listOf("blackFrame", "frameTooLarge", "captureFailed").withIndex()) {
+            val event = delivery.accept("unavailable", index.toLong(), 2, 1, byteArrayOf(4), reason)!!
+            assertEquals(reason, event["reason"])
+            assertEquals("unavailable", event["state"])
+            assertNull(event["imageBytes"])
+            assertEquals(0, event["width"])
+            assertEquals(0, event["height"])
+            assertNull(delivery.initial(8)["reason"])
+        }
+        assertNull(delivery.failure()!!["reason"])
+        assertNull(delivery.failure())
+        assertNull(delivery.accept("unavailable", 5, 0, 0, null, "private detail")!!["reason"])
+        assertNull(delivery.accept("protected", 6, 0, 0, null, "blackFrame")!!["reason"])
+    }
+
     @Test fun clearingEventsCarryNoPixelsOrGeometryEvenWhenTheReplyIncludesThem() {
         for (cleared in listOf("protected", "unavailable", "waiting", "off")) {
             val delivery = BackgroundPreviewDelivery()

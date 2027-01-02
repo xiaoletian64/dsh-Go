@@ -263,6 +263,7 @@ class OverviewFooter extends StatelessWidget {
             duration: duration,
             switchInCurve: AppMotion.std,
             switchOutCurve: AppMotion.std,
+            transitionBuilder: statusFade,
             layoutBuilder: (current, previous) =>
                 Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
             child: Text(text, key: ValueKey(text), maxLines: 1, overflow: TextOverflow.ellipsis),

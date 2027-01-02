@@ -10,6 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AgentHub } from '../agent-host/lib/agents/hub.js';
+import { createAgentCommands } from '../agent-host/lib/agents/commands.js';
 import { createAgentRoutes, serve } from '../agent-host/lib/agents/routes.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -28,6 +29,7 @@ function controls(calls) {
     commands: { list: async () => [{ name: 'review', description: 'Review a diff', argumentHint: '<pr>' }, { name: 'init' }] },
     compact: { run: async () => { calls.push(['compact']); } },
     init: { run: async () => { calls.push(['init']); } },
+    rateLimits: { refresh: async () => { calls.push(['refresh-limits']); } },
     context: { usage: async detail => { calls.push(['context', detail]); return { used: 10, max: 100, categories: [] }; } },
     tasks: {
       stop: async taskId => { calls.push(['task-stop', taskId]); return true; },
@@ -100,6 +102,64 @@ function hubWith(fake, options = {}) {
   const hub = new AgentHub({ dataRoot, load: async () => fake.module, ...options });
   return { hub, cleanup: async () => { await hub.dispose(); rmSync(dataRoot, { recursive: true, force: true }); } };
 }
+
+test('model menu survives restart without opening a session, inheriting defaults or exposing its commands', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-menu-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const folder of ['agent-host', 'bridge/dsh-go-bridge']) {
+    const { AgentHub: Hub } = await import('../' + folder + '/lib/agents/hub.js');
+    const fake = fakeModule();
+    const dataRoot = join(root, folder);
+    const make = () => new Hub({ dataRoot, load: async () => fake.module });
+    const before = make();
+    try {
+      const key = await before.start({ backendId: 'codex', target: { kind: 'create', cwd: '/w' } });
+      const { capabilities } = fake.opened[0];
+      capabilities.models.list = async () => [{ id: 'm1', label: 'One', group: 'basic', secret: 'omit me' }];
+      capabilities.modes = { list: () => [{ id: 'plan', label: 'Plan' }], current: () => 'plan' };
+      await before.capabilities(key);
+      const read = () => createAgentCommands(before)['model-menu']({ backend: 'codex' });
+      assert.deepEqual((await read()).models, { options: [{ id: 'm1', label: 'One', group: 'basic' }] });
+      capabilities.models.list = async () => { throw new Error('offline'); };
+      await before.capabilities(key);
+      assert.equal((await read()).models.options[0].id, 'm1');
+      capabilities.models.list = async () => [{ id: 'm2', label: 'Two' }];
+      await before.capabilities(key, { refreshModels: true });
+    } finally { await before.dispose(); }
+    const after = make();
+    try {
+      const { createAgentCommands: commands } = await import('../' + folder + '/lib/agents/commands.js');
+      const read = backend => commands(after)['model-menu']({ backend });
+      const menu = await read('codex');
+      assert.deepEqual(Object.keys(menu).sort(), ['effort', 'models', 'modes']);
+      assert.deepEqual(menu.models, { options: [{ id: 'm2', label: 'Two' }] });
+      assert.equal(menu.modes.options[0].id, 'plan');
+      assert.deepEqual(menu.effort.levels.map(o => o.id), ['low', 'high']);
+      for (const group of Object.values(menu)) assert.equal('current' in group, false);
+      assert.deepEqual(await read('acp:agy'), {});
+      await after.setBackendPath('codex', process.execPath);
+      assert.deepEqual(await read('codex'), {});
+      await after.setBackendPath('codex', null);
+      assert.equal((await read('codex')).models.options[0].id, 'm2');
+      assert.equal(fake.opened.length, 1);
+    } finally { await after.dispose(); }
+  }
+});
+
+test('model menu does not relabel a session when the CLI changes during open', async () => {
+  const fake = fakeModule();
+  const { hub, cleanup } = hubWith(fake);
+  try {
+    const backend = fake.module.codexBackend, open = backend.open;
+    backend.open = async (...args) => {
+      await hub.setBackendPath('codex', process.execPath);
+      return open(...args);
+    };
+    const key = await hub.start({ backendId: 'codex', target: { kind: 'create', cwd: '/w' } });
+    await hub.capabilities(key);
+    assert.deepEqual(await hub.modelMenu('codex'), {});
+  } finally { await cleanup(); }
+});
 
 test('list reports every backend with its detection and the Claude SDK install offer', async () => {
   const { hub, cleanup } = hubWith(fakeModule());
@@ -281,6 +341,25 @@ test('capabilities report effort levels, commands and which session controls exi
   } finally { await cleanup(); }
 });
 
+test('an explicit model refresh asks the backend again and reports failures without breaking attachment', async () => {
+  const fake = fakeModule();
+  const { hub, cleanup } = hubWith(fake);
+  try {
+    const socket = new FakeSocket();
+    serve(socket, hub);
+    const { key } = (await socket.request({ id: 1, op: 'open', backend: 'codex', target: { kind: 'create', cwd: '/w' } })).result;
+    const models = fake.opened[0].capabilities.models;
+    models.list = async ({ refresh } = {}) => refresh ? [{ id: 'new', label: 'Fresh' }] : [];
+    const query = { op: 'capabilities', key, refreshModels: true };
+    assert.deepEqual((await socket.request({ id: 2, ...query })).result.models.options, [{ id: 'new', label: 'Fresh' }]);
+    models.list = async () => { throw new Error('private provider error'); };
+    const failed = await socket.request({ id: 3, ...query });
+    assert.equal(failed.error.code, 'model-list-failed');
+    assert.doesNotMatch(JSON.stringify(failed), /private provider error/);
+    assert.deepEqual((await socket.request({ id: 4, op: 'capabilities', key })).result.models.options, []);
+  } finally { await cleanup(); }
+});
+
 test('the channel relays each session control, and a session without it answers unsupported', async () => {
   const fake = fakeModule();
   const { hub, cleanup } = hubWith(fake);
@@ -298,18 +377,19 @@ test('the channel relays each session control, and a session without it answers 
     assert.equal((await call({ op: 'effort', key })).error.code, 'bad-request');
     assert.deepEqual((await call({ op: 'compact', key })).result, {});
     assert.deepEqual((await call({ op: 'init', key })).result, {});
+    assert.deepEqual((await call({ op: 'refresh-limits', key })).result, {});
     assert.deepEqual((await call({ op: 'context', key })).result, { used: 10, max: 100, categories: [] });
     assert.deepEqual((await call({ op: 'task-stop', key, taskId: 't1' })).result, { stopped: true });
     assert.deepEqual((await call({ op: 'task-output', key, taskId: 't1' })).result, { text: 'tail of t1' });
     assert.equal((await call({ op: 'task-stop', key })).error.code, 'bad-request');
     assert.deepEqual((await call({ op: 'account', key })).result, { subscription: 'pro', provider: 'anthropic' });
     assert.deepEqual((await call({ op: 'commands', key })).result.commands.map(c => c.name), ['review', 'init']);
-    assert.deepEqual(session.calls, [['effort', 'high'], ['effort', null], ['compact'], ['init'], ['context', 'summary'], ['task-stop', 't1']]);
+    assert.deepEqual(session.calls, [['effort', 'high'], ['effort', null], ['compact'], ['init'], ['refresh-limits'], ['context', 'summary'], ['task-stop', 't1']]);
     session.capabilities.tasks = { stop: async () => false };
     assert.deepEqual((await call({ op: 'task-output', key, taskId: 't1' })).result, { text: null });
 
     const bare = (await call({ op: 'open', backend: 'acp:agy', target: { kind: 'create', cwd: '/w' } })).result.key;
-    for (const message of [{ op: 'effort', effort: 'high' }, { op: 'compact' }, { op: 'init' }, { op: 'context' }, { op: 'task-stop', taskId: 't1' }, { op: 'task-output', taskId: 't1' }, { op: 'account' }]) {
+    for (const message of [{ op: 'effort', effort: 'high' }, { op: 'compact' }, { op: 'init' }, { op: 'refresh-limits' }, { op: 'context' }, { op: 'task-stop', taskId: 't1' }, { op: 'task-output', taskId: 't1' }, { op: 'account' }]) {
       assert.equal((await call({ ...message, key: bare })).error?.code, 'unsupported', message.op);
     }
     assert.deepEqual((await call({ op: 'commands', key: bare })).result, { commands: [] });
@@ -385,7 +465,17 @@ rl.on('line', line => {
   const m = JSON.parse(line)
   if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } })
   if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 'acp-1' } })
+  const configOptions = model => [
+    { id: 'model', category: 'model', type: 'select', currentValue: model, options: [
+      { group: 'route-a', name: 'Primary', options: [{ value: 'large', name: 'Large', description: 'Long tasks' }] },
+      { group: 'route-b', name: 'Backup', options: [{ value: 'small', name: 'Small' }] },
+      { value: 'plain', name: 'Plain' },
+    ] },
+    ...(model === 'small' ? [] : [{ id: 'thinking', category: 'thought_level', type: 'select', currentValue: 'focus', options: [{value: 'focus', name: 'Focused'}] }]),
+  ]
+  if (m.method === 'session/set_config_option') return send({ id: m.id, result: { configOptions: configOptions(m.params.value) } })
   if (m.method === 'session/prompt') {
+    send({ method: 'session/update', params: { sessionId: 'acp-1', update: { sessionUpdate: 'config_option_update', configOptions: configOptions('large') } } })
     send({ method: 'session/update', params: { sessionId: 'acp-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'pong: ' + m.params.prompt[0].text } } } })
     return send({ id: m.id, result: { stopReason: 'end_turn' } })
   }
@@ -416,6 +506,17 @@ rl.on('line', line => {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.deepEqual(message?.blocks, [{ type: 'text', text: 'pong: ping' }]);
+    const caps = await socket.request({ id: 3, op: 'capabilities', key });
+    assert.deepEqual(caps.result.models.options, [
+      { id: 'large', label: 'Large', description: 'Long tasks', group: 'route-a', groupName: 'Primary' },
+      { id: 'small', label: 'Small', group: 'route-b', groupName: 'Backup' },
+      { id: 'plain', label: 'Plain' },
+    ]);
+    assert.equal(caps.result.effort.current, 'focus');
+    const switched = await socket.request({ id: 4, op: 'model', key, model: 'small' });
+    assert.equal(switched.result.kind, 'switched');
+    assert.equal(switched.result.effort, null, 'an ACP switch can drop the old model’s reasoning levels');
+
   } finally {
     await hub.dispose();
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* the agent may still hold its cwd on Windows */ }

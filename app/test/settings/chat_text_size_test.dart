@@ -55,6 +55,47 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
   });
 
+  testWidgets('assistant avatar size and process detail preferences restore independently', (tester) async {
+    final container = await _pump(tester);
+    final settings = container.read(settingsProvider.notifier);
+    expect(container.read(settingsProvider).assistantAvatarSize, 24);
+    expect(container.read(settingsProvider).assistantStyle, ThemeAssistantStyle.plain);
+    expect(container.read(settingsProvider).expandProcessDetails, isFalse);
+    expect(container.read(settingsProvider).translateOnExpand, isFalse);
+    expect(container.read(settingsProvider).keepFoldedReplies, isFalse);
+    expect(container.read(settingsProvider).jumpToReplyStart, isFalse);
+    expect(container.read(settingsProvider).hideInlineThinking, isFalse);
+    expect(container.read(settingsProvider).liveProcessCount, 7);
+    expect(container.read(settingsProvider).foldAfterLines, 0);
+    await settings.setAssistantAvatarSize(46);
+    await settings.setAssistantStyle(ThemeAssistantStyle.leftRule);
+    await settings.setChatFollowWindow(true);
+    await settings.setKeepFoldedReplies(true);
+    await settings.setJumpToReplyStart(true);
+    await settings.setHideInlineThinking(true);
+    await settings.setLiveProcessCount(0);
+    await settings.setFoldAfterLines(8);
+    await settings.setFoldCompletedTurns(false);
+    await settings.setExpandProcessDetails(true);
+    await settings.setTranslateOnExpand(true);
+    await settings.setChatTextScale(1.15);
+    container.invalidate(settingsProvider);
+    await tester.pumpAndSettle();
+    final restored = container.read(settingsProvider);
+    expect(restored.expandProcessDetails, isTrue);
+    expect(restored.translateOnExpand, isTrue);
+    expect(restored.foldCompletedTurns, isFalse);
+    expect(restored.keepFoldedReplies, isTrue);
+    expect(restored.jumpToReplyStart, isTrue);
+    expect(restored.hideInlineThinking, isTrue);
+    expect(restored.liveProcessCount, 0);
+    expect(restored.foldAfterLines, 8);
+    expect(restored.assistantAvatarSize, 46);
+    expect(restored.assistantStyle, ThemeAssistantStyle.leftRule);
+    expect(restored.chatFollowWindow, isTrue);
+    expect(restored.chatTextScale, 1.15);
+  });
+
   testWidgets('old ratios, limits and malformed preferences load without rewriting the key', (tester) async {
     final container = await _pump(tester);
     final prefs = await SharedPreferences.getInstance();

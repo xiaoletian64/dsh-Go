@@ -152,6 +152,7 @@ private final class CaptureController: UIViewController {
     let output = documents.appendingPathComponent("frames", isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     var names: [String] = []
+    var pool: PetOverlayPictureInPicture.BufferPool?
     let renderer = PetOverlayFrameRenderer { Bundle.main.url(forResource: $0, withExtension: nil) }
     for packID in ["deepy-whale", "whale-girl"] {
       let pack = try renderer.load(packID: packID)
@@ -165,9 +166,14 @@ private final class CaptureController: UIViewController {
             index: animation.frames.count / 2, nextMilliseconds: nil)
           var phone = PetOverlayPhoneTask(id: 1, sessionID: "synthetic", line: "Maps · synthetic task")
           phone.progress = 0.4
-          let image = try renderer.render(state: state, frame: frame, phoneTask: phone,
-            paused: false, nowMilliseconds: 0)
-          guard let png = UIImage(cgImage: image).pngData() else { throw PetOverlayPackFailure() }
+          var encoded: Data?
+          _ = try PetOverlayPictureInPicture.sampleBuffer(
+            size: CGSize(width: 480, height: 318), buffers: &pool) { context in
+            try renderer.render(state: state, frame: frame, phoneTask: phone,
+              paused: false, nowMilliseconds: 0, into: context)
+            if let image = context.makeImage() { encoded = UIImage(cgImage: image).pngData() }
+          }
+          guard let png = encoded else { throw PetOverlayPackFailure() }
           let file = "\(packID)-\(name)-\(size).png"
           try png.write(to: output.appendingPathComponent(file))
           names.append(file)
@@ -184,22 +190,56 @@ private final class CaptureController: UIViewController {
   }
 
   private func verifySampleOrientation() throws {
+    var pool: PetOverlayPictureInPicture.BufferPool?
+    let size = CGSize(width: 4, height: 4)
+    let original = UIGraphicsGetCurrentContext()
+    do {
+      _ = try PetOverlayPictureInPicture.sampleBuffer(size: size, buffers: &pool) { _ in
+        throw PetOverlayPackFailure("fixture_draw")
+      }
+      throw PetOverlayPackFailure("calibration_draw_failure")
+    } catch let error as PetOverlayPackFailure where error.code == "fixture_draw" {
+      guard UIGraphicsGetCurrentContext() === original else { throw PetOverlayPackFailure("calibration_stack") }
+    }
     let format = UIGraphicsImageRendererFormat()
-    format.scale = 1; format.opaque = true; format.preferredRange = .standard
-    let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: format).image { ctx in
+    format.scale = 1
+    format.opaque = true
+    format.preferredRange = .standard
+    let tile = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
       UIColor.red.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
       UIColor.green.setFill(); ctx.fill(CGRect(x: 2, y: 0, width: 2, height: 2))
       UIColor.blue.setFill(); ctx.fill(CGRect(x: 0, y: 2, width: 2, height: 2))
       UIColor.white.setFill(); ctx.fill(CGRect(x: 2, y: 2, width: 2, height: 2))
     }
-    let sample = try PetOverlayPictureInPicture.sampleBuffer(from: image.cgImage!)
-    guard let buffer = CMSampleBufferGetImageBuffer(sample) else { throw PetOverlayPackFailure("calibration_buffer") }
-    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    var rowBytes = 0
+    let sample = try PetOverlayPictureInPicture.sampleBuffer(size: size, buffers: &pool) { ctx in
+      rowBytes = ctx.bytesPerRow
+      tile.draw(in: CGRect(origin: .zero, size: size))
+    }
+    let firstPool = pool?.pool
+    let next = try PetOverlayPictureInPicture.sampleBuffer(size: size, buffers: &pool) { ctx in
+      UIColor.black.setFill(); ctx.fill(CGRect(origin: .zero, size: size))
+    }
+    guard let buffer = CMSampleBufferGetImageBuffer(sample),
+      let other = CMSampleBufferGetImageBuffer(next), buffer !== other, pool?.pool === firstPool,
+      CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else {
+      throw PetOverlayPackFailure("calibration_buffer")
+    }
+    let smaller = CGSize(width: 2, height: 2)
+    let resized = try PetOverlayPictureInPicture.sampleBuffer(size: smaller, buffers: &pool) { ctx in
+      UIColor.white.setFill(); ctx.fill(CGRect(origin: .zero, size: smaller))
+    }
+    guard let changed = CMSampleBufferGetImageBuffer(resized), CVPixelBufferGetWidth(changed) == 2,
+      CVPixelBufferGetHeight(changed) == 2 else { throw PetOverlayPackFailure("calibration_resize") }
+    guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+      throw PetOverlayPackFailure("calibration_lock")
+    }
     defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
     guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else {
       throw PetOverlayPackFailure("calibration_buffer")
     }
     let stride = CVPixelBufferGetBytesPerRow(buffer)
+    guard stride == rowBytes else { throw PetOverlayPackFailure("calibration_stride") }
     let expected: [(Int, Int, [UInt8])] = [
       (0, 0, [0, 0, 255, 255]), (3, 0, [0, 255, 0, 255]),
       (0, 3, [255, 0, 0, 255]), (3, 3, [255, 255, 255, 255]),

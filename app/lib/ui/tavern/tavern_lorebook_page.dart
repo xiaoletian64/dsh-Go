@@ -13,6 +13,8 @@ import '../../l10n/l10n.dart';
 import '../../tavern/tavern_provider.dart';
 import '../common/brief_notice.dart';
 import '../common/discard_guard.dart';
+import '../common/search_capsule.dart';
+import '../files/workspace_browser.dart' show WorkspaceCardSliver;
 import '../features/feature_kit.dart';
 import '../providers/provider_widgets.dart';
 import '../settings/settings_widgets.dart';
@@ -89,7 +91,7 @@ class TavernLorebookPage extends ConsumerWidget {
     final book = ref.watch(tavernCardBookProvider(characterId)).value;
     void open(TavernBookEntry? entry) =>
         unawaited(Navigator.of(context).push(TavernLorebookEntryPage.route(characterId: characterId, entry: entry)));
-    return AppPage.list(
+    return AppPage(
       title: book?.name ?? l10n.tavernLorebook,
       actions: [
         if (book != null && book.entries.isNotEmpty)
@@ -106,33 +108,117 @@ class TavernLorebookPage extends ConsumerWidget {
           onPressed: () => open(null),
         ),
       ],
-      children: [
-        if (book == null)
-          const QuietSpinner()
-        else if (book.entries.isEmpty)
-          Padding(
-            key: const ValueKey('tavern-lore-empty'),
-            padding: const EdgeInsets.fromLTRB(28, 8, 28, 16),
-            child: Text(
-              l10n.tavernLorebookStart,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: DshColors.of(context).textTertiary, height: 1.5),
+      slivers: [
+        TavernBookEntries(
+          entries: book?.entries,
+          library: false,
+          onOpen: open,
+          onEnabled: (index, on) => unawaited(_setEnabled(ref, index, on)),
+        ),
+      ],
+    );
+  }
+}
+
+/// Both book formats retain their original entry index when sorted and filtered.
+class TavernBookEntries extends StatefulWidget {
+  const TavernBookEntries({
+    super.key,
+    required this.entries,
+    required this.library,
+    required this.onOpen,
+    required this.onEnabled,
+  });
+
+  final List<TavernBookEntry>? entries;
+  final bool library;
+  final ValueChanged<TavernBookEntry> onOpen;
+  final void Function(int index, bool enabled) onEnabled;
+
+  @override
+  State<TavernBookEntries> createState() => _TavernBookEntriesState();
+}
+
+class _TavernBookEntriesState extends State<TavernBookEntries> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = widget.entries;
+    if (entries == null) return const SliverToBoxAdapter(child: QuietSpinner());
+    final l10n = context.l10n;
+    final note = Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary, height: 1.5);
+    if (entries.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          key: ValueKey(widget.library ? 'tavern-library-book-empty' : 'tavern-lore-empty'),
+          padding: const EdgeInsets.fromLTRB(28, 8, 28, 16),
+          child: Text(l10n.tavernLorebookStart, style: note),
+        ),
+      );
+    }
+    final query = _search.text.trim();
+    final needle = RegExp(RegExp.escape(query), caseSensitive: false, unicode: true);
+    bool matches(Object? text) => text is String && text.contains(needle);
+    final shown = [
+      for (final (i, row) in entries.indexed)
+        if (query.isEmpty ||
+            matches(row.entry['comment']) ||
+            _strings(row.entry['keys']).any(matches) ||
+            _strings(row.entry['secondary_keys']).any(matches) ||
+            matches(row.entry['content']))
+          (i, row),
+    ];
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SearchCapsule(
+              key: const ValueKey('tavern-entry-search'),
+              controller: _search,
+              hint: l10n.tavernLorebookSearch,
+              onChanged: (_) => setState(() {}),
+              onClear: () => setState(_search.clear),
             ),
-          )
-        else
-          SettingsSection(
-            title: l10n.tavernLorebookEntries(book.entries.length),
-            footer: Text(l10n.tavernLorebookNote),
-            children: [
-              for (final (i, e) in book.entries.indexed)
-                TavernBookEntryRow(
-                  key: ValueKey('tavern-lore-$i'),
-                  entry: e.entry,
-                  onOpen: () => open(e),
-                  onEnabled: (on) => unawaited(_setEnabled(ref, e.index, on)),
-                ),
-            ],
           ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              shown.isEmpty ? l10n.tavernSearchChatNone(_search.text.trim()) : l10n.tavernLorebookEntries(shown.length),
+              style: SettingsSection.titleStyle(context),
+            ),
+          ),
+        ),
+        if (shown.isNotEmpty) ...[
+          WorkspaceCardSliver(
+            key: widget.library ? const ValueKey('tavern-library-book') : null,
+            count: shown.length,
+            itemBuilder: (_, index) {
+              final (i, row) = shown[index];
+              return TavernBookEntryRow(
+                key: ValueKey(widget.library ? 'tavern-library-entry-$i' : 'tavern-lore-$i'),
+                entry: row.entry,
+                onOpen: () => widget.onOpen(row),
+                onEnabled: (on) => widget.onEnabled(row.index, on),
+              );
+            },
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+              child: Text(widget.library ? l10n.tavernLibraryBookNote : l10n.tavernLorebookNote, style: note),
+            ),
+          ),
+        ],
       ],
     );
   }

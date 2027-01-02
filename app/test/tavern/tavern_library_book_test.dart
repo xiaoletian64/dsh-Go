@@ -85,6 +85,38 @@ Future<void> _center(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets('search uses alternate keys and edits the original library row after filtering', (tester) async {
+    final world = jsonDecode(_world) as Map;
+    world['entries']['0']['keysecondary'] = ['Harbor'];
+    final (tavern, id) = await _openBook(tester, jsonEncode(world));
+    final search = find.byKey(const ValueKey('tavern-entry-search'));
+    await tester.enterText(find.descendant(of: search, matching: find.byType(TextField)), ' HARBOR ');
+    await tester.pumpAndSettle();
+    expect(find.text('1 条'), findsOneWidget);
+    expect(find.text('灯塔'), findsNothing);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    final entries = (await _raw(tester, tavern, id))['entries'] as Map;
+    expect(entries['0']['disable'], isTrue);
+    expect(entries['1']['disable'], isFalse);
+    expect(find.byType(Switch), findsOneWidget);
+  });
+
+  testWidgets('large books only build visible rows', (tester) async {
+    await _openBook(tester, jsonEncode({
+      'entries': [
+        for (var i = 0; i < 500; i++)
+          {'comment': 'entry-$i', 'content': 'lore $i', 'keys': ['lookup-$i']},
+      ],
+    }));
+    expect(find.text('500 条'), findsOneWidget);
+    expect(find.byType(Switch).evaluate().length, inInclusiveRange(1, 50));
+    await tester.enterText(find.byType(TextField), 'lookup-499');
+    await tester.pumpAndSettle();
+    expect(find.text('entry-499'), findsOneWidget);
+    expect(find.byType(Switch), findsOneWidget);
+  });
+
   group("ST's own entry and the editor's", () {
     test('turn into each other, enabled the other way round from disable', () {
       final card = tavernNativeToCard((jsonDecode(_world) as Map)['entries']['1'] as Map<String, Object?>);
@@ -231,7 +263,7 @@ void main() {
     await _center(tester, delete);
     await tester.tap(delete);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect((await _raw(tester, tavern, id))['entries'], hasLength(1));
     expect(find.text('1 条'), findsOneWidget);

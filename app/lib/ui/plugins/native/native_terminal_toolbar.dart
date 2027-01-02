@@ -15,10 +15,11 @@ import '../../../plugins/native/native_state.dart';
 import '../../../root/root_terminal_backend.dart' show rootTerminalOwner;
 import '../../../state/agent_backend_state.dart';
 import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
+import '../plugin_widgets.dart' show CodeWell;
 import '../../common/pressable.dart';
 import '../../terminal/terminal_palette.dart';
 import '../../theme/app_icons.dart';
-import '../../theme/theme.dart';
 import 'native_taps.dart' show NativeComposerHost, nativeControlKey, nativeWorkOfProvider, runNativeAction;
 
 /// Characters never permitted inside a plugin terminal command (forbids NUL,
@@ -97,24 +98,11 @@ class _NativeTerminalToolbarState extends ConsumerState<NativeTerminalToolbar> {
       final displayCwd = widget.cwd.trim().isEmpty ? '~' : widget.cwd.trim();
       final ok = await showAppDialog<bool>(
         context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.plugslotsTerminalRunConfirmTitle),
-          content: Text(
-            l10n.plugslotsTerminalRunConfirmBody(pluginTitle, displayCwd, command),
-            style: AppType.mono(size: 13, color: Theme.of(dialog).colorScheme.onSurfaceVariant),
-          ),
-          actions: [
-            TextButton(
-              key: const ValueKey('terminal-run-confirm-cancel'),
-              onPressed: () => Navigator.pop(dialog, false),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              key: const ValueKey('terminal-run-confirm-run'),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(l10n.plugslotsTerminalRunAction),
-            ),
-          ],
+        builder: (_) => ConfirmDialog(
+          title: l10n.plugslotsTerminalRunConfirmTitle,
+          body: l10n.plugslotsTerminalRunConfirmBody(pluginTitle, displayCwd, '').trim(),
+          content: CodeWell(command),
+          action: l10n.plugslotsTerminalRunAction,
         ),
       );
       if (ok != true || !mounted || !widget.canType || !identical(widget.tabOwner, owner)) return;

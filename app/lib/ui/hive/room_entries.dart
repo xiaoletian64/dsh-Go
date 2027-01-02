@@ -90,7 +90,7 @@ List<RoomEntry> roomEntries(HiveRoom room, List<HiveEvent> events) {
   final answers = [
     for (final record in room.view.records)
       if (record.change?['answer'] case final String text when text.trim().isNotEmpty)
-        (id: record.id, time: record.time, text: text.trim()),
+        (id: record.id, time: room.view.replayTime(record), text: text.trim()),
   ];
   // What still waits for an answer stands under the talk, with its choices.
   final open = room.source.watch == null
@@ -108,18 +108,20 @@ List<RoomEntry> roomEntries(HiveRoom room, List<HiveEvent> events) {
     before = time;
   }
 
+  final order = {if (answers.isNotEmpty) for (final (i, record) in room.view.records.indexed) record.id: i};
   void answered(int until) {
-    while (answers.isNotEmpty && answers.first.time <= until) {
+    while (answers.isNotEmpty && order[answers.first.id]! <= until) {
       final answer = answers.removeAt(0);
       goOn(answer.id, answer.time);
       entries.add(RoomAnswered('${answer.id} answer', answer.text));
     }
   }
 
+  final completed = <String>{};
   for (final (index, event) in here.indexed) {
     if (open.contains(event.id)) continue;
-    answered(event.time);
-    goOn(event.id, event.time);
+    if (answers.isNotEmpty) answered(order[event.id] ?? -1);
+    goOn(event.id, event.replayTime);
     final last = entries.lastOrNull;
     final same = switch (last) {
       RoomSaid(event: final before) || RoomAsked(event: final before) =>
@@ -145,21 +147,19 @@ List<RoomEntry> roomEntries(HiveRoom room, List<HiveEvent> events) {
       case HiveEventKind.need:
         entries.add(RoomAsked(event, goesOn: same));
       case HiveEventKind.done:
-        final task = tasks[event.task?.id] ?? event.task;
-        entries.add(
-          task == null
-              ? RoomNote(event)
-              : RoomFinished(
-                  event,
-                  task,
-                  tasks.values.where((each) => each.state == RoomTaskState.done && each.time <= event.time).length,
-                  tasks.length,
-                ),
-        );
+        if (tasks[event.task?.id] case final task?) {
+          completed.add(task.id);
+          entries.add(RoomFinished(event, task, completed.length, tasks.length));
+        } else if (event.task case final archived?) {
+          // The report stays in the conversation, outside the current board's progress.
+          entries.add(RoomFinished(event, archived, 0, 0));
+        } else {
+          entries.add(RoomNote(event));
+        }
       default:
         entries.add(RoomNote(event));
     }
   }
-  answered(1 << 62);
+  answered(order.length);
   return entries;
 }

@@ -170,7 +170,15 @@ extension _ScriptGenerationCommit on _ScriptCoordinator {
         : anchor == null && group == null
         ? _emptyChatState(metadata)
         : engine._stateAt(chat.id, anchor);
-    final history = !stateNeeded || chat == null ? <StoredNode>[] : engine._historyTo(chat.id, anchor);
+    final history = !stateNeeded || chat == null
+        ? <StoredNode>[]
+        : engine._store.promptHistoryTo(
+            chat.id,
+            anchor,
+            limit: null,
+            includeRuntime: true,
+            includeGroup: group != null,
+          );
     final live = chat == null ? null : engine._liveVariables[chat.id];
     final local = !stateNeeded || chat == null
         ? <String, Object?>{}

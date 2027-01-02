@@ -138,7 +138,13 @@ extension _SlashChatEffects on _ScriptCoordinator {
               engine,
               permit,
               () {
-                plan = _ScriptMessagePlan(this, admission.capture, operation, const TavernScriptWriteOptions());
+                plan = _ScriptMessagePlan(
+                  this,
+                  admission.capture,
+                  operation,
+                  const TavernScriptWriteOptions(),
+                  admission.capture.path,
+                );
                 prepare(plan);
                 mutation = plan.commit();
                 // Projection is prepared in the same SQL transaction. A projection

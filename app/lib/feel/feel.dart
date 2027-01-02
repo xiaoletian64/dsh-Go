@@ -12,7 +12,7 @@
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -21,6 +21,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app_platform.dart';
 import 'feel_patterns.dart';
 
 export 'feel_patterns.dart' show Haptic;
@@ -160,22 +161,65 @@ ValueChanged<bool>? feelToggle(ValueChanged<bool>? onChanged) => onChanged == nu
         onChanged(value);
       };
 
+enum TouchStrength {
+  light(.65),
+  standard(1),
+  strong(1.6);
+
+  const TouchStrength(this.scale);
+  final double scale;
+
+  List<Beat> beats(Haptic kind) {
+    // Keep launch, stream texture and notification patterns independent of tap feedback.
+    const touches = {Haptic.tick, Haptic.tap, Haptic.press, Haptic.on, Haptic.off, Haptic.send, Haptic.threshold};
+    if (this == standard || !touches.contains(kind)) return kind.beats;
+    return [for (final b in kind.beats) Beat.swell(b.at, b.swell, min(1.0, b.intensity * scale), b.sharpness)];
+  }
+}
+
 @immutable
 class FeelPrefs {
-  const FeelPrefs({this.haptics = true, this.streamHaptics = true, this.sounds = true, this.launchSound = true});
+  const FeelPrefs({
+    this.haptics = true,
+    this.touchStrength = TouchStrength.standard,
+    this.streamHaptics = true,
+    this.coarseStreamHaptics = false,
+    this.launchHaptics = true,
+    this.sounds = true,
+    this.launchSound = true,
+  });
 
   final bool haptics;
+  final TouchStrength touchStrength;
 
   /// The texture while a reply streams in: its words, paragraphs and tools (under [haptics]).
   final bool streamHaptics;
+
+  /// Older versions wrote streamHaptics even when the motor disabled the
+  /// switch. Only a deliberate choice here enables it on that hardware.
+  final bool coarseStreamHaptics;
+  bool streamEnabled(bool fineMotor) => fineMotor ? streamHaptics : coarseStreamHaptics;
+
+  final bool launchHaptics;
   final bool sounds;
 
   /// The launch screen's sound (under [sounds]).
   final bool launchSound;
 
-  FeelPrefs copyWith({bool? haptics, bool? streamHaptics, bool? sounds, bool? launchSound}) => FeelPrefs(
+  FeelPrefs copyWith({
+    bool? haptics,
+    TouchStrength? touchStrength,
+    bool? streamHaptics,
+    bool? coarseStreamHaptics,
+    bool? launchHaptics,
+    bool? sounds,
+    bool? launchSound,
+  }) => FeelPrefs(
     haptics: haptics ?? this.haptics,
+    touchStrength: touchStrength ?? this.touchStrength,
     streamHaptics: streamHaptics ?? this.streamHaptics,
+    coarseStreamHaptics: coarseStreamHaptics ?? this.coarseStreamHaptics,
+    launchHaptics: launchHaptics ?? this.launchHaptics,
     sounds: sounds ?? this.sounds,
     launchSound: launchSound ?? this.launchSound,
   );
@@ -184,7 +228,10 @@ class FeelPrefs {
 abstract final class Feel {
   static const _channel = MethodChannel('dsh/feel');
   static const _hapticsKey = 'feel.haptics';
+  static const _strengthKey = 'feel.touch_strength';
   static const _streamKey = 'feel.stream_haptics';
+  static const _coarseStreamKey = 'feel.stream_haptics_coarse';
+  static const _launchHapticsKey = 'feel.launch_haptics';
   static const _soundsKey = 'feel.sounds';
   static const _launchKey = 'feel.launch_sound';
 
@@ -277,9 +324,13 @@ abstract final class Feel {
     _probeDone = false;
     try {
       final stored = await SharedPreferences.getInstance();
+      final strength = stored.getString(_strengthKey);
       prefs.value = FeelPrefs(
         haptics: stored.getBool(_hapticsKey) ?? true,
+        touchStrength: TouchStrength.values.where((s) => s.name == strength).firstOrNull ?? TouchStrength.standard,
         streamHaptics: stored.getBool(_streamKey) ?? true,
+        coarseStreamHaptics: stored.getBool(_coarseStreamKey) ?? false,
+        launchHaptics: stored.getBool(_launchHapticsKey) ?? true,
         sounds: stored.getBool(_soundsKey) ?? true,
         launchSound: stored.getBool(_launchKey) ?? true,
       );
@@ -291,11 +342,7 @@ abstract final class Feel {
         _fineMotor.value = _nativeHaptics && (probe?['motor'] == 'composed' || probe?['motor'] == 'tuned');
         _probeDone = true;
         if (_nativeSounds) _watchPending();
-        if (_nativeHaptics) {
-          await _channel.invokeMethod<void>('patterns', {
-            for (final h in Haptic.values) h.name: [for (final b in h.beats) b.wire],
-          });
-        }
+        if (_nativeHaptics) await _sendPatterns();
       } on MissingPluginException {
         return;
       }
@@ -319,9 +366,15 @@ abstract final class Feel {
     await _loadRestSounds();
   }
 
+  static Future<void> _sendPatterns() => _channel.invokeMethod<void>('patterns', {
+    for (final h in Haptic.values) h.name: [for (final b in prefs.value.touchStrength.beats(h)) b.wire],
+  });
+
   static Future<void> set(FeelPrefs value) async {
     if (!value.haptics) _cancelTimedBeats();
+    final strengthChanged = value.touchStrength != prefs.value.touchStrength;
     prefs.value = value;
+    if (strengthChanged && _nativeHaptics) unawaited(_sendPatterns().catchError((Object _) {}));
     if (value.sounds) {
       _restDeferred = false;
       unawaited(_loadAllSounds());
@@ -329,7 +382,10 @@ abstract final class Feel {
     final stored = await SharedPreferences.getInstance();
     await Future.wait([
       stored.setBool(_hapticsKey, value.haptics),
+      stored.setString(_strengthKey, value.touchStrength.name),
       stored.setBool(_streamKey, value.streamHaptics),
+      stored.setBool(_coarseStreamKey, value.coarseStreamHaptics),
+      stored.setBool(_launchHapticsKey, value.launchHaptics),
       stored.setBool(_soundsKey, value.sounds),
       stored.setBool(_launchKey, value.launchSound),
     ]);
@@ -364,8 +420,8 @@ abstract final class Feel {
 
   /// The motor plays faint, quick beats crisply: a linear one (Android's composition primitives or
   /// the maker's tuned clicks, the iPhone's Taptic Engine). HarmonyOS's (Flutter's own feedback)
-  /// counts as one. On a rotor the [Haptic.isFine] ones are left out. Listenable: the probe may
-  /// answer after the settings rows are built.
+  /// counts as one. On a rotor, reply feedback is opt-in and detents stay off.
+  /// Listenable because the probe may answer after the settings rows are built.
   static ValueListenable<bool> get fineMotor => _fineMotor;
 
   /// A long press opening a menu, or picking something up.
@@ -415,7 +471,7 @@ abstract final class Feel {
   });
 
   static void _texture(Haptic kind) {
-    if (!prefs.value.streamHaptics) return;
+    if (!prefs.value.streamEnabled(_fineMotor.value)) return;
     final now = clock.now();
     final last = _lastTexture;
     final gap = kind == Haptic.stream || kind == Haptic.streamCode ? streamGap : breakGap;
@@ -427,13 +483,13 @@ abstract final class Feel {
   static void haptic(Haptic kind) {
     _asked++;
     if (!prefs.value.haptics || !_inFront) return;
-    if (kind.isFine && !_fineMotor.value) return;
+    if (kind == Haptic.detent && !_fineMotor.value) return;
     if (_nativeHaptics) {
       unawaited(_channel.invokeMethod<void>('haptic', kind.name).catchError((Object _) {}));
       return;
     }
     final taps = [
-      for (final beat in kind.beats)
+      for (final beat in prefs.value.touchStrength.beats(kind))
         if (beat.swell == 0) beat,
     ];
     // A swell alone is nothing Flutter's own can play.
@@ -460,7 +516,7 @@ abstract final class Feel {
   }
 
   /// HarmonyOS has no `dsh/feel`: the beats are timed here.
-  static bool _timedBeats = Platform.operatingSystem == 'ohos';
+  static bool _timedBeats = appOperatingSystem == 'ohos';
 
   /// The timed beats still to come, by haptic: [hush] cancels the launch's.
   static final _beatsToCome = <Haptic, List<Timer>>{};
@@ -522,11 +578,11 @@ abstract final class Feel {
       return inTime;
     }
 
-    // The stored choices first (read or not by then, it goes on with what there is).
-    await settled(_prefsLoaded);
+    // If the read runs late, skip the vibration instead of assuming it is enabled.
+    final choicesReady = await settled(_prefsLoaded);
     // Skipped while it waited: the picture it belongs to is gone.
     if (!identical(pending, _pendingLaunch)) return;
-    haptic(Haptic.launch);
+    if ((choicesReady || _prefsLoaded == null) && prefs.value.launchHaptics) haptic(Haptic.launch);
     final ready = prefs.value.launchSound && await settled(_launchReady);
     if (!identical(pending, _pendingLaunch)) return;
     _pendingLaunch = null;
@@ -680,7 +736,7 @@ abstract final class Feel {
     _lifecycle?.dispose();
     _lifecycle = null;
     _prefsLoaded = null;
-    _timedBeats = Platform.operatingSystem == 'ohos';
+    _timedBeats = appOperatingSystem == 'ohos';
     _cancelTimedBeats();
   }
 }

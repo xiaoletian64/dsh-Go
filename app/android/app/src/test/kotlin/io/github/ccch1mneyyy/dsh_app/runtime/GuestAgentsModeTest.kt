@@ -15,6 +15,7 @@ class GuestAgentsModeTest {
             val file = File(root, "root/.dsh/AGENTS.md")
             GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true)
             val original = file.readBytes()
+            assertTrue(file.readText().contains("`/root/.l2s`"))
             assertTrue(file.readText().contains("# 运行环境（DSH 手机版）"))
 
             GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "en")
@@ -25,6 +26,7 @@ class GuestAgentsModeTest {
             assertTrue(english.contains("## Phone control"))
             assertTrue(english.contains("## Local diagnostics"))
             assertTrue(english.contains("Ubuntu 24.04 environment (proot, no root required)"))
+            assertTrue(english.contains("`/root/.l2s`"))
             assertTrue(english.contains("`/sdcard/Download/DSH-Go/`"))
             assertFalse(english.contains("# 运行环境（DSH 手机版）"))
 
@@ -36,6 +38,20 @@ class GuestAgentsModeTest {
 
             GuestSetup.writeAgentsMd(root, phoneStorage = true, phoneControl = true, nativeLocale = "zh-CN")
             assertArrayEquals(original, file.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun cleanupInstructionsCoverLiveHardlinksAndSessionFilesInBothLocales() {
+        val root = kotlin.io.path.createTempDirectory("agents-cleanup").toFile()
+        try {
+            for (locale in listOf("zh-CN", "en")) for (direct in listOf(false, true)) {
+                GuestSetup.writeAgentsMd(root, phoneStorage = false, directEngine = direct, nativeLocale = locale)
+                val text = File(root, "root/.dsh/AGENTS.md").readText()
+                val warning = text.lines().single { it.contains("/root/.l2s") }
+                assertTrue(warning.contains("/root/.dsh/sessions"))
+                assertTrue(warning.contains(if (locale == "en") "rename" else "改名"))
+                assertTrue(warning.contains(if (locale == "en") "chat list" else "对话列表"))
+            }
         } finally { root.deleteRecursively() }
     }
 

@@ -70,6 +70,14 @@ void main() {
       expect(copy('plugin-command', text), isNull);
     });
   }
+  test('compact translates a known result and leaves appended diagnostics verbatim', () {
+    const suffix = '\r\n路径: local\n输入: 12000 tokens';
+    const result = 'Compacted 9 history items (~34000 tokens).';
+    expect(copy('compact', result + suffix), '已压缩 9 条历史记录（约 34K tokens）$suffix');
+    expect(copy('compact', '$result extra$suffix'), isNull);
+    expect(copy('plugin-command', result + suffix), isNull);
+  });
+
   test('goal state has at most three lines and preserves the objective', () {
     for (final phase in ['active', 'paused', 'blocked', 'complete']) {
       final raw =

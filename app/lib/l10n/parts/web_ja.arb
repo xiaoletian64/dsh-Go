@@ -1,7 +1,12 @@
 {
   "webTitle": "DSH Web",
   "webSshAppOnly": "SSHトンネル経由のURLはアプリ内でのみ開けます",
-  "webRelayUnavailable": "DSH Remote経由ではDSH Webを開けません。対象のPC上で開いてください",
+  "webRelayUnavailable": "この環境では DSH Remote 経由で DSH Web を開けません。パソコンで開くか、SSH で接続してください。",
+  "webLegacyEngine": "ウェブエンジンが古い可能性があります。Android システムの WebView を更新するか、ネイティブ画面に戻ってください。",
+  "webCompatibility": "ウェブ表示の互換モード",
+  "webCompatibilityHint": "ページやコンパニオンルームの表示が乱れるときにオン。ページが再読み込みされるので先に下書きを保存してください。部屋は入り直すと反映されます。",
+  "webMissingStructuredClone": "ウェブエンジンが古く（structuredClone なし）、プラグインを読み込めません。Android System WebView を更新してください。",
+  "webWindowsUnavailable": "この PC で DSH Web を開けませんでした。Microsoft Edge WebView2 ランタイムがインストールされているか確認してください。",
   "webSshHost": "SSHホスト",
   "webLocalAppOnly": "ローカルURLには起動トークンが含まれるため、アプリ内でのみ開けます",
   "webEngineStatus": "エンジン状態",
@@ -40,5 +45,16 @@
   "webTargetNewChatFailed": "新しいチャットを作成できませんでした。DSH Webのホームページを表示しています",
   "webTargetPageFailed": "このページを直接開けませんでした。DSH Webのホームページを表示しています",
   "webConnectHostFirst": "「{name}」に未接続です。接続してからDSH Webを開いてください",
-  "webTargetTabMissing": "このタブが見つかりませんでした。対応プラグインが無効になっている可能性があります"
+  "webTargetTabMissing": "このタブが見つかりませんでした。対応プラグインが無効になっている可能性があります",
+  "webSshUnauthorized": "SSH は接続済みですが、Web 版にログインできません。このインスタンスの DSH Web トークンを確認してください。デスクトップの SSH トークンは使えない場合があります。",
+  "webPageBlank": "ページがまだ空白です。再試行するか、ネイティブ画面に戻ってください。",
+  "webMicrophoneUnsupported": "このページではマイクを使えません。ネイティブチャットで音声入力を使ってください。",
+  "webLocalAuthRejected": "ローカルエンジンが Web 版のログインを拒否しました。再起動してお試しください。解決しない場合は、ログインを変更するプラグインを確認してください。",
+  "webPluginImportFailed": "ウェブ版のプラグインを読み込めませんでした。再試行するか、更新を確認してください。",
+  "webReopenPage": "ウェブページを開き直す",
+  "webReopenTitle": "ページを開き直しますか？",
+  "webReopenConfirm": "未送信のテキストや添付ファイルが失われる可能性があります。",
+  "webPluginBootSlow": "ウェブプラグインの読み込みに時間がかかっています。待つか、再試行してください。",
+  "webSidebarBrowser": "内蔵ブラウザを使う",
+  "webSidebarBrowserHint": "サイドバーの URL をアプリ内で開きます（アカウント認証を除く）"
 }

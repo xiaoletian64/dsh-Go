@@ -15,3 +15,10 @@ bool snackBarOnTop(WidgetTester tester, String text) {
   }
   return false;
 }
+
+/// The words of the notice that is up, without its action's.
+String noticeText(WidgetTester tester) => tester
+    .widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)))
+    .map((text) => text.data)
+    .whereType<String>()
+    .first;

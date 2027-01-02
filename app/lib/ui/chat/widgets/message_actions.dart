@@ -41,6 +41,7 @@ class ReplyActionRow extends StatefulWidget {
     required this.text,
     this.onShare,
     this.onReadAloud,
+    this.onPauseReading,
     this.reading = ReadAloudPhase.idle,
     this.onBranch,
     this.branching = false,
@@ -58,6 +59,7 @@ class ReplyActionRow extends StatefulWidget {
 
   /// 「朗读」: reads this reply aloud, or stops it while [reading].
   final VoidCallback? onReadAloud;
+  final VoidCallback? onPauseReading;
 
   /// Where reading this reply aloud is: asking for the voice (转圈), or playing (停止键).
   final ReadAloudPhase reading;
@@ -150,7 +152,9 @@ class _ReplyActionRowState extends State<ReplyActionRow> {
     final onShare = widget.onShare;
     final onBranch = widget.onBranch;
     final onReadAloud = widget.onReadAloud;
+    final onPause = widget.onPauseReading;
     final reading = widget.reading;
+    final paused = reading == ReadAloudPhase.paused;
     final onRegenerate = widget.onRegenerate;
     final onMore = widget.onMore;
     final icons = Row(
@@ -190,15 +194,28 @@ class _ReplyActionRowState extends State<ReplyActionRow> {
             ),
             icon: swap(switch (reading) {
               ReadAloudPhase.idle => const Icon(AppIcons.readAloud, key: ValueKey('read-idle')),
-              ReadAloudPhase.loading => fluid
-                  ? QuietArc(key: const ValueKey('read-loading'), size: 16, color: colors.primary)
-                  : SizedBox.square(
-                      key: const ValueKey('read-loading'),
-                      dimension: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary),
-                    ),
-              ReadAloudPhase.playing => const Icon(AppIcons.stop, key: ValueKey('read-playing')),
+              ReadAloudPhase.loading =>
+                fluid
+                    ? QuietArc(key: const ValueKey('read-loading'), size: 16, color: colors.primary)
+                    : SizedBox.square(
+                        key: const ValueKey('read-loading'),
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary),
+                      ),
+              ReadAloudPhase.playing ||
+              ReadAloudPhase.paused => const Icon(AppIcons.stop, key: ValueKey('read-playing')),
             }),
+          ),
+        if (onPause != null)
+          IconButton(
+            key: const ValueKey('reply-pause-reading'),
+            tooltip: paused ? l10n.speechReadAloudResume : l10n.speechReadAloudPause,
+            onPressed: () {
+              Feel.tap();
+              onPause();
+            },
+            style: style.copyWith(foregroundColor: WidgetStatePropertyAll(colors.primary)),
+            icon: Icon(paused ? AppIcons.play : AppIcons.pause),
           ),
         if (onBranch != null) busyKey(MessageAction.branch, onBranch, widget.branching),
         if (onRegenerate != null) busyKey(MessageAction.regenerate, onRegenerate, widget.regenerating),
@@ -207,20 +224,28 @@ class _ReplyActionRowState extends State<ReplyActionRow> {
       ],
     );
     final trailing = widget.trailing;
+    final row = Row(
+      children: [
+        icons,
+        if (trailing != null) ...[
+          const SizedBox(width: 8),
+          Expanded(
+            child: Align(alignment: Alignment.centerRight, child: trailing),
+          ),
+        ],
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: Bleed(
         horizontal: 8,
-        child: Row(
-          children: [
-            icons,
-            if (trailing != null) ...[
-              const SizedBox(width: 8),
-              Expanded(
-                child: Align(alignment: Alignment.centerRight, child: trailing),
-              ),
-            ],
-          ],
+        child: LayoutBuilder(
+          // Keep a readable width for metrics and plugin notes. On a narrow
+          // phone the footer can use the full line below the actions instead.
+          builder: (_, size) =>
+              size.maxWidth < icons.children.length * _button + (trailing == null ? 0 : 8 + 3 * _button)
+              ? Wrap(children: [...icons.children, ?trailing])
+              : row,
         ),
       ),
     );

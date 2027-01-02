@@ -128,7 +128,7 @@ void main() {
 
       await bench.open();
       expect(find.text('始终免确认？'), findsOneWidget);
-      expect(find.text('打开 App、点按、发送、删除都直接做，不再问你。'), findsOneWidget);
+      expect(find.text('打开 App、点按、发送和删除都会直接执行，不再问你。读不到页面时，坐标手势仍会确认。'), findsOneWidget);
       expect(find.descendant(of: _confirm, matching: find.text('始终免确认')), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
       // The danger colour, with its own text colour.
@@ -158,12 +158,13 @@ void main() {
       expect(store.ids, isEmpty);
     });
 
-    testWidgets('the scrim does not close it', (tester) async {
+    testWidgets('the scrim says no', (tester) async {
       final bench = await _pump(tester, () => RiskNotices.fullAccess);
       await bench.open();
       await tester.tapAt(const Offset(195, 40));
       await tester.pumpAndSettle();
-      expect(_sheet, findsOneWidget);
+      expect(_sheet, findsNothing);
+      expect(bench.results, [false]);
     });
   });
 

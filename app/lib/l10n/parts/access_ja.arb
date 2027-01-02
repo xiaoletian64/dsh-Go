@@ -53,7 +53,6 @@
   "accessRestrictedTitle": "先に制限付き設定を許可してください",
   "accessRestrictedTap": "ユーザー補助で「DSH スマホ操作」をタップし、「制限付き設定」が出たらOKをタップ",
   "accessRestrictedMenu": "アプリ情報で右上の三点メニューをタップし、「制限付き設定を許可」を選択",
-  "accessRestrictedAdvanced": "アプリ情報の「詳細設定」から「制限付き設定を許可」をオンにする",
   "accessRestrictedBack": "ユーザー補助に戻り、「DSH スマホ操作」をオンにする",
   "accessRestrictedHelp": "手順を見る",
   "accessOpenA11y": "ユーザー補助を開く",
@@ -66,7 +65,8 @@
   "accessSummaryLeft": "残り{count}項目がオフ",
   "accessSummaryMessage": "いつでも「設定 › 一般 › システム権限」から追加設定できます",
   "accessFinishFailed": "設定を完了できませんでした",
-  "accessVoiceDownload": "音声モデル（約 {size} MB）はエンジン準備完了後にダウンロードを開始します。進行状況は「設定 › 一般 › 音声入力」で確認できます。",
+  "accessVoiceDownload": "エンジンの準備後に音声モデル（約 {size} MB）をダウンロードします。進行状況は「設定 › 一般 › 音声入力」で確認できます",
   "accessPageTitle": "システム権限",
-  "accessPageSubtitle": "各機能に必要なシステム権限"
+  "accessPageSubtitle": "各機能に必要なシステム権限",
+  "accessRestrictedXiaomi": "HyperOS 4：アプリ情報の ⋮。HyperOS 3：「権限」の ⋮。旧 MIUI は図を参照。"
 }

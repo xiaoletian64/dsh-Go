@@ -1,5 +1,5 @@
 // A card script's UI request shown by the app itself (tavern_interact.dart):
-// /input, /buttons and /popup as the app's own dialogs, /echo as its notice,
+// /input, /buttons and /popup as the app's own sheets, /echo as its notice,
 // /setinput into the composer. Nothing of it is drawn in the card's page.
 
 import 'dart:async';
@@ -9,9 +9,11 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_interact.dart';
 import '../chat/render/markdown_body.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
+import '../common/sheet_title_bar.dart';
+import '../engine_settings/field_sheets.dart' show SheetActions;
 import '../theme/app_icons.dart';
-import '../theme/theme.dart' show DshColors;
 
 /// Shows [kind]'s request with [fields] and answers it once.
 ///
@@ -76,17 +78,18 @@ Future<TavernInteractAnswer> _dialog(
       close();
     }),
   );
-  final answer = await showAppDialog<TavernInteractAnswer>(
-    context: context,
+  final answer = await showAppSheet<TavernInteractAnswer>(
+    context,
+    isScrollControlled: true,
     builder: (dialog) {
       final first = open == null;
       open = dialog;
       // Taken back before it was even drawn: it goes once it is.
       if (first && withdrawn) WidgetsBinding.instance.addPostFrameCallback((_) => close());
       return switch (kind) {
-        TavernInteractKind.input => _InputDialog(fields: f),
-        TavernInteractKind.buttons => _ButtonsDialog(fields: f),
-        _ => _PopupDialog(fields: f),
+        TavernInteractKind.input => _InputSheet(fields: f),
+        TavernInteractKind.buttons => _ButtonsSheet(fields: f),
+        _ => _PopupSheet(fields: f),
       };
     },
   );
@@ -94,35 +97,57 @@ Future<TavernInteractAnswer> _dialog(
   return answer ?? const TavernInteractAnswer(TavernInteractStatus.dismissed);
 }
 
-/// Wider for [TavernInteractFields.wide], taller for [TavernInteractFields.large].
-EdgeInsets _inset(TavernInteractFields f) => f.wide
-    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 24)
-    : const EdgeInsets.symmetric(horizontal: 32, vertical: 24);
+/// The request's sheet: its title, its words, then [below] and the keys; a large one takes at
+/// least half the window.
+class _Frame extends StatelessWidget {
+  const _Frame({super.key, required this.fields, this.below = const [], required this.keys});
 
-Widget _body(BuildContext context, TavernInteractFields f, List<Widget> below) {
-  final height = MediaQuery.sizeOf(context).height;
-  return ConstrainedBox(
-    constraints: BoxConstraints(minHeight: f.large ? height * 0.5 : 0, maxHeight: height * (f.large ? 0.75 : 0.6)),
-    child: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [if (f.shown.isNotEmpty) _words(f), ...below],
+  final TavernInteractFields fields;
+  final List<Widget> below;
+  final Widget keys;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = fields;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (f.title case final title?) SheetTitleBar(title, maxLines: null),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: f.large ? MediaQuery.sizeOf(context).height * 0.5 : 0),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: kSheetGutter),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [if (f.shown.isNotEmpty) _words(f), ...below],
+                  ),
+                ),
+              ),
+            ),
+            Padding(padding: const EdgeInsets.fromLTRB(kSheetGutter, 16, kSheetGutter, 12), child: keys),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
-class _InputDialog extends StatefulWidget {
-  const _InputDialog({required this.fields});
+class _InputSheet extends StatefulWidget {
+  const _InputSheet({required this.fields});
 
   final TavernInteractFields fields;
 
   @override
-  State<_InputDialog> createState() => _InputDialogState();
+  State<_InputSheet> createState() => _InputSheetState();
 }
 
-class _InputDialogState extends State<_InputDialog> {
+class _InputSheetState extends State<_InputSheet> {
   late final _field = TextEditingController(text: widget.fields.defaultValue);
 
   @override
@@ -138,13 +163,13 @@ class _InputDialogState extends State<_InputDialog> {
     final f = widget.fields;
     final l10n = context.l10n;
     final rows = f.large ? f.rows.clamp(8, 20) : f.rows.clamp(1, 12);
-    return AlertDialog(
-      key: const ValueKey('tavern-interact-input'),
-      insetPadding: _inset(f),
-      title: f.title == null ? null : Text(f.title!),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: _body(context, f, [
+    return DiscardGuard(
+      listenable: _field,
+      isDirty: () => _field.text != f.defaultValue,
+      child: _Frame(
+        key: const ValueKey('tavern-interact-input'),
+        fields: f,
+        below: [
           if (f.shown.isNotEmpty) const SizedBox(height: 12),
           TextField(
             key: const ValueKey('tavern-interact-field'),
@@ -155,121 +180,73 @@ class _InputDialogState extends State<_InputDialog> {
             textInputAction: rows == 1 ? TextInputAction.done : TextInputAction.newline,
             onSubmitted: rows == 1 ? (_) => _submit() : null,
           ),
-        ]),
+        ],
+        keys: SheetActions(
+          secondary: OutlinedButton(
+            key: const ValueKey('tavern-interact-cancel'),
+            onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.cancelled)),
+            child: Text(l10n.commonCancel),
+          ),
+          primary: FilledButton(
+            key: const ValueKey('tavern-interact-ok'),
+            onPressed: _submit,
+            child: Text(f.okButton ?? l10n.commonConfirm),
+          ),
+        ),
       ),
-      actions: [
-        TextButton(
-          key: const ValueKey('tavern-interact-cancel'),
-          onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.cancelled)),
-          child: Text(l10n.commonCancel),
-        ),
-        FilledButton(
-          key: const ValueKey('tavern-interact-ok'),
-          onPressed: _submit,
-          child: Text(f.okButton ?? l10n.commonConfirm),
-        ),
-      ],
     );
   }
 }
 
-class _ButtonsDialog extends StatelessWidget {
-  const _ButtonsDialog({required this.fields});
+class _ButtonsSheet extends StatelessWidget {
+  const _ButtonsSheet({required this.fields});
 
   final TavernInteractFields fields;
 
   @override
-  Widget build(BuildContext context) {
-    final f = fields;
-    final labels = f.buttonLabels;
-    return AlertDialog(
-      key: const ValueKey('tavern-interact-buttons'),
-      insetPadding: _inset(f),
-      title: f.title == null ? null : Text(f.title!),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: _body(context, f, [
-          if (f.shown.isNotEmpty) const SizedBox(height: 12),
-          for (final (i, label) in labels.indexed)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: FilledButton.tonal(
-                key: ValueKey('tavern-interact-button-$i'),
-                // A blank label keeps its place: a button as tall as the others.
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
-                onPressed: () =>
-                    Navigator.of(context)
-                        .pop(TavernInteractAnswer(TavernInteractStatus.submitted, buttonIndex: i, label: label)),
-                child: Text(label, textAlign: TextAlign.center),
-              ),
-            ),
-        ]),
-      ),
-      actions: [
-        TextButton(
-          key: const ValueKey('tavern-interact-cancel'),
-          onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.cancelled)),
-          child: Text(context.l10n.commonCancel),
+  Widget build(BuildContext context) => _Frame(
+    key: const ValueKey('tavern-interact-buttons'),
+    fields: fields,
+    below: [
+      if (fields.shown.isNotEmpty) const SizedBox(height: 16),
+      for (final (i, label) in fields.buttonLabels.indexed) ...[
+        if (i > 0) const SizedBox(height: 8),
+        FilledButton.tonal(
+          key: ValueKey('tavern-interact-button-$i'),
+          // A blank label keeps its place: a button as tall as the others.
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(SheetActions.height)),
+          onPressed: () =>
+              Navigator.of(context)
+                  .pop(TavernInteractAnswer(TavernInteractStatus.submitted, buttonIndex: i, label: label)),
+          child: Text(label, textAlign: TextAlign.center),
         ),
       ],
-    );
-  }
-}
-
-class _PopupDialog extends StatelessWidget {
-  const _PopupDialog({required this.fields});
-
-  final TavernInteractFields fields;
-
-  @override
-  Widget build(BuildContext context) {
-    final f = fields;
-    return AlertDialog(
-      key: const ValueKey('tavern-interact-popup'),
-      insetPadding: _inset(f),
-      title: f.title == null ? null : Text(f.title!),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: Scrollbar(thumbVisibility: f.scroll && f.large, child: _body(context, f, const [])),
-      ),
-      actions: [
-        FilledButton(
-          key: const ValueKey('tavern-interact-ok'),
-          onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.submitted)),
-          child: Text(f.okButton ?? context.l10n.commonConfirm),
-        ),
-      ],
-    );
-  }
-}
-
-/// [theme] for Markdown on the notice's ground (the inverse surface): it
-/// draws in onSurface, which there is the ground's own tone; its code wells,
-/// table headers and highlighting take the other brightness's, made for that text.
-ThemeData _onNotice(ThemeData theme) {
-  final scheme = theme.colorScheme;
-  final dsh = theme.extension<DshColors>()!;
-  final dark = theme.brightness == Brightness.dark;
-  final other = dark ? DshColors.light : DshColors.dark;
-  return theme.copyWith(
-    // The notice's ground is the other brightness's: code blocks pick their
-    // highlighting by it.
-    brightness: dark ? Brightness.light : Brightness.dark,
-    colorScheme: scheme.copyWith(
-      onSurface: scheme.onInverseSurface,
-      onSurfaceVariant: scheme.onInverseSurface,
-      primary: scheme.inversePrimary,
-    ),
-    extensions: [
-      for (final e in theme.extensions.values)
-        if (e is! DshColors) e,
-      dsh.copyWith(
-        codeWellBg: other.codeWellBg,
-        codeWellHeader: other.codeWellHeader,
-        codeWellFg: other.codeWellFg,
-        codeWellBorder: other.codeWellBorder,
-      ),
     ],
+    keys: TextButton(
+      key: const ValueKey('tavern-interact-cancel'),
+      style: TextButton.styleFrom(minimumSize: const Size.fromHeight(SheetActions.height)),
+      onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.cancelled)),
+      child: Text(context.l10n.commonCancel),
+    ),
+  );
+}
+
+class _PopupSheet extends StatelessWidget {
+  const _PopupSheet({required this.fields});
+
+  final TavernInteractFields fields;
+
+  @override
+  Widget build(BuildContext context) => _Frame(
+    key: const ValueKey('tavern-interact-popup'),
+    fields: fields,
+    keys: SheetActions(
+      primary: FilledButton(
+        key: const ValueKey('tavern-interact-ok'),
+        onPressed: () => Navigator.of(context).pop(const TavernInteractAnswer(TavernInteractStatus.submitted)),
+        child: Text(fields.okButton ?? context.l10n.commonConfirm),
+      ),
+    ),
   );
 }
 
@@ -279,7 +256,6 @@ Future<TavernInteractAnswer> _echo(BuildContext context, TavernInteractFields f,
   final messenger = ScaffoldMessenger.maybeOf(context);
   final text = f.shown;
   if (messenger == null) return const TavernInteractAnswer(TavernInteractStatus.cancelled);
-  // Marked by its shape: on the notice's dark ground a coloured mark reads poorly.
   final icon = switch (f.severity) {
     'error' => AppIcons.error,
     'warning' => AppIcons.warning,
@@ -298,7 +274,7 @@ Future<TavernInteractAnswer> _echo(BuildContext context, TavernInteractFields f,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, size: 18, color: DefaultTextStyle.of(bar).style.color),
+              Icon(icon, size: 18, color: Theme.of(bar).colorScheme.onSurface),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -306,13 +282,7 @@ Future<TavernInteractAnswer> _echo(BuildContext context, TavernInteractFields f,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (f.title != null) Text(f.title!, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    if (text.isNotEmpty)
-                      f.markdown
-                          ? Theme(
-                              data: _onNotice(Theme.of(bar)),
-                              child: MarkdownBody(text: text, selectable: false),
-                            )
-                          : Text(text),
+                    if (text.isNotEmpty) f.markdown ? MarkdownBody(text: text, selectable: false) : Text(text),
                   ],
                 ),
               ),

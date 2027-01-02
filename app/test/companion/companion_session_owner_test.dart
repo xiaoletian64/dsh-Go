@@ -144,7 +144,7 @@ class _Room {
     container = ProviderContainer(
       overrides: [
         activeHostProvider.overrideWith(() => host),
-        activeConnectionProvider.overrideWith((ref) => AsyncData(connections[ref.watch(activeHostProvider)])),
+        activeConnectionProvider.overrideWith((ref) => connectionState ?? AsyncData(connections[ref.watch(activeHostProvider)])),
         sessionsProvider.overrideWith(_Lists.new),
         workspacesProvider.overrideWith(_Workspaces.new),
         workspacePrefsProvider.overrideWith(() => selection),
@@ -167,6 +167,7 @@ class _Room {
   final selection = _Selection();
   final phone = _Phone();
   final connections = <HostRef, HostConnection>{};
+  AsyncValue<HostConnection?>? connectionState;
   final clients = <DshClient>[];
   late final ProviderContainer container;
   CompanionSessions get sessions => container.read(companionSessionsProvider.notifier);
@@ -237,6 +238,39 @@ void main() {
     expect(room.sessions.ofCharacter(HostRef.local, imported), isNull);
     expect(room.sessions.ofCharacter(HostRef.local, workshop)?.sessionId, 'a-created');
     expect(room.sessions.of(HostRef.local), same(whale));
+  });
+
+  test('removing a pack releases only its own conversations across hosts, even after restart', () async {
+    _savedA();
+    const removed = 'workshop:["origin","companion","A"]';
+    const other = 'local:other';
+    final room = _Room();
+    await room.loaded();
+    await room.sessions.ensureForCharacter(removed);
+    room.host.change(_Room.bHost);
+    await room.sessions.ensureForCharacter(removed);
+    room.b.held['session/create'] = (_) async => const RpcOk({'sessionId': 'shelved'});
+    await room.sessions.ensureForCharacter(other);
+    final hidden = room.container.read(companionSessionFilterProvider);
+    expect(hidden(HostRef.local, 'a-created'), isTrue);
+    expect(hidden(_Room.bHost, 'b-created'), isTrue);
+    await room.sessions.releaseRemovedPack(removed);
+    final reopened = _Room();
+    await reopened.loaded();
+    for (final instance in [room, reopened]) {
+      final filter = instance.container.read(companionSessionFilterProvider);
+      expect(filter(HostRef.local, 'a-created'), isFalse);
+      expect(filter(_Room.bHost, 'b-created'), isFalse);
+      expect(filter(HostRef.local, 'a-existing'), isTrue);
+      expect(filter(_Room.bHost, 'shelved'), isTrue);
+    }
+    await room.sessions.releaseRemovedPack(companionBundledCharacterKey);
+    final after = room.container.read(companionSessionFilterProvider);
+    expect(after(HostRef.local, 'a-existing'), isFalse);
+    expect(after(_Room.bHost, 'shelved'), isTrue);
+    for (final host in [room.a, room.b]) {
+      expect(host.argsOf('workspace/archiveSession'), isEmpty);
+    }
   });
 
   test('a new conversation archives only the current role after its in-flight creation', () async {
@@ -428,6 +462,35 @@ void main() {
       final cached = jsonDecode((await SharedPreferences.getInstance()).getString('companion_sessions')!) as Map;
       expect((cached['local:local'] as Map)['id'], binding.sessionId);
       expect(peer.calls.where((call) => call.uri.path == '/dsh-go/v1/companion/prompt-context'), isEmpty);
+    });
+  }
+
+  for (final failure in ['create', 'persistence', 'retired']) {
+    test('an automatic room change leaves the cold conversation intact on $failure', () async {
+      final platform = _bindingPreferences();
+      final room = _Room();
+      await room.sessions.ready;
+      const role = 'import:automatic';
+      Future<CompanionBinding> visit(int revision) => room.sessions.ensureForCharacter(
+        role, memoryArchiveId: 'phone-archive', memoryControlRevision: revision, memoryHistoryAfterSeq: revision,
+      );
+      final before = await visit(4);
+      final stored = (await platform.getAll())['flutter.companion_sessions'];
+      room.a.held['session/create'] = (_) async {
+        if (failure == 'create') return const RpcError(DshRemoteException('session/denied', 'creation refused'));
+        if (failure == 'retired') room.sessions.retirePending();
+        return const RpcOk({'sessionId': 'new-generation'});
+      };
+      platform.refuseNextBinding = failure == 'persistence';
+      final outcome = await _outcome(visit(5));
+      if (failure == 'persistence') {
+        expect((outcome as CompanionBinding).sessionId, 'new-generation', reason: 'the current visit remains usable');
+      } else {
+        expect(outcome, isA<DshException>());
+        expect(room.sessions.ofCharacter(HostRef.local, role), same(before));
+      }
+      expect((await platform.getAll())['flutter.companion_sessions'], stored);
+      expect(room.a.argsOf('workspace/archiveSession'), isEmpty);
     });
   }
 
@@ -644,6 +707,41 @@ void main() {
     expect(room.a.argsOf('agentPresets/select'), hasLength(1));
   });
 
+  test('#4564 removing a shelved character cannot cancel a new room while the old create is draining', () async {
+    final room = _Room();
+    await room.loaded();
+    final old = Completer<RpcResult>(), next = Completer<RpcResult>();
+    room.a.held['session/create'] = (_) => old.future;
+    final retiring = _outcome(room.sessions.ensureForCharacter('pack:first'));
+    await _flush();
+    room.sessions.retirePending();
+    room.a.held['session/create'] = (_) => next.future;
+    final opening = _outcome(room.sessions.ensureForCharacter('pack:next'));
+    await _flush();
+    expect(room.a.argsOf('session/create'), hasLength(2));
+    await room.sessions.releaseRemovedPack('pack:first');
+    old.complete(const RpcOk({'sessionId': 'late-first'}));
+    next.complete(const RpcOk({'sessionId': 'next'}));
+    expect(await retiring, isA<DshClosedException>());
+    expect(await opening, isA<CompanionBinding>());
+    expect(room.sessions.ofCharacter(HostRef.local, 'pack:first'), isNull);
+    expect(room.sessions.ofCharacter(HostRef.local, 'pack:next')?.sessionId, 'next');
+  });
+
+  test('a stale binding never selects a preset on or archives a work session', () async {
+    _savedA();
+    final room = _Room();
+    await room.loaded();
+    room.a.held['session/projections'] = (_) async => const RpcOk({
+      'values': {'agentPreset': 'miles-pm'},
+    });
+    final binding = await room.sessions.ensure();
+    expect(binding.sessionId, 'a-created');
+    expect(room.a.argsOf('workspace/archiveSession'), isEmpty);
+    expect(room.a.argsOf('agentPresets/select').single['agentId'], 'a-created');
+    expect(room.sessions.of(HostRef.local)?.sessionId, 'a-created');
+  });
+
   test('a missing preset recovers in place; a denied projection does not fabricate deletion', () async {
     final room = _Room();
     await room.loaded();
@@ -710,41 +808,53 @@ void main() {
     expect(room.a.calls.map((call) => call.$1), [
       'session/projections',
       'session/projections',
-      'workspace/archiveSession',
       'session/create',
       'agentPresets/list',
       'agentPresets/select',
+      'workspace/archiveSession',
     ]);
 
+    room.a.held['session/create'] = (_) async => const RpcOk({'sessionId': 'revision-4'});
     room.a.held['workspace/archiveSession'] = (_) async =>
         RpcError(DshRemoteException('archive/denied', 'archive refused'));
     expect(
       await _outcome(room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 4)),
       isA<DshRemoteException>().having((error) => error.code, 'code', 'archive/denied'),
     );
-    expect(room.a.argsOf('session/create'), hasLength(1));
-    expect(room.sessions.of(HostRef.local)?.sessionId, 'a-created');
-    expect(room.sessions.of(HostRef.local)?.memoryControlRevision, 3);
+    final fourth = room.sessions.of(HostRef.local)!;
+    expect(fourth.sessionId, 'revision-4');
+    expect(fourth.memoryControlRevision, 4);
+    expect(await room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 4), same(fourth));
+    expect(room.a.argsOf('session/create'), hasLength(2), reason: 'an archive refusal does not allocate another room');
 
+    room.a.held['session/create'] = (_) async => const RpcOk({'sessionId': 'revision-5'});
     room.a.held['workspace/archiveSession'] = (_) async =>
         RpcError(DshRemoteException('session/not-found', 'gone'));
-    final replacement = await room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 4);
-    expect(replacement.sessionId, 'a-created');
+    final replacement = await room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 5);
+    expect(replacement.sessionId, 'revision-5');
     expect(replacement.memoryArchiveId, 'phone-archive');
-    expect(replacement.memoryControlRevision, 4);
-    expect(room.a.argsOf('session/create'), hasLength(2));
+    expect(replacement.memoryControlRevision, 5);
+    expect(room.a.argsOf('session/create'), hasLength(3));
 
+    final archiving = Completer<void>();
     final archive = Completer<RpcResult>();
-    room.a.held['workspace/archiveSession'] = (_) => archive.future;
-    final pending = _outcome(room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 5));
-    await _flush();
+    room.a.held['session/create'] = (_) async => const RpcOk({'sessionId': 'revision-6'});
+    room.a.held['workspace/archiveSession'] = (args) {
+      archiving.complete();
+      expect((args['request'] as Map)['sessionId'], replacement.sessionId);
+      return archive.future;
+    };
+    final pending = _outcome(room.sessions.ensure(memoryArchiveId: 'phone-archive', memoryControlRevision: 6));
+    await archiving.future.timeout(const Duration(seconds: 5));
     expect(room.a.argsOf('workspace/archiveSession'), hasLength(4));
-    expect(room.a.argsOf('session/create'), hasLength(2));
+    final saved = room.sessions.of(HostRef.local)!;
+    expect(saved.sessionId, 'revision-6');
+    expect(saved.memoryControlRevision, 6);
     room.sessions.retirePending();
-    archive.complete(const RpcOk({'archivedSessionIds': ['a-created']}));
+    archive.complete(const RpcOk({'archivedSessionIds': ['revision-5']}));
     expect(await pending, isA<DshClosedException>());
-    expect(room.a.argsOf('session/create'), hasLength(2));
-    expect(room.sessions.of(HostRef.local), same(replacement));
+    expect(room.a.argsOf('session/create'), hasLength(4));
+    expect(room.sessions.of(HostRef.local), same(saved), reason: 'a late archive cannot overwrite a committed binding');
   });
 
   test('forgetAll during startup prevents a delayed preference read from restoring old bindings', () async {
@@ -872,6 +982,42 @@ void main() {
     projection.complete(RpcError(DshRemoteException('session/not-found', 'gone')));
     expect(await pending, isA<DshClosedException>());
     expect(replacement.argsOf('session/create'), isEmpty);
+  });
+
+  for (final loading in [true, false]) {
+    test('a retained client during a connection change cannot create a room (loading: $loading)', () async {
+      final room = _Room();
+      await room.loaded();
+      final old = room.container.read(activeConnectionProvider);
+      room.connectionState = loading
+          // ignore: invalid_use_of_internal_member
+          ? const AsyncLoading<HostConnection?>().copyWithPrevious(old)
+          // ignore: invalid_use_of_internal_member
+          : AsyncError<HostConnection?>(StateError('disconnected'), StackTrace.current).copyWithPrevious(old);
+      room.container.invalidate(activeConnectionProvider);
+      expect(room.container.read(activeConnectionProvider).value, same(old.value));
+      expect(await _outcome(room.sessions.ensure()), isA<DshClosedException>());
+      expect(room.a.calls, isEmpty);
+    });
+  }
+
+  test('a computer offering only external agents never receives a room creation request', () async {
+    final room = _Room();
+    await room.loaded();
+    const computer = HostRef.computer('agents');
+    room.connectionState = AsyncData(HostConnection(
+      client: room.clients.first,
+      isLocal: false,
+      kind: computer.kind,
+      hostId: computer.id,
+      hasDsh: false,
+      workingDirectory: '/agents',
+    ));
+    room.host.change(computer);
+    await room.container.pump();
+    expect(room.container.read(activeConnectionProvider).value?.hasDsh, isFalse);
+    expect(await _outcome(room.sessions.ensure()), isA<DshClosedException>());
+    expect(room.a.calls, isEmpty);
   });
 
   test('a retired intent waiting for workspace selection creates nothing', () async {
@@ -1039,14 +1185,14 @@ void main() {
   group('her full room keeps one session across visits', () {
     const archive = 'phone-archive';
     const rebind = '/dsh-go/v1/companion/phone-memory/rebind';
-    void saved(String id) => SharedPreferences.setMockInitialValues({
+    void saved(String id, {bool hasCutoff = true}) => SharedPreferences.setMockInitialValues({
       'companion_sessions': jsonEncode({
         'local:local': {
           'id': id,
           'full': true,
           'memoryArchiveId': archive,
           'memoryControlRevision': 2,
-          'memoryHistoryAfterSeq': 0,
+          if (hasCutoff) 'memoryHistoryAfterSeq': 0,
         },
       }),
     });
@@ -1077,6 +1223,26 @@ void main() {
       expect((await send(restarted, revision: 5)).sessionId, 'kept-room');
       expect(host.paths, ['/api/session/projections', rebind, '/api/session/projections']);
     });
+
+    for (final ownsHistory in [true, false]) {
+      test('an older binding without a cutoff asks the Host before carrying history (owned: $ownsHistory)', () async {
+        saved('older-room', hasCutoff: false);
+        final host = await _BridgeHost.open(
+          refuseRebind: ownsHistory ? null : (409, 'companion/memory-context-stale'),
+        );
+        final room = _Room(localClient: host.peer.client);
+        final binding = await send(room, revision: 5, history: 4);
+        expect(host.paths.take(2), ['/api/session/projections', rebind]);
+        expect(host.peer.calls[1].body?['ifOwned'], true);
+        expect(host.peer.calls[1].body?['historyAfterSeq'], 4);
+        expect(binding.sessionId, ownsHistory ? 'older-room' : 'clean-room-1');
+        expect(host.archived, ownsHistory ? [] : ['older-room']);
+        final restarted = _Room(localClient: host.peer.client);
+        await restarted.sessions.ready;
+        expect(restarted.sessions.of(HostRef.local)?.memoryHistoryAfterSeq, 4);
+        expect((await send(restarted, revision: 5, history: 4)).sessionId, binding.sessionId);
+      });
+    }
 
     test('a forget that moved the history cutoff still starts her clean', () async {
       saved('kept-room');
@@ -1131,6 +1297,25 @@ void main() {
       final cached = jsonDecode((await SharedPreferences.getInstance()).getString('companion_sessions')!) as Map;
       expect(((cached['local:local'] as Map)['model'] as Map)['model'], 'chosen-meanwhile');
     });
+
+    for (final (status, code) in [(503, 'companion/unavailable'), (200, 'missing-receipt')]) {
+      test('an inconclusive rebind ($status) keeps the old room for retry after a restart', () async {
+        saved('kept-room');
+        final host = await _BridgeHost.open(refuseRebind: (status, code));
+        final room = _Room(localClient: host.peer.client);
+        await room.sessions.ready;
+        await expectLater(send(room, revision: 5), throwsA(isA<DshException>()));
+        expect(host.archived, isEmpty);
+        expect(host.paths, ['/api/session/projections', rebind]);
+        final recovered = await _BridgeHost.open();
+        final restarted = _Room(localClient: recovered.peer.client);
+        await restarted.sessions.ready;
+        final back = await send(restarted, revision: 5);
+        expect(back.sessionId, 'kept-room');
+        expect(back.memoryControlRevision, 5);
+        expect(recovered.paths, ['/api/session/projections', rebind]);
+      });
+    }
 
     // 409: another phone bound this room since, or the cutoff moved there.
     // 400: an older bridge that does not know ifOwned.

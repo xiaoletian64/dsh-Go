@@ -63,16 +63,27 @@ const _minFolded = 3;
 
 /// The schema folds groups of its own (`.collapse()`): its author laid the
 /// form out, so the page adds no folding of its own.
-bool declaresCollapse(SchemaNode root) {
-  final seen = <SchemaNode>{};
-  bool walk(SchemaNode source, int depth) {
-    final node = source.effective;
-    if (depth > 32 || !seen.add(node)) return false;
-    if (source.meta.collapse || node.meta.collapse) return true;
-    return [...node.dict.values, ...node.list, ?node.inner].any((child) => walk(child, depth + 1));
-  }
+bool declaresCollapse(SchemaNode root) => _flags(root).collapse;
 
-  return walk(root, 0);
+final _schemaFlags = Expando<({bool collapse, bool conditional})>();
+
+({bool collapse, bool conditional}) _flags(SchemaNode root) {
+  if (_schemaFlags[root] case final cached?) return cached;
+  var collapse = false;
+  var conditional = false;
+  final seen = <SchemaNode>{};
+  final pending = [root];
+  while (pending.isNotEmpty && !(collapse && conditional)) {
+    final node = pending.removeLast();
+    if (!seen.add(node)) continue;
+    collapse |= node.meta.collapse;
+    conditional |= node.meta.visibleWhen != null;
+    pending
+      ..addAll(node.dict.values)
+      ..addAll(node.list);
+    if (node.inner case final inner?) pending.add(inner);
+  }
+  return _schemaFlags[root] = (collapse: collapse, conditional: conditional);
 }
 
 /// The page's fields, in order.
@@ -111,7 +122,8 @@ String configSearchText(SchemaFieldSpec field, SchemaNode node) {
     field.key,
     humanizeKey(field.key),
     field.path.join('.'),
-    if (kindOf(node) == FieldKind.choice) for (final (_, label) in choicesFor(node, copy)) label,
+    if (kindOf(node) == FieldKind.choice)
+      for (final (_, label) in choicesFor(node, copy)) label,
   ].join('\n').toLowerCase();
 }
 
@@ -121,8 +133,9 @@ PluginConfigLayout pluginConfigLayout(
   PluginConfigForm form, {
   Map<String, FieldCopy> copy = const {},
   String query = '',
+  SettingsNamespaceView? draft,
 }) {
-  final view = form.view;
+  final view = draft ?? form.view;
   final sections = schemaSections(view, copy: copy);
   SchemaNode? nodeOf(SchemaFieldSpec f) => f.fallbackNode ?? schemaAt(view.schema, f.path);
   final drawn = [
@@ -163,7 +176,10 @@ PluginConfigLayout pluginConfigLayout(
     return configTierOf(f.key, node, live: !form.allLive && form.isLive(f.path));
   }
 
-  final tiers = {for (final s in drawn) for (final f in s.fields) f.ref.key: tier(f)};
+  final tiers = {
+    for (final s in drawn)
+      for (final f in s.fields) f.ref.key: tier(f),
+  };
   final folded = tiers.values.where((t) => t == ConfigTier.advanced).length;
   final authored = declaresCollapse(view.schema);
   final fold = !authored && count >= _foldFrom && folded >= _minFolded && folded < count;
@@ -190,23 +206,20 @@ PluginConfigLayout pluginConfigLayout(
   );
 }
 
-/// [pluginConfigLayout], worked out once per schema: the page asks on every
-/// build and every keystroke of its search, the lists that offer the page
-/// ([hasPluginConfig]) on each of theirs. A layout reads only the form's
-/// schema, namespace and liveness, [copy], [query] and the language, so a
-/// form that is the same schema with other values (a live write, a refresh
-/// that brought the same schema) keeps it. One search is kept beside the
-/// unfiltered layout.
+/// Static layouts survive value edits. Forms with visibility conditions
+/// instead share a layout only within the same draft snapshot.
 PluginConfigLayout cachedPluginConfigLayout(
   PluginConfigForm form, {
   Map<String, FieldCopy> copy = const {},
   String query = '',
+  SettingsNamespaceView? draft,
 }) {
-  final layouts = _layouts[form.view.schema] ??= {};
+  final keyObject = _flags(form.view.schema).conditional ? draft ?? form.view : form.view.schema;
+  final layouts = _layouts[keyObject] ??= {};
   final key = (form.ns, form.allLive, copy, query.trim().toLowerCase(), AppLocale.current);
   if (layouts[key] case final layout?) return layout;
   if (key.$4.isNotEmpty) layouts.removeWhere((k, _) => k.$4.isNotEmpty);
-  return layouts[key] = pluginConfigLayout(form, copy: copy, query: query);
+  return layouts[key] = pluginConfigLayout(form, copy: copy, query: query, draft: draft);
 }
 
 final _layouts = Expando<Map<(String, bool, Map<String, FieldCopy>, String, Locale), PluginConfigLayout>>(

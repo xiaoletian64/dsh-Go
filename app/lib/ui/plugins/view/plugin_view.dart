@@ -358,7 +358,10 @@ class _ToolCardSurface extends StatelessWidget {
     tier: GlassTier.card,
     borderRadius: AppShape.radiusLg,
     padding: const EdgeInsets.all(DshUiMetrics.cardPadding),
-    child: PluginViewBody(view: view, budget: PluginViewBudget.toolCard),
+    child: SelectionArea(
+      selectionControls: glassSelectionControls,
+      child: PluginViewBody(view: view, budget: PluginViewBudget.toolCard),
+    ),
   );
 }
 

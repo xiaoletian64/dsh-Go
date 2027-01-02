@@ -239,7 +239,7 @@ final nativeBridgeProvider = Provider<NativeBridge?>((ref) {
 });
 
 /// The last answer per client, for `If-None-Match`.
-final _lastRead = Expando<DshGoContributions>('dshGoContributions');
+final _lastRead = Expando<({DshGoCaps caps, DshGoContributions value})>('dshGoContributions');
 
 /// Raw contributions of the active host; null without a bridge that serves
 /// them. Read once connected, again when the installed list changes (a plugin
@@ -251,26 +251,28 @@ final nativeRawContributionsProvider = FutureProvider<DshGoContributions?>((ref)
   if (client == null) return null;
   ref.watch(installedPluginsProvider.select((s) => s.value?.map((b) => '${b.name}:${b.enabled}').join(',')));
   final caps = ref.watch(nativeCapsProvider);
+  // A Host restart can replace its handlers without changing the bundle
+  // names, versions or enabled flags. A conditional read also wakes any
+  // panels that had no working socket while the Host was down.
+  if (client is ClientNativeBridge) {
+    final ready = client.client.hostEvents.listen((event) {
+      if (event is HostReadyEvent) ref.invalidateSelf();
+    });
+    ref.onDispose(() => unawaited(ready.cancel()));
+  }
   final lifecycle = AppLifecycleListener(onResume: ref.invalidateSelf);
   ref.onDispose(lifecycle.dispose);
-  final previous = _lastRead[client];
+  final cached = _lastRead[client];
+  final previous = cached?.caps == caps ? cached?.value : null;
   try {
-    final read = await client.contributions(
-      caps,
-      // A different language or app asks afresh.
-      previous: previous != null && _lastCaps[client] == caps ? previous : null,
-    );
-    if (read != null) {
-      _lastRead[client] = read;
-      _lastCaps[client] = caps;
-    }
+    final read = await client.contributions(caps, previous: previous);
+    // A late response to a superseded read must not replace the current ETag.
+    if (read != null && ref.mounted) _lastRead[client] = (caps: caps, value: read);
     return read;
   } on DshException {
     return previous;
   }
 });
-
-final _lastCaps = Expando<DshGoCaps>('dshGoCaps');
 
 /// Reads the active host's contributions again (a 304 when nothing
 /// changed): after a reply ends, since the agent may have installed or
@@ -360,6 +362,27 @@ final nativeStreamProvider = Provider<DshGoStream?>((ref) {
     unawaited(stream.close());
   });
   return stream;
+});
+
+/// Plugin pages need to hear about late registrations even when their first
+/// catalog was empty. Share one hold until the last page goes away.
+final nativeCatalogObservationProvider = Provider.autoDispose<void>((ref) {
+  final stream = ref.watch(nativeStreamProvider);
+  if (stream != null) ref.onDispose(stream.followCatalog());
+  // An early catalog can declare a panel with ready:false. Such a panel
+  // has no mounted surface to recover it if the registration event is lost.
+  Timer? registration;
+  ref.listen(nativeRawContributionsProvider, (_, next) {
+    if (next.isLoading) return;
+    final waiting = next.value?.plugins.any((p) => p.issues.any((i) => i.code == 'no-handler')) ?? false;
+    if (waiting) {
+      registration ??= Timer(const Duration(seconds: 1), () => ref.invalidate(nativeRawContributionsProvider));
+    } else {
+      registration?.cancel();
+      registration = null;
+    }
+  }, fireImmediately: true);
+  ref.onDispose(() => registration?.cancel());
 });
 
 /// Emits a read-only app lifecycle event (`session.opened` / `app.foreground`)
@@ -957,6 +980,8 @@ class NativeDiagnostics {
       );
 }
 
+bool nativeHandlerMissing(String? code) => code == 'not-found' || code == 'no-handler';
+
 /// Per host and plugin; this run only.
 class NativeDiagnosticsController extends Notifier<Map<String, NativeDiagnostics>> {
   @override
@@ -986,6 +1011,13 @@ class NativeDiagnosticsController extends Notifier<Map<String, NativeDiagnostics
       ];
       return d.copyWith(issues: kept.take(NativeDiagnostics.maxIssues).toList(growable: false));
     });
+  }
+
+  /// Clear only the missing handler reported by this surface.
+  void recovered(String package, String pointer) {
+    bool resolved(NativeIssue i) => i.pointer == pointer && nativeHandlerMissing(i.code);
+    if (!of(package).issues.any(resolved)) return;
+    _update(package, (d) => d.copyWith(issues: d.issues.where((i) => !resolved(i)).toList(growable: false)));
   }
 
   void view(String package, int bytes) => _update(package, (d) => d.copyWith(lastViewBytes: bytes));

@@ -1,4 +1,5 @@
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
@@ -12,6 +13,11 @@ import 'support/sample_chat.dart';
 import 'turn_settle_test.dart' show state;
 
 enum _Head { prompt, tool, assistant, mergedTools, toolOnlyPage }
+
+// The scroll assertions need more than a viewport of running steps.
+// Keep the leading assistant/reasoning row visible when it is the anchor.
+const _visibleHead = AppSettings(loaded: true, apiKey: testKey, liveProcessCount: 32);
+const _folded = AppSettings(loaded: true, apiKey: testKey, liveProcessCount: 28);
 
 ToolChatItem _oldTool(int seq) =>
     ToolChatItem(callId: 'previous-$seq', name: 'bash', arguments: '{}', status: ToolStatus.succeeded, seq: seq);
@@ -57,6 +63,7 @@ Future<FakeChatController> _open(
   usePhoneView(tester);
   final harness = ChatHarness(
     session: 's1',
+    settings: head == _Head.assistant ? _visibleHead : _folded,
     states: {'s1': _snapshot(head: head, trace: trace)},
   );
   await tester.pumpWidget(
@@ -190,10 +197,16 @@ void main() {
             expect(transcript.items, hasLength(stablePrefix ? 2 : 1));
             expect((transcript.items.last as ToolChatItem).seq, 100);
             final itemKeys = transcript.items.map((item) => item.key).toList();
-            final initialRows = deriveRows(items: initial.items, turns: initial.turns, running: true, foldTurns: true);
+            final initialRows = deriveRows(
+              items: initial.items,
+              turns: initial.turns,
+              running: true,
+              foldTurns: true,
+              liveProcessCount: _visibleHead.liveProcessCount,
+            );
             expect(initialRows.first, stablePrefix ? isA<UserRow>() : isA<ToolCallRow>());
             expect(initialRows[stablePrefix ? 1 : 0], isA<ToolCallRow>());
-            final harness = ChatHarness(session: 's1', states: {'s1': initial});
+            final harness = ChatHarness(session: 's1', states: {'s1': initial}, settings: _visibleHead);
             await tester.pumpWidget(
               testApp(
                 Scaffold(
@@ -234,7 +247,13 @@ void main() {
             expect(transcript.turns.map((turn) => turn.startSeq), [90, 200]);
             final next = _transcriptSnapshot(transcript, reasoningHead: reasoningHead);
             expect(next.commands, isEmpty);
-            final nextRows = deriveRows(items: next.items, turns: next.turns, running: true, foldTurns: true);
+            final nextRows = deriveRows(
+              items: next.items,
+              turns: next.turns,
+              running: true,
+              foldTurns: true,
+              liveProcessCount: _visibleHead.liveProcessCount,
+            );
             expect(nextRows.first, stablePrefix ? isA<UserRow>() : isA<TurnProcessRow>());
             expect(nextRows.whereType<TurnProcessRow>(), hasLength(1));
             expect(nextRows.whereType<TurnFootnoteRow>(), hasLength(1));

@@ -8,7 +8,12 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/phone_skill_use.dart';
 import '../../state/phone_state.dart';
-import '../common/app_dialog.dart';
+import '../common/app_sheet.dart';
+import '../common/empty_view.dart';
+import '../common/row_marks.dart';
+import '../engine_settings/field_sheets.dart' show FieldSheetFrame, SheetActions;
+import '../settings/settings_widgets.dart' show SettingsTile;
+import '../theme/app_icons.dart';
 
 /// Returns a reviewed choice; the caller must keep its source through actual send.
 Future<PreparedPhoneSkill?> preparePhoneSkillUse(BuildContext context, {
@@ -20,8 +25,16 @@ Future<PreparedPhoneSkill?> preparePhoneSkillUse(BuildContext context, {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.phoneSkillReplaySourceChanged)));
     return null;
   }
-  final prepared = await showAppDialog<PreparedPhoneSkill>(context: context, builder: (_) => PhoneSkillReplayDialog(
-    skillId: skillId, origin: origin, container: container, channel: container.read(phoneChannelProvider)));
+  final prepared = await showAppSheet<PreparedPhoneSkill>(
+    context,
+    isScrollControlled: true,
+    builder: (_) => PhoneSkillReplaySheet(
+      skillId: skillId,
+      origin: origin,
+      container: container,
+      channel: container.read(phoneChannelProvider),
+    ),
+  );
   if (prepared == null) return null;
   if (!context.mounted || !origin.current(container)) {
     unawaited(prepared.discard());
@@ -30,18 +43,18 @@ Future<PreparedPhoneSkill?> preparePhoneSkillUse(BuildContext context, {
   return prepared;
 }
 
-class PhoneSkillReplayDialog extends StatefulWidget {
-  const PhoneSkillReplayDialog({super.key, required this.skillId, required this.origin,
+class PhoneSkillReplaySheet extends StatefulWidget {
+  const PhoneSkillReplaySheet({super.key, required this.skillId, required this.origin,
     required this.container, required this.channel});
   final String skillId;
   final PhoneSkillUseOrigin origin;
   final ProviderContainer container;
   final PhoneChannel channel;
   @override
-  State<PhoneSkillReplayDialog> createState() => _PhoneSkillReplayDialogState();
+  State<PhoneSkillReplaySheet> createState() => _PhoneSkillReplaySheetState();
 }
 
-class _PhoneSkillReplayDialogState extends State<PhoneSkillReplayDialog> {
+class _PhoneSkillReplaySheetState extends State<PhoneSkillReplaySheet> {
   PhoneSkillReplayInspection? _inspection;
   PhoneSkillReplayApp? _selected;
   bool _confirmed = false;
@@ -97,32 +110,69 @@ class _PhoneSkillReplayDialogState extends State<PhoneSkillReplayDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
     final inspection = _inspection;
-    return AlertDialog(
-      title: Text(l10n.phoneSkillReplayReview),
-      content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (_busy) const LinearProgressIndicator(),
-          if (_stale) Text(l10n.phoneSkillReplaySourceChanged)
-          else if (inspection != null && !inspection.available) Text(l10n.phoneSkillReplayUnavailable),
-          if (!_stale && inspection?.available == true) ...[
-            Text(inspection!.summary!),
-            Text(l10n.phoneSkillBundleRevision(inspection.revision!)),
-            for (final app in inspection.apps) ListTile(
-              title: Text(app.label), subtitle: Text(app.packageName),
-              selected: identical(_selected, app),
-              onTap: _busy ? null : () => setState(() { _selected = app; _confirmed = false; }),
-            ),
-            CheckboxListTile(contentPadding: EdgeInsets.zero, value: _confirmed,
-              onChanged: _busy || _selected == null ? null : feelCheck((value) => setState(() => _confirmed = value == true)),
-              title: Text(l10n.phoneSkillReplayConfirm)),
-          ],
-        ]))),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.commonClose)),
-        if (!_stale && inspection?.available == true) FilledButton(
-          onPressed: _busy || !_confirmed || _selected == null ? null : _prepare,
-          child: Text(l10n.phoneSkillReplayToComposer)),
+    final ready = !_stale && inspection?.available == true;
+    final quiet = theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return FieldSheetFrame(
+      title: l10n.phoneSkillReplayReview,
+      actions: ready
+          ? SheetActions(
+              primary: FilledButton(
+                onPressed: _busy || !_confirmed || _selected == null ? null : _prepare,
+                child: _busy
+                    ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Text(l10n.phoneSkillReplayToComposer),
+              ),
+            )
+          : null,
+      children: [
+        if (_stale)
+          EmptyView(icon: AppIcons.warning, title: l10n.phoneSkillReplaySourceChanged, compact: true)
+        else if (inspection == null)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 40),
+            child: Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+          )
+        else if (!inspection.available)
+          EmptyView(icon: AppIcons.unsupported, title: l10n.phoneSkillReplayUnavailable, compact: true)
+        else ...[
+          Text(inspection.summary!, style: theme.textTheme.bodyLarge),
+          const SizedBox(height: 4),
+          Text(l10n.phoneSkillBundleRevision(inspection.revision!), style: quiet),
+          const SizedBox(height: 16),
+          SheetGroup(
+            margin: EdgeInsets.zero,
+            children: [
+              for (final app in inspection.apps)
+                Semantics(
+                  selected: identical(_selected, app),
+                  inMutuallyExclusiveGroup: true,
+                  child: SettingsTile(
+                    title: app.label,
+                    subtitle: app.packageName,
+                    trailing: RowCheck(visible: identical(_selected, app)),
+                    onTap: _busy
+                        ? null
+                        : () => setState(() {
+                            _selected = app;
+                            _confirmed = false;
+                          }),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          CheckboxListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _confirmed,
+            onChanged: _busy || _selected == null
+                ? null
+                : feelCheck((value) => setState(() => _confirmed = value == true)),
+            title: Text(l10n.phoneSkillReplayConfirm, style: theme.textTheme.bodyMedium),
+          ),
+        ],
       ],
     );
   }

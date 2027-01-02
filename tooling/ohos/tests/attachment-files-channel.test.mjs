@@ -18,6 +18,44 @@ async function release(f, owner = 'test-1') {
   assert.equal(f.descriptors.size, 0);
 }
 
+test('a backup larger than the chat budgets is copied in chunks only by the archive picker', async t => {
+  const f = await attachmentFixture(t, { reportedSize: 500 * 1024 * 1024 });
+  const bytes = Buffer.alloc(256 * 1024 + 1, 42);
+  const uri = await f.file('备份.zip', bytes);
+  const [attachment] = await pick(f, [uri]);
+  assert.equal(attachment.problem, 'file_too_large');
+  await release(f);
+
+  const call = f.invoke('pickArchive', { owner: 'backup' });
+  await until(() => f.pickers.length === 2 || call.replies.length > 0);
+  assert.equal(f.pickers.length, 2);
+  assert.equal(f.pickers[1].options.maxSelectNumber, 1);
+  assert.deepEqual([...f.pickers[1].options.fileSuffixFilters], ['.zip']);
+  await f.select([uri]);
+  const [entry] = (await call.done).value;
+  assert.equal(entry.problem, null);
+  assert.equal(entry.size, bytes.length);
+  assert.deepEqual(await fsp.readFile(entry.path), bytes);
+  assert.equal(f.operations.filter(op => op.op === 'write').length, 2);
+  await release(f, 'backup');
+});
+
+test('an interrupted backup copy closes both files and removes its partial output', async t => {
+  const f = await attachmentFixture(t, { maxRead: 2, write: (_fd, _buffer, args) => {
+    if (args.offset > 0) throw new Error('disk full');
+  } });
+  const call = f.invoke('pickArchive', { owner: 'backup' });
+  await until(() => f.pickers.length > 0 || call.replies.length > 0);
+  assert.equal(f.pickers.length, 1);
+  await f.select([await f.file('backup.zip', '1234')]);
+  const [entry] = (await call.done).value;
+  assert.equal(entry.problem, 'unreadable');
+  assert.equal(entry.path, null);
+  assert.equal(f.descriptors.size, 0);
+  assert.equal((await f.cached()).length, 1, 'only the owned directory remains until release');
+  await release(f, 'backup');
+});
+
 test('public URI bytes stream to unique private paths; short read/write offsets and Unicode names survive', async t => {
   const f = await attachmentFixture(t, { maxRead: 3, maxWrite: 1 });
   const a = Buffer.from('中文\nfirst'), b = Buffer.from('second\0末');

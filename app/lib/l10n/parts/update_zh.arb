@@ -1,4 +1,12 @@
 {
+  "updateSourceTitle": "更新下载源",
+  "updateSourceAutomatic": "自动",
+  "updateSourceOfficial": "官方源",
+  "updateSourceCustom": "自定义 GitHub 代理",
+  "updateSourceAddress": "代理地址",
+  "updateSourceInvalid": "请输入 HTTPS 代理地址，不带参数",
+  "updateSourceHint": "下载失败时会改用官方源。",
+  "searchKwUpdateSource": "GitHub 代理,下载源,镜像,更新下载源",
   "updateCheck": "检查更新",
   "updateAutoCheck": "自动检查更新",
   "updateAutoCheckDaily": "每天检查一次",
@@ -41,7 +49,7 @@
   "updateChecksumFailed": "安装包校验没通过",
   "updateChecksumFailedMessage": "文件和发布时不一致，已删除，请重试。",
   "updateChecksumMissing": "缺少校验信息",
-  "updateChecksumMissingMessage": "为了安全不在 App 内安装，可以去发布页手动下载。",
+  "updateChecksumMissingMessage": "为了安全没有安装，去发布页下载。",
   "updateStorageWriteFailed": "写不进安装包",
   "updateStorageWriteFailedMessage": "存储可能已满，清理一些空间后重试。",
   "updateFreeSpaceRetry": "清理一些空间后重试。",
@@ -54,26 +62,29 @@
     }
   },
   "updateSettingsOpenFailed": "没能打开系统设置",
-  "updateSettingsOpenFailedMessage": "到「设置 → 应用 → DSH Go」里允许「安装未知应用」，再回来安装。",
+  "updateSettingsOpenFailedMessage": "在「设置 → 应用 → DSH Go」里允许「安装未知应用」。",
   "updateInstallCancelled": "已取消安装",
   "updateInstallCancelledMessage": "安装包还在，随时可以再装。",
-  "updateInstallUnconfirmed": "尚未确认安装结果",
-  "updateInstallUnconfirmedMessage": "安装包已保留。可先检查系统提示，再重试或用系统安装器打开。",
-  "updateSignatureMismatch": "签名不一致，不能直接覆盖",
-  "updateSignatureMismatchMessage": "当前已装版本签名不同（多为测试包），需先卸载旧版再装新版。\n\n注意：卸载会清空所有对话、Linux 环境和设置。",
-  "updateWrongPackage": "不是 DSH 的安装包",
-  "updateWrongPackageMessage": "下载到的文件不对，已删除，请稍后重试。",
+  "updateInstallUnconfirmed": "还不知道装好没有",
+  "updateInstallUnconfirmedMessage": "先处理系统提示，再重试。安装包还在。",
+  "updateSignatureUnavailable": "无法确认安装包签名",
+  "updateSignatureUnavailableMessage": "为了安全已停止安装，去发布页重新下载。当前应用不受影响。",
+  "updatePackageUnreadableMessage": "文件完整，但系统读不出安装包。反馈时附上机型、系统版本和错误码。",
+  "updateSignatureMismatch": "签名不同，不能直接更新",
+  "updateSignatureMismatchMessage": "要先卸载当前版本再安装。卸载会清空所有对话、Linux 环境和设置。",
+  "updateWrongPackage": "不是同一个应用",
+  "updateWrongPackageMessage": "包名和已安装的 DSH Go 不同，去发布页重新选择。",
   "updateDowngradeBlocked": "不能降级安装",
   "updateDowngradeBlockedMessage": "手机上的 DSH 比这个安装包还新。",
   "updateIncompatible": "和这台手机不兼容",
-  "updateIncompatibleMessage": "安装包要求的系统版本或处理器架构和手机不符。",
-  "updatePackageCorrupt": "安装包已损坏",
-  "updatePackageCorruptMessage": "已删除，请重新下载。",
-  "updateInstallBlocked": "安装被拦截了",
-  "updateInstallBlockedMessage": "请在系统弹窗中允许安装。若被系统直接拦截（小米等机型），可在下方「安装路线」改用 Shizuku 或本机 ADB，无需重签。",
+  "updateIncompatibleMessage": "系统版本或处理器不符合要求。",
+  "updatePackageCorrupt": "安装包打不开",
+  "updatePackageCorruptMessage": "重新下载再试。",
+  "updateInstallBlocked": "系统拦截了安装",
+  "updateInstallBlockedMessage": "如果系统提示有风险，别继续，去发布页核对来源。受管理的设备请联系管理员。",
   "updateInstallIncomplete": "安装没有完成",
   "updateInstallIncompleteMessage": "可以重试，或去发布页手动下载。",
-  "updateBrowserOpenFailed": "没能打开浏览器，请手动访问 {host}{path}",
+  "updateBrowserOpenFailed": "没能打开浏览器，访问 {host}{path}",
   "@updateBrowserOpenFailed": {
     "placeholders": {
       "host": {
@@ -103,7 +114,7 @@
   "updateNewVersionFound": "发现新版本",
   "updateReleaseNotes": "更新内容",
   "updateNoReleaseNotes": "这个版本没有写更新说明。",
-  "updateInstallKeepsData": "安装时 DSH Go 会退出，对话和设置都会保留",
+  "updateInstallKeepsData": "安装时会退出，对话和设置都会保留",
   "updateNoCompatiblePackage": "没有适合本机的安装包",
   "updateDownloading": "正在下载",
   "updateDownloadSource": "经由 {source}",
@@ -122,7 +133,7 @@
   "updatePackageDownloaded": "安装包已下载",
   "updateReadyToInstall": "校验通过，可以安装了。",
   "updateAllowInstall": "允许 DSH Go 安装应用",
-  "updateAllowInstallMessage": "在系统设置里打开「安装未知应用」，回来后自动继续。",
+  "updateAllowInstallMessage": "打开「安装未知应用」，回来后自动继续。",
   "updateOpenReleasePage": "打开发布页",
   "updateUpdateNow": "立即更新",
   "updateSkipVersion": "跳过这个版本",
@@ -130,7 +141,7 @@
   "updateSystemInstallerFailed": "没能打开系统安装器",
   "updateExportApk": "导出安装包",
   "updateExportApkTitle": "导出安装包？",
-  "updateExportApkMessage": "将已校验的安装包复制到「下载/DSH-Go」，供 MT 管理器等工具重签安装。\n\n注意：自签名与官方签名不同，之后 App 内更新都会提示「签名不一致」，每次需手动重签。\n\n若只是系统拦截（小米等机型），建议先试「安装路线」里的 Shizuku 或本机 ADB，无需重签。",
+  "updateExportApkMessage": "存到「下载/DSH-Go」。自己改签名的话，以后就不能直接装官方更新了。",
   "updateExportApkDone": "已存到「下载/{path}」",
   "@updateExportApkDone": {
     "placeholders": {
@@ -146,7 +157,7 @@
   "updateVerifying": "正在校验…",
   "updateInstallingBusy": "安装中…",
   "updateOpenPermissionSettings": "去开启",
-  "updateNoAbiPackage": "这个版本还没有 {abi} 安装包，可以去发布页看看。",
+  "updateNoAbiPackage": "还没有 {abi} 安装包，去发布页看看。",
   "@updateNoAbiPackage": {
     "placeholders": {
       "abi": {
@@ -154,7 +165,7 @@
       }
     }
   },
-  "updateNoPackage": "这个版本还没有安装包，可以去发布页看看。",
+  "updateNoPackage": "还没有安装包，去发布页看看。",
   "updateDownloadingPercent": "正在下载 {percent}%",
   "@updateDownloadingPercent": {
     "placeholders": {
@@ -164,6 +175,8 @@
     }
   },
   "updateDesktopInstallRestart": "安装并重启",
-  "updateDesktopInstallingNote": "正在启动安装程序，应用将自动关闭并在更新完成后重新打开。",
-  "updateDesktopOpenInstaller": "手动打开安装程序"
+  "updateDesktopInstallingNote": "应用会关闭，更新好后自动打开。",
+  "updateDesktopOpenInstaller": "手动打开安装程序",
+  "updateCopyDownloadLink": "复制安装包链接",
+  "updateCopyApkDetails": "复制核对信息"
 }

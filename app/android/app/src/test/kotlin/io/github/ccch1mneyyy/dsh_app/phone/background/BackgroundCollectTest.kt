@@ -315,6 +315,31 @@ class BackgroundCollectTest {
         assertSame(h.snapshots.last(), result.screen)
     }
 
+    @Test fun aNewRowAfterAnUnchangedCompactPrefixCanSatisfyUntil() {
+        val head = listOf(list()) + (2..120).map { row(it, "item-$it") }
+        val h = Harness(Capture(head + row(121, "first tail")), Capture(head + row(121, "last tail")))
+        val result = h.run(pages = 3, until = "last tail")
+        assertEquals("untilMatched", result.stopReason)
+        assertEquals(listOf("first tail", "last tail"), result.items.takeLast(2))
+        assertEquals(2, result.pages)
+        assertEquals(1, h.scrolls.size)
+    }
+
+    @Test fun identicalPrefixesDoNotEstablishListEndWhenAnyPageWasPartial() {
+        val head = listOf(list()) + (2..120).map { row(it, "item-$it") }
+        val longer = head + row(121, "last")
+        for (partial in listOf(Capture(longer, emitted = 120), Capture(longer, published = 120),
+            Capture(head, complete = false))) {
+            for (h in listOf(Harness(partial, Capture(head)), Harness(Capture(head), partial))) {
+                val result = h.run(pages = 3)
+                assertEquals("页面只读了一部分，无法确认列表是否到底", result.stopReason)
+                assertEquals(head.map { it.label }, result.items)
+                assertEquals(2, result.pages)
+                assertEquals(1, h.scrolls.size)
+            }
+        }
+    }
+
     @Test fun repeatedLastPageKeepsListEndPriorityOverThePageLimit() {
         val page = Capture(listOf(list(), row(2, "same")))
         val h = Harness(page, page)

@@ -364,6 +364,21 @@ struct Tunnel {
     _pairing: RemotePairingClient<RpPairingSocket<TcpStream>>,
 }
 
+// Keep the connection, never its answer. A cancelled read may leave a
+// response in flight, so only put the client back after a complete exchange.
+async fn read_service<C, T, E>(
+    slot: &mut Option<C>, connect: impl Future<Output = Result<C, E>>,
+    read: impl AsyncFnOnce(&mut C) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut client = match slot.take() {
+        Some(client) => client,
+        None => connect.await?,
+    };
+    let result = read(&mut client).await?;
+    *slot = Some(client);
+    Ok(result)
+}
+
 async fn connect_tunnel(
     input: pairing::PairingInput, host: &str, port: u16,
 ) -> Result<Tunnel, Failure> {
@@ -610,6 +625,29 @@ mod tests {
     use super::*;
     use rsa::pkcs1::EncodeRsaPublicKey;
     use std::sync::{Condvar, Mutex};
+
+    #[tokio::test(start_paused = true)]
+    async fn read_service_reuses_only_completed_connections_and_always_queries_again() {
+        let mut slot = None;
+        let mut opens = 0;
+        for expected in 1..=3 {
+            let answer = read_service(&mut slot, async { opens += 1; Ok::<_, ()>(0) },
+                async |client| { *client += 1; Ok(*client) }).await;
+            assert_eq!(answer, Ok(expected));
+        }
+        assert_eq!(opens, 1);
+
+        let blocked = read_service(&mut slot, async { Ok::<_, ()>(0) },
+            async |_| std::future::pending::<Result<(), ()>>().await);
+        assert!(tokio::time::timeout(Duration::from_millis(1), blocked).await.is_err());
+        assert!(slot.is_none());
+
+        let failed = read_service(&mut slot, async { opens += 1; Ok::<_, ()>(0) },
+            async |_| Err::<(), _>(())).await;
+        assert_eq!(failed, Err(()));
+        assert_eq!(opens, 2);
+        assert!(slot.is_none());
+    }
 
     static EVENTS: (Mutex<Vec<(String, i32, String)>>, Condvar) =
         (Mutex::new(Vec::new()), Condvar::new());

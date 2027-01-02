@@ -206,6 +206,8 @@ class FakeSettingsHost extends DshCarrier {
 
   Map<String, Object?> modelCatalog = sampleCatalog;
   Map<String, Object?>? inventory;
+  Map<String, Object?>? webProviders;
+  bool webListUnavailable = false;
   List<Object?> bundles = const [];
 
   /// `pluginManager/listBundles` fails (the plugin list can't be read).
@@ -256,6 +258,10 @@ class FakeSettingsHost extends DshCarrier {
 
   Future<Object?> _answer(String endpoint, Map<String, Object?> args) async {
     switch (endpoint) {
+      case 'web/listProviders' when webListUnavailable:
+        throw const DshRemoteException('gateway/internal', 'catalog unavailable');
+      case 'web/listProviders' when webProviders != null:
+        return webProviders;
       case 'settings/describe':
         return {
           'writable': writable,

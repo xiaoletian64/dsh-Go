@@ -2,9 +2,13 @@
 // activity strip, and the list follows the column frame by frame while a bar
 // rises, sinks or the checklist opens (no seam, no jump).
 
+import 'dart:ui' as ui;
+
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/goal_dock_state.dart';
 import 'package:dsh_app/ui/chat/widgets/live_clock.dart';
+import 'package:dsh_app/ui/chat/balance_widgets.dart';
+import 'package:dsh_app/ui/chat/chat_chrome.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
@@ -15,6 +19,7 @@ import 'package:dsh_app/ui/chat/widgets/activity_strip.dart';
 import 'package:dsh_app/ui/chat/widgets/whale_tail.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -71,6 +76,126 @@ void main() {
   setUpAll(() async {
     await loadTestFonts();
     await WhaleSprites.load();
+  });
+
+  testWidgets('a shrinking dock leaves the banner above it untouched', (tester) async {
+    final key = GlobalKey();
+    const card = ValueKey('dock-card');
+    Widget scene(bool aside) => testApp(
+      Center(
+        child: RepaintBoundary(
+          key: key,
+          child: SizedBox(
+            width: 60,
+            height: 200,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Expanded(child: ColoredBox(color: Colors.white)),
+                DockAside(
+                  aside: aside,
+                  child: const SizedBox(
+                    width: 60,
+                    height: 100,
+                    child: ColoredBox(key: card, color: Colors.black),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(scene(false));
+    await tester.pumpWidget(scene(true));
+    await tester.pump(const Duration(milliseconds: 144));
+    final top = 200 - tester.getSize(find.byType(DockAside)).height;
+    expect(top, inExclusiveRange(104, 160));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
+    final bytes = await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      } finally {
+        image.dispose();
+      }
+    });
+    int rgbaAt(int y) => bytes!.getUint32((60 * y + 30) * 4);
+    expect(rgbaAt(top.floor() - 3), 0xffffffff);
+    expect(rgbaAt(top.ceil() + 3), inInclusiveRange(1, 255)); // Translucent black.
+
+    // As it returns, the transparent part of the transition must not catch taps.
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(scene(false));
+    await tester.pump(const Duration(milliseconds: 24));
+    final edge = find.byKey(card).hitTestable(at: const Alignment(0, 0.95));
+    expect(tester.getSize(find.byType(DockAside)).height, inExclusiveRange(3, 40));
+    expect(edge, findsNothing);
+    await tester.pumpAndSettle();
+    expect(edge, findsOneWidget);
+  });
+
+  testWidgets('the low-balance banner stays above the dock and composer while the keyboard moves', (tester) async {
+    SharedPreferences.setMockInitialValues({DockFoldController.key: false});
+    usePhoneView(tester);
+    final running = runInfoState();
+    final harness = ChatHarness(
+      session: 's1',
+      balance: lowBalance,
+      states: {
+        's1': ChatState(
+          items: running.items,
+          running: true,
+          loading: false,
+          turns: running.turns,
+          todos: running.todos,
+          goal: goalOf(),
+        ),
+      },
+    );
+    final backend = FakeGoalBackend(canRead: false);
+    addTearDown(backend.close);
+    await tester.pumpWidget(
+      testApp(const ChatScreen(), overrides: [...harness.overrides, goalBackendProvider.overrideWithValue(backend)]),
+    );
+    final banner = find.byType(LowBalanceBanner);
+    final composer = find.byType(Composer);
+    final dock = find.ancestor(of: find.byType(TodoBar), matching: find.byType(DockAside));
+    final close = find.descendant(of: banner, matching: find.byType(IconButton));
+
+    Future<void> keyboard(double from, double to) async {
+      for (var i = 0; i <= 36; i++) {
+        tester.view.viewInsets = FakeViewPadding(bottom: from + (to - from) * (i / 18).clamp(0, 1));
+        await tester.pump(const Duration(milliseconds: 16));
+        if (banner.evaluate().isEmpty) continue;
+        final bottom = tester.getBottomLeft(banner).dy;
+        expect(bottom, lessThanOrEqualTo(tester.getTopLeft(composer).dy), reason: 'frame $i');
+        expect(bottom, lessThanOrEqualTo(tester.getTopLeft(dock).dy), reason: 'frame $i');
+      }
+      expect(banner, findsOneWidget);
+      expect(find.byType(GoalBar), findsOneWidget);
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+      expect(close.hitTestable(), findsOneWidget);
+    }
+
+    await keyboard(0, 640);
+    // #475: the reported screen size, with a fractional scale and a taller dock.
+    tester.view.devicePixelRatio = 3.5;
+    tester.view.physicalSize = const Size(1316, 2832);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.15;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await keyboard(1120, 0);
+    tester.view.physicalSize = const Size(2832, 1316);
+    await keyboard(0, 710);
+    tester.view.physicalSize = const Size(1316, 2832);
+    await keyboard(1120, 0);
+    await tester.tap(close);
+    await tester.pump();
+    expect(banner, findsNothing);
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus, isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('in the composer column: above the strip, same side edges', (tester) async {
@@ -137,7 +262,8 @@ void main() {
     expect(find.textContaining('进度 '), findsOneWidget);
     expect(_seam(tester), moreOrLessEquals(0, epsilon: 0.5));
 
-    await tester.tap(find.byType(ActivityStrip));
+    // The folded deck handles the tap on behalf of the strip.
+    await tester.tapAt(strip.center);
     await _framesWithoutSeam(tester);
     expect(tester.getRect(find.byType(TodoBar)).bottom, lessThan(tester.getRect(find.byType(GoalBar)).top));
     expect(tester.getRect(find.byType(GoalBar)).bottom, lessThan(tester.getRect(find.byType(ActivityStrip)).top));

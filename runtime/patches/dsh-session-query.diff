@@ -1,8 +1,49 @@
+# Keep the last completed visible reply for scheduled deliveries (#3557, session-cold-list-projections).
 # Use one per-call ID membership set; upstream repeatedly scans the filter array (session-id-filter).
 # Session deletion: Forget observations; upstream cache does not consume deletion events (session-deletion-route, live).
+# Skip only Host-injected AGENTS.md in full text; upstream user/message includes agent-instructions (#2544, session-search-instructions).
 --- a/node_modules/@deepseek-ai/dsh-session-query/lib/index.js
 +++ b/node_modules/@deepseek-ai/dsh-session-query/lib/index.js
-@@ -793,7 +793,11 @@
+@@ -328 +328,2 @@
+-	lastPromptAt: z.number().nullable()
++	lastPromptAt: z.number().nullable(),
++	lastReplyAt: z.number().optional()
+@@ -330 +331 @@
+-/** Advance blankness and human-prompt recency without retaining history. */
++/** Keep human prompts separate from completed replies, including replies to scheduled deliveries. */
+@@ -334 +335,13 @@
+-	return blank === state.blank && lastPromptAt === state.lastPromptAt ? state : {
++	let { pendingReplyAt, lastReplyAt } = state;
++	if (event.type === "turn/start" || event.type === "step/start") pendingReplyAt = void 0;
++	if (event.type === "assistant/message") {
++		const content = event.data.message.content;
++		pendingReplyAt = event.surfaceOp === "append" && !content.some((part) => part.type === "tool-call")
++			&& content.some((part) => part.type === "text" && /\S/.test(part.text)) ? event.time : void 0;
++	}
++	if (event.type === "turn/end") {
++		if (pendingReplyAt !== void 0 && event.data.reason.kind === "completed") lastReplyAt = Math.max(lastReplyAt ?? 0, pendingReplyAt);
++		pendingReplyAt = void 0;
++	}
++	if (blank === state.blank && lastPromptAt === state.lastPromptAt && lastReplyAt === state.lastReplyAt && pendingReplyAt === state.pendingReplyAt) return state;
++	return {
+@@ -336 +349,3 @@
+-		lastPromptAt
++		lastPromptAt,
++		...lastReplyAt === void 0 ? {} : { lastReplyAt },
++		...pendingReplyAt === void 0 ? {} : { pendingReplyAt }
+@@ -339 +354 @@
+-/** Blankness and latest human-prompt time folded per Session; persisted at state version 1. */
++/** Optional timestamps keep existing v1 checkpoints usable without replaying the log. */
+@@ -342 +357 @@
+-	stateSchema: sessionListMetadataSchema,
++	stateSchema: sessionListMetadataSchema.extend({ pendingReplyAt: z.number().optional() }),
+@@ -350 +365 @@
+-		view: (state) => state
++		view: ({ pendingReplyAt, ...view }) => view
+@@ -588 +603 @@ function extractSessionEventText(event)
+-		case "user/message": return contentText(event.data.content);
++		case "user/message": return event.data.source?.kind === "agent-instructions" ? "" : contentText(event.data.content);
+@@ -793,7 +808,11 @@
  }
  function sessionPredicate(filter) {
  	switch (filter.kind) {
@@ -15,7 +56,7 @@
  		case "cwd": return (record) => filter.values.includes(record.header.cwd ?? null);
  		case "created-at": {
  			const range = validateRange(filter.kind, filter);
-@@ -1115,6 +1119,10 @@
+@@ -1115,6 +1134,10 @@
  	* @param options - cancellation and projection selection for this read.
  	* @returns a caller-owned observation lease.
  	*/

@@ -164,14 +164,14 @@ void main() {
             await tester.pump();
             await tester.tap(find.byKey(const ValueKey('folder-save')));
             await frames(tester);
-            await tester.tap(find.byKey(const ValueKey('folder-confirm')));
+            await tester.tap(find.widgetWithText(FilledButton, '使用'));
             await frames(tester);
           } else if (entry.endsWith('model') && find.text('Review Model').evaluate().isNotEmpty) {
             await tester.tap(find.text('Review Model'));
             await frames(tester);
           } else if (entry == 'duplicate' &&
-              find.byKey(const ValueKey('duplicate-bot-confirm')).evaluate().isNotEmpty) {
-            await tester.tap(find.byKey(const ValueKey('duplicate-bot-confirm')));
+              find.widgetWithText(FilledButton, '复制').evaluate().isNotEmpty) {
+            await tester.tap(find.widgetWithText(FilledButton, '复制'));
             await frames(tester);
           } else if (entry == 'relay limit' && find.byType(RoomRelayLimitSheet).evaluate().isNotEmpty) {
             await tester.enterText(find.byKey(const ValueKey('relay-limit-input')), '7');

@@ -449,6 +449,45 @@ void main() {
       await session.close();
     });
 
+    test('a LAN recheck discovers a moved gateway without opening another relay', () async {
+      final relay = await _LoopbackRelay.start(basePath: '/gw');
+      addTearDown(relay.close);
+      final identity = GatewayIdentity.generate();
+      final host = GatewayPeer(knownDevices: {identity.publicKey});
+      relay.peer = host;
+      final attempts = <String>[];
+      final dialer = GatewayDialer(
+        identity: identity,
+        name: 'Phone',
+        platform: 'android',
+        connector: (address, port, timeout) async {
+          attempts.add(address);
+          if (address != '192.168.1.7') throw const SocketException('unreachable');
+          final (mine, theirs) = memoryChannels();
+          GatewayPeer(keys: host.keys, knownDevices: {identity.publicKey}).attach(theirs);
+          return mine;
+        },
+        finder: (_) async => ['192.168.1.7:3210'],
+      );
+      final key = host.keys.publicKeyBase64Url;
+      final old = await dialer.dial(GatewayTarget(key: key, relay: relay.url));
+      addTearDown(old.close);
+      String? used;
+      final next = await dialer.tryUpgradeToLan(
+        old,
+        GatewayTarget(key: key, addresses: const ['192.168.1.4:3210'], relay: relay.url),
+        onAddress: (address) => used = address,
+      );
+      expect(next?.initialPath, GatewayPath.lan);
+      addTearDown(next!.close);
+      expect(attempts, ['192.168.1.4', '192.168.1.7']);
+      expect(used, '192.168.1.7:3210');
+      expect(relay.seenDials, hasLength(1));
+      await old.close();
+      expect(await dialer.tryUpgradeToLan(old, GatewayTarget(key: key)), isNull);
+      expect(attempts, hasLength(2));
+    });
+
     test('prefers LAN and skips relay when LAN succeeds within head start', () async {
       final identity = GatewayIdentity.generate();
       final host = GatewayPeer(knownDevices: {identity.publicKey});

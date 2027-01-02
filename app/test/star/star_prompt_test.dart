@@ -978,7 +978,8 @@ void main() {
     testWidgets('animations off: she is simply there', (tester) async {
       await _pumpDialog(tester);
       await tester.pump();
-      expect(find.ancestor(of: _key('star-picture'), matching: find.byType(Opacity)), findsNothing);
+      final fades = find.ancestor(of: _key('star-picture'), matching: find.byType(Opacity));
+      expect(tester.widgetList<Opacity>(fades).map((fade) => fade.opacity), everyElement(1));
       expect(find.descendant(of: _dialog, matching: find.byType(TweenAnimationBuilder<double>)), findsNothing);
     });
   });

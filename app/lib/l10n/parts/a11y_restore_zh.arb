@@ -2,17 +2,32 @@
   "a11yRestoreTitle": "自动恢复无障碍",
   "searchKwA11yRestore": "无障碍,恢复,重连,自动恢复,掉线,授权,ADB,Shizuku,Sui,root",
   "a11yRestoreNeedsGrant": "需要授权",
-  "a11yRestoreNotice": "开启后，在系统设置里关掉无障碍会被自动打开；要关闭手机操控，请在 DSH Go 里关。",
-  "a11yRestoreForceStop": "被强制停止后，重新打开 DSH Go 才能恢复。",
+  "a11yRestoreNotice": "服务从启用列表中消失时，应用会尝试补回自己的无障碍服务，不改系统总开关。要关闭手机操控，请在 DSH Go 里关。",
   "a11yRestoreGrant": "授权并开启",
   "a11yRestoreGrantShizuku": "通过 Shizuku 授予",
   "a11yRestoreGrantShizukuPermission": "先授权 Shizuku，再授予权限",
   "a11yRestoreGrantAdb": "通过自连 ADB 授予",
-  "a11yRestoreRootNote": "通过已授权的 root 连接，只授予这一项权限。",
   "a11yRestoreSetup": "配置 Shizuku 或无线调试",
   "a11yRestoreWaiting": "请在 Shizuku 中允许授权",
   "a11yRestoreWaitingSui": "请在 Sui 中允许授权",
   "a11yRestoreComputer": "也可以连接电脑，执行一次：",
   "a11yRestoreCopy": "复制授权命令",
-  "a11yRestoreCopied": "授权命令已复制"
+  "a11yRestoreCopied": "授权命令已复制",
+  "a11yRestoreIndependentSetup": "配置好 Shizuku 或 ADB 后，返回「自动恢复无障碍」授权。不用开启 Android Shell。",
+  "a11yRestorePause": "暂停并停用",
+  "a11yRestorePaused": "已暂停自动恢复",
+  "a11yRestoreResume": "恢复 DSH 无障碍",
+  "a11yRestorePauseHint": "正在进行的手机任务会停止，之后要回到这里手动恢复。",
+  "a11yRestoreProfile": "当前是用户 {userId} 的空间，授权只在这里生效。找不到「DSH 手机操控」时，检查这个空间是否允许无障碍。",
+  "@a11yRestoreProfile": {
+    "placeholders": {
+      "userId": {
+        "type": "int"
+      }
+    }
+  },
+  "a11yRestoreUnlisted": "已授权，但系统还没启用 DSH 无障碍服务。",
+  "a11yRestoreManualResume": "自动恢复的权限没有了，需要在系统设置里手动开启无障碍。",
+  "a11yRestorePauseTitle": "停用 DSH 无障碍？",
+  "a11yRestorePauseAction": "停用"
 }

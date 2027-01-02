@@ -1,7 +1,8 @@
 // DSH boot, readiness probe, proxy bypass, shim resolution, version caching, and failure reporting
 // (runtime/agent-host/lib/dsh.js). Every test runs against a temporary home and data directory.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -181,6 +182,83 @@ test('Windows managed web and both ACP scans skip the Desktop private shim even 
   }
 });
 
+function windowsLookup(home, env) {
+  // Exercise discovery alone. No Windows process or installed executable is launched.
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { findDsh } = await import(${JSON.stringify(new URL('../agent-host/lib/dsh.js', import.meta.url).href)});
+    console.log(JSON.stringify(findDsh(${JSON.stringify({ home, env: { Path: '', ...env } })}) ?? null));
+  `], { cwd: home, encoding: 'utf8' }));
+}
+
+test('#4602 Windows pnpm launches the canonical DSH entry through bundled Node', t => {
+  const { home } = makeWorkspace(cleanup(t));
+  const pnpm = join(home, 'pnpm'), bin = join(pnpm, 'bin');
+  const scope = join(pnpm, 'global', 'v11', 'node_modules', '@deepseek-ai');
+  const store = join(pnpm, 'store', 'actual package'), entry = join(store, 'lib', 'bin.js');
+  for (const dir of [bin, scope, join(store, 'lib')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(entry, 'fixture only');
+  symlinkSync(store, join(scope, 'dsh'), 'junction');
+  writeFileSync(join(bin, 'dsh.cmd'),
+    '@node --expose-internals "%~dp0/../global/v11/node_modules/@deepseek-ai/dsh/lib/bin.js" %*\r\n');
+  const lookup = () => windowsLookup(home, { PNPM_HOME: pnpm });
+  assert.deepEqual(lookup(), { file: process.execPath, args: [realpathSync(entry)] });
+  rmSync(entry);
+  assert.equal(lookup().shell, true);
+  assert.match(lookup().entryError, /ENOENT/);
+});
+
+test('managed DSH reads the Windows npm prefix without shadowing PATH or accepting a relative prefix', t => {
+  const { home } = makeWorkspace(cleanup(t));
+  const put = folder => {
+    const directory = join(home, folder);
+    mkdirSync(directory, { recursive: true });
+    const file = join(directory, 'dsh.cmd');
+    writeFileSync(file, 'fixture only');
+    return file;
+  };
+  const user = put('global tools');
+  const configured = put('user global');
+  const onPath = put('on path');
+  writeFileSync(join(home, '.npmrc'), '# prefix=unused\nprefix = "~/global tools"\n');
+  assert.equal(windowsLookup(home)?.file, user);
+  const env = { npm_config_prefix: join(home, 'user global') };
+  assert.equal(windowsLookup(home, env)?.file, configured);
+  assert.equal(windowsLookup(home, { ...env, Path: join(home, 'on path') })?.file, onPath);
+  writeFileSync(join(home, '.npmrc'), 'prefix=on path\n');
+  assert.equal(windowsLookup(home), null);
+});
+
+test('on POSIX a custom npm prefix places the executable under bin', { skip: WINDOWS }, t => {
+  const { home } = makeWorkspace(cleanup(t));
+  const prefix = join(home, 'npm tools');
+  const { bin } = writeFakeDsh(prefix, '');
+  assert.equal(findDsh({ home, env: { PATH: '', NPM_CONFIG_PREFIX: prefix } })?.file, join(bin, 'dsh'));
+});
+
+test('#3995 Windows web falls back to a paired Harness launcher without shadowing standalone npm', t => {
+  const { home } = makeWorkspace(cleanup(t));
+  const local = join(home, 'AppData', 'Local');
+  const app = join(local, 'Programs', 'DeepSeek Harness');
+  const other = join(home, '自定义 安装');
+  const shim = root => join(root, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd');
+  const put = (root, name) => {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, name), 'fixture only');
+  };
+  const launcher = root => ({ file: shim(root), args: [], shell: true });
+  const lookup = env => windowsLookup(home, { LOCALAPPDATA: local, ...env });
+  for (const root of [app, other]) put(join(root, 'resources', 'runtime', 'cli', 'bin'), 'dsh.cmd');
+  assert.equal(lookup(), null);
+  assert.equal(lookup({ NPM_CONFIG_PREFIX: join(app, 'resources', 'runtime', 'cli', 'bin') }), null);
+  for (const root of [app, other]) put(root, 'DeepSeek Harness.exe');
+  assert.deepEqual(lookup(), launcher(app));
+  assert.deepEqual(lookup({ DSH_GO_HARNESS_HOME: other }), launcher(other));
+  const npm = join(home, 'AppData', 'Roaming', 'npm');
+  put(npm, 'dsh.cmd');
+  assert.equal(lookup({ DSH_GO_HARNESS_HOME: other }).file, join(npm, 'dsh.cmd'));
+});
+
 test('dsh boot: rejects an unrelated 200-answering server on a stale port and starts a fresh DSH', TIMEOUT, async t => {
   const undo = cleanup(t);
   const { root, home, dataRoot } = makeWorkspace(undo);
@@ -249,8 +327,15 @@ const server = require('node:http').createServer((req, res) => {
   probes += 1;
   if (probes < 3) { res.statusCode = 503; res.end('warming up'); return; }
   const url = new URL(req.url, 'http://127.0.0.1');
-  if (url.searchParams.get('token') === 'ready-soon') {
-    res.writeHead(303, { location: './', 'set-cookie': 'dsh-auth-delayed=v1.ok; Path=/; HttpOnly' });
+  if (probes === 3 && url.searchParams.get('token') === 'ready-soon') {
+    // A cold Windows token exchange can take three seconds (#4166).
+    setTimeout(() => {
+      res.writeHead(303, { location: './', 'set-cookie': 'dsh-auth-delayed=v1.ok; Path=/; HttpOnly' });
+      res.end();
+    }, 3000);
+    return;
+  }
+  if (req.method === 'HEAD' && req.url === '/' && req.headers.cookie === 'dsh-auth-delayed=v1.ok') {
     res.end();
     return;
   }
@@ -266,6 +351,7 @@ server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + s
   const started = await dsh.start();
   assert.equal(started.running, true);
   assert.equal(started.token, 'ready-soon');
+  assert.deepEqual(await dsh.endpoint(), { port: started.port, token: started.token });
 });
 
 test('dsh boot: caches --version per binary mtime/size and refreshes when binary changes', TIMEOUT, async t => {

@@ -30,10 +30,6 @@ class _AndroidPlatform extends FakeWebViewPlatform {
     controllers.add(controller);
     return controller;
   }
-
-  @override
-  PlatformNavigationDelegate createPlatformNavigationDelegate(PlatformNavigationDelegateCreationParams params) =>
-      _Navigation(params);
 }
 
 class _AndroidController extends FakeWebViewController implements AndroidWebViewController {
@@ -61,19 +57,8 @@ class _AndroidController extends FakeWebViewController implements AndroidWebView
   @override
   Future<String?> currentUrl() => readUrl?.call() ?? Future.value(loads.last.toString());
 
-  void start() => (delegate! as _Navigation).onPageStarted?.call(loads.last.toString());
-
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _Navigation extends FakeNavigationDelegate {
-  _Navigation(super.params);
-
-  PageEventCallback? onPageStarted;
-
-  @override
-  Future<void> setOnPageStarted(PageEventCallback callback) async => onPageStarted = callback;
 }
 
 void main() {

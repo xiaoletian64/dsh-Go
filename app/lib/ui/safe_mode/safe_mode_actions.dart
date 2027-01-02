@@ -10,8 +10,10 @@ import '../../runtime/runtime_state.dart';
 import '../../state/android_features.dart' show operatingSystemProvider;
 import '../../state/engine_control.dart';
 import '../../state/safe_mode_state.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
+import '../common/list_page_row.dart';
+import '../engine/engine_status.dart';
 import '../engine/log_view.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -44,18 +46,13 @@ abstract final class SafeModeActions {
     if (_harmony(container)) {
       final l10n = context.l10n;
       final note = _reopenNote(container);
-      final ok = await showAppDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(l10n.harmonySafeEnterTitle),
-          content: Text([l10n.harmonySafeEnterBody, ?note].join('\n\n')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.phoneFailureEnterSafe)),
-          ],
-        ),
+      final ok = await showConfirm(
+        context,
+        title: l10n.harmonySafeEnterTitle,
+        body: [l10n.harmonySafeEnterBody, ?note].join('\n\n'),
+        action: l10n.phoneFailureEnterSafe,
       );
-      if (ok != true || !context.mounted) return;
+      if (!ok || !context.mounted) return;
     }
     List<SafeHazard> hazards;
     try {
@@ -74,39 +71,8 @@ abstract final class SafeModeActions {
   }
 
   /// true = move aside, false = start anyway, null = cancel.
-  static Future<bool?> confirmMoveAside(BuildContext context, List<SafeHazard> hazards) {
-    final l10n = context.l10n;
-    final theme = Theme.of(context);
-    return showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.phoneSafeMoveAsideTitle),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(l10n.phoneSafeMoveAsideIntro),
-              const SizedBox(height: 10),
-              for (final h in hazards) ...[
-                Text(h.path, style: theme.textTheme.labelLarge),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2, bottom: 8),
-                  child: Text(h.detail, style: theme.textTheme.bodySmall),
-                ),
-              ],
-              Text(l10n.phoneSafeMoveAsideNote),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.phoneSafeStartDirectly)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.phoneSafeMoveAsideStart)),
-        ],
-      ),
-    );
-  }
+  static Future<bool?> confirmMoveAside(BuildContext context, List<SafeHazard> hazards) =>
+      showAppSheet<bool>(context, isScrollControlled: true, builder: (_) => _MoveAsideSheet(hazards));
 
   /// Confirms, puts the main profile back to its last good plugin set and starts normally.
   static Future<void> restoreLastKnownGood(BuildContext context) async {
@@ -127,18 +93,13 @@ abstract final class SafeModeActions {
       );
       return;
     }
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.phoneSafeRestoreTitle),
-        content: SingleChildScrollView(child: Text([describeRestore(lkg), ?note].join('\n\n'))),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.phoneSafeRestoreStart)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.phoneSafeRestoreTitle,
+      body: [describeRestore(lkg), ?note].join('\n\n'),
+      action: l10n.phoneSafeRestoreStart,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       await EngineControl.restoreLastKnownGood(container);
       if (messenger != null && messenger.mounted) {
@@ -190,18 +151,13 @@ abstract final class SafeModeActions {
       return;
     }
     final note = _reopenNote(container);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.phoneSafeDisableThirdPartyTitle),
-        content: SingleChildScrollView(child: Text([describeDisableThirdParty(plugins), ?note].join('\n\n'))),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.phoneSafeDisableThirdPartyStart)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.phoneSafeDisableThirdPartyTitle,
+      body: [describeDisableThirdParty(plugins), ?note].join('\n\n'),
+      action: l10n.phoneSafeDisableThirdPartyStart,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       await EngineControl.disableThirdPartyPlugins(container);
       container.invalidate(thirdPartyPluginsProvider);
@@ -234,22 +190,52 @@ abstract final class SafeModeActions {
     final l10n = context.l10n;
     final container = _container(context);
     final note = _reopenNote(container);
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.phoneSafeLeaveTitle),
-        content: Text([l10n.phoneSafeLeaveBody, ?note].join('\n\n')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.phoneSafeLeave)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.phoneSafeLeaveTitle,
+      body: [l10n.phoneSafeLeaveBody, ?note].join('\n\n'),
+      action: l10n.phoneSafeLeave,
     );
-    if (ok == true) await EngineControl.leaveSafeMode(container);
+    if (ok) await EngineControl.leaveSafeMode(container);
   }
 
   /// Starts again in the current mode.
   static Future<void> retry(BuildContext context) => EngineControl.restart(_container(context));
+
+  // Android re-extracts a current engine only in the error phase. The
+  // installed marker distinguishes this from first install or a reset.
+  static bool canReinstallEngine(RuntimeStatus status) =>
+      status.phase == RuntimePhase.error &&
+      status.failure?.kind == FailureKind.launchFailed &&
+      !status.rootMaintenanceEnabled &&
+      status.installedVersion != null &&
+      status.installedVersion == status.bundledVersion;
+
+  static Future<void> reinstallEngine(BuildContext context) async {
+    final l10n = context.l10n;
+    final container = _container(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final ok = await showConfirm(
+      context,
+      title: l10n.phoneFailureReinstallEngineAsk,
+      body: l10n.phoneFailureReinstallEngineBody,
+      action: l10n.phoneFailureReinstallEngineStart,
+    );
+    if (!ok || !canReinstallEngine(container.read(localRuntimeProvider).status)) return;
+    try {
+      final runtime = container.read(localRuntimeProvider.notifier);
+      await runtime.install();
+      // Android completes install after activation. Its event stream can
+      // still show the old failure or extraction progress at this point.
+      final status = await container.read(runtimeBridgeProvider).status();
+      if (status.phase == RuntimePhase.installed && !status.rootMaintenanceEnabled) await runtime.start();
+    } catch (error) {
+      if (messenger != null && messenger.mounted) {
+        final detail = error is PlatformException ? humanizeRuntimeError(error.message) : null;
+        messenger.showSnackBar(SnackBar(content: Text(detail ?? l10n.commonFailedTryAgain)));
+      }
+    }
+  }
 
   static Future<void> retryWithTawcroot(BuildContext context) async {
     final container = _container(context);
@@ -372,5 +358,69 @@ abstract final class SafeModeActions {
       return appL10n.phoneSafeTodayTime(time);
     }
     return '${appL10n.monthDay(at)} $time';
+  }
+}
+
+/// The files that would break safe mode too, and the two ways on.
+class _MoveAsideSheet extends StatelessWidget {
+  const _MoveAsideSheet(this.hazards);
+
+  final List<SafeHazard> hazards;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    return SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(l10n.phoneSafeMoveAsideTitle, maxLines: null),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 8),
+            child: Text(
+              l10n.phoneSafeMoveAsideNote,
+              style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              child: SheetGroup(
+                children: [
+                  for (final h in hazards)
+                    ListPageRow(
+                      icon: AppIcons.file,
+                      title: h.path,
+                      titleMaxLines: 3,
+                      subtitle: h.detail,
+                      subtitleMaxLines: 4,
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kSheetGutter, 14, kSheetGutter, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 4,
+              children: [
+                FilledButton(
+                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(l10n.phoneSafeMoveAsideStart),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text(l10n.phoneSafeStartDirectly),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

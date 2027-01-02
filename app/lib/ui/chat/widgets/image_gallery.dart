@@ -6,14 +6,23 @@ import '../../../feel/feel.dart';
 /// A full-resolution picture, optionally read only when its page is built.
 @immutable
 class ViewerImage {
-  const ViewerImage({required this.name, required ImageProvider this.image, this.heroTag}) : load = null;
+  const ViewerImage({required this.name, required ImageProvider this.image, this.heroTag})
+    : load = null,
+      onRetry = null;
 
-  const ViewerImage.lazy({required this.name, required Future<ImageProvider> Function() this.load, this.heroTag})
-    : image = null;
+  const ViewerImage.lazy({
+    required this.name,
+    required Future<ImageProvider> Function() this.load,
+    this.heroTag,
+    this.onRetry,
+  }) : image = null;
 
   final String name;
   final ImageProvider? image;
   final Future<ImageProvider> Function()? load;
+
+  /// Discard a source's cached failure on explicit retry, before the next load.
+  final VoidCallback? onRetry;
   final Object? heroTag;
 }
 

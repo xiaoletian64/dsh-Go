@@ -29,6 +29,8 @@ The sheet holds the native panels first (`placement: "chat.panel"`, by plugin na
 - It is made only when every part could be an island on its own (this phone's engine, the bridge's occupancy, the route guard), none was set to `web` or hidden in `ui.json`, and the budget has room; otherwise, or when it is not on screen within 8 s, or the page cannot find the slots, it is one **Open in web** row.
 - Entries inside the island carry no marks of their own, so the app cannot hide one plugin's; a `ui.json` setting on any of them sends the whole part to the web.
 
+The composer’s **Plugins** sheet also lists global web panels. Register `sidebar.panellist` and `main` under the same plugin and cell. Plugins hidden in chat stay hidden here. Each global panel opens at root scope.
+
 ## Plugin details: Web parts
 
 The **In-app interface** card in plugin details provides web-seam controls and entries. Its overlay switch is **Chat overlay**:

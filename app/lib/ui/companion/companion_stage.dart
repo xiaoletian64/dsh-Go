@@ -12,15 +12,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../../companion/companion_adapt.dart';
 import '../../companion/companion_moves.dart';
 import '../../companion/companion_pack.dart';
 import '../../companion/companion_server.dart';
+import '../../diagnostics/app_error_log.dart';
+import '../../l10n/l10n.dart';
 import '../../performance/performance_state.dart';
 import '../../pets/pet_pack_validator.dart' show pngIntact, pngSize;
+import '../../state/android_features.dart';
+import '../../state/settings_state.dart';
 import '../../workshop/workshop_models.dart' show workshopPreviewBytes, workshopPreviewSide;
 import '../plugins/islands/island_platform.dart';
+import '../settings/index/settings_pages.dart';
 import '../web/web_view_background.dart';
 import '../web/web_view_guard.dart';
 
@@ -171,6 +177,8 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
 
   CompanionServer? _server;
   WebViewController? _web;
+  bool _hybridComposition = false;
+  bool _hasCompatibilitySetting = false;
 
   /// The Android WebView behind [_web], once it is guarded.
   int? _webId;
@@ -181,8 +189,11 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
   /// one gives up, and the retired page is no longer heard.
   int _generation = 0;
   Timer? _timeout;
+  bool _waitingForReady = false;
   AppLifecycleState? _lifecycle;
   bool _routeVisible = true;
+  bool _coveredByRoute = false;
+  bool _appliedCovered = false;
   bool? _appliedPause;
   bool _nativePaused = false;
   bool? _loadedCustomBackdrop;
@@ -218,6 +229,7 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     // Off only when a page covers the room whole (the memory page): a sheet or
     // a dialog over her leaves her moving under it, not frozen.
     _routeVisible = TickerMode.valuesOf(context).enabled;
+    _coveredByRoute = ModalRoute.isCurrentOf(context) == false;
     _syncVisibility();
   }
 
@@ -226,11 +238,33 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     _ => false,
   };
 
+  void _restartTimeout() {
+    _timeout?.cancel();
+    _timeout = Timer(_readyTimeout, () => _fail('timeout'));
+  }
+
   void _syncVisibility() {
+    final visible = _routeVisible && (_lifecycle == null || _lifecycle == AppLifecycleState.resumed);
+    // Initial load and WebGL restoration both need a visible room to draw.
+    // Cover previews run offstage and keep their own deadline.
+    if (_waitingForReady) {
+      if (visible || _cover) {
+        if (_timeout == null) _restartTimeout();
+      } else {
+        _timeout?.cancel();
+        _timeout = null;
+      }
+    }
     if (!widget.controller._ready) return;
-    final pause = !_routeVisible || (_lifecycle != null && _lifecycle != AppLifecycleState.resumed);
+    final pause = !visible || _waitingForReady;
     final nativePause = !_routeVisible || _lifecycleHidden;
     if (!nativePause) _setNativePaused(false);
+    // A transparent route changes compositing cost while her WebView still
+    // draws. Restore its sampling policy before resuming a hidden document.
+    if (!pause && _appliedCovered != _coveredByRoute) {
+      _appliedCovered = _coveredByRoute;
+      widget.controller.command('covered', {'on': _coveredByRoute});
+    }
     if (_appliedPause != pause) {
       _appliedPause = pause;
       widget.controller.command(pause ? 'pause' : 'resume');
@@ -251,7 +285,14 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     var lightweight = false;
     try {
-      lightweight = ProviderScope.containerOf(context, listen: false).read(performanceDefaultsProvider).lightweight;
+      final container = ProviderScope.containerOf(context, listen: false);
+      lightweight = container.read(performanceDefaultsProvider).lightweight;
+      // Select the composition once for this room. Reparenting an active
+      // stage while preferences change can interrupt its gestures and GL scene.
+      if (!cover && !widget.bare && defaultTargetPlatform == TargetPlatform.android) {
+        _hybridComposition = container.read(settingsProvider).webHybridComposition;
+        _hasCompatibilitySetting = container.read(operatingSystemProvider) == 'android';
+      }
     } on StateError {
       // Standalone widget tests without a ProviderScope keep the default budget.
     }
@@ -277,10 +318,12 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
         return;
       }
       _server = server;
+      final character = widget.viewKey;
+      _qualityPreference = character == null ? _qualityKey : '$_qualityKey:$character';
       final device = await IslandPlatform.instance.device();
       final quality = cover ? null : await _rememberedQuality();
       if (stale()) return;
-      final view = cover || widget.viewKey == null ? null : await _rememberedView(widget.viewKey!);
+      final view = cover || character == null ? null : await _rememberedView(character);
       if (stale()) return;
       final loadedCustomBackdrop = widget.customBackdrop && !cover;
       _loadedCustomBackdrop = loadedCustomBackdrop;
@@ -303,9 +346,10 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
         query['coverSide'] = '$workshopPreviewSide';
         query.putIfAbsent('maxTexture', () => '2048');
       }
+      final android = defaultTargetPlatform == TargetPlatform.android;
+      if (android && !cover && !widget.bare) query['checkFrame'] = '1';
       final page = server.pageUrl(query: query);
       final web = WebViewController(onPermissionRequest: (request) => unawaited(request.deny()));
-      final android = defaultTargetPlatform == TargetPlatform.android;
       final needsGuard = android || (cover && defaultTargetPlatform != TargetPlatform.iOS);
       if (cover && needsGuard) _webId = WebViewGuard.identifierOf(web);
       await web.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -358,7 +402,8 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
         _web = web;
         widget.controller._web = web;
       });
-      _timeout = Timer(_readyTimeout, () => _fail('timeout'));
+      _waitingForReady = true;
+      _syncVisibility();
       await web.loadRequest(page);
     } on Object catch (error) {
       if (generation == _generation) _fail('$error');
@@ -372,15 +417,27 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     if (kDebugMode) debugPrint('[companion] stage retired: $why');
     if (mounted) {
       _generation++;
-      _timeout?.cancel();
-      widget.controller
-        .._web = null
-        .._ready = false;
+      _stopWaiting();
+      _detachStage(rendererGone: why == companionStageRendererGone);
       if (_web != null) setState(() => _web = null);
       _destroyWebView();
     }
     await _server?.close();
     _fail(why);
+  }
+
+  void _detachStage({bool rendererGone = false}) {
+    final web = _web;
+    // A loading model also owns textures. Send to this page before native
+    // teardown, without waiting for a ready event or touching a dead renderer.
+    if (web != null && !_cover && !rendererGone) {
+      unawaited(web.runJavaScript('window.stage && window.stage.command({"type":"dispose"})').catchError((Object _) {}));
+    }
+    if (identical(widget.controller._web, web)) {
+      widget.controller
+        .._web = null
+        .._ready = false;
+    }
   }
 
   void _destroyWebView() {
@@ -424,6 +481,7 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
               _fail('cover png');
               return;
             }
+            _stopWaiting();
             onCover(png);
           } on FormatException {
             _fail('cover format');
@@ -434,9 +492,17 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
       return;
     }
     switch (message['type']) {
+      case 'loading':
+        if (_timeout != null) _restartTimeout();
+      case 'contextLost':
+        if (!widget.controller._ready) return;
+        _waitingForReady = true;
+        _syncVisibility();
       case 'ready':
-        _timeout?.cancel();
+        _stopWaiting();
         widget.controller._ready = true;
+        // WebGL restoration reloads stage.js with a fresh visibility state.
+        _appliedCovered = false;
         _appliedPause = null;
         _syncVisibility();
         if (!widget.bare &&
@@ -450,6 +516,26 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
         if (CompanionProbe.fromJson(message['probe']) case final probe?) events.onProbe?.call(probe);
         events.onModel?.call(CompanionModelInfo.fromMessage(message));
         events.onReady();
+      case 'emptyFrame':
+        appErrorLog.record(AppErrorSource.platform, 'Companion WebGL frame has no visible pixels', StackTrace.empty);
+        if (!_lifecycleHidden && _routeVisible && ModalRoute.isCurrentOf(context) != false) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.companionBlankFrame),
+              persist: false,
+              action: _hasCompatibilitySetting
+                  ? SnackBarAction(
+                      label: context.l10n.commonSettings,
+                      onPressed: () {
+                        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+                          unawaited(openSpot(context, Spots.webCompatibility));
+                        }
+                      },
+                    )
+                  : null,
+            ),
+          );
+        }
       case 'adapted':
         if (CompanionProbe.fromJson(message['probe']) case final probe?) events.onProbe?.call(probe);
       case 'error':
@@ -509,24 +595,34 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     }
   }
 
-  static Future<double?> _rememberedQuality() async {
+  // A demanding model can settle at half resolution. Start a new room at
+  // full quality and only reuse the estimate for the same character.
+  late final String _qualityPreference;
+
+  Future<double?> _rememberedQuality() async {
     try {
-      return (await SharedPreferences.getInstance()).getDouble(_qualityKey);
+      return (await SharedPreferences.getInstance()).getDouble(_qualityPreference);
     } on Object {
       return null; // A first visit's full resolution.
     }
   }
 
-  static Future<void> _rememberQuality(double value) async {
+  Future<void> _rememberQuality(double value) async {
     try {
-      await (await SharedPreferences.getInstance()).setDouble(_qualityKey, value);
+      await (await SharedPreferences.getInstance()).setDouble(_qualityPreference, value);
     } on Object {
       // Kept for next time when it can be; this visit already has it.
     }
   }
 
-  void _fail(String why) {
+  void _stopWaiting() {
+    _waitingForReady = false;
     _timeout?.cancel();
+    _timeout = null;
+  }
+
+  void _fail(String why) {
+    _stopWaiting();
     if (mounted) widget.events.onFailed(why);
   }
 
@@ -541,10 +637,8 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_platformEvents?.cancel());
     _generation++;
-    _timeout?.cancel();
-    widget.controller
-      .._web = null
-      .._ready = false;
+    _stopWaiting();
+    _detachStage();
     _destroyWebView();
     // The hook stays until the server has closed: a pack change that races
     // leaving the room waits for the last handler too.
@@ -557,11 +651,21 @@ class _CompanionStageState extends State<CompanionStage> with WidgetsBindingObse
   Widget build(BuildContext context) {
     final web = _web;
     if (web == null) return const SizedBox.expand();
-    return WebViewWidget(
-      controller: web,
-      // Her touch handling lives in the page: strokes must not become scrolls
-      // or the back gesture's competitors.
-      gestureRecognizers: _cover ? const {} : {Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new)},
-    );
+    // Her touch handling lives in the page: strokes must not become scrolls
+    // or the back gesture's competitors.
+    final gestures = _cover
+        ? const <Factory<OneSequenceGestureRecognizer>>{}
+        : {Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new)};
+    final platform = web.platform;
+    if (_hybridComposition && platform is AndroidWebViewController) {
+      return WebViewWidget.fromPlatformCreationParams(
+        params: AndroidWebViewWidgetCreationParams(
+          controller: platform,
+          gestureRecognizers: gestures,
+          displayWithHybridComposition: true,
+        ),
+      );
+    }
+    return WebViewWidget(controller: web, gestureRecognizers: gestures);
   }
 }

@@ -46,11 +46,13 @@ void main() {
     await tester.tap(find.text('加一条'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('tavern-qr-field')), '*环顾四周*');
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('tavern-qr-save')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('tavern-qr-add')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('tavern-qr-field')), '你叫什么名字？');
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('tavern-qr-save')));
     await tester.pumpAndSettle();
 
@@ -58,6 +60,7 @@ void main() {
     await tester.tap(find.text('*环顾四周*'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('tavern-qr-field')), '*推开门*');
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('tavern-qr-save')));
     await tester.pumpAndSettle();
     expect(find.text('*推开门*'), findsOneWidget);
@@ -68,6 +71,30 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-qr-delete-0')));
     await tester.pumpAndSettle();
     expect(prefs.getStringList(TavernQuickReplies.key), ['你叫什么名字？']);
+  });
+
+  testWidgets('leaving the sheet asks only when something was written', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      TavernQuickReplies.key: ['*环顾四周*'],
+    });
+    await _open(tester, _tavern(), const TavernQuickRepliesPage());
+    final field = find.byKey(const ValueKey('tavern-qr-field'));
+    await tester.tap(find.text('*环顾四周*'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 10));
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+
+    await tester.tap(find.text('*环顾四周*'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '*推开门*');
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('放弃修改？'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(find.text('*推开门*'), findsOneWidget);
   });
 
   testWidgets('in a chat, a quick reply sends on tap and fills the box on long-press', (tester) async {

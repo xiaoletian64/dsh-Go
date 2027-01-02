@@ -7,21 +7,30 @@
 
 import 'dart:math' as math;
 
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/composer_quote.dart';
+import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/empty_actions.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/slash_palette.dart';
+import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/chat/widgets/live_clock.dart' show runClock;
 import 'package:dsh_app/ui/chat/widgets/whale_tail.dart';
+import 'package:dsh_app/ui/session/session_detail_page.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:dsh_client/dsh_client.dart' show DshGoView;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../plugins/native/support.dart' as native;
 import 'support/harness.dart';
+import 'support/sample_chat.dart';
 
 Future<void> _pump(
   WidgetTester tester,
@@ -49,6 +58,157 @@ void main() {
     await loadTestFonts();
     await WhaleSprites.load();
     chatClock = () => DateTime(2026, 10, 23, 15, 20);
+  });
+
+  testWidgets('portrait keyboard motion updates the editor without rebuilding chat history', (tester) async {
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(items: [user(1, '历史')], loading: false),
+      },
+    );
+    await _pump(tester, harness, size: const Size(390, 844));
+    final editor = find.descendant(of: find.byType(Composer), matching: find.byType(EditableText));
+    await tester.showKeyboard(editor);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 160);
+    await pumpFrames(tester, 12);
+    expect(find.byType(ChatList), findsOneWidget);
+    final initialBottom = tester.getBottomLeft(find.byType(Composer)).dy;
+    final lines = tester.widget<EditableText>(editor).maxLines!;
+    final page = tester.element(find.byType(ChatScreen));
+    final list = tester.element(find.byType(ChatList));
+    final builds = [0, 0];
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      previous?.call(element, builtOnce);
+      if (element == page) builds[0]++;
+      if (element == list) builds[1]++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    for (var inset = 100.0; inset <= 320; inset += 20) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset * 2);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getBottomLeft(find.byType(Composer)).dy, closeTo(initialBottom - (inset - 80), 1));
+    }
+    expect(builds, [0, 0], reason: 'Only the editor needs the keyboard height on every frame.');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 1200);
+    await tester.pump();
+    expect(tester.widget<EditableText>(editor).maxLines, lessThan(lines));
+    expect(editor.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('running chat remains visible after switching to a narrow freeform window', (tester) async {
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(items: [user(1, '小窗历史消息')], running: true, loading: false),
+      },
+    );
+    await _pump(tester, harness, textScale: 1.45);
+    for (final size in [const Size(190, 490), const Size(390, 844), const Size(190, 490)]) {
+      tester.view.physicalSize = size * 2;
+      await pumpFrames(tester, 8);
+      expect(tester.takeException(), isNull);
+      expect(find.text('小窗历史消息').hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-menu')).hitTestable(), findsOneWidget);
+    }
+  });
+
+  testWidgets('freeform rotation keeps the title and plugin panel interactive', (tester) async {
+    final bridge = native.FakeBridge(
+      native.contributions([
+        native.plugin(
+          'window',
+          strip: [
+            {'id': 'status', 'text': '小窗状态', 'panel': 'details', 'tappable': true, 'live': false},
+          ],
+          panels: [
+            {'id': 'details', 'title': '插件详情'},
+          ],
+        ),
+      ]),
+    );
+    bridge.views['window/details'] = const DshGoView(
+      pkg: 'window',
+      id: 'details',
+      title: '插件详情',
+      view: {'type': 'metric', 'label': '已完成', 'value': '14/20'},
+      data: {},
+      rev: 'r1',
+    );
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(items: [user(1, '小窗历史消息')], loading: false),
+      },
+      extra: [...native.nativeOverrides(bridge), operatingSystemProvider.overrideWithValue('android')],
+    );
+    usePhoneView(tester);
+    tester.view.devicePixelRatio = 3.75;
+    tester.view.physicalSize = const Size(1440, 3200);
+    tester.platformDispatcher.textScaleFactorTestValue = 0.81;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      testApp(
+        const AppMotionScope(fluid: true, progressiveBlur: true, child: ChatScreen()),
+        overrides: harness.overrides,
+      ),
+    );
+    await pumpFrames(tester, 8);
+    for (final size in [const Size(900, 1380), const Size(1380, 1050), const Size(1440, 3200)]) {
+      tester.view.physicalSize = size;
+      await pumpFrames(tester, 8);
+      expect(tester.takeException(), isNull);
+      expect(find.text('小窗历史消息').hitTestable(), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('chat-title-pill')));
+      await pumpFrames(tester, 8);
+      expect(find.byType(SessionDetailPage), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester, 8);
+      await tester.tap(find.text('小窗状态'));
+      await pumpFrames(tester, 8);
+      expect(find.text('14/20').hitTestable(), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await pumpFrames(tester, 8);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('freeform keeps history and a quoted image draft accessible with a warning', (tester) async {
+    final harness = ChatHarness(
+      session: 's1',
+      states: {
+        's1': ChatState(items: [user(1, '历史')], running: true, loading: false, error: '暂时无法连接，请检查网络连接后重试。'),
+      },
+    );
+    await _pump(tester, harness, textScale: 1.45);
+    final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+    container.read(composerQuoteProvider.notifier).set('s1', '这是一段引用的原文');
+    final field = find.descendant(of: find.byType(Composer), matching: find.byType(EditableText));
+    final editor = tester.state<EditableTextState>(field);
+    const draft = '待发送\n第二行\n第三行\n第四行\n第五行\n第六行';
+    editor.widget.controller.text = draft;
+    editor.insertContent(KeyboardInsertedContent(mimeType: 'image/png', uri: 'content://test/image', data: tinyPng));
+    await pumpFrames(tester, 10);
+
+    for (final size in [const Size(190, 490), const Size(390, 844)]) {
+      tester.view.physicalSize = size * 2;
+      await pumpFrames(tester, 10);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('chat-menu')).hitTestable(), findsOneWidget);
+      expect(find.text('历史').hitTestable(), findsOneWidget);
+      expect(field.hitTestable(), findsOneWidget);
+      expect(tester.widget<EditableText>(field).controller.text, draft);
+      if (size.width == 190) {
+        // Banners remain reachable above the draft, even when the stack
+        // cannot fit above the input in a single viewport.
+        await tester.dragFrom(const Offset(15, 220), const Offset(0, 360));
+        await pumpFrames(tester, 10);
+        expect(find.text('暂时无法连接，请检查网络连接后重试。').hitTestable(), findsOneWidget);
+      }
+      expect(tester.widget<ComposerTray>(find.byType(ComposerTray)).items.single.bytes, tinyPng);
+    }
   });
 
   group('empty state', () {
@@ -93,6 +253,20 @@ void main() {
       expect(field.controller!.text, defaultSuggestions[1].prompt);
     });
 
+    testWidgets('suggestions append to an unsent draft and move the caret after the prompt', (tester) async {
+      await _pump(tester, ChatHarness());
+      final field = find.byType(TextField);
+      for (final draft in ['草稿', '草稿\n']) {
+        await tester.enterText(field, draft);
+        await tester.pump();
+        await tester.tap(find.text(defaultSuggestions[1].label));
+        await tester.pump();
+        final controller = tester.widget<TextField>(field).controller!;
+        expect(controller.text, '草稿\n${defaultSuggestions[1].prompt}');
+        expect(controller.selection, TextSelection.collapsed(offset: controller.text.length));
+      }
+    });
+
     testWidgets('disconnected: the chips do nothing', (tester) async {
       await _pump(tester, ChatHarness(connected: false));
       expect(find.text('引擎未连接'), findsOneWidget);
@@ -116,6 +290,23 @@ void main() {
       find.descendant(of: find.byType(SlashPalette), matching: find.byIcon(slashIconFor('compact'))),
     );
     expect(icon.dx, moreOrLessEquals(plus.dx, epsilon: 0.5));
+  });
+
+  testWidgets('the first slash command remains reachable over a landscape keyboard', (tester) async {
+    final harness = ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)});
+    await _pump(tester, harness, size: const Size(780, 390));
+    await tester.enterText(find.byType(TextField), '/');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 400);
+    await pumpFrames(tester, 10);
+    final palette = tester.getRect(find.byType(SlashPalette));
+    expect(palette.top, greaterThanOrEqualTo(24));
+    expect(palette.bottom, lessThanOrEqualTo(tester.getTopLeft(find.byType(Composer)).dy));
+    final options = find.descendant(of: find.byType(SlashPalette), matching: find.byType(Scrollable));
+    final scroll = tester.state<ScrollableState>(options.first).position;
+    expect(scroll.maxScrollExtent, greaterThan(0));
+    await tester.drag(options.first, const Offset(0, -100));
+    await pumpFrames(tester);
+    expect(scroll.pixels, greaterThan(0));
   });
 
   testWidgets('model sheet on a 360dp phone with large text', (tester) async {

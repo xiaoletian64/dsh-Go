@@ -65,16 +65,17 @@ function fixture(raw = old, { beforeEdit, missingEntry, missingEditor } = {}) {
   return { defaults, settings, entry, writes, events, update, raw: () => entry.options.config };
 }
 
-function commands(defaults, { resolveCallConfig, requireModel } = {}) {
+function commands(defaults, { resolveCallConfig, requireModel, preset } = {}) {
   const selected = [];
   const logs = [];
-  const agent = { id: 'session-fixture', model: { select: value => selected.push(value) } };
+  const agent = { id: 'session-fixture', session: {}, model: { select: value => selected.push(value) } };
   const ctx = {
     agentDefaultModel: defaults,
     llm: { resolveCallConfig: resolveCallConfig ?? (async value => value) },
     logger: { warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },
   };
   const controller = new SessionCommandController(ctx, {
+    presetForSession(session) { assert.equal(session, agent.session); return preset; },
     serializeImageAdmission: (_agent, run) => run(),
     selectForNextRequest: (target, value) => { assert.equal(target, agent); selected.push(value); },
   });
@@ -158,6 +159,19 @@ test('fixed default skips persistence but installs the Session selection', async
   assert.deepEqual(c.selected, [next]);
   assert.deepEqual(f.raw(), { ...old, rememberLastSelection: false });
   assert.equal(f.writes.length, 0);
+});
+
+test('the companion can change model and effort without changing the next work chat', async () => {
+  const f = fixture(old);
+  const room = commands(f.defaults, { preset: 'dsh-go-companion-full' });
+  const work = commands(f.defaults, { preset: 'custom-coding' });
+  const request = { sessionId: 'session-fixture', ...next };
+  assert.deepEqual(await room.controller.selectModel(request), { selected: next, defaultSave: fixedReceipt });
+  assert.deepEqual(room.selected, [next]);
+  assert.deepEqual(f.raw(), old);
+  assert.equal(f.writes.length, 0);
+  assert.deepEqual(await work.controller.selectModel(request), { selected: next, defaultSave: { status: 'saved' } });
+  assert.deepEqual(f.writes, [next]);
 });
 
 test('selectModel waits for persistence and keeps the requested route after validation', async () => {

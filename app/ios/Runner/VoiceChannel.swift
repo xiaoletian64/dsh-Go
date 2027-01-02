@@ -744,12 +744,33 @@ final class IOSSpeechChannel: NSObject {
     }
   }
 
+  // VPIO can reject interleaved Int16 on the player bus. Keep the player
+  // and every scheduled buffer at the source rate, leaving continuous rate
+  // conversion to the main mixer even across very short network chunks.
+  static func playbackFormat(rate: Int) -> AVAudioFormat? {
+    AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)
+  }
+
+  static func playbackBuffer(_ data: Data, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    let frames = data.count / 2
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+      let samples = buffer.floatChannelData?[0] else { return nil }
+    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+      for frame in 0..<frames {
+        let offset = frame * 2
+        let bits = UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        samples[frame] = Float(Int16(bitPattern: bits)) / 32_768
+      }
+    }
+    buffer.frameLength = AVAudioFrameCount(frames)
+    return buffer
+  }
+
   private func open(_ args: [String: Any]) -> Bool {
     trace("play-open-requested")
     guard let id = args["id"] as? String, !id.isEmpty,
       let rate = args["rate"] as? Int, (8_000...48_000).contains(rate),
-      let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate),
-        channels: 1, interleaved: true) else { trace("play-open-invalid"); return false }
+      let format = Self.playbackFormat(rate: rate) else { trace("play-open-invalid"); return false }
     let forCall = args["call"] as? Bool == true
     guard !forCall || callActive else { trace("play-open-no-call"); return false }
     stopPlayback(phase: "stopped")
@@ -814,12 +835,7 @@ final class IOSSpeechChannel: NSObject {
       bytes.data.count <= 256 * 1024, playback.pending < 2 * 1024 * 1024 else { return -1 }
     let data = playback.joiner.append(bytes.data)
     guard !data.isEmpty else { return playback.pending }
-    guard
-      let buffer = AVAudioPCMBuffer(pcmFormat: playback.format,
-        frameCapacity: AVAudioFrameCount(data.count / 2)),
-      let samples = buffer.int16ChannelData?[0] else { return -1 }
-    data.copyBytes(to: UnsafeMutableRawBufferPointer(start: samples, count: data.count))
-    buffer.frameLength = AVAudioFrameCount(data.count / 2)
+    guard let buffer = Self.playbackBuffer(data, format: playback.format) else { return -1 }
     playback.pending += data.count
     let id = playback.id
     let count = data.count

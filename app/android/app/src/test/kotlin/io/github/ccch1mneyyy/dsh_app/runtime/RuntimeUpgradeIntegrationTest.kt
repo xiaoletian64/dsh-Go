@@ -46,8 +46,8 @@ class RuntimeUpgradeIntegrationTest {
         write("rootfs.version", "old")
     }
 
-    private fun activate(keep: File? = null, dropKept: Boolean = false) =
-        activateRuntimeUpdate(base, "new", "arm64-v8a", next, keep, dropKept, sync = {})
+    private fun activate(keep: File? = null, dropKept: Boolean = false, onLog: (String) -> Unit = {}) =
+        activateRuntimeUpdate(base, "new", "arm64-v8a", next, keep, dropKept, sync = {}, onLog = onLog)
 
     @Test fun productionRouteKeepsTheEntireUserSystemForLegacyAndLayeredUpgrades() {
         for (layered in listOf(false, true)) {
@@ -68,6 +68,28 @@ class RuntimeUpgradeIntegrationTest {
         }
     }
 
+    @Test fun sameVersionRepairRestoresBundledLauncherAndKeepsUserFiles() {
+        installed(layered = true)
+        write("rootfs.version", "new")
+        write("rootfs/etc/dsh-app/runtime.json", next.toString())
+        val config = write("rootfs/root/.dsh/profiles/web/cordis.patch.yml", "user config")
+        val plugin = write("rootfs/root/.dsh/profiles/web/node_modules/user/index.js", "user plugin")
+        val launcher = write("rootfs/usr/local/bin/dsh", "damaged launcher")
+        val executable = java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE
+        assertFalse(executable in Files.getPosixFilePermissions(launcher.toPath()))
+        stage()
+        val bundled = File(base, "staging/usr/local/bin/dsh").toPath()
+        Files.setPosixFilePermissions(bundled, Files.getPosixFilePermissions(bundled) + executable)
+        assertFalse(resumeRootfsInstall(base, "new", "arm64-v8a", next, sync = {}))
+        activate()
+        assertEquals("new engine", launcher.readText())
+        assertTrue(executable in Files.getPosixFilePermissions(launcher.toPath()))
+        assertEquals("user config", config.readText())
+        assertEquals("user plugin", plugin.readText())
+        assertEquals("user work", File(base, "rootfs/root/workspace/project").readText())
+        assertEquals("user npm package", File(base, "rootfs/usr/local/lib/node_modules/user/index.js").readText())
+    }
+
     @Test fun incompleteLegacySwapStillBlocksBeforeChangingAnyTree() {
         for (state in listOf("missing-marker", "empty-marker", "torn-marker", "different-marker", "carry", "missing-root")) {
             base.deleteRecursively(); base.mkdirs()
@@ -83,8 +105,16 @@ class RuntimeUpgradeIntegrationTest {
                 "missing-root" -> assertTrue(File(base, "rootfs").deleteRecursively())
             }
             val before = if (marker.exists()) marker.readText() else null
-            val error = assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
+            val log = mutableListOf<String>()
+            val error = assertThrows(RuntimeUpgradeBlocked::class.java) { activate(onLog = log::add) }
             assertEquals(state, "runtime_upgrade_blocked:legacy_interrupted", error.message)
+            val evidence = when (state) {
+                "carry" -> "home.carry"
+                "missing-root" -> "rootfs.old"
+                else -> "rootfs.version"
+            }
+            assertTrue(state, log.any { it.contains(evidence) })
+            assertFalse(log.any { it.contains(base.path) || it.contains("older") })
             assertEquals(state, before, if (marker.exists()) marker.readText() else null)
             assertEquals("retired user tool", retired.readText())
             assertTrue(File(base, "staging/opt/dsh/version").isFile)
@@ -95,6 +125,39 @@ class RuntimeUpgradeIntegrationTest {
                 assertEquals("carried user work", File(base, "home.carry/workspace/project").readText())
             }
         }
+    }
+
+    @Test fun aLinkedVersionIsNotProofThatTheRetiredTreeWasCommitted() {
+        installed(false); stage()
+        val retired = write("rootfs.old/usr/bin/retired-tool", "retired user tool")
+        val marker = File(base, "rootfs.version").toPath()
+        Files.delete(marker)
+        Files.createSymbolicLink(marker, write("other", "old").toPath())
+        val error = assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
+        assertEquals("runtime_upgrade_blocked:legacy_interrupted", error.message)
+        assertEquals("retired user tool", retired.readText())
+        assertTrue(Files.isSymbolicLink(marker))
+        assertFalse(File(base, "engine.upgrade").exists())
+    }
+
+    @Test fun aDanglingCarryStillPreventsFreshActivation() {
+        stage()
+        val carry = File(base, "home.carry").toPath()
+        Files.createSymbolicLink(carry, File(base, "missing-home").toPath())
+        val error = assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
+        assertEquals("runtime_upgrade_blocked:legacy_interrupted", error.message)
+        assertTrue(Files.isSymbolicLink(carry))
+        assertTrue(File(base, "staging/opt/dsh/version").isFile)
+        assertFalse(File(base, "rootfs").exists())
+    }
+
+    @Test fun anIncompatiblePayloadDoesNotDiscardTheRetiredTree() {
+        installed(true); stage()
+        val retired = write("rootfs.old/usr/bin/retired-tool", "retired user tool")
+        write("rootfs/etc/dsh-app/runtime.json", info("old", id = "b".repeat(64)).toString())
+        val error = assertThrows(RuntimeUpgradeBlocked::class.java) { activate() }
+        assertEquals("runtime_upgrade_blocked:base", error.message)
+        assertEquals("retired user tool", retired.readText())
     }
 
     @Test fun productionRouteDoesNotReinstallAnIncompatibleOrUnidentifiedExistingSystem() {

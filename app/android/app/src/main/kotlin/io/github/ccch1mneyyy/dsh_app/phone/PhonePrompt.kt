@@ -165,6 +165,7 @@ class PromptTicket internal constructor(
 ) {
     private val lock = Any()
     private val latch = CountDownLatch(1)
+    private val dismissals = mutableListOf<() -> Unit>()
     private var result: PromptResult? = null
     private var surface = PromptSurface.NONE
     private var presentation: PromptPresentation? = null
@@ -204,7 +205,7 @@ class PromptTicket internal constructor(
     internal fun retire(p: PromptPresentation) { synchronized(lock) { if (presentation === p) presentation = null } }
 
     internal fun choose(p: PromptPresentation, choice: PromptChoice): Boolean {
-        if (!owns(p) || !p.shown || choice !in content.choices) return false
+        if (!owns(p) || !p.shown || choice !in p.choices) return false
         if (p.surface == PromptSurface.NOTIFICATION && choice == PromptChoice.ALLOW_APP &&
             !content.native?.appPackages.isNullOrEmpty()) return false
         val outcome = when (choice) {
@@ -224,6 +225,17 @@ class PromptTicket internal constructor(
     internal fun activityDetached() {
         val dialog = synchronized(lock) { presentation?.takeIf { it.shown && it.surface == PromptSurface.APP } } ?: return
         finish(PromptOutcome.STOPPED, "stale", expected = dialog)
+    }
+
+    /** An accepted notification need not produce a heads-up card over the current Activity. */
+    internal fun presentWithoutOverlay(resumed: Boolean, dialog: () -> Boolean, notification: () -> Boolean) {
+        if (!live) return
+        val shown = if (resumed && content.kind == PromptKind.NATIVE_CONFIRM) {
+            dialog() || (live && notification())
+        } else {
+            notification() || (live && dialog())
+        }
+        if (!shown) unavailable()
     }
 
     fun unavailable() = finish(PromptOutcome.UNAVAILABLE, "unavailable")
@@ -252,9 +264,23 @@ class PromptTicket internal constructor(
             callbacks.clear()
         }
         revoked.clearListener()
+        // Dismiss the confirmation and its reminder before the worker checks the target.
+        dismissals.forEach { runCatching(it) }
+        dismissals.clear()
         latch.countDown()
+        // The arbiter's slot-release callback may need the lock held by a waiter.
         listeners.forEach { runCatching { it(finished) } }
         return true
+    }
+
+    internal fun onDismiss(close: () -> Unit) {
+        synchronized(lock) {
+            if (result == null) {
+                dismissals += close
+                return
+            }
+        }
+        close()
     }
 
     fun onFinished(callback: (PromptResult) -> Unit) {
@@ -302,8 +328,24 @@ class PromptTicket internal constructor(
 class PromptPresentation internal constructor(val ticket: PromptTicket, val surface: PromptSurface, val nonce: String) {
     internal var shown = false
     val live: Boolean get() = ticket.owns(this)
+    /** Only an engine overlay with an exact chat route can hand its pending approval back to the chat. */
+    internal val choices: List<PromptChoice> get() = with(ticket.content) {
+        if (surface == PromptSurface.OVERLAY && kind == PromptKind.APPROVAL && host != null &&
+            sessionId != null && !sessionId.startsWith("ext:") && !sessionId.startsWith("companion:"))
+            choices + PromptChoice.OPEN
+        else choices
+    }
+    /** Both cards keep Stop visible and retain the same pending request and deadline. */
+    internal val canFoldHandoff get() = ticket.content.kind == PromptKind.HANDOFF &&
+        (surface == PromptSurface.OVERLAY || surface == PromptSurface.APP)
+    internal var handoffFolded = false
+        private set
+    internal fun toggleHandoff() {
+        if (canFoldHandoff && live) handoffFolded = !handoffFolded
+    }
+
     fun markShown() = ticket.shown(this)
-    fun choose(choice: PromptChoice) = ticket.choose(this, choice)
+    fun choose(choice: PromptChoice) = (!handoffFolded || choice == PromptChoice.STOP) && ticket.choose(this, choice)
     fun dismiss() = ticket.dismiss(this)
     fun retire() = ticket.retire(this)
 
@@ -311,8 +353,8 @@ class PromptPresentation internal constructor(val ticket: PromptTicket, val surf
     fun showNotice(post: () -> (() -> Unit)?) {
         if (surface == PromptSurface.NOTIFICATION || !shown || !live) return
         val close = post() ?: return
-        // onFinished also runs immediately if the request ended during the platform post.
-        ticket.onFinished { close() }
+        // Also closes immediately if the request ended during the platform post.
+        ticket.onDismiss(close)
     }
 }
 

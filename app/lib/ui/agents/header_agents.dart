@@ -11,6 +11,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agents_state.dart';
 import '../../state/sessions_state.dart';
@@ -45,7 +46,7 @@ class HeaderLeadSlot extends ConsumerWidget {
     }
     final parent = ref.watch(_currentAgentsProvider)?.$2.parent;
     if (parent == null) return menu;
-    return HeaderBackKey(parent: parent);
+    return HeaderBackKey(key: ValueKey(parent.address.childSessionId), parent: parent);
   }
 }
 
@@ -99,14 +100,46 @@ class HeaderTrailingSlot extends ConsumerWidget {
 }
 
 /// 「‹ 上级对话标题」:回到派出这个子代理的对话。
-class HeaderBackKey extends ConsumerWidget {
+class HeaderBackKey extends ConsumerStatefulWidget {
   const HeaderBackKey({super.key, required this.parent});
 
   final SubagentParent parent;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) =>
-      HeaderBackPill(label: parent.parentTitle, onTap: () => selectConversation(ref, parent.address.parentSessionId));
+  ConsumerState<HeaderBackKey> createState() => _HeaderBackKeyState();
+}
+
+class _HeaderBackKeyState extends ConsumerState<HeaderBackKey> {
+  LocalHistoryEntry? _back;
+
+  void _goUp() => selectConversation(ref, widget.parent.address.parentSessionId);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (isDesktop || _back != null) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isFirst) return;
+    // Let the drawer and editor's PopScopes consume back before the breadcrumb.
+    _back = LocalHistoryEntry(
+      onRemove: () {
+        if (_back != null) _goUp();
+      },
+    );
+    route.addLocalHistoryEntry(_back!);
+  }
+
+  @override
+  void dispose() {
+    // Selecting another chat removes the entry without navigating again.
+    final back = _back;
+    _back = null;
+    back?.remove();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => HeaderBackPill(label: widget.parent.parentTitle, onTap: _goUp);
 }
 
 /// 「‹ 标题」 in the header's lead slot.

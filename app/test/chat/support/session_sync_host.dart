@@ -73,6 +73,30 @@ Map<String, Object?> syncSnapshot(int turn) => {
   'assistantStream': {'revision': 0},
 };
 
+/// Completed, idle history. A null preset is distinct from a missing projection.
+Map<String, Object?> idleSnapshot({bool blank = false, bool queued = false, String? preset}) {
+  final snapshot = syncSnapshot(1);
+  (snapshot['header'] as Map).remove('agentPreset');
+  return {
+    ...snapshot,
+    'cursor': blank ? -1 : 1,
+    'records': [
+      if (!blank) ...[syncEvent('turn/start', 0, 1), syncEvent('turn/end', 1, 1)],
+    ],
+    'projections': {
+      'asOfSeq': blank ? -1 : 1,
+      'values': {
+        'agentPreset': preset,
+        'sessionListMetadata': {'blank': blank},
+        'inbox': {
+          'next-turn': [if (queued) syncItem('waiting')],
+          'next-step': <Object?>[],
+        },
+      },
+    },
+  };
+}
+
 class SyncHarness {
   SyncHarness(this.host, this.client);
   final FakeDsh host;
@@ -127,10 +151,7 @@ class SyncHarness {
           return {'ok': true};
         };
       }
-      host.handlers['session/projections'] = (_) => {
-        'ok': true,
-        'value': syncSnapshot(h.backendRun)['projections'],
-      };
+      host.handlers['session/projections'] = (_) => {'ok': true, 'value': syncSnapshot(h.backendRun)['projections']};
       host.handlers['session/page'] = (args) => {
         'ok': true,
         'value': {'records': <Object?>[], 'hasMore': false},
@@ -139,9 +160,12 @@ class SyncHarness {
         // The header watches the conversation's background jobs. Held unanswered, like
         // the 'hold' follow: these tests close links on purpose, and a reply could
         // land on a closed socket.
-        if (endpoint == 'job/list') return;
+        if (endpoint == 'job/list' || endpoint == 'sessionStatus/follow') return;
         if (endpoint == 'session/control') {
-          socket.item(id, {'type': 'baseline', 'value': {'projections': <String, Object?>{}}});
+          socket.item(id, {
+            'type': 'baseline',
+            'value': {'projections': <String, Object?>{}},
+          });
           return;
         }
         if (endpoint != 'session/follow') throw StateError('Unexpected stream $endpoint');
@@ -184,7 +208,11 @@ class SyncHarness {
       try {
         if (hasContainer) openedHarness!.container.dispose();
       } finally {
-        try { await openedClient?.close(); } finally { await host.close(); }
+        try {
+          await openedClient?.close();
+        } finally {
+          await host.close();
+        }
       }
       rethrow;
     }

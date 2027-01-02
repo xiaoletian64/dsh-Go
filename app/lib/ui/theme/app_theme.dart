@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
 
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app_platform.dart';
 import '../../desktop/platform.dart';
 import 'accent.dart';
 import 'app_icons.dart';
@@ -89,6 +88,18 @@ ThemeData buildDarkTheme({
   themePack,
   loadedFonts,
 );
+
+final _darkThemes = <AppAccent, ThemeData>{};
+
+/// The theme for what is dark in both modes (a terminal card, a picture on black): the
+/// app's own when it is dark, else the dark one of its palette.
+ThemeData darkThemeOf(BuildContext context) {
+  final ambient = Theme.of(context);
+  if (ambient.brightness == Brightness.dark) return ambient;
+  final accent = DshSurfaces.of(context).accent;
+  if (_darkThemes.length > 4) _darkThemes.clear();
+  return _darkThemes.putIfAbsent(accent, () => buildDarkTheme(accent: accent));
+}
 
 /// 边到边(edge-to-edge)的系统栏样式:状态栏、导航栏全透明,图标随明暗。
 ///
@@ -175,14 +186,14 @@ ThemeData _build(
   return ThemeData(
     useMaterial3: true,
     adaptations: const [_SwitchAdaptation()],
-    platform: themePlatformFor(Platform.operatingSystem),
+    platform: themePlatformFor(appOperatingSystem),
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
     canvasColor: scheme.surface,
     textTheme: textTheme,
     // Tests run on a computer too and keep the phone's type unless they ask for the desktop.
-    fontFamily: isDesktop ? AppType.desktopFamily(Platform.operatingSystem, locale: locale) : null,
-    fontFamilyFallback: isDesktop ? AppType.desktopFallback(Platform.operatingSystem, locale: locale) : null,
+    fontFamily: isDesktop ? AppType.desktopFamily(appOperatingSystem, locale: locale) : null,
+    fontFamilyFallback: isDesktop ? AppType.desktopFallback(appOperatingSystem, locale: locale) : null,
     extensions: [colors, surfaces, themeStyle],
     pageTransitionsTheme: transitions,
     visualDensity: VisualDensity.standard,
@@ -379,7 +390,7 @@ ThemeData _build(
       surfaceTintColor: Colors.transparent,
       barrierColor: surfaces.scrim,
       shape: AppShape.outlined(hairline, radius: rXl, width: borderW),
-      titleTextStyle: textTheme.headlineSmall,
+      titleTextStyle: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
       contentTextStyle: textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
     ),
 
@@ -404,7 +415,8 @@ ThemeData _build(
       behavior: SnackBarBehavior.floating,
       backgroundColor: scheme.inverseSurface,
       contentTextStyle: textTheme.bodyMedium?.copyWith(color: scheme.onInverseSurface),
-      actionTextColor: scheme.inversePrimary,
+      // On [AppMessenger]'s glass, not on [backgroundColor].
+      actionTextColor: scheme.primary,
       insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       shape: cardBorder,
     ),

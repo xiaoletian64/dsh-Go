@@ -683,6 +683,8 @@ class _HiveDialState extends State<HiveDial> with TickerProviderStateMixin {
           final tp = TextPainter(
             text: TextSpan(text: label, style: style),
             textDirection: TextDirection.ltr,
+            maxLines: 1,
+            ellipsis: '…',
           )..layout(maxWidth: maxTextWidth);
           _pillLabel = cacheKey;
           _pillMaxWidth = maxTextWidth;

@@ -76,8 +76,9 @@ void main() {
     );
 
     // It doesn't wait for 返回原对话 (persist: false).
+    await pumpFrames(tester);
     await tester.pump(composerToastActionDuration);
-    await pumpFrames(tester, 8);
+    await pumpFrames(tester, 14);
     expect(find.text('返回原对话'), findsNothing);
     expect(_container(tester).read(currentSessionProvider), 'fork-session');
   });

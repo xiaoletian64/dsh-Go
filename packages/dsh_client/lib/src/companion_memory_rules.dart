@@ -429,7 +429,10 @@ int _hits(MemoryRow card, String query) {
 }
 
 final _pastWording = RegExp(r'以前|过去|曾经|当时|那时|之前|原来|此前|\bused to\b|\bpreviously\b|\bformerly\b|\bat the time\b');
-final _storyWording = RegExp(r'剧本|台词|扮演|假如|假设|如果|梦里|小说里|故事里|\bpretend\b|\broleplay\b|\bfiction\b');
+final _storyWording = RegExp(
+  r'^(?:(?:虚构)?角色卡|character card) *[:：]|'
+  r'剧本|台词|扮演|假如|假设|如果|梦里|小说里|故事里|\bpretend\b|\broleplay\b|\bfiction\b',
+);
 final _responseWording = RegExp(
   r'先[^。！？.!?\n]*(?:听|让)[^。！？.!?\n]*(?:说|讲)完|'
   r'(?:回答|回复|建议|聊天|理思路)[^。！？.!?\n]*(?:先|不要|别|喜欢|希望|直接|简短)|'

@@ -75,7 +75,7 @@ private func audioTestOnBackgroundWhileMainWaits(_ work: @escaping @Sendable () 
 
 /// Implements Flutter's binary transport only; production channel dispatch and
 /// codec still run. Replacing/clearing handlers models engine teardown.
-private final class AudioTestMessenger: NSObject, FlutterBinaryMessenger {
+final class AudioTestMessenger: NSObject, FlutterBinaryMessenger {
   private var next: Int64 = 0
   private var handlers: [String: (Int64, FlutterBinaryMessageHandler)] = [:]
   func send(onChannel channel: String, message: Data?) {}
@@ -89,10 +89,10 @@ private final class AudioTestMessenger: NSObject, FlutterBinaryMessenger {
     handlers = handlers.filter { $0.value.0 != connection }
   }
   func retire() { handlers.removeAll() }
-  func invoke(_ method: String, arguments: [String: Any], reply: @escaping (Any?) -> Void) {
+  func invoke(_ method: String, arguments: [String: Any], channel: String = "dsh/native-media", reply: @escaping (Any?) -> Void) {
     let codec = FlutterStandardMethodCodec.sharedInstance()
     let data = codec.encode(FlutterMethodCall(methodName: method, arguments: arguments))
-    guard let handler = handlers["dsh/native-media"]?.1 else { reply(FlutterMethodNotImplemented); return }
+    guard let handler = handlers[channel]?.1 else { reply(FlutterMethodNotImplemented); return }
     handler(data) { data in
       guard let data else { reply(FlutterMethodNotImplemented); return }
       reply(codec.decodeEnvelope(data))
@@ -117,6 +117,25 @@ private final class AudioTestCaption: IOSNativeMediaCaption {
 final class IOSAudioSessionCoordinatorTests: XCTestCase {
   private func lease(_ role: IOSAudioSessionRole, _ coordinator: IOSAudioSessionCoordinator) -> IOSAudioSessionLease {
     IOSAudioSessionLease(role: role, coordinator: coordinator)
+  }
+
+  func testSpeechPlayerUsesStandardFloatBuffersAtTheTTSRate() throws {
+    for rate in [8_000, 16_000, 24_000, 44_100, 48_000] {
+      let format = try XCTUnwrap(IOSSpeechChannel.playbackFormat(rate: rate))
+      XCTAssertEqual(format.commonFormat, .pcmFormatFloat32)
+      XCTAssertFalse(format.isInterleaved)
+      XCTAssertEqual(format.channelCount, 1)
+      XCTAssertEqual(format.sampleRate, Double(rate))
+      var joiner = IOSPCMChunkJoiner()
+      XCTAssertTrue(joiner.append(Data([0x00])).isEmpty)
+      let bytes = joiner.append(Data([0x80, 0xff, 0xff, 0, 0, 0, 0x40, 0xff, 0x7f]))
+      let buffer = try XCTUnwrap(IOSSpeechChannel.playbackBuffer(bytes, format: format))
+      XCTAssertEqual(buffer.format, format)
+      XCTAssertEqual(buffer.frameLength, 5)
+      let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+      let expected: [Float] = [-1, -1 / 32_768, 0, 0.5, 32_767 / 32_768]
+      XCTAssertEqual(Array(UnsafeBufferPointer(start: samples, count: 5)), expected)
+    }
   }
 
   func testCallTakesOnePlayAndRecordLeaseAndReleasesIt() throws {

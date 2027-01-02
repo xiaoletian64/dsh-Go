@@ -8,11 +8,11 @@ import '../../l10n/l10n.dart';
 import '../../runtime/ohos_linux_runtime.dart';
 import '../../runtime/runtime_state.dart' show runtimeBridgeProvider;
 import '../../state/ohos_linux_state.dart';
-import '../common/app_dialog.dart';
+import '../common/confirm_dialog.dart';
 import '../common/status_chip.dart';
+import '../remote/remote_screen.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
-import '../theme/theme.dart';
 import '../workspace/text_prompt.dart';
 import 'settings_widgets.dart';
 
@@ -39,28 +39,15 @@ const _retainedRefusals = {
 };
 
 /// 「重新安装 Linux？」: what goes, what stays; the confirm key is red.
-Future<bool> confirmLinuxReinstall(BuildContext context) async {
+Future<bool> confirmLinuxReinstall(BuildContext context) {
   final l10n = context.l10n;
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(l10n.linuxReinstallTitle),
-      content: Text(l10n.linuxReinstallBody),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-        FilledButton(
-          key: const ValueKey('linux-reinstall-confirm'),
-          style: FilledButton.styleFrom(
-            backgroundColor: DshColors.of(dialog).danger,
-            foregroundColor: DshColors.of(dialog).onDanger,
-          ),
-          onPressed: () => Navigator.pop(dialog, true),
-          child: Text(l10n.commonDelete),
-        ),
-      ],
-    ),
+  return showConfirm(
+    context,
+    title: l10n.linuxReinstallTitle,
+    body: l10n.linuxReinstallBody,
+    action: l10n.linuxReinstall,
+    danger: true,
   );
-  return ok == true;
 }
 
 /// The row in 设置 · 能力 that opens [LinuxEnvironmentPage] (HarmonyOS only).
@@ -114,8 +101,12 @@ class _LinuxEnvironmentPageState extends ConsumerState<LinuxEnvironmentPage> {
     }
   }
 
-  Future<void> _reinstall() async {
+  Future<void> _reinstall(OhosLinuxSnapshot snapshot) async {
     if (!await confirmLinuxReinstall(context) || !mounted) return;
+    // Restore may have replaced the Linux instance or reported missing assets
+    // while this destructive prompt was open.
+    final current = ref.read(ohosLinuxProvider);
+    if (current.busy || !identical(current.snapshot, snapshot)) return;
     // Everything in Linux is deleted first.
     Feel.thud();
     await _linux.reinstall();
@@ -136,6 +127,10 @@ class _LinuxEnvironmentPageState extends ConsumerState<LinuxEnvironmentPage> {
         (uri.path.isEmpty || uri.path == '/') && !uri.hasQuery && !uri.hasFragment;
     return ok ? null : l10n.linuxProxyUrlInvalid;
   }
+
+  // Keep the URL with credentials for the editor and engine, out of the list.
+  String _proxyAddress(String? value, String fallback) =>
+      value == null ? fallback : (Uri.tryParse(value)?.replace(userInfo: '').toString() ?? fallback);
 
   Future<void> _editManual(OhosLinuxProxyConfiguration current, {required String field}) async {
     final l10n = context.l10n;
@@ -190,15 +185,24 @@ class _LinuxEnvironmentPageState extends ConsumerState<LinuxEnvironmentPage> {
     final proxy = view.proxy;
 
     final code = snapshot?.lastErrorCode;
+    final missingAssets = code == 'ERR_OHOS_LINUX_ASSETS_UNAVAILABLE';
+    // A failed restore can still be switched off without deleting the disk.
+    // The engine requires a restart only before another attempt to switch on.
+    final retained = _retainedRefusals.contains(code);
+    final canToggle = snapshot != null && !view.busy && !view.moving && (on || (!restart && !missingAssets && !retained));
     final error = view.error;
-    final String? problem = error is OhosLinuxReinstallFailure
+    final String? problem = missingAssets
+        ? '${l10n.linuxAssetsUnavailable}\n$code'
+        : error is OhosLinuxReinstallFailure
         ? (error.needsRestart ? l10n.linuxReinstallRestart : l10n.linuxReinstallFailed(error.code))
         : error != null
         ? (snapshot == null ? l10n.linuxEngineOffline : l10n.linuxRequestFailed)
-        : code != null && _retainedRefusals.contains(code)
+        : code == 'ERR_OHOS_LINUX_RECOVERY_REQUIRED'
+        ? '${l10n.linuxCloseUnconfirmed}\n$code'
+        : code != null && retained
         ? l10n.linuxRetainedRefused(code)
         : restart
-        ? l10n.linuxRestartRequired
+        ? (code == null ? l10n.linuxRestartRequired : '${l10n.linuxRestartRequired}\n$code')
         : code != null
         ? l10n.linuxErrorWithCode(code)
         : null;
@@ -222,12 +226,10 @@ class _LinuxEnvironmentPageState extends ConsumerState<LinuxEnvironmentPage> {
               title: l10n.linuxSwitch,
               subtitle: progress == null ? null : _stage(l10n, progress.stage),
               value: on,
-              onChanged: view.busy || view.moving || restart || snapshot == null
-                  ? null
-                  : (value) => unawaited(_linux.setEnabled(value)),
+              onChanged: canToggle ? (value) => unawaited(_linux.setEnabled(value)) : null,
             ),
             SettingsTile(title: l10n.linuxStatus, value: StatusChip(tone: tone, label: label), chevron: false),
-            if (restart)
+            if (restart && !missingAssets && !(retained && on))
               SettingsTile(
                 key: const ValueKey('linux-reopen'),
                 title: l10n.linuxReopenApp,
@@ -238,59 +240,68 @@ class _LinuxEnvironmentPageState extends ConsumerState<LinuxEnvironmentPage> {
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: LinearProgressIndicator(value: fraction),
               ),
-            SettingsTile(
-              key: const ValueKey('linux-reinstall'),
-              title: l10n.linuxReinstall,
-              subtitle: vmHeld && !on ? l10n.linuxReinstallAfterRestart : l10n.linuxReinstallHint,
-              danger: canReinstall,
-              chevron: false,
-              onTap: canReinstall ? () => unawaited(_reinstall()) : null,
-            ),
+            if (missingAssets)
+              SettingsTile(
+                icon: AppIcons.remoteHosts,
+                title: l10n.commonRemoteHost,
+                subtitle: l10n.remoteHostsIntro,
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const RemoteScreen())),
+              )
+            else
+              SettingsTile(
+                key: const ValueKey('linux-reinstall'),
+                title: l10n.linuxReinstall,
+                subtitle: vmHeld && !on ? l10n.linuxReinstallAfterRestart : l10n.linuxReinstallHint,
+                danger: canReinstall,
+                chevron: false,
+                onTap: canReinstall ? () => unawaited(_reinstall(snapshot)) : null,
+              ),
           ],
         ),
-        SettingsSection(
-          title: l10n.linuxProxyTitle,
-          footer: Text(l10n.linuxProxyFooter),
-          children: [
-            SettingsSegmentTile<OhosLinuxProxyMode>(
-              key: const ValueKey('linux-proxy-mode'),
-              title: l10n.linuxProxyMode,
-              segments: [
-                PillSegment(OhosLinuxProxyMode.inherit, l10n.linuxProxyInherit),
-                PillSegment(OhosLinuxProxyMode.direct, l10n.linuxProxyDirect),
-                PillSegment(OhosLinuxProxyMode.manual, l10n.linuxProxyManual),
+        if (!missingAssets)
+          SettingsSection(
+            title: l10n.linuxProxyTitle,
+            footer: Text(l10n.linuxProxyFooter),
+            children: [
+              SettingsSegmentTile<OhosLinuxProxyMode>(
+                key: const ValueKey('linux-proxy-mode'),
+                title: l10n.linuxProxyMode,
+                segments: [
+                  PillSegment(OhosLinuxProxyMode.inherit, l10n.linuxProxyInherit),
+                  PillSegment(OhosLinuxProxyMode.direct, l10n.linuxProxyDirect),
+                  PillSegment(OhosLinuxProxyMode.manual, l10n.linuxProxyManual),
+                ],
+                selected: proxy.mode,
+                onChanged: view.busy
+                    ? null
+                    : (mode) => unawaited(switch (mode) {
+                        OhosLinuxProxyMode.inherit => _linux.setProxy(const OhosLinuxProxyConfiguration.inherit()),
+                        OhosLinuxProxyMode.direct => _linux.setProxy(const OhosLinuxProxyConfiguration.direct()),
+                        OhosLinuxProxyMode.manual => _editManual(proxy, field: 'http'),
+                      }),
+              ),
+              if (proxy.mode == OhosLinuxProxyMode.manual) ...[
+                SettingsTile(
+                  key: const ValueKey('linux-proxy-http'),
+                  title: l10n.linuxProxyHttp,
+                  value: Text(_proxyAddress(proxy.httpProxy, l10n.linuxProxyUnset)),
+                  onTap: () => unawaited(_editManual(proxy, field: 'http')),
+                ),
+                SettingsTile(
+                  key: const ValueKey('linux-proxy-https'),
+                  title: l10n.linuxProxyHttps,
+                  value: Text(_proxyAddress(proxy.httpsProxy, l10n.linuxProxySameAsHttp)),
+                  onTap: () => unawaited(_editManual(proxy, field: 'https')),
+                ),
+                SettingsTile(
+                  key: const ValueKey('linux-proxy-no'),
+                  title: l10n.linuxProxyNoProxy,
+                  value: Text(proxy.noProxy ?? l10n.linuxProxyUnset),
+                  onTap: () => unawaited(_editManual(proxy, field: 'no')),
+                ),
               ],
-              selected: proxy.mode,
-              onChanged: view.busy
-                  ? null
-                  : (mode) => unawaited(switch (mode) {
-                      OhosLinuxProxyMode.inherit => _linux.setProxy(const OhosLinuxProxyConfiguration.inherit()),
-                      OhosLinuxProxyMode.direct => _linux.setProxy(const OhosLinuxProxyConfiguration.direct()),
-                      OhosLinuxProxyMode.manual => _editManual(proxy, field: 'http'),
-                    }),
-            ),
-            if (proxy.mode == OhosLinuxProxyMode.manual) ...[
-              SettingsTile(
-                key: const ValueKey('linux-proxy-http'),
-                title: l10n.linuxProxyHttp,
-                value: Text(proxy.httpProxy ?? l10n.linuxProxyUnset),
-                onTap: () => unawaited(_editManual(proxy, field: 'http')),
-              ),
-              SettingsTile(
-                key: const ValueKey('linux-proxy-https'),
-                title: l10n.linuxProxyHttps,
-                value: Text(proxy.httpsProxy ?? l10n.linuxProxySameAsHttp),
-                onTap: () => unawaited(_editManual(proxy, field: 'https')),
-              ),
-              SettingsTile(
-                key: const ValueKey('linux-proxy-no'),
-                title: l10n.linuxProxyNoProxy,
-                value: Text(proxy.noProxy ?? l10n.linuxProxyUnset),
-                onTap: () => unawaited(_editManual(proxy, field: 'no')),
-              ),
             ],
-          ],
-        ),
+          ),
         const SizedBox(height: 72),
       ],
     );

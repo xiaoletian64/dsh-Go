@@ -19,11 +19,13 @@ import '../state/bots_state.dart' show dsBotSessionFilterProvider;
 import '../state/chat_state.dart';
 import '../state/connection_state.dart';
 import '../state/hosts_state.dart';
-import '../state/notify_state.dart' show FlagController, appForegroundProvider, chatOnScreenProvider;
+import '../state/notify_state.dart'
+    show FlagController, agentActivityProvider, appForegroundProvider, chatOnScreenProvider, notifyPrefsProvider;
 import '../state/run_activity.dart';
 import '../state/run_pulse.dart';
 import '../state/session_attention_state.dart';
 import '../state/slim_mode_state.dart';
+import '../ui_config/ui_config.dart' show uiOverridesProvider;
 import 'overlay_channel.dart' show petOverlayChannelProvider;
 import 'pet_mood.dart';
 import 'pet_overlay_actions.dart';
@@ -135,12 +137,26 @@ class UserPetsController extends AsyncNotifier<List<PetPack>> {
 
 final userPetsProvider = AsyncNotifierProvider<UserPetsController, List<PetPack>>(UserPetsController.new);
 
+/// A host may select an installed id, never a path or a download. Keep the
+/// person's local choice intact across host switches and missing packs.
+final displayedPetIdProvider = Provider<String>((ref) {
+  final (local, follow) = ref.watch(petPrefsProvider.select((p) => (p.packId, p.followHost)));
+  if (!follow || local == noPetId) return local;
+  final id = ref.watch(uiOverridesProvider.select((ui) => ui.config.pet?.id));
+  if (id == null || id == local) return local;
+  if (builtInPets.contains(id)) return id;
+  if (!isUserPet(id)) return local;
+  final installed = ref.watch(userPetsProvider.select((pets) => pets.value?.any((p) => p.id == id) ?? false));
+  return installed ? id : local;
+});
+
 /// The chosen pack; null for none (or while it loads, or when it is broken,
 /// or put away by 精简模式).
 final currentPetPackProvider = Provider<PetPack?>((ref) {
   if (!ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.pets)))) return null;
-  final (loaded, id) = ref.watch(petPrefsProvider.select((p) => (p.loaded, p.packId)));
-  if (!loaded || id == noPetId) return null;
+  if (!ref.watch(petPrefsProvider.select((p) => p.loaded))) return null;
+  final id = ref.watch(displayedPetIdProvider);
+  if (id == noPetId) return null;
   return ref.watch(petPackProvider(id)).value;
 });
 
@@ -538,8 +554,7 @@ final petFocusProvider = NotifierProvider<PetFocusController, PetFocus?>(PetFocu
 /// Tools whose exact call preview supports inline Allow/Deny actions (`approvalPreview`).
 const _inlineApprovableTools = {'bash', 'pwsh', 'write', 'edit', 'str_replace_editor', 'web_fetch'};
 
-bool _isPlanReview(UserQuestionRequest request) =>
-    request.questions.any((q) => q.intent?['kind'] == 'plan-review');
+bool _isPlanReview(UserQuestionRequest request) => request.questions.any((q) => q.intent?['kind'] == 'plan-review');
 
 /// Pending approvals and questions on one host, with real host `eventId`s and
 /// subagent-to-root lineage resolution.
@@ -747,7 +762,8 @@ PetFocus petFocusOf(HostRef host, String sessionId, ChatState s, RunActivity? ac
     compacting: compacting,
     waitingKey: approval?.eventId ?? question?.eventId,
     waitingQuestion: question != null && !isPlan,
-    waitingApprovable: approval != null && approval.callId != null && _inlineApprovableTools.contains(approval.toolName),
+    waitingApprovable:
+        approval != null && approval.callId != null && _inlineApprovableTools.contains(approval.toolName),
   );
 }
 
@@ -814,9 +830,19 @@ final petCarryingProvider = NotifierProvider<FlagController, bool>(() => FlagCon
 /// All level signals, excluding DS Bot's private sessions (DS Bot owns its own
 /// inbox and notifications).
 final petSignalsProvider = Provider<PetSignals>((ref) {
+  final agent = ref.watch(agentActivityProvider);
   final rawFocus = ref.watch(petFocusProvider);
   final skipDsBot = ref.watch(dsBotSessionFilterProvider);
-  final focus = rawFocus != null && skipDsBot(rawFocus.host, rawFocus.sessionId) ? null : rawFocus;
+  final focus = agent != null
+      ? PetFocus(
+          host: agent.host,
+          sessionId: agent.id,
+          title: agent.title,
+          activity: agent.running ? PetActivity.working : PetActivity.none,
+        )
+      : rawFocus != null && skipDsBot(rawFocus.host, rawFocus.sessionId)
+      ? null
+      : rawFocus;
   final runs = [
     for (final r in ref.watch(petRunsProvider))
       if (!skipDsBot(r.host, r.sessionId) && !skipDsBot(r.host, r.root)) r,
@@ -824,6 +850,17 @@ final petSignalsProvider = Provider<PetSignals>((ref) {
   final pending = [
     for (final p in ref.watch(petPendingProvider))
       if (!skipDsBot(p.host, p.sessionId)) p,
+    // Agent requests open the owning conversation. A DSH decision token
+    // must never be manufactured for an external permission or question.
+    if (agent?.waiting case final waiting? when ref.watch(notifyPrefsProvider).allows(waiting.kind))
+      PetPending(
+        host: agent!.host,
+        sessionId: agent.id,
+        key: 'agent:${waiting.id}',
+        question: waiting.kind == AlertKind.question,
+        approvable: false,
+        syntheticKey: true,
+      ),
   ];
   return PetSignals(
     focus: focus,
@@ -858,6 +895,7 @@ class PetMoodController extends Notifier<PetMood> {
   final PetScope scope;
   Timer? _timer;
   final List<PetEvent> _events = [];
+  PetMood? _previous;
   bool _running = false;
 
   DateTime get _now => ref.read(petClockProvider)();
@@ -868,20 +906,17 @@ class PetMoodController extends Notifier<PetMood> {
       _events.add(e);
       _reduce();
     });
-    ref.listen(petSignalsProvider, (_, _) => _reduce());
-    ref.listen(petTimingsProvider, (_, _) => _reduce());
+    // A newly attached PetStage can flush these dependencies in its build.
+    // Derive the mood here instead of writing state from a dependency listener.
+    listenSelf((_, next) => _previous = next);
+    final signals = ref.watch(petSignalsProvider);
+    final timings = ref.watch(petTimingsProvider);
     ref.onDispose(() {
       _timer?.cancel();
       unawaited(sub.cancel());
     });
     final now = _now;
-    final first = reducePetMood(
-      PetMood.initial(now),
-      ref.read(petSignalsProvider),
-      now,
-      timings: ref.read(petTimingsProvider),
-      scope: scope,
-    );
+    final first = reducePetMood(_previous ?? PetMood.initial(now), signals, now, timings: timings, scope: scope);
     _arm(first.next);
     return first;
   }
@@ -941,14 +976,17 @@ final petScopedStateProvider = Provider.family<PetState, PetScope>((ref, scope) 
     target: petTarget(global, signals),
     active: petActive(global, signals),
     foreground: ref.watch(appForegroundProvider),
-    packId: prefs.packId,
+    packId: ref.watch(displayedPetIdProvider),
     size: prefs.size,
     bodyHeight: prefs.bodyHeight,
     quiet: prefs.quiet,
     reduceMotion: ref.watch(performanceDefaultsProvider.select((p) => p.reduceMotion)),
     canStop: signals.runs.any((r) => PetTarget(r.host, r.root) == petTarget(global, signals) && r.host == activeHost),
     hosts: ref.watch(petHostChoicesProvider),
+    overlayOpacity: prefs.overlayOpacity,
     fade: prefs.fade,
+    animateIdle: prefs.animateIdle,
+    autoTuck: prefs.autoTuck,
     alertSound: ref.watch(petFeelProvider.select((f) => f.sounds)),
     alertHaptics: ref.watch(petFeelProvider.select((f) => f.haptics)),
   );

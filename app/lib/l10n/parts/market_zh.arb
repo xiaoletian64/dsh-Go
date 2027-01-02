@@ -1,8 +1,12 @@
 {
-  "marketDisclaimerTitle": "插件市场风险提示与免责声明",
-  "marketDisclaimerBody": "第三方插件由各自的开发者提交和维护。收录、上架或通过自动检查不代表 DSH Go 官方推荐，也不保证插件的安全性、隐私保护或兼容性。插件内的外部链接、推广及付费服务不是 DSH Go 官方服务。\n\n插件可能联网、加载远程内容，或在其运行权限范围内读取、修改或传输数据。安装或更新前，请核对开发者、插件来源、所需权限和隐私说明。不要向不可信的插件提供密码、API 密钥或其他敏感信息，也不要通过不明链接登录或付款。\n\n第三方开发者依法对其插件及服务承担相应责任。本声明不限制用户依法享有的权利，也不免除 DSH Go 依法应承担的责任。发现异常时，请停用插件并通过项目反馈渠道提交插件名称、版本和问题描述。请勿附带密钥或未脱敏的日志。",
+  "marketDisclaimerTitle": "插件来自第三方",
+  "marketDisclaimerBody": "插件由第三方开发者提供，装上后就能在本机运行代码。请只安装信得过的插件。出问题请联系插件作者。",
   "marketDisclaimerLeave": "暂不进入",
-  "marketDisclaimerAccept": "我已阅读，进入市场",
+  "marketDisclaimerAccept": "进入市场",
+  "marketBookmarks": "我的收藏",
+  "marketBookmarkDefault": "默认收藏夹",
+  "marketBookmarkNew": "新建收藏夹",
+  "marketBookmarkRemove": "取消收藏",
   "marketSectionOfficial": "官方",
   "marketSectionAdapted": "适配 DSH Go",
   "marketSectionAll": "全部",
@@ -14,23 +18,23 @@
   "marketRiskMedium": "中风险",
   "marketRiskHigh": "高风险",
   "marketFlagInstallScripts": "安装时运行脚本",
-  "marketFlagInstallScriptsBody": "安装时会自动运行包里的脚本（preinstall、install 或 postinstall）",
+  "marketFlagInstallScriptsBody": "安装时会自动运行包里的脚本",
   "marketFlagNativeCode": "含原生程序",
-  "marketFlagNativeCodeBody": "包里有编译好的原生程序（.node、binding.gyp 或二进制文件），没法直接阅读",
-  "marketFlagShell": "执行命令",
-  "marketFlagShellBody": "代码里会调用系统命令（child_process）",
+  "marketFlagNativeCodeBody": "带有编译好的程序，看不到源码",
+  "marketFlagShell": "疑似执行系统命令",
+  "marketFlagShellBody": "代码里疑似会调用系统命令",
   "marketFlagNetwork": "联网",
-  "marketFlagNetworkBody": "代码里会发起网络请求（fetch、http、WebSocket）",
-  "marketFlagFilesystem": "写工作区外的文件",
-  "marketFlagFilesystemBody": "会写入工作区以外的路径",
+  "marketFlagNetworkBody": "代码里会发起网络请求",
+  "marketFlagFilesystem": "含文件写入代码",
+  "marketFlagFilesystemBody": "会写文件，位置可能在工作区之外",
   "marketFlagObfuscated": "代码难以审阅",
   "marketFlagObfuscatedBody": "有压缩或混淆过的大文件，看不出它做什么",
-  "marketFlagNotAdapted": "未适配 DSH Go",
-  "marketFlagNotAdaptedBody": "没有声明 DSH Go 原生协议，在 App 里没有原生界面",
+  "marketFlagNotAdapted": "未检测到原生界面",
+  "marketFlagNotAdaptedBody": "没有发现原生界面，可能只提供工具",
   "marketFlagOtherBody": "自动检查报告的其他特征",
   "marketChecksTitle": "自动检查",
   "marketChecksClean": "没有发现风险特征",
-  "marketChecksNote": "自动检查发现的特征，不代表插件有恶意",
+  "marketChecksNote": "自动检查结果，可能误报",
   "marketCheckedOn": "检查于 {date}",
   "@marketCheckedOn": {
     "placeholders": {
@@ -47,7 +51,7 @@
       }
     }
   },
-  "marketRiskConfirmTitle": "「{name}」有风险特征",
+  "marketRiskConfirmTitle": "仍要安装「{name}」？",
   "@marketRiskConfirmTitle": {
     "placeholders": {
       "name": {
@@ -68,7 +72,7 @@
   },
   "marketUpdateAvailable": "有更新",
   "marketBlockedTitle": "这个版本已下架",
-  "marketBlockedMessage": "已安装的 {version} 已从插件市场下架，建议卸载",
+  "marketBlockedMessage": "已安装的 {version} 已从市场下架，建议卸载",
   "@marketBlockedMessage": {
     "placeholders": {
       "version": {
@@ -80,7 +84,7 @@
   "marketBlockedBadge": "已下架",
   "marketVerifying": "正在核对版本…",
   "marketMismatchTitle": "版本校验不一致",
-  "marketMismatchMessage": "npm 上的 {version} 和插件市场检查过的不是同一个包，已停止安装",
+  "marketMismatchMessage": "npm 上的 {version} 和市场检查过的不一致，已停止安装",
   "@marketMismatchMessage": {
     "placeholders": {
       "version": {
@@ -99,7 +103,7 @@
     }
   },
   "marketVerificationUnavailableTitle": "暂时无法核对版本",
-  "marketVerificationUnavailableBody": "没能取得 npm 的版本校验信息，尚未开始安装。请检查网络后重试。",
+  "marketVerificationUnavailableBody": "没能核对 npm 上的版本，还没开始安装。检查网络后重试。",
   "marketCombinedCount": "{count} 个插件",
   "@marketCombinedCount": {
     "placeholders": {
@@ -116,8 +120,8 @@
   "marketSourcePro": "DSH Market Pro",
   "marketSourceDshfind": "dshfind",
   "marketSwitchSource": "切换数据源",
-  "marketSourceNotePro": "第三方社区目录由 Bruce Van 以 MIT 协议维护，非 DSH Go 官方服务，收录不代表安全审查。",
-  "marketSourceNoteDshfind": "第三方社区目录来自 dshfind，非 DSH Go 官方服务，收录不代表安全审查。",
+  "marketSourceNotePro": "第三方社区目录，由 Bruce Van 维护（MIT），未经安全审查",
+  "marketSourceNoteDshfind": "第三方社区目录，来自 dshfind，未经安全审查",
   "marketOfficialEmpty": "官方目录暂时没有插件",
   "marketTagsTitle": "标签",
   "marketFeaturesTitle": "适配能力",
@@ -126,7 +130,7 @@
   "marketFeatureMedia": "媒体生成",
   "marketFeatureSettingsPage": "原生设置页",
   "marketGitBadge": "Git",
-  "marketGitInstallNote": "此插件来自 Git 仓库，安装时需要连接 GitHub。",
+  "marketGitInstallNote": "从 Git 仓库安装，需要能连上 GitHub",
   "marketSortLabel": "排序",
   "marketSortDefault": "默认",
   "marketSortTrending": "热门",
@@ -147,5 +151,7 @@
   "marketReactionUseful": "实用高效",
   "marketReactionCute": "颜值在线",
   "marketReactionPolished": "细节精致",
-  "marketReactionFun": "好玩有趣"
+  "marketReactionFun": "好玩有趣",
+  "marketSearchCommunity": "在社区目录搜索",
+  "marketSearchOfficial": "在 DSH Go 市场搜索"
 }

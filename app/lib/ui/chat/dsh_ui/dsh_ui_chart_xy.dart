@@ -146,6 +146,12 @@ class _XYText implements _Disposable {
           slots++,
     ];
     slotCount = slots;
+    // Dense groups, stacks and mixed plots keep their numbers in the tooltip.
+    valueLabels = [
+      if (slots == chart.series.length && !chart.stacked && slots * categories.length <= 8)
+        for (final s in chart.series)
+          for (final v in s.values) styles.number(dshUiWithUnit(v, s.right ? chart.unitRight : chart.unit)),
+    ];
   }
 
   final DshUiChart chart;
@@ -156,6 +162,7 @@ class _XYText implements _Disposable {
   late final List<double> scale;
   late final List<TextPainter> tickLabels;
   late final List<TextPainter> rightLabels;
+  late final List<TextPainter> valueLabels;
   late final double categoryHeight;
 
   /// Each category's name at its own width.
@@ -168,6 +175,7 @@ class _XYText implements _Disposable {
   void dispose() {
     _disposePainters(tickLabels);
     _disposePainters(rightLabels);
+    _disposePainters(valueLabels);
     _disposePainters(categories);
   }
 }
@@ -178,8 +186,29 @@ class _XYGeometry implements _Disposable {
     final rightWidth = text.rightLabels.isEmpty
         ? 0.0
         : text.rightLabels.fold<double>(0, (w, p) => math.max(w, p.width)) + 8;
-    plot = Rect.fromLTRB(labelWidth + 8, 8, size.width - rightWidth, size.height - text.categoryHeight - 8);
-    band = plot.width / chart.categories.length;
+    final left = labelWidth + 8;
+    final right = size.width - rightWidth;
+    band = (right - left) / chart.categories.length;
+    categoryY = size.height - text.categoryHeight;
+    var top = math.max(8.0, math.max(tickLabels.last.height, rightLabels.lastOrNull?.height ?? 0) / 2);
+    var bottom = categoryY - 8;
+    if (slotCount > 0) {
+      _layoutBars();
+      final room = slotCount == 1 ? band : barWidth + gap;
+      final labels = text.valueLabels;
+      if (labels.isNotEmpty && labels.every((p) => p.width + 4 <= room)) {
+        final h = labels.fold<double>(0, (h, p) => math.max(h, p.height)) + 3;
+        final values = chart.series.expand((s) => s.values).whereType<double>();
+        final start = values.any((v) => v >= 0) ? math.max(top, h) : top;
+        final end = values.any((v) => v < 0) ? bottom - h : bottom;
+        if (end - start > h) {
+          top = start;
+          bottom = end;
+          showValues = true;
+        }
+      }
+    }
+    plot = Rect.fromLTRB(left, top, right, bottom);
     // 类别标签放不下就隔几个画一个；只有比留给它的还宽的才另量一次（截断）。
     // 没有画图的宽度时一个也不画。
     final every = band > 0 ? math.max(1, ((math.min(text.widest, 72) + 8) / band).ceil()) : 0;
@@ -194,7 +223,25 @@ class _XYGeometry implements _Disposable {
     ];
   }
 
+  void _layoutBars() {
+    final k = slotCount;
+    gap = 2.0;
+    final group = band * 0.72;
+    var room = (group - gap * (k - 1)) / k;
+    // More bars than the band has room for: thinner bars and gaps, the
+    // group still inside its category.
+    if (room < 2) {
+      gap = math.min(gap, group / k * 0.25);
+      room = (group - gap * (k - 1)) / k;
+    }
+    barWidth = math.max(0.5, math.min(56.0, room));
+  }
+
   final _XYText text;
+  late final double categoryY;
+  late final double barWidth;
+  late double gap;
+  bool showValues = false;
   late final List<TextPainter?> categoryLabels;
   late final Rect plot;
   late final double band;
@@ -304,7 +351,7 @@ class _XYPainter extends CustomPainter {
     for (var i = 0; i < geo.categoryLabels.length; i++) {
       final label = geo.categoryLabels[i];
       if (label == null) continue;
-      label.paint(canvas, Offset(geo.x(i) - label.width / 2, plot.bottom + 8));
+      label.paint(canvas, Offset(geo.x(i) - label.width / 2, geo.categoryY));
     }
     if (chart.kind == DshUiChartKind.bar) _bars(canvas, chart, left, right);
     _lines(canvas, chart, left, right);
@@ -314,17 +361,10 @@ class _XYPainter extends CustomPainter {
     final series = chart.series;
     final k = geo.slotCount;
     if (k == 0) return;
-    var gap = 2.0;
-    final group = geo.band * 0.72;
-    var room = (group - gap * (k - 1)) / k;
-    // More bars than the band has room for: thinner bars and gaps, the
-    // group still inside its category.
-    if (room < 2) {
-      gap = math.min(gap, group / k * 0.25);
-      room = (group - gap * (k - 1)) / k;
-    }
-    final barWidth = math.max(0.5, math.min(chart.stacked ? 28.0 : 24.0, room));
+    final barWidth = geo.barWidth;
+    final gap = geo.gap;
     final used = barWidth * k + gap * (k - 1);
+    final showValues = geo.showValues && active == null && motion.grow.value == 1 && identical(chart, geo.chart);
     final grow = motion.grow.value;
     final paint = Paint();
     for (var i = 0; i < chart.categories.length; i++) {
@@ -379,8 +419,13 @@ class _XYPainter extends CustomPainter {
             top += 1;
           }
         }
-        if (bottom - top < 0.5) continue;
         final x0 = left0 + slot * (barWidth + gap);
+        if (showValues) {
+          final label = geo.text.valueLabels[s * chart.categories.length + i];
+          final y = value >= 0 ? top - label.height - 2 : bottom + 2;
+          label.paint(canvas, Offset(x0 + (barWidth - label.width) / 2, y));
+        }
+        if (bottom - top < 0.5) continue;
         final rect = Rect.fromLTRB(x0, top, x0 + barWidth, bottom);
         final r = end ? Radius.circular(math.min(4, math.min(barWidth / 2, rect.height))) : Radius.zero;
         final upward = value >= 0;

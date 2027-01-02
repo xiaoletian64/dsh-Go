@@ -1,5 +1,7 @@
 {
   "launchScreenTitle": "起動画面",
+  "launchPlayOnStartup": "起動時に再生",
+  "launchPlaybackOff": "アプリを直接開きます。選んだ画面は保持されます",
   "launchDefault": "デフォルト",
   "launchCustom": "カスタム",
   "launchFit": "表示方法",
@@ -15,7 +17,9 @@
   "launchSoundHint": "動画に含まれる音声を再生します。マナーモード・サイレント時は鳴りません",
   "launchReplace": "画像または動画を変更",
   "launchPreview": "プレビュー",
-  "launchFooter": "画像・アニメーションは8 MB以内、動画は30 MB以内。コールドスタート時に1回再生され、タップでスキップできます。",
+  "launchFooterPictures": "画像は8 MBまで。起動時に1回再生、クリックでスキップ",
+  "launchPickerUnavailable": "ファイル選択画面を開けませんでした",
+  "launchFooter": "画像は8 MB、動画は30 MBまで。起動時に1回再生、タップでスキップ",
   "launchChanged": "起動画面を変更しました",
   "launchChangedSize": "起動画面を変更しました · {size}",
   "launchTooLarge": "画像サイズが8 MBを超えています",
@@ -31,7 +35,11 @@
   "iconShortcutHint": "ドラッグまたはピンチで調整",
   "iconShortcutName": "名前",
   "iconShortcutAdd": "ホーム画面に追加",
-  "iconShortcutNote": "システムの制限によりアプリアイコン自体は自由に変更できないため、DSH Goを開く別のショートカットを作成します。ランチャーによっては角に小さなバッジが付きます。",
+  "iconShortcutChatAdd": "ホーム画面に画像ショートカットを追加",
+  "iconShortcutChatNote": "タップするとこの会話を開きます。もう一度追加すると画像が更新されます。",
+  "iconShortcutChatUnavailable": "現在この会話を開けません。会話一覧からもう一度お試しください。",
+  "iconShortcutChatUpdated": "ホーム画面のショートカットを更新しました",
+  "iconShortcutNote": "別のショートカットを追加します。アプリアイコンは変わりません",
   "iconShortcutAdded": "ホーム画面に追加しました",
   "iconShortcutConfirm": "表示されたダイアログで確認してください",
   "iconShortcutNoDialog": "ダイアログが出ない場合は、システム設定でDSH Goにホーム画面ショートカットの作成を許可してください",
@@ -39,5 +47,8 @@
   "iconShortcutUnsupported": "このホーム画面はショートカット追加に対応していません",
   "iconShortcutFailed": "追加できませんでした。しばらくしてから再試行してください。",
   "searchKwLaunchScreen": "起動画面,スプラッシュ,起動アニメーション,起動音声,起動動画",
-  "searchKwIconShortcut": "ショートカット,カスタムアイコン,ホーム画面画像,アイコン変更"
+  "searchKwIconShortcut": "ショートカット,カスタムアイコン,ホーム画面画像,アイコン変更",
+  "iconShortcutUseCurrent": "現在のアプリアイコンを使う",
+  "launchRefreshStatus": "エンジンの状態を再確認",
+  "launchWaitingSettings": "設定を読み込んでいます。時間がかかる場合はアプリを開き直してください。"
 }

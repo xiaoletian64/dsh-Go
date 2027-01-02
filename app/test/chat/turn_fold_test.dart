@@ -45,7 +45,7 @@ void main() {
       final tools = s.items.whereType<ToolChatItem>().length;
       expect(process.toolCalls, tools);
       expect(process.trace, same(s.turns.single));
-      expect(turnProcessLabel(process), startsWith('已完成 · $tools 次工具调用'));
+      expect(turnProcessLabel(process), startsWith('这一轮已完成 · $tools 次工具调用'));
       // Nothing is lost: every tool call is somewhere inside.
       final inside = [
         for (final r in process.rows)
@@ -128,13 +128,76 @@ void main() {
       final process = rows[1] as TurnProcessRow;
       expect(process.toolCalls, 2);
       expect(process.messages, 1);
-      expect(turnProcessLabel(process), '已完成 · 2 次工具调用 · 1 条消息');
+      expect(turnProcessLabel(process), '这一轮已完成 · 2 次工具调用 · 1 条消息');
       // The interim reply carries no actions inside the fold.
       expect(process.rows.whereType<AssistantRow>().every((r) => !r.showActions), isTrue);
     });
 
     // Steered turns and several turns between two user messages fold piece
     // by piece: see rows_fold_test.dart.
+
+    test('#3035 a phone lookup summary identifies the calls without declaring task success', () {
+      String summary(List<ToolChatItem> tools, {String reason = 'completed'}) => turnProcessLabel(
+        TurnProcessRow(
+          trace(startSeq: 1, endSeq: 5, reason: reason),
+          tools.length == 1 ? [ToolCallRow(tools.single)] : [ToolGroupRow(tools)],
+          toolCalls: tools.length,
+          messages: 0,
+        ),
+      );
+      final apps = tool('a', 'mcp__phone__apps', {});
+      final screen = tool('b', 'mcp__phone__screen', {});
+      final tap = tool('c', 'mcp__phone__tap', {});
+      final failed = tool('d', 'mcp__phone__screen', {}, status: ToolStatus.failed);
+      expect(summary([apps]), '手机查询 · 1 次工具调用');
+      expect(summary([apps, screen]), '手机查询 · 2 次工具调用');
+      expect(summary([apps, failed]), '手机查询 · 2 次工具调用，1 个失败');
+      expect(summary([apps, tap]), '这一轮已完成 · 2 次工具调用');
+      expect(summary([tool('x', 'mcp__other__screen', {})]), '这一轮已完成 · 1 次工具调用');
+      expect(summary([screen], reason: 'aborted'), startsWith('已停止'));
+      expect(summary([screen], reason: 'error'), startsWith('失败'));
+    });
+
+    test('a completed turn folds all steps and surfaces a failed tool without hiding the answer', () {
+      final items = [
+        user(1, 'q'),
+        for (var i = 0; i < 9; i++) ...[
+          assistant(2 + 2 * i, '', reasoning: 'step $i'),
+          tool(
+            'id$i',
+            i == 0 ? 'exec_command' : 'run_code',
+            {},
+            status: i == 0 ? ToolStatus.failed : ToolStatus.succeeded,
+          ),
+        ],
+        assistant(20, 'Result'),
+      ];
+      final turns = [trace(startSeq: 1, endSeq: 21)];
+      final rows = deriveRows(items: items, turns: turns, foldTurns: true);
+      expect(types(rows), [UserRow, TurnProcessRow, AssistantRow]);
+      final process = rows.whereType<TurnProcessRow>().single;
+      expect(process.rows, hasLength(18));
+      expect(process.rows.whereType<ToolCallRow>().first.item.status, ToolStatus.failed);
+      expect(turnProcessLabel(process), '这一轮已完成 · 9 次工具调用，1 个失败');
+      expect(rows.whereType<AssistantRow>().single.item.text, 'Result');
+      final open = deriveRows(items: items, turns: turns);
+      expect(open.whereType<TurnProcessRow>(), isEmpty);
+      expect(open.whereType<ToolCallRow>(), hasLength(9));
+    });
+
+    test('the process failure count skips a sandbox refusal recovered with permission', () {
+      final rows = deriveRows(
+        items: [
+          user(1, 'q'),
+          tool('a', 'bash', {'command': 'ls'}, status: ToolStatus.failed, result: sandboxRefusal),
+          tool('b', 'bash', {'command': 'ls'}),
+          assistant(4, 'Result'),
+        ],
+        turns: [trace(startSeq: 1, endSeq: 5)],
+        foldTurns: true,
+      );
+      expect(turnProcessLabel(rows.whereType<TurnProcessRow>().single), '这一轮已完成 · 2 次工具调用');
+    });
 
     test('a failed turn stays open', () {
       final rows = deriveRows(

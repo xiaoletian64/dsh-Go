@@ -58,6 +58,12 @@ String? _option(List<String> args, String name) {
 void _log(String message) =>
     stdout.writeln('[${DateTime.now().toIso8601String().substring(11, 23)}] $message');
 
+// Transport messages can include private addresses and request details.
+String _failureLabel(RemoteFailure failure) {
+  final close = failure.closeCode;
+  return close == null ? failure.code : '${failure.code} (close $close)';
+}
+
 Future<void> main(List<String> args) async {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(
@@ -121,7 +127,10 @@ Future<void> main(List<String> args) async {
     final stopwatch = Stopwatch()..start();
     client = await account.connectHost(
       host,
-      onState: (s) => _log('state: $s'),
+      onState: (s) {
+        final failure = s.failure;
+        _log(failure == null ? 'state: $s' : 'state: ${s.phase.name} ${_failureLabel(failure)}');
+      },
       tracer: trace
           ? (e) => _log('tunnel ${e.direction} ${e.channel} ${jsonEncode(e.data)}')
           : null,
@@ -193,7 +202,7 @@ Future<void> main(List<String> args) async {
       await sub.cancel();
     }
   } on RemoteConnectException catch (error) {
-    _log('FAILED ${error.failure}');
+    _log('FAILED ${_failureLabel(error.failure)}');
     exitCode = 1;
   } finally {
     await client?.close();

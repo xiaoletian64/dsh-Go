@@ -2,17 +2,32 @@
   "a11yRestoreTitle": "접근성 자동 복구",
   "searchKwA11yRestore": "접근성,복구,재연결,자동 복구,연결 끊김,권한,승인,ADB,Shizuku,Sui,root",
   "a11yRestoreNeedsGrant": "권한 필요",
-  "a11yRestoreNotice": "켜두면 시스템 설정에서 접근성을 꺼도 자동으로 다시 켜져요. 휴대폰 제어를 끄려면 DSH Go 안에서 꺼주세요.",
-  "a11yRestoreForceStop": "강제 종료된 경우에는 DSH Go를 다시 열어야 복구돼요.",
+  "a11yRestoreNotice": "접근성 서비스가 사용 목록에서 사라지면 DSH Go가 자체 서비스만 다시 추가하려고 합니다. 시스템 전체 스위치는 변경하지 않습니다. 휴대폰 제어를 중지하려면 DSH Go에서 끄세요.",
   "a11yRestoreGrant": "권한 허용 후 켜기",
   "a11yRestoreGrantShizuku": "Shizuku로 권한 부여",
   "a11yRestoreGrantShizukuPermission": "Shizuku 승인 후 권한 부여",
   "a11yRestoreGrantAdb": "직접 ADB로 권한 부여",
-  "a11yRestoreRootNote": "승인된 root 연결을 통해 이 권한만 부여해요.",
   "a11yRestoreSetup": "Shizuku 또는 무선 디버깅 설정",
   "a11yRestoreWaiting": "Shizuku에서 권한을 허용해 주세요",
   "a11yRestoreWaitingSui": "Sui에서 권한을 허용해 주세요",
   "a11yRestoreComputer": "컴퓨터에 연결해 아래 명령을 한 번 실행할 수도 있어요:",
   "a11yRestoreCopy": "권한 명령 복사",
-  "a11yRestoreCopied": "권한 명령을 복사했어요"
+  "a11yRestoreCopied": "권한 명령을 복사했어요",
+  "a11yRestoreIndependentSetup": "Shizuku나 ADB를 설정한 뒤 '접근성 자동 복구'로 돌아가 허용하세요. Android Shell은 켜지 않아도 돼요.",
+  "a11yRestorePause": "일시 중지하고 끄기",
+  "a11yRestorePaused": "자동 복원 일시 중지됨",
+  "a11yRestoreResume": "DSH 접근성 복원",
+  "a11yRestorePauseHint": "진행 중인 휴대폰 작업이 멈춰요. 다시 켜려면 여기로 돌아오세요.",
+  "a11yRestoreProfile": "사용자 {userId}의 공간이에요. 권한은 여기에서만 적용돼요. 목록에 DSH가 없으면 이 공간에서 접근성을 허용하는지 확인하세요.",
+  "@a11yRestoreProfile": {
+    "placeholders": {
+      "userId": {
+        "type": "int"
+      }
+    }
+  },
+  "a11yRestoreUnlisted": "권한은 있지만 시스템에서 DSH 서비스가 아직 켜지지 않았어요.",
+  "a11yRestoreManualResume": "자동 복구 권한이 사라졌어요. 시스템 설정에서 접근성을 직접 켜세요.",
+  "a11yRestorePauseTitle": "DSH 접근성을 끌까요?",
+  "a11yRestorePauseAction": "끄기"
 }

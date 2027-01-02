@@ -1,7 +1,7 @@
 {
   "tavernScripts": "Biblioteca de scripts",
   "tavernScriptsEmpty": "Aún no hay scripts globales",
-  "tavernScriptsEmptyMessage": "Importa un JSON de scripts del Asistente de Taberna; los que actives se ejecutan en el lienzo de página completa.",
+  "tavernScriptsEmptyMessage": "Importa scripts JSON de Tavern Helper; se ejecutan en el lienzo",
   "tavernScriptsImport": "Importar scripts",
   "tavernScriptsImported": "{count, plural, one{Se añadió 1 script a la biblioteca} other{Se añadieron {count} scripts a la biblioteca}}",
   "tavernScriptsExportAll": "Exportar todo",

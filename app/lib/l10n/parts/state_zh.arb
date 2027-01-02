@@ -100,14 +100,17 @@
   "stateUnexpectedError": "出了点问题",
   "stateGroupChat": "群聊",
   "stateBotNewMessage": "Bot 有新消息",
+  "stateChatSubagentOwned": "由子代理管理，请在主对话中操作。",
   "stateChatAgentBusy": "AI 正忙，稍后再试",
-  "stateChatWriterHeld": "这个对话正在别处使用",
+  "stateChatWriterHeld": "另一个 DSH 正在使用这个对话，请等它完成并关闭后重试。",
+  "stateChatSubagentModelUnavailable": "子代理暂时不能切换模型",
+  "stateChatSubagentModelUnconfirmed": "模型可能已切换，请重新打开子对话确认",
   "stateChatModelUnavailable": "这个模型现在用不了",
   "stateChatAttachmentInvalid": "这个附件发不了",
   "stateChatForkUnavailable": "这里不能分叉",
   "stateChatPresetBroken": "当前预设里有插件没加载成功",
   "stateChatPresetMissing": "找不到当前预设",
-  "stateChatPresetGone": "找不到预设「{preset}」，提供它的插件可能已移除，或和当前引擎版本不兼容",
+  "stateChatPresetGone": "找不到预设「{preset}」，它的插件可能已移除或不兼容",
   "@stateChatPresetGone": {
     "placeholders": {
       "preset": {
@@ -119,14 +122,37 @@
   "stateChatSyncInterrupted": "对话同步中断",
   "stateChatSynchronizing": "正在同步对话",
   "stateChatSyncRetry": "重新同步",
+  "stateChatSyncReceiving": "正在接收对话 · {received}/{total} 块",
+  "@stateChatSyncReceiving": {
+    "placeholders": {
+      "received": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "stateChatSyncPreparing": "正在整理对话",
+  "stateChatSyncCancelled": "同步已取消，再次同步会重新下载。",
+  "stateChatSyncRetrying": "正在第 {attempt} 次重试同步",
+  "@stateChatSyncRetrying": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "stateChatSyncSlow": "网络较慢，仍在等待下一块",
   "stateChatSyncRequired": "对话尚未同步，请重新同步后再试",
   "stateChatAutoApproveFailed": "自动允许失败",
   "stateCommandMissing": "没有这个指令",
   "stateCommandFailed": "指令没有执行",
   "stateChatStopSteered": "没能停下本轮，已作为插话发送",
-  "stateChatTextOnlyModel": "模型未声明识图，已按文件发送。可换模型，或将其输入设为「文本和图片」",
+  "stateChatTextOnlyModel": "模型未标明支持图片，已按文件发送。可换模型，或把输入设为「文本和图片」",
   "stateAttachmentUploadFailed": "附件上传失败",
-  "stateChatImageModelRequired": "模型未声明识图。请换模型，或将其输入设为「文本和图片」后再发",
+  "stateChatImageModelRequired": "模型未标明支持图片。请换模型，或把输入设为「文本和图片」",
+  "stateChatSendUnconfirmed": "等待超时，消息可能已送达。重试前请先查看对话。",
   "stateSendFailed": "发送失败",
   "stateChatStopFailed": "没能停下，再试一次",
   "stateChatTurnEnded": "这一轮已经结束，消息会作为新一轮发送",
@@ -289,7 +315,7 @@
   "stateProviderConflict": "渠道刚被改过，返回后重试",
   "stateProviderUnsupported": "当前引擎版本不支持这个操作",
   "stateProviderKeyRejected": "API Key 无效或没有权限",
-  "stateProviderModelsMissing": "未找到模型列表。请检查 Base URL，若服务不提供列表可手动添加",
+  "stateProviderModelsMissing": "没找到模型列表，请检查 Base URL，或手动添加模型",
   "stateProviderRateLimited": "请求太频繁，稍后再试",
   "stateProviderResponseTooLarge": "返回的内容过大",
   "stateProviderUnreachable": "连不上这个地址，检查 Base URL 和网络",
@@ -310,15 +336,15 @@
   "stateExportRelayUnsupported": "经中转连接暂不支持导出",
   "stateExportChatMissing": "找不到这个对话了",
   "stateExportFailed": "没能导出",
-  "stateSizeExtraLarge": "特大",
   "stateSubscriptionUnsupported": "当前引擎不支持订阅登录",
+  "stateSubscriptionAccessPolicy": "工作区不允许这项授权，请联系管理员检查 ChatGPT 外部应用策略。",
   "stateSubscriptionUnreachable": "连不上登录服务，检查网络后重试",
   "stateSubscriptionSignInFailed": "没能完成登录，再试一次",
   "stateSubscriptionTimeout": "请求超时，检查网络后重试",
   "stateSubscriptionDisconnected": "和引擎的连接断开了，稍后重试",
   "stateTerminalLimit": "终端数量已达上限",
   "stateTerminalStartFailed": "没能启动终端",
-  "stateTerminalDisabledOnHost": "电脑关闭了远程终端。请在电脑 Remote 设置里开启「终端」后重试",
+  "stateTerminalDisabledOnHost": "电脑关闭了远程终端，请在电脑的 Remote 设置里开启「终端」",
   "stateTileDuotone": "扁平双色",
   "stateTileGeometric": "极简几何",
   "stateTileGlassy": "玻璃渐变",
@@ -516,7 +542,7 @@
       }
     }
   },
-  "stateShareAttachmentLimit": "每条消息最多 {count} 个附件",
+  "stateShareAttachmentLimit": "每条消息最多 {count} 个附件，请分几条发送",
   "@stateShareAttachmentLimit": {
     "placeholders": {
       "count": {
@@ -799,5 +825,33 @@
   "statePasteEmpty": "剪贴板里没有可粘贴的文字",
   "statePasteDenied": "未获粘贴权限，请再点一次「粘贴」",
   "statePasteBusy": "粘贴弹窗还没关好，请先完成或取消再试",
-  "statePasteFailed": "读不到剪贴板，请重试或手动输入"
+  "statePasteFailed": "读不到剪贴板，请重试或手动输入",
+  "stateFileOutsideWorkspace": "文件在对话工作区外，无法读取",
+  "stateFileAccessDenied": "主机不允许读取这个文件",
+  "stateAttachmentWriteFailed": "引擎未能保存附件，请检查主机的可用空间和写入权限",
+  "stateAttachmentCodecUnavailable": "引擎的图片编解码器不可用",
+  "stateForumRefused": "论坛连接被拒绝，稍后再试或切换网络",
+  "stateForumTimedOut": "论坛响应超时，稍后再试或切换网络",
+  "stateForumTlsFailed": "无法与论坛建立安全连接",
+  "stateCredentialWriteRejected": "引擎未能写入凭据，请检查凭据文件和写入权限",
+  "stateMissingProviderCredential": "缺少 API Key（MISSING_CREDENTIAL）",
+  "stateProviderLanUnreachable": "连不上局域网服务。请检查 Base URL、监听地址、局域网权限和 VPN。",
+  "stateProviderWriteRejected": "主机没能保存渠道，请检查模型、协议和配置目录的写入权限",
+  "stateProviderKeyServiceAccount": "请填写 API Key，服务账号 JSON 需在主机上配置",
+  "statePluginStopProfile": "请在详情中停用插件，重启这台主机的引擎后再试。",
+  "statePluginPackageMismatch": "插件依赖不兼容",
+  "statePluginPackageEngine": "主机的 Node.js 或 pnpm 版本不符合要求，所需版本见详情。",
+  "statePluginPackagePlatform": "不支持这台主机的系统或处理器，请换个版本或换一台主机。",
+  "statePluginPackagePeers": "主机缺少配套依赖或版本不匹配，所需软件包见详情。",
+  "stateChatCorrupt": "这段对话的记录已损坏。请先保留它并导出诊断包，在新对话中继续。",
+  "stateChatSyncEta": "约剩 {time}",
+  "@stateChatSyncEta": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "stateChatSyncRestartHint": "重试将从头下载。",
+  "stateChatSyncRecent": "先加载最近消息"
 }

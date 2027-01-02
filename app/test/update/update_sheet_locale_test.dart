@@ -10,6 +10,7 @@ import 'package:dsh_app/ui/update/update_sheet.dart';
 import 'package:dsh_app/update/release.dart';
 import 'package:dsh_app/update/version.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../shell/golden_harness.dart';
@@ -17,11 +18,12 @@ import '../support/english_preview.dart';
 
 const _both = '### 中文\n\n- 插件可以直接显示在原生界面里\n\n### English\n\n- Plugins can show up natively';
 
-ReleaseInfo _release({String notes = _both, Map<String, String>? byLocale}) => parseUpdateManifest({
+ReleaseInfo _release({String notes = _both, String? runtime, Map<String, String>? byLocale}) => parseUpdateManifest({
   'schema': 1,
   'version': '0.9.2+10261200',
   'tag': 'v0.9.2',
   'notes': notes,
+  'runtime': ?runtime,
   'notesByLocale': ?byLocale,
   'assets': {
     'arm64': {
@@ -108,6 +110,29 @@ void main() {
       );
       await tester.pump();
     }
+
+    testWidgets('shows the complete runtime from the selected APK before download', (tester) async {
+      const runtime = 'r15-dsh0.2.1-rc.4-node24.22.1-ubuntu24.04.5-49280641ef69';
+      await pump(tester, _release(runtime: runtime));
+      expect(find.textContaining(runtime), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an offer links to its release and copies the complete installer, even for beta builds', (tester) async {
+      final release = _release();
+      await pump(tester, release);
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      expect(find.byTooltip('打开发布页'), findsOneWidget);
+      await tester.tap(find.byTooltip('复制安装包链接'));
+      await tester.pump();
+      expect(copied, ['https://go.dshtui.com/beta/0.9.2/dsh-go-0.9.2-arm64.apk']);
+    });
 
     testWidgets('Chinese app: only the Chinese notes', (tester) async {
       await pump(tester, _release(byLocale: {'zh': '- 内测通道', 'en': '- Beta channel'}));

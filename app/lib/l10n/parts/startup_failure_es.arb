@@ -1,6 +1,11 @@
 {
   "phoneStartupFailureStopping": "Error al iniciar; deteniendo",
   "phoneStartupFailureStoppingDetail": "Error al iniciar; deteniendo. {reason}",
-  "phoneStartupTokenTimeout": "Tiempo de inicio agotado (180 s sin marca de inicio). Revisa los registros.",
-  "phoneStartupPortNotReady": "Se recibió la marca de inicio, pero el puerto local no está listo. Revisa los registros."
+  "phoneStartupTokenTimeout": "El motor no arrancó en {seconds} s. Revisa el registro",
+  "@phoneStartupTokenTimeout": {
+    "placeholders": {
+      "seconds": {"type": "String"}
+    }
+  },
+  "phoneStartupPortNotReady": "El motor arrancó, pero no responde. Revisa el registro"
 }

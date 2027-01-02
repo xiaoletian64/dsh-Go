@@ -129,6 +129,20 @@ class ForkOutcome {
 }
 
 extension MessageActions on DshClient {
+  /// Resolve an edit outside the loaded window. A small relay page may hold
+  /// only the events that delivered the prompt, so continue from that prefix.
+  Future<int?> readForkPointBeforePrompt(String sessionId, int promptSeq, {required bool Function() current}) async {
+    final window = HistoryWindow(turnWindow: const TurnWindow(4, 2));
+    int? before;
+    while (current()) {
+      final page = await window.read(this, sessionId, throughSeq: promptSeq - 1, beforeSeq: before, current: current);
+      final prefix = _promptPrefix(page.events, before ?? promptSeq);
+      if (!page.hasMore || prefix.before == null) return prefix.cut;
+      before = prefix.before;
+    }
+    return null;
+  }
+
   /// `session/fork` through event [atSeq] (inclusive), tidied up like a branch
   /// the person made by hand:
   /// * prompts the fork inherited from the source inbox (sent while the cut
@@ -137,6 +151,7 @@ extension MessageActions on DshClient {
   ///   together with the next message;
   /// * an inherited title `T` becomes `T (1)` (`T (2)` from `T (1)`), named
   ///   from [sourceTitle] when given — what the official web client does.
+  ///   Use [existingTitles] from a loaded session list to skip taken numbers.
   ///   A manual fork without an inherited title keeps automatic titling.
   ///   Pass [bumpTitle] as false to preserve [sourceTitle] for an in-chat version,
   ///   even when it was set after the fork point.
@@ -150,6 +165,7 @@ extension MessageActions on DshClient {
     int atSeq, {
     String? sourceTitle,
     bool bumpTitle = true,
+    Iterable<String> existingTitles = const [],
   }) async {
     final child = await forkSession(sessionId, atSeq: atSeq);
     SessionProjections? projections;
@@ -172,7 +188,9 @@ extension MessageActions on DshClient {
     final source = sourceTitle?.trim().isNotEmpty == true ? sourceTitle : null;
     String? title = bumpTitle ? null : inherited;
     final desired = bumpTitle
-        ? (inherited == null || inherited.trim().isEmpty ? null : bumpedForkTitle(source ?? inherited))
+        ? (inherited == null || inherited.trim().isEmpty
+              ? null
+              : bumpedForkTitle(source ?? inherited, existingTitles: existingTitles))
         : source;
     if (desired != null && (bumpTitle || desired != inherited)) {
       try {
@@ -248,12 +266,21 @@ Object? _unwrapFeedback(Object? result) {
 
 /// `T` → `T (1)`, `T (1)` → `T (2)`, `T（1）` → `T（2）` (the web client's
 /// `increasedForkTitle`).
-String bumpedForkTitle(String title) {
-  final ascii = RegExp(r'^(.*?)\((\d+)\)$').firstMatch(title);
-  if (ascii != null) return '${ascii[1]}(${BigInt.parse(ascii[2]!) + BigInt.one})';
-  final fullWidth = RegExp(r'^(.*?)（(\d+)）$').firstMatch(title);
-  if (fullWidth != null) return '${fullWidth[1]}（${BigInt.parse(fullWidth[2]!) + BigInt.one}）';
-  return '$title (1)';
+String bumpedForkTitle(String title, {Iterable<String> existingTitles = const []}) {
+  final numbered = RegExp(r'^(.*?)(?:\((\d+)\)|（(\d+)）)$');
+  final current = numbered.firstMatch(title);
+  final base = current?[1] ?? '$title ';
+  final digits = current?[3] == null ? 2 : 3;
+  var highest = BigInt.parse(current?[digits] ?? '0');
+  for (final other in existingTitles) {
+    if (!other.startsWith(base)) continue;
+    final match = numbered.firstMatch(other);
+    if (match == null || match[1] != base || match[digits] == null) continue;
+    final value = BigInt.parse(match[digits]!);
+    if (value > highest) highest = value;
+  }
+  final next = highest + BigInt.one;
+  return digits == 2 ? '$base($next)' : '$base（$next）';
 }
 
 /// Where "branch from this reply" cuts: the `turn/end` seq of the turn that
@@ -294,7 +321,10 @@ int? forkPointAfterReply(Iterable<SessionLogEvent> events, int replySeq) {
 /// `null` when the events right before [promptSeq] are not in [events] (load
 /// older history and ask again) or there is nothing before the prompt.
 /// [events] must be in seq order.
-int? forkPointBeforePrompt(Iterable<SessionLogEvent> events, int promptSeq) {
+int? forkPointBeforePrompt(Iterable<SessionLogEvent> events, int promptSeq) => _promptPrefix(events, promptSeq).cut;
+
+// Only a contiguous run of delivery events can be continued on the next page.
+({int? cut, int? before}) _promptPrefix(Iterable<SessionLogEvent> events, int promptSeq) {
   final before = [
     for (final event in events)
       if (event.seq < promptSeq) event,
@@ -303,11 +333,11 @@ int? forkPointBeforePrompt(Iterable<SessionLogEvent> events, int promptSeq) {
   for (var i = before.length - 1; i >= 0; i--) {
     final event = before[i];
     // A gap means the walk would skip events it has not seen.
-    if (event.seq != expected) return null;
+    if (event.seq != expected) return (cut: null, before: null);
     expected--;
-    if (!_deliversPrompt(event)) return event.seq;
+    if (!_deliversPrompt(event)) return (cut: event.seq, before: null);
   }
-  return null;
+  return (cut: null, before: before.firstOrNull?.seq);
 }
 
 bool _deliversPrompt(SessionLogEvent event) =>

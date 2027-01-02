@@ -344,6 +344,35 @@ describe('same delivered script with controlled DOM and fetch', () => {
       await Promise.allSettled([first, second]); await f.cleanup();
     }
   });
+  it('shows the reservation breakdown on the audit tab and clears it on refresh failure', async () => {
+    const capacity = {
+      stateBytes: 8192, byteLimit: 8388608, liveSubmissions: 2, activeReleases: 1, openReports: 3,
+      submissionBytes: 49152, releaseBytes: 12288, reportBytes: 61440, remainingBytes: 8257536,
+      remainingAuditSlots: 19990, remainingWithdrawalSlots: 3999, remainingSubmissionSlots: 9998,
+      remainingReleaseSlots: 9999, remainingReportSlots: 9997, remainingCurrentSlots: 999,
+    };
+    let unavailable = false;
+    const f = browser(path => path.includes('/audit?')
+      ? unavailable ? response({ error: 'workshop_storage_unavailable' }, 503) : response({ events: [], nextCursor: null, capacity })
+      : response({ submissions: [], nextCursor: null }));
+    try {
+      await f.login(); await f.byId('tab-audit').fire('click');
+      const rows = f.byId('audit-rows');
+      expect(rows.textContent).toContain('工坊容量');
+      expect(rows.textContent).toContain('49,152 字节');
+      expect(rows.textContent).toContain('12,288 字节');
+      expect(rows.textContent).toContain('61,440 字节');
+      expect(rows.textContent).toContain('8,257,536 字节');
+      expect(rows.textContent).toContain('19990');
+      capacity.remainingBytes = -4096;
+      await f.byId('audit-refresh').fire('click');
+      expect(rows.textContent).toContain('-4,096 字节');
+      unavailable = true;
+      await f.byId('audit-refresh').fire('click');
+      expect(rows.textContent).not.toContain('工坊容量');
+      expect(f.calls.some(call => call.init.method !== 'GET')).toBe(false);
+    } finally { await f.cleanup(); }
+  });
   it('does not reopen a pending rework confirmation after leaving and returning to submissions', async () => {
     const f = browser(path => response(path.includes('/audit?') ? { events: [], nextCursor: null }
       : path.includes('?status=') ? { submissions: [submission()], nextCursor: null } : detail()));

@@ -1,13 +1,13 @@
 {
   "pluginsOperationHostChanged": "主机已切换，未执行",
-  "pluginsReloadLocal": "重启内核以重载",
+  "pluginsReloadLocal": "重启引擎并重载",
   "pluginsReloadInterrupts": "会中断正在运行的任务",
   "pluginsReloadConfirm": "重载「{name}」？",
-  "pluginsReloadExplanation": "将重启本机内核，重新加载插件。正在运行的任务会中断。",
+  "pluginsReloadExplanation": "会重启引擎，正在运行的任务会中断。",
   "pluginsReloadProceed": "重启并重载",
-  "pluginsReloadRequested": "已请求重启内核",
+  "pluginsReloadRequested": "正在重启引擎",
   "pluginsReloadChanged": "主机或插件状态已变化，请重试",
-  "pluginsReloadFailed": "未能重启内核，请查看引擎日志",
+  "pluginsReloadFailed": "引擎没能重启，请查看引擎日志",
   "@pluginsReloadConfirm": {
     "placeholders": {
       "name": {
@@ -90,7 +90,7 @@
   "pluginsSettingUnavailable": "这台主机没有这项设置",
   "pluginsSettingsReadOnly": "这台主机的设置是只读的",
   "pluginsImportLocal": "从本地导入",
-  "pluginsImportLocalConfirm": "包名：{name} · 版本：{version}\n\n插件代码将在本机引擎中运行，请只安装可信来源的包。",
+  "pluginsImportLocalConfirm": "安装 {name} {version}？",
   "@pluginsImportLocalConfirm": {
     "placeholders": {
       "name": {
@@ -101,8 +101,9 @@
       }
     }
   },
-  "pluginsImportLocalInvalid": "请选择由 npm pack 生成的 .tgz 插件包。",
-  "pluginsImportLocalTooLarge": "插件包过大：压缩包上限 32 MB，解压后上限 128 MB。",
+  "pluginsImportLocalWarning": "插件代码会在本机运行，只安装信得过的包。",
+  "pluginsImportLocalInvalid": "请选择 npm pack 生成的 .tgz 文件",
+  "pluginsImportLocalTooLarge": "插件包太大：压缩后最多 32 MB，解压后最多 128 MB",
   "pluginsImportLocalReadFailed": "读写插件包失败，请重新选择文件。",
   "pluginsImportLocalOnly": "只能导入到本机",
   "pluginsReplaceSkill": "替换同名技能",
@@ -111,7 +112,7 @@
   "pluginsHostInstallBlocked": "这台主机不能从这里安装插件",
   "pluginsInstallFailed": "安装失败",
   "pluginsAfterRestart": "重启后生效",
-  "pluginsPhoneSkillNotCarried": "已导入文件；手机技能不会随分享生效，要在这台手机上重新学",
+  "pluginsPhoneSkillNotCarried": "已导入。手机技能要在这台手机上重新学",
   "pluginsSettingsChanged": "设置刚被改过",
   "pluginsWriteFailed": "没能写入",
   "pluginsHostUnreachable": "没能连上主机",
@@ -135,7 +136,7 @@
   "pluginsListReadFailed": "没能读取插件列表",
   "pluginsReadingPlugins": "正在读取插件…",
   "pluginsDshOfficial": "DSH 官方",
-  "pluginsOfficialToggleOnly": "官方组件只能开关、不能卸载，对这台主机所有对话生效",
+  "pluginsOfficialToggleOnly": "开关对这台主机的所有对话生效",
   "pluginsOfficial": "官方",
   "pluginsNoThirdParty": "还没装第三方插件",
   "pluginsPluginsDescription": "插件能给 DSH 加工具、记忆和模型",
@@ -225,8 +226,8 @@
       }
     }
   },
-  "pluginsRestartRequired": "需要重启引擎",
-  "pluginsRestartExplanation": "重启引擎后「{name}」生效，进行中的回复会中断。",
+  "pluginsRestartRequired": "现在重启引擎？",
+  "pluginsRestartExplanation": "重启后「{name}」生效，进行中的回复会中断。",
   "@pluginsRestartExplanation": {
     "placeholders": {
       "name": {
@@ -236,8 +237,7 @@
   },
   "pluginsRestartEngine": "重启引擎",
   "pluginsAllowBuildScripts": "允许构建脚本？",
-  "pluginsBuildScriptPackages": "下面这些包要在安装时运行脚本：",
-  "pluginsBuildScriptWarning": "脚本将以 DSH 权限在{host}运行，可读写文件和联网。\n\n仅在你信任此插件时允许。",
+  "pluginsBuildScriptWarning": "这些包要在{host}运行脚本，可读写文件和联网。只对信任的插件允许。",
   "@pluginsBuildScriptWarning": {
     "placeholders": {
       "host": {
@@ -263,7 +263,7 @@
       }
     }
   },
-  "pluginsUninstallExplanation": "将从{host}移除该插件，数据和设置会保留。",
+  "pluginsUninstallExplanation": "会从{host}移除，数据和设置保留。",
   "@pluginsUninstallExplanation": {
     "placeholders": {
       "host": {
@@ -360,7 +360,7 @@
   "pluginsMissingFiles": "插件文件缺失，重新安装可修复",
   "pluginsNotDshPlugin": "不是 DSH 插件，无法加载",
   "pluginsIncompatible": "与当前 DSH 版本不兼容，未加载",
-  "pluginsRequiresDshVersion": "需要 DSH {requiredVersion}，当前 {currentVersion}，未加载",
+  "pluginsRequiresDshVersion": "未加载：需要 DSH {requiredVersion}，当前 {currentVersion}",
   "@pluginsRequiresDshVersion": {
     "placeholders": {
       "requiredVersion": {
@@ -401,7 +401,8 @@
   "pluginsMarketTitle": "插件市场",
   "pluginsConnectToManage": "连上引擎后管理插件",
   "pluginsSafeModeOperationsBlocked": "安全模式下不能安装或卸载插件",
-  "pluginsRelayToggleOnly": "{host} · 经中转只能开关，安装请在那台电脑上进行",
+  "pluginsRemoteNativeHint": "远程连接时，聊天里看不到插件按钮和子代理状态，可在主机的桌面版查看。",
+  "pluginsRelayToggleOnly": "{host} · 这里只能开关，安装请到那台电脑上",
   "@pluginsRelayToggleOnly": {
     "placeholders": {
       "host": {
@@ -557,7 +558,7 @@
   "pluginsNotificationsBlocked": "系统已关闭",
   "pluginsTurnedOn": "已开启",
   "pluginsNotifications": "通知",
-  "pluginsNotificationSettingsFailed": "打不开系统设置，请前往「设置 › 应用 › DSH Go › 通知」开启",
+  "pluginsNotificationSettingsFailed": "打不开系统设置。请到「设置 › 应用 › DSH Go › 通知」开启",
   "pluginsSystemNotificationsOff": "系统通知已关闭",
   "pluginsBackgroundNoAlerts": "后台运行时收不到任何提醒",
   "pluginsApprovalNotificationsOff": "「等你确认」通知已关闭",
@@ -579,7 +580,7 @@
   "pluginsAllowNotifications": "允许通知",
   "pluginsNotificationsAndBanners": "系统通知与顶部横幅",
   "pluginsAlerts": "提醒",
-  "pluginsRemoteAlertsRequirement": "接收远程主机提醒，需保持 App 运行且在线",
+  "pluginsRemoteAlertsRequirement": "App 在后台运行并联网时才能收到",
   "pluginsTurnComplete": "一轮完成",
   "pluginsReplyPreview": "附带回复的开头",
   "pluginsErrorOrStopped": "出错或被停下",
@@ -727,7 +728,7 @@
   "pluginsGistPermissionNeeded": "需要 gist 权限",
   "pluginsGenerateGistLink": "用 Gist 生成链接",
   "pluginsShareQrCode": "分享码二维码",
-  "pluginsUpdateCurrentWarning": "更新会先卸载当前版本，再装 {to}。\n\n若安装失败，插件会被移除，需手动重装。",
+  "pluginsUpdateCurrentWarning": "会先卸载当前版本，再装 {to}。安装失败的话需要手动重装。",
   "@pluginsUpdateCurrentWarning": {
     "placeholders": {
       "to": {
@@ -735,7 +736,7 @@
       }
     }
   },
-  "pluginsUpdateVersionWarning": "更新会先卸载 {from}，再装 {to}。\n\n若安装失败，插件会被移除，需手动重装。",
+  "pluginsUpdateVersionWarning": "会先卸载 {from}，再装 {to}。安装失败的话需要手动重装。",
   "@pluginsUpdateVersionWarning": {
     "placeholders": {
       "from": {
@@ -785,7 +786,7 @@
       }
     }
   },
-  "pluginsRelayCommandInstruction": "经 DSH Remote 中转时仅支持开关插件，请在{host}终端运行：",
+  "pluginsRelayCommandInstruction": "在{host}的终端运行：",
   "@pluginsRelayCommandInstruction": {
     "placeholders": {
       "host": {
@@ -793,10 +794,10 @@
       }
     }
   },
-  "pluginsPermissionLocalThirdParty": "插件以 DSH 权限运行，不受工作区沙箱限制：可读写文件、执行命令，读取 API Key 与已授权手机存储。\n由第三方提供，DSH 官方未审核。",
-  "pluginsPermissionLocalTrusted": "插件以 DSH 权限运行，不受工作区沙箱限制：可读写文件、执行命令，读取 API Key 与已授权手机存储。\n请只安装你信任的插件。",
-  "pluginsPermissionRemoteThirdParty": "插件以 DSH 权限运行，不受工作区沙箱限制：可读写文件、执行命令并读取 API Key。\n由第三方提供，DSH 官方未审核。",
-  "pluginsPermissionRemoteTrusted": "插件以 DSH 权限运行，不受工作区沙箱限制：可读写文件、执行命令并读取 API Key。\n请只安装你信任的插件。",
+  "pluginsPermissionLocalThirdParty": "插件不受沙箱限制：可读写文件、执行命令、读取 API Key 和已授权的手机存储。\n第三方插件，未经 DSH 审核。",
+  "pluginsPermissionLocalTrusted": "插件不受沙箱限制：可读写文件、执行命令、读取 API Key 和已授权的手机存储。\n只安装你信任的插件。",
+  "pluginsPermissionRemoteThirdParty": "插件不受沙箱限制：可读写文件、执行命令、读取 API Key。\n第三方插件，未经 DSH 审核。",
+  "pluginsPermissionRemoteTrusted": "插件不受沙箱限制：可读写文件、执行命令、读取 API Key。\n只安装你信任的插件。",
   "pluginsSelectedQrCount": "已选 {count} 项 · 可生成二维码",
   "@pluginsSelectedQrCount": {
     "placeholders": {
@@ -854,7 +855,7 @@
   "pluginsLoadMetadata": "元数据诊断",
   "pluginsLoadRunningCount": "{running} / {total} 个组件运行中",
   "pluginsLoadUnreported": "状态未报告",
-  "pluginsLoadNoRuntimeDetail": "主机未返回运行时错误详情，请查看引擎日志。",
+  "pluginsLoadNoRuntimeDetail": "没有错误详情，请查看引擎日志。",
   "pluginsLoadRemoteLogs": "请在这台主机上查看引擎日志。",
   "@pluginsLoadRunningCount": {
     "placeholders": {
@@ -886,12 +887,12 @@
   "pluginsWorkshopKindTheme": "主题包",
   "pluginsWorkshopInstallFailed": "没能从工坊安装",
   "connectorsTitle": "连接器与 MCP",
-  "connectorsEntrySubtitle": "官方连接器的账号，和主机上的 MCP 服务器",
-  "connectorsHint": "飞书、钉钉这些官方连接器，和主机上运行的 MCP 服务器。点开一个连接器登录它的账号。",
+  "connectorsEntrySubtitle": "官方连接器和 MCP 服务器",
+  "connectorsHint": "官方连接器和 MCP 服务器，点开即可登录",
   "connectorsAccounts": "账号",
   "connectorsServers": "MCP 服务器",
   "connectorsEmpty": "还没有连接器或 MCP 服务器",
-  "connectorsEmptyHint": "在插件里打开飞书、钉钉、Notion 这类官方连接器，或在主机配置里加 MCP 服务器",
+  "connectorsEmptyHint": "在「插件」里打开飞书、钉钉、Notion 等官方连接器",
   "connectorsFailed": "没成功，请重试",
   "connectorsActions": "更多操作",
   "connectorsProbe": "测试连接",
@@ -928,5 +929,8 @@
         "type": "int"
       }
     }
-  }
+  },
+  "pluginsRestartHelp": "如何重启",
+  "pluginsRemoteRestartHelp": "先保存工作，确认没人在用，再到主机上重启 DSH：\n\n桌面版：完全退出后重新打开\n终端：按 Ctrl+C 退出，再运行原来的命令（如 dsh web）\n系统服务：在服务管理器里重启",
+  "pluginsRestartPending": "待重启"
 }

@@ -14,6 +14,7 @@ import '../../../ui_config/ui_config.dart';
 import '../../common/list_page_row.dart';
 import '../../theme/app_icons.dart';
 import 'plugin_seat_page.dart';
+import 'seat_links.dart' show seatEntryTitle;
 
 class PluginSeamControls extends ConsumerStatefulWidget {
   const PluginSeamControls({super.key, required this.package});
@@ -27,10 +28,11 @@ class PluginSeamControls extends ConsumerStatefulWidget {
 class _PluginSeamControlsState extends ConsumerState<PluginSeamControls> {
   bool _saving = false;
 
-  Future<void> _setOverlay(HostRef host, bool enabled) async {
+  Future<void> _setVisible(HostRef host, bool enabled, {bool chat = false}) async {
     setState(() => _saving = true);
     try {
-      await ref.read(seatPreferencesProvider.notifier).setOverlay(host, widget.package, enabled);
+      final provider = chat ? chatPluginPreferencesProvider : seatPreferencesProvider;
+      await ref.read(provider.notifier).setVisible(host, widget.package, enabled);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.l10n.commonSaveFailedRetry)));
@@ -70,22 +72,42 @@ class _PluginSeamControlsState extends ConsumerState<PluginSeamControls> {
       );
       return spec != null && (enabled || fromUiJson || budget.canOpen(spec));
     });
-    final pages = <(SlotOccupant, SeatRequest, String, IconData, bool)>[];
+    final pages = <(SlotOccupant, SeatRequest, String, String?, IconData, bool)>[];
     for (final (slot, label, icon) in [
+      (Slots.main, l10n.catalogPluginPanel, AppIcons.plugin),
       (Slots.sidebarFooter, l10n.seamsSidebarPage, AppIcons.sidebar),
       (Slots.settingsPluginsTab, l10n.seamsSettingsPage, AppIcons.settings),
       (Slots.pluginDetailSection, l10n.seamsDetailPage, AppIcons.plugin),
     ]) {
       for (final o in reported(slot)) {
+        // Native panels have their own placement on the plugin detail page.
+        if (slot == Slots.main && SeatInventory.nativePanelId(o.cell) != null) continue;
         final request = SeatRequest(slot: slot, placement: SeatPlacement.page, package: widget.package, cell: o.cell);
         final visible = ref.watch(seatPlanProvider(request)).visible;
         if (visible.isNotEmpty) {
           final onWeb = visible.every((i) => i.mode == SeatMode.webLink);
-          pages.add((o, request, label, icon, onWeb));
+          final name = slot == Slots.main ? seatEntryTitle(o, inventory: inventory) : o.label;
+          pages.add((
+            o,
+            request,
+            name?.isNotEmpty == true ? name! : label,
+            name?.isNotEmpty == true ? label : null,
+            icon,
+            onWeb,
+          ));
         }
       }
     }
-    if (!overlay && pages.isEmpty) return const SizedBox.shrink();
+    final chat =
+        info.hasClient &&
+        const [
+          ...Slots.chatPanel,
+          Slots.rightPaneTab,
+          Slots.conversationView,
+          Slots.main,
+        ].any((slot) => reported(slot).any((o) => SeatInventory.nativePanelId(o.cell) == null));
+    if (!overlay && !chat && pages.isEmpty) return const SizedBox.shrink();
+    final showInChat = chat && !ref.watch(hiddenChatWebPluginsProvider).contains(widget.package);
     final canToggle = !fromUiJson && !_saving;
     return Padding(
       padding: const EdgeInsets.only(top: 16),
@@ -102,27 +124,38 @@ class _PluginSeamControlsState extends ConsumerState<PluginSeamControls> {
                 subtitle: l10n.seamsOverlayNote,
                 subtitleMaxLines: 2,
                 badge: FromUiJsonBadge(setting),
-                onTap: canToggle ? () => unawaited(_setOverlay(host, !enabled)) : null,
+                onTap: canToggle ? () => unawaited(_setVisible(host, !enabled)) : null,
                 trailing: Switch(
                   key: const ValueKey('plugin-overlay-switch'),
                   value: enabled,
-                  onChanged: feelToggle(canToggle ? (value) => unawaited(_setOverlay(host, value)) : null),
+                  onChanged: feelToggle(canToggle ? (value) => unawaited(_setVisible(host, value)) : null),
                 ),
               ),
             ),
-          for (final (o, request, label, icon, onWeb) in pages)
+          if (chat)
+            MergeSemantics(
+              child: ListPageRow(
+                icon: AppIcons.plugin,
+                title: l10n.seamsChatPages,
+                subtitle: l10n.seamsChatPagesNote,
+                subtitleMaxLines: 3,
+                onTap: _saving ? null : () => unawaited(_setVisible(host, !showInChat, chat: true)),
+                trailing: Switch(
+                  key: const ValueKey('plugin-chat-pages-switch'),
+                  value: showInChat,
+                  onChanged: feelToggle(_saving ? null : (value) => unawaited(_setVisible(host, value, chat: true))),
+                ),
+              ),
+            ),
+          for (final (o, request, title, subtitle, icon, onWeb) in pages)
             ListPageRow(
               key: ValueKey('seam-page-${o.slot}-${o.package}-${o.cell}'),
               icon: icon,
-              title: o.label?.isNotEmpty == true ? o.label! : label,
-              subtitle: o.label?.isNotEmpty == true ? label : null,
+              title: title,
+              subtitle: subtitle,
               meta: onWeb ? l10n.commonWeb : null,
               chevron: true,
-              onTap: () => unawaited(
-                Navigator.of(
-                  context,
-                ).push(PluginSeatPage.route(title: o.label?.isNotEmpty == true ? o.label! : label, request: request)),
-              ),
+              onTap: () => unawaited(Navigator.of(context).push(PluginSeatPage.route(title: title, request: request))),
             ),
         ],
       ),

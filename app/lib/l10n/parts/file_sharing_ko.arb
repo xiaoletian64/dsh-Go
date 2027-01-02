@@ -1,30 +1,49 @@
 {
   "fileSharingTitle": "Ubuntu 디렉터리 공유",
   "fileSharingWorkspaceTitle": "워크스페이스 공유 열기",
-  "fileSharingWorkspaceHint": "외부 파일 관리자나 다른 앱이 /root/workspace를 읽고 쓸 수 있게 허용해요(엔진 실행 중 동시 접근 지원).",
-  "fileSharingWorkspaceActive": "활성화됨: SAF를 지원하는 외부 앱에서 /root/workspace를 읽고 쓸 수 있어요.",
+  "fileSharingWorkspaceHint": "다른 앱이 /root/workspace를 읽고 쓰게 해요",
+  "fileSharingWorkspaceActive": "켜짐: 다른 앱이 /root/workspace를 읽고 쓸 수 있어요",
   "fileSharingRootMaintenanceTitle": "Ubuntu 루트 디렉터리 (유지보수 모드)",
-  "fileSharingRootMaintenanceHint": "고급/주의: 엔진을 중지하고 시작을 잠가 외부 파일 관리자가 전체 rootfs의 시스템 라이브러리나 설정을 복구할 수 있게 해요.",
-  "fileSharingRootMaintenanceActive": "유지보수 모드 켜짐: 엔진 시작이 잠겨 있어요. 작업을 마치면 바로 꺼 주세요.",
+  "fileSharingRootMaintenanceHint": "엔진을 멈추고 복구용으로 시스템 파일 전체를 열어요. 잘못 바꾸면 시작되지 않을 수 있어요",
+  "fileSharingRootMaintenanceActive": "엔진이 잠겨 있어요. 끝나면 끄세요",
   "fileSharingOpenFilesTitle": "파일 관리자에서 보기",
-  "fileSharingOpenFilesHint": "Android 저장소 액세스 프레임워크(SAF)로만 열리며, 컴퓨터 USB(MTP) 연결에서는 표시되지 않아요.",
+  "fileSharingOpenFilesHint": "USB로 연결한 컴퓨터에서는 보이지 않아요",
   "fileSharingWorking": "처리 중…",
-  "fileSharingEnableRootTitle": "Ubuntu 루트 디렉터리 유지보수 모드를 켤까요?",
-  "fileSharingEnableRootBody": "켜면 Ubuntu와 DSH 엔진을 완전히 중지하고, 외부에서 시스템 파일을 수정할 때 충돌하지 않도록 엔진 시작을 잠가요.\n\n전체 rootfs(시스템 라이브러리, 스크립트, 설정 폴더 포함)가 승인한 SAF 파일 관리자에 읽기/쓰기로 열려요. 복구나 파일 교체를 마치면 바로 유지보수 모드를 꺼서 엔진을 다시 시작할 수 있게 해 주세요.",
-  "fileSharingEnableRootConfirm": "엔진 중지 및 모드 켜기",
-  "fileSharingDisableRootTitle": "유지보수 모드 끄기 및 시작 복구",
+  "fileSharingEnableRootTitle": "엔진을 멈추고 유지보수 모드를 켤까요?",
+  "fileSharingEnableRootBody": "허용한 파일 관리자가 모든 시스템 파일을 바꿀 수 있고, 잘못 바꾸면 시작되지 않을 수 있어요. 끌 때까지 엔진은 시작되지 않아요.",
+  "fileSharingEnableRootConfirm": "중지하고 켜기",
   "fileSharingBannerTitle": "Ubuntu 루트 디렉터리 유지보수 모드가 켜져 있어요",
-  "fileSharingBannerBody": "엔진 시작이 잠겨 있으며 외부 파일 관리자가 rootfs에 접근할 수 있어요. 복구가 끝나면 유지보수 모드를 꺼 주세요.",
+  "fileSharingBannerBody": "엔진이 잠겨 있어요. 끝나면 유지보수 모드를 끄고 시작하세요.",
   "fileSharingBannerOpen": "마운트 안내",
   "fileSharingBannerExitAndStart": "종료하고 엔진 시작",
-  "fileSharingBannerExitOnly": "유지보수 모드만 끄기",
   "fileSharingMountGuideTitle": "DSH Go 디렉터리 마운트 방법",
-  "fileSharingMountGuideBody": "현재 기기에서 기본 파일 선택기(DocumentsUI)를 제공하지 않아요(일부 커스텀 Android 기기에서 흔함). SAF를 지원하는 외부 파일 관리자에서 직접 마운트해 주세요.\n\n1. MT Manager 또는 Material Files 열기\n2. 사이드바에서 '로컬 저장소 추가' / '저장소 액세스 프레임워크' 선택\n3. 목록에서 'DSH Go' 워크스페이스 또는 rootfs 항목을 선택해 권한 허용\n\n참고: USB(MTP)로 컴퓨터에 연결해도 이 폴더는 표시되지 않으며, 위 스위치를 끄면 저장된 북마크 권한이 즉시 해제돼요.",
-  "fileSharingMountGuideEnableFirst": "먼저 '워크스페이스 공유 열기' 또는 'Ubuntu 루트 디렉터리 (유지보수 모드)'를 켠 뒤 외부 파일 관리자에서 마운트해 주세요.",
+  "fileSharingMountGuideBody": "시스템에 기본 진입점이 없어 파일 관리자에서 추가해야 해요:\n\n1. MT Manager 또는 Material Files 열기\n2. 사이드바에서 '로컬 저장소 추가' 선택\n3. 'DSH Go'의 폴더를 골라 허용하기\n\n공유를 끄면 접근 권한이 바로 사라져요.",
+  "fileSharingMountGuideEnableFirst": "먼저 위의 공유 스위치 중 하나를 켜세요.",
   "fileSharingFailureAction": "루트 유지보수 모드",
   "fileSharingEngineLocked": "루트 유지보수 모드 켜짐(시작 잠김)",
   "fileSharingUnavailable": "현재 버전에서는 Ubuntu 디렉터리 공유를 지원하지 않아요. 앱을 업데이트해 주세요.",
   "fileSharingSaveFailed": "공유 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.",
-  "fileSharingErrorLocked": "루트 유지보수 모드가 켜져 있어요. 먼저 유지보수 모드를 끈 뒤 엔진을 시작해 주세요.",
-  "fileSharingErrorFailed": "작업을 완료하지 못했어요. 엔진 상태와 로그를 확인해 주세요."
+  "fileSharingErrorLocked": "유지보수 모드가 켜져 있어요. 꺼야 엔진을 시작할 수 있어요.",
+  "fileSharingErrorFailed": "작업을 완료하지 못했어요. 엔진 상태와 로그를 확인해 주세요.",
+  "fileSharingBackupTitle": "홈 디렉터리 백업",
+  "fileSharingBackupHint": "/root를 숨김 파일까지 ZIP으로 저장해요",
+  "fileSharingBackupBody": "ZIP은 암호화되지 않으며 대화, 키, 로그인 정보가 들어 있을 수 있으니 믿을 수 있는 곳에 저장하세요. 끝날 때까지 파일을 수정하거나 유지보수 모드를 끄지 마세요.",
+  "fileSharingBackupSaved": "파일 {files}개를 백업하고 항목 {skipped}개를 건너뛰었습니다.",
+  "fileSharingBackupFailed": "백업을 끝내지 못했어요. 남은 공간을 확인하고 불완전한 ZIP을 지운 뒤 다시 시도하세요.",
+  "fileSharingBackupDestination": "DSH Go 공유 폴더 밖의 위치를 선택하세요.",
+  "fileSharingBackupUnavailable": "저장 위치를 고를 수 없어요. 유지보수 모드가 켜져 있는지 확인하거나 파일 관리자로 직접 복사하세요.",
+  "@fileSharingBackupSaved": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "fileSharingBackupDshOnly": "/root/.dsh만 백업",
+  "fileSharingBackupDshOnlyHint": "대화, 기록, 설정만. 워크스페이스는 제외돼요",
+  "fileSharingBackupAsk": "홈 폴더를 백업할까요?",
+  "fileSharingBackupConfirm": "위치 선택"
 }

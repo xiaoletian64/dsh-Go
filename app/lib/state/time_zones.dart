@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../app_platform.dart';
 import '../l10n/l10n.dart';
 
 bool _ready = false;
@@ -180,7 +181,7 @@ Future<String> detectDeviceTimeZone() async {
   final env = Platform.environment['TZ']?.replaceFirst(RegExp(r'^:'), '');
   if (usable(env)) return env!;
   try {
-    if (Platform.isAndroid || Platform.isIOS || Platform.operatingSystem == 'ohos') {
+    if (Platform.isAndroid || Platform.isIOS || appOperatingSystem == 'ohos') {
       return await detectAndroidTimeZone();
     } else if (Platform.isLinux || Platform.isMacOS) {
       final file = File('/etc/timezone');

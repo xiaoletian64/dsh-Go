@@ -56,7 +56,15 @@ typedef NoticeAction = ({String label, VoidCallback onPressed});
 /// 出错时图形是 danger 浅底的小方块、文字 danger 色;其余只是一行三级文字,
 /// 不打断阅读。带错误详情的点一下,下面展开原始的错误码和消息。
 class NoticeRow extends StatefulWidget {
-  const NoticeRow({super.key, required this.item, this.action, this.useAccount, this.onAccount = false});
+  const NoticeRow({
+    super.key,
+    required this.item,
+    this.action,
+    this.useAccount,
+    this.onAccount = false,
+    this.channelKey = false,
+    this.fromAgent = false,
+  });
 
   final NoticeChatItem item;
   final NoticeAction? action;
@@ -69,6 +77,20 @@ class NoticeRow extends StatefulWidget {
   /// account: the key is no longer wanted, so [action] (the retry) stands.
   final bool onAccount;
 
+  /// A channel's own credential, even when the Host omitted the pi-ai prefix.
+  final bool channelKey;
+
+  /// An ACP interruption can be a manual stop, with no other engine involved.
+  final bool fromAgent;
+
+  String? get _details {
+    final failure = item.failure;
+    if (failure != null) return '${failure.code}\n${failure.message}'.trim();
+    // Agent notices can carry the entire error in text without a DSH failure.
+    if (fromAgent && item.kind == 'error' && item.text.trim().isNotEmpty) return item.text.trim();
+    return null;
+  }
+
   @override
   State<NoticeRow> createState() => _NoticeRowState();
 }
@@ -76,8 +98,15 @@ class NoticeRow extends StatefulWidget {
 class _NoticeRowState extends State<NoticeRow> {
   bool _expanded = false;
   NoticeChatItem get item => widget.item;
+  bool get _deepSeekMissing => !widget.channelKey && deepSeekKeyMissing(item);
 
   static final _retryCount = RegExp(r'\((\d+)(?:/(\d+))?\)');
+
+  @override
+  void didUpdateWidget(NoticeRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_expanded && oldWidget._details != widget._details) _expanded = false;
+  }
 
   (IconData, String) _content(Subscription? lapsed) {
     final failure = item.failure;
@@ -87,19 +116,24 @@ class _NoticeRowState extends State<NoticeRow> {
           return (AppIcons.noApiKey, appL10n.chatSubscriptionExpired(subscriptionLabel(lapsed)));
         }
         if (failure?.code == 'MISSING_CREDENTIAL') {
-          if (!deepSeekKeyMissing(item)) return (AppIcons.noApiKey, appL10n.chatProviderKeyMissing);
+          if (!_deepSeekMissing) return (AppIcons.noApiKey, appL10n.chatProviderKeyMissing);
           if (widget.onAccount) return (AppIcons.noApiKey, appL10n.chatMovedToDeepSeekAccount);
           if (widget.useAccount != null) return (AppIcons.noApiKey, appL10n.chatStillOnApiKeyChannel);
           return (AppIcons.noApiKey, appL10n.chatDeepSeekKeyMissing);
         }
-        return (AppIcons.error, turnFailureText(failure?.code, message: failure?.message));
+        return (AppIcons.error, turnFailureText(failure?.code, message: failure?.message, status: failure?.status));
+      case 'codex-login':
+        return (AppIcons.noApiKey, appL10n.agentSignInRunOnHost('codex login'));
       case 'aborted':
         return (AppIcons.stopped, appL10n.commonStopped);
+      case 'reasoning-only':
+        return (AppIcons.info, appL10n.chatReasoningOnly);
       case 'max-tokens':
         return (AppIcons.outputLimit, appL10n.chatOutputLimitReached);
       case 'blocked':
         return (AppIcons.blocked, appL10n.chatTurnBlocked);
       case 'interrupted':
+        if (widget.fromAgent) return (AppIcons.stopped, appL10n.activityTraceEngineRestarted);
         return (AppIcons.restart, appL10n.chatTurnEngineRestarted);
       case 'retry':
         final m = _retryCount.firstMatch(item.text);
@@ -123,8 +157,14 @@ class _NoticeRowState extends State<NoticeRow> {
     final (icon, text) = _content(lapsed);
     final style = StreamRow.detail(context)?.copyWith(height: 1.45, color: isError ? dsh.danger : null);
 
+    final details = widget._details;
+    void toggleDetails() {
+      Feel.tick();
+      setState(() => _expanded = !_expanded);
+    }
+
     // 一行最多一个键:登录失效、缺 Key 有自己的去处,其余用列表给的。
-    final deepSeekMissing = deepSeekKeyMissing(item);
+    final deepSeekMissing = _deepSeekMissing;
     final useAccount = widget.useAccount;
     final NoticeAction? action;
     if (lapsed != null) {
@@ -142,23 +182,18 @@ class _NoticeRowState extends State<NoticeRow> {
           ),
         ),
       );
+    } else if (widget.fromAgent && details != null && widget.action == null) {
+      action = (label: _expanded ? l10n.commonCollapse : l10n.commonDetails, onPressed: toggleDetails);
     } else {
       action = widget.action;
     }
-    final failure = item.failure;
-    final details = failure == null ? null : '${failure.code}\n${failure.message}'.trim();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         StreamRowFrame(
-          onTap: details == null
-              ? null
-              : () {
-                  Feel.tick();
-                  setState(() => _expanded = !_expanded);
-                },
+          onTap: details == null ? null : toggleDetails,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

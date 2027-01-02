@@ -202,7 +202,10 @@ function pluginsPage() {
       ]),
     ];
   } else if (view === 'more') {
-    body = [crumb('返回插件', '插件', () => { view = 'list'; }), new El('ul', {}, bundles.filter((b) => b.more).map(card))];
+    body = [
+      crumb('返回插件', '插件', () => { view = 'list'; }),
+      new El('section', { 'data-plugin-group': 'more' }, [new El('ul', {}, bundles.filter((b) => b.more).map(card))]),
+    ];
   } else if (view.package) {
     body = [
       new El('div', { 'data-plugin-detail': view.package }, [

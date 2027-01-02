@@ -206,6 +206,7 @@ class AgentTranscript {
   final _items = <String, ChatItem>{};
   final _attemptRow = <String, String>{};
   final _toolRow = <String, String>{};
+  final _stepCalls = <String, List<Object?>>{};
   final _approvals = <String, ApprovalRequest>{};
   final _questions = <String, UserQuestionRequest>{};
   final _userIds = <String>{};
@@ -303,6 +304,20 @@ class AgentTranscript {
   /// a user message, or claimed without one (Codex's local `/diff`, `/usage`).
   bool recorded(String clientMessageId) => _userIds.contains(clientMessageId) || _claimed.contains(clientMessageId);
 
+  /// Rebuild older rows without undoing live status or choices that the
+  /// controller applied directly after an RPC (and that have no log entry).
+  void replayWithEarlier(List<JsonMap> events) {
+    final live = (status: status, model: model, mode: mode, effort: effort, bypass: syntheticBypass, cost: cost);
+    reset(events);
+    if (live.status == 'idle') settleRunning();
+    status = live.status;
+    model = live.model;
+    mode = live.mode;
+    effort = live.effort;
+    syntheticBypass = live.bypass;
+    cost = live.cost ?? cost;
+  }
+
   /// Another session (or the same one read again): nothing carries over.
   void reset(List<JsonMap> events) {
     _clear();
@@ -324,6 +339,7 @@ class AgentTranscript {
     _items.clear();
     _attemptRow.clear();
     _toolRow.clear();
+    _stepCalls.clear();
     _approvals.clear();
     _questions.clear();
     _userIds.clear();
@@ -381,26 +397,36 @@ class AgentTranscript {
     if (_items.remove(key) != null) _order.remove(key);
   }
 
-  void _notice(String kind, String text, {String? key}) {
+  void _notice(String kind, String text, {String? key, String? category}) {
+    final failure = category == null || category.isEmpty ? null : LlmFailure(code: category, message: text);
     final existing = key == null ? null : _noticeKeys[key];
     if (existing != null && _items[existing] is NoticeChatItem) {
-      _put(existing, NoticeChatItem(seq: (_items[existing]! as NoticeChatItem).seq, kind: kind, text: text));
+      _put(
+        existing,
+        NoticeChatItem(seq: (_items[existing]! as NoticeChatItem).seq, kind: kind, text: text, failure: failure),
+      );
       return;
     }
     final seq = ++_cursor;
     final row = 'n$seq';
     if (key != null) _noticeKeys[key] = row;
-    _put(row, NoticeChatItem(seq: seq, kind: kind, text: text));
+    _put(row, NoticeChatItem(seq: seq, kind: kind, text: text, failure: failure));
   }
 
   DateTime _time(JsonMap event) => asEpochMs(event['time']) ?? DateTime.now();
 
   // ── events ────────────────────────────────────────────────────────────────
 
+  // Older Claude hosts can include a local command's placeholder in replay.
+  void _noteModel(JsonMap event) {
+    final id = asString(event['model']);
+    if (id != null && id != '<synthetic>') model = id;
+  }
+
   void _apply(JsonMap event) {
     switch (asString(event['type'])) {
       case 'session.ready':
-        model = asString(event['model']) ?? model;
+        _noteModel(event);
         cwd = asString(event['cwd']) ?? cwd;
         mode = asString(event['permissionMode']) ?? asString(event['mode']) ?? mode;
         if (event.containsKey('syntheticBypass') || event.containsKey('synthetic')) {
@@ -423,7 +449,7 @@ class AgentTranscript {
       case 'session.status':
         status = asString(event['status']) ?? status;
       case 'model.changed':
-        model = asString(event['model']) ?? model;
+        _noteModel(event);
       case 'effort.changed':
         effort = asString(event['effort']);
       case 'mode.changed':
@@ -496,17 +522,21 @@ class AgentTranscript {
         _permission(asMapOrEmpty(event['request']));
       case 'permission.settled':
         final ask = _approvals.remove(asString(event['requestId']));
-        final rejected = event['outcome'] == 'rejected' || event['outcome'] == 'cancelled';
-        _setTool(
-          ask?.callId,
-          (tool) => _tool(
+        final outcome = ApprovalOutcome.parse(event['outcome']);
+        final denied = switch (outcome) {
+          ApprovalOutcome.rejected || ApprovalOutcome.cancelled || ApprovalOutcome.unavailable => true,
+          _ => false,
+        };
+        _setTool(ask?.callId, (tool) {
+          // A retry on the same call can already be waiting on another request.
+          if (tool.pendingApproval?.eventId != ask?.eventId) return tool;
+          return _tool(
             tool,
-            status: tool.status == ToolStatus.awaitingApproval
-                ? (rejected ? ToolStatus.denied : ToolStatus.running)
-                : null,
+            status: denied ? ToolStatus.denied : ToolStatus.running,
             approval: null,
-          ),
-        );
+            denial: denied ? outcome : null,
+          );
+        });
       case 'question.request':
         _question(asMapOrEmpty(event['request']), asEpochMs(event['time']));
       case 'question.settled':
@@ -617,6 +647,10 @@ class AgentTranscript {
         final text = asString(event['text']) ?? '';
         final key = asString(event['key']);
         switch (asString(event['level'])) {
+          // Render the SDK's sign-in instruction locally. A host can put any
+          // response body in the text of an otherwise familiar keyed notice.
+          case 'error' when key == 'codex-hint:auth':
+            _notice('codex-login', '', key: key);
           case 'error':
             _notice('error', text, key: key);
           case 'warning':
@@ -631,14 +665,34 @@ class AgentTranscript {
 
   // ── turns ─────────────────────────────────────────────────────────────────
 
-  void _turnEnd(JsonMap event) {
+  /// The Host is idle although the log missed the end of the current turn.
+  /// Keep partial output without claiming a successful or failed result.
+  bool settleRunning() {
+    var changed = running;
+    _stopStreaming();
+    final now = DateTime.now();
+    for (final turn in _turns.values) {
+      if (turn.end != null) continue;
+      turn.close(++_cursor, now, null);
+      changed = true;
+    }
+    return changed;
+  }
+
+  void _stopStreaming() {
+    _stepCalls.clear();
     if (status == 'running' || status == 'requires-action') status = 'idle';
-    final turn = _turnOf(event);
     _openTurn = null;
     for (final key in _attemptRow.values.toList()) {
       final item = _items[key];
       if (item is AssistantChatItem && item.streaming) _put(key, _assistant(item, streaming: false, interrupted: true));
     }
+  }
+
+  void _turnEnd(JsonMap event) {
+    final turn = _turnOf(event);
+    // An older turn can end after the following one started.
+    if (_openTurn == null || identical(turn, _open)) _stopStreaming();
     final reason = asMapOrEmpty(event['reason']);
     final kind = asString(reason['kind']) ?? 'completed';
     final cost = asMap(event['cost']);
@@ -650,16 +704,16 @@ class AgentTranscript {
     }
     switch (kind) {
       case 'error':
-        _notice('error', asString(reason['message']) ?? '');
+        _notice('error', asString(reason['message']) ?? '', category: asString(reason['category']));
       case 'interrupted' || 'aborted':
-        _notice('interrupted', '');
+        _notice(kind, '');
       case 'blocked':
         _notice('blocked', asString(reason['detail']) ?? '');
       case 'other':
         final label = asString(reason['label']) ?? '';
         _notice(label.contains('max') ? 'max-tokens' : 'error', label);
     }
-    turn?.close(++_cursor, _time(event), TurnEndReason(kind == 'aborted' ? 'interrupted' : kind, raw: reason));
+    turn?.close(++_cursor, _time(event), TurnEndReason(kind, raw: reason));
   }
 
   // ── messages ──────────────────────────────────────────────────────────────
@@ -806,6 +860,7 @@ class AgentTranscript {
       asMap(event['presentation']),
     );
     if (normal.hidden) {
+      if (normal.args?['steps'] case final List<Object?> steps) _stepCalls[callId] = steps;
       _remove(key);
       return;
     }
@@ -843,17 +898,40 @@ class AgentTranscript {
   void _toolResult(JsonMap event) {
     final callId = asString(event['callId']);
     final failed = event['isError'] == true;
+    // Older agy hosts omit todo.write when a step says "done". Commit only
+    // acknowledged calls. An explicit todo.write follows and takes precedence.
+    final steps = _stepCalls.remove(callId);
+    if (!failed && steps != null) {
+      final items = [
+        for (final step in steps)
+          if (step case {'title': final String title, 'status': final String status})
+            (
+              content: title,
+              status: switch (status) {
+                'done' || 'skipped' || 'completed' => 'completed',
+                'in_progress' => 'in_progress',
+                _ => 'pending',
+              },
+            ),
+      ];
+      if (items.isNotEmpty || steps.isEmpty) todos = items;
+    }
     _turns[asInt(event['turn']) ?? _openTurn]?.toolEnd(callId, _time(event), failed);
     _setTool(callId, (tool) {
       final result = _resultOf(tool, event);
       final images = [for (final image in asListOrEmpty(event['images'])) ?AgentImage.fromJson(image)];
-      if (images.isNotEmpty) _images[tool.key] = images;
+      if (images.isNotEmpty) {
+        _images[tool.key] = images;
+      } else if (tool.hasAgentImages) {
+        _images.remove(tool.key);
+      }
       return _tool(
         tool,
         status: failed
             ? (tool.status == ToolStatus.denied ? ToolStatus.denied : ToolStatus.failed)
             : ToolStatus.succeeded,
         parts: result.text.isEmpty ? const [] : [TextPart(result.text)],
+        hasAgentImages: images.isNotEmpty,
         meta: {...?asMap(tool.meta), ...result.meta},
         approval: null,
       );
@@ -1121,8 +1199,10 @@ class AgentTranscript {
     ToolChatItem tool, {
     ToolStatus? status,
     List<Part>? parts,
+    bool? hasAgentImages,
     Map<String, Object?>? meta,
     Object? approval = _keep,
+    ApprovalOutcome? denial,
   }) => ToolChatItem(
     callId: tool.callId,
     name: tool.name,
@@ -1131,7 +1211,9 @@ class AgentTranscript {
     seq: tool.seq,
     callSeq: tool.callSeq,
     resultParts: parts ?? tool.resultParts,
+    hasAgentImages: hasAgentImages ?? tool.hasAgentImages,
     pendingApproval: identical(approval, _keep) ? tool.pendingApproval : approval as ApprovalRequest?,
+    approvalOutcome: (status ?? tool.status) == ToolStatus.denied ? denial ?? tool.approvalOutcome : null,
     meta: meta ?? tool.meta,
   );
 
@@ -1256,7 +1338,7 @@ class AgentTranscript {
         }, meta: tool.isEmpty || tool == 'spawnAgent' ? null : {'collab': tool});
       case 'update_steps':
         // agy's step list feeds the to-do dock, as Claude's Task* tools do.
-        return const _Normal.hidden();
+        return _Normal.hidden(args);
       case 'TodoWrite':
         return to('todo_write', {'todos': args['todos']});
       case 'TaskCreate' || 'TaskUpdate' || 'TaskList' || 'TaskGet':
@@ -1304,7 +1386,7 @@ class AgentTranscript {
 
 class _Normal {
   const _Normal(this.name, this.args, this.meta) : hidden = false;
-  const _Normal.hidden() : name = '', args = null, meta = null, hidden = true;
+  const _Normal.hidden([this.args]) : name = '', meta = null, hidden = true;
 
   final String name;
   final Map<String, Object?>? args;
@@ -1376,7 +1458,7 @@ class _Turn {
     );
   }
 
-  void close(int seq, DateTime time, TurnEndReason reason) {
+  void close(int seq, DateTime time, TurnEndReason? reason) {
     endSeq = seq;
     end = time;
     this.reason = reason;

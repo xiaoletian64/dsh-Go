@@ -173,7 +173,14 @@ void main() {
       expect(client.closed, isTrue);
     }
   });
-  for (final api in ProviderApi.values) {
+  test('Vertex has no phone transport and sends no request', () async {
+    final client = _Client(Future.value(http.StreamedResponse(const Stream.empty(), 200)));
+    await expectLater(_stream(client, ProviderApi.googleVertex).toList(), throwsA(isA<PhoneOperatorModelError>()));
+    expect(client.sent.isCompleted, isFalse);
+  });
+
+  const directProtocols = [ProviderApi.openaiCompletions, ProviderApi.openaiResponses, ProviderApi.anthropicMessages];
+  for (final api in directProtocols) {
     test('only the configured image model embeds a JPEG in the $api user input', () {
       final bytes = Uint8List.fromList([2, 5, 9]);
       for (final enabled in [false, true]) {
@@ -201,6 +208,7 @@ void main() {
                       'type': 'image_url',
                       'image_url': {'url': 'data:image/jpeg;base64,AgUJ'},
                     },
+                    ProviderApi.googleVertex => fail('host-only API'),
                     ProviderApi.openaiResponses => {
                       'type': 'input_image',
                       'detail': 'auto',
@@ -310,7 +318,7 @@ void main() {
   });
 
   test('a quiet EOF never means a successful model response', () async {
-    for (final protocol in ProviderApi.values) {
+    for (final protocol in directProtocols) {
       final client = _Client(Future.value(http.StreamedResponse(const Stream.empty(), 200)));
       await expectLater(_stream(client, protocol).toList(), throwsA(isA<PhoneOperatorModelError>()));
       expect(client.closed, isTrue);

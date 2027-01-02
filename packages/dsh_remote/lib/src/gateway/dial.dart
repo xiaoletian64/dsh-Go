@@ -162,6 +162,25 @@ class GatewayDialer {
     );
   }
 
+  /// Rechecks only the LAN route. The host retires its relay on accepting
+  /// the new session, so cancel a stale attempt before committing the handshake.
+  Future<GatewaySession?> tryUpgradeToLan(
+    GatewaySession relaySession,
+    GatewayTarget target, {
+    void Function(String address)? onAddress,
+  }) async {
+    final win = await _dialLan(
+      target,
+      pair: null,
+      isCancelled: () => relaySession.closed,
+      canCommit: (_) => !relaySession.closed,
+    );
+    if (win == null) return null;
+    attachGatewaySessionMetadata(win.session, initialPath: GatewayPath.lan);
+    if (win.address case final address?) onAddress?.call(address);
+    return win.session;
+  }
+
   /// Attempts an in-band WebRTC P2P upgrade for an active relay [relaySession].
   /// Returns `null` when [peerConnector] is unset, the host does not advertise `p2p`,
   /// [relaySession] is not on the relay path, or negotiation fails/times out.

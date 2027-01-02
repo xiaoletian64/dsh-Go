@@ -3,8 +3,8 @@
   "linuxSubtitle": "在手机里运行 gh、Python、git 等命令行工具",
   "linuxSwitch": "开启 Linux",
   "linuxStatus": "状态",
-  "linuxFirstHint": "首次开启需下载约 3.5 MB 基础系统，耗时一两分钟；之后几秒就能启动。",
-  "linuxMemoryNote": "开启后大约多占 100 MB 以上内存；关闭即可释放，但需要重新打开 App 才能再次开启。",
+  "linuxFirstHint": "首次开启要下载约 3.5 MB，需一两分钟",
+  "linuxMemoryNote": "多占 100 MB 以上内存。关闭后要重新打开 App 才能再开启。",
   "linuxStateOn": "已开启",
   "linuxStateOff": "未开启",
   "linuxStateInstalling": "正在准备",
@@ -17,6 +17,7 @@
   "linuxStageTools": "安装工具",
   "linuxEngineOffline": "本机引擎没在运行，启动引擎后再来开启。",
   "linuxRequestFailed": "没能和引擎通信，请稍后重试。",
+  "linuxAssetsUnavailable": "这个安装包不含 Linux，请换用包含它的版本。",
   "linuxRestartRequired": "Linux 已经停止，重新打开 App 后才能再开启。",
   "linuxReopenApp": "重新打开 App",
   "linuxReopenFailed": "没能自动重新打开，请手动退出 App 再打开。",
@@ -30,10 +31,10 @@
   },
   "linuxReinstall": "重新安装 Linux",
   "linuxReinstallHint": "删除 Linux 里的全部内容，再开启时全新安装",
-  "linuxReinstallAfterRestart": "本次启动已运行过 Linux，请完全退出并重开 App 后再重装",
+  "linuxReinstallAfterRestart": "完全退出 App 再打开，才能重装",
   "linuxReinstallTitle": "重新安装 Linux？",
-  "linuxReinstallBody": "将清空 Linux 内所有数据：已装软件与 Python 包、仅存于 Linux 的文件，以及其中的账号登录态（如 gh）。对话工作区文件不受影响。\n\n重装后开关保持关闭，下次开启会重新下载安装。",
-  "linuxRetainedRefused": "旧的 Linux 数据已不兼容（常见于 App 更新后），为防误删不会自动覆盖。请点「重新安装 Linux」清除后重新开启。（{code}）",
+  "linuxReinstallBody": "Linux 里的软件、文件和登录状态都会删除，无法恢复。对话工作区不受影响。",
+  "linuxRetainedRefused": "旧的 Linux 数据和新版 App 不兼容。点「重新安装 Linux」清除后再开启。（{code}）",
   "@linuxRetainedRefused": {
     "placeholders": {
       "code": {
@@ -41,7 +42,7 @@
       }
     }
   },
-  "linuxReinstallRestart": "本次启动已运行过 Linux，数据可能仍被占用。请彻底退出并重开 App，再点「重新安装 Linux」。",
+  "linuxReinstallRestart": "Linux 数据可能还在使用。完全退出 App 再打开，然后重装。",
   "linuxReinstallFailed": "没能重新安装：{code}",
   "@linuxReinstallFailed": {
     "placeholders": {
@@ -51,7 +52,7 @@
     }
   },
   "linuxProxyTitle": "网络代理",
-  "linuxProxyFooter": "只作用于 Linux 里的命令。gitee、华为云等国内源始终直连。",
+  "linuxProxyFooter": "只对 Linux 里的命令生效，国内源始终直连。",
   "linuxProxyMode": "方式",
   "linuxProxyInherit": "跟随 App",
   "linuxProxyDirect": "不用代理",
@@ -63,5 +64,6 @@
   "linuxProxySameAsHttp": "同 HTTP",
   "linuxProxyLoopbackNote": "127.0.0.1 指的是这台手机，不是电脑。",
   "linuxProxyUrlInvalid": "请填 http:// 或 https:// 开头的地址，例如 http://127.0.0.1:7890",
-  "searchKwLinux": "Linux,终端,命令行,虚拟机,gh,GitHub CLI,python,pip,代理"
+  "searchKwLinux": "Linux,终端,命令行,虚拟机,gh,GitHub CLI,python,pip,代理",
+  "linuxCloseUnconfirmed": "Linux 上次没有正常关闭，数据还在。关掉开关可停止自动恢复；重新安装会清空全部数据。"
 }

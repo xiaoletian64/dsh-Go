@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -15,6 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.github.ccch1mneyyy.dsh_app.nativemedia.ClipPlayer
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executor
 
 /**
  * Her voice in 伙伴小屋: the phone's own text-to-speech, MethodChannel `dsh/companion_voice`
@@ -32,8 +34,8 @@ import java.util.Locale
  * and a moment after (she often talks while operating another app). Losing it ends what she is
  * saying. A refused request still speaks, as before: focus is for the others, not a gate on her voice.
  */
-class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
-    private lateinit var methods: MethodChannel
+class CompanionVoicePlugin(private val usage: (Boolean) -> Int) : FlutterPlugin, MethodChannel.MethodCallHandler {
+    private var methods: MethodChannel? = null
     private lateinit var context: Context
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
@@ -54,29 +56,27 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        methods.setMethodCallHandler(null)
+        methods?.setMethodCallHandler(null)
+        methods = null
         tts?.stop()
         speaking.clear()
         abandonFocus()
         tts?.shutdown()
         tts = null
-        playing = null
-        player?.release()
-        player = null
+        clips?.close()
+        clips = null
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "ready" -> ready(call.argument<String>("language") ?: "zh-CN", result)
             "speak" -> result.success(speak(call))
-            "play" -> result.success(play(call))
+            "play" -> play(call, result)
             "stop" -> {
                 tts?.stop()
                 speaking.clear()
                 abandonFocus()
-                playing = null
-                player?.release()
-                result.success(null)
+                clips?.stop { main.post { result.success(null) } } ?: result.success(null)
             }
             else -> result.notImplemented()
         }
@@ -100,7 +100,6 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 status = code
                 val started = tts
                 started?.setOnUtteranceProgressListener(progress)
-                started?.setAudioAttributes(SPEECH)
                 val answers = waiting.toList()
                 waiting.clear()
                 for ((lang, answer) in answers) answer.success(started != null && use(started, lang))
@@ -127,7 +126,9 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val queue = if (call.argument<Boolean>("flush") == true) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         if (queue == TextToSpeech.QUEUE_FLUSH) speaking.clear()
         // Others duck before her first word.
-        requestFocus()
+        val attributes = attributes(call)
+        engine.setAudioAttributes(attributes)
+        requestFocus(attributes)
         if (engine.speak(text, queue, Bundle(), id) != TextToSpeech.SUCCESS) {
             if (speaking.isEmpty()) abandonFocus()
             return false
@@ -149,12 +150,13 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private val release = Runnable { if (speaking.isEmpty()) abandonFocus() }
 
-    private fun requestFocus() {
-        if (focus != null) return
+    private fun requestFocus(attributes: AudioAttributes) {
+        if (focus?.audioAttributes?.usage == attributes.usage) return
+        if (focus != null) abandonFocus()
         val am = audio ?: return
         lateinit var request: AudioFocusRequest
         request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(SPEECH)
+            .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener { change ->
                 if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                     // A late event for an already-abandoned request leaves a newer line alone.
@@ -183,35 +185,41 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     // An external voice's sentence, as an audio file the app fetched: one at a time, through the
     // same player as plugin clips (audio focus, interruptions, late callbacks all handled there).
-    private var player: ClipPlayer? = null
-    private var playing: String? = null
+    private var clips: VoiceClips? = null
 
-    private fun play(call: MethodCall): Boolean {
-        val id = call.argument<String>("id") ?: return false
-        val path = call.argument<String>("path") ?: return false
-        val file = File(path)
-        if (!file.isFile) return false
-        val clips = player ?: ClipPlayer(
-            context,
-            object : ClipPlayer.Listener {
-                override fun onStarted() = send("start", playing)
-
-                override fun onEnded() = send("done", playing.also { playing = null })
-
-                override fun onStopped(reason: String) = send("stopped", playing.also { playing = null })
-
-                override fun onError(reason: String) = send("error", playing.also { playing = null })
-            },
-        ).also { player = it }
-        // The one before ends here; nothing more comes from it.
-        playing?.let { send("stopped", it) }
-        playing = id
-        return clips.play(file).also { if (!it) playing = null }
+    private fun play(call: MethodCall, result: MethodChannel.Result) {
+        val id = call.argument<String>("id") ?: return result.success(false)
+        val path = call.argument<String>("path") ?: return result.success(false)
+        val queue = clips ?: newClips().also { clips = it }
+        // Only the main thread reads the current call route. Dart keeps the
+        // temporary file until this reply, when setDataSource has returned.
+        queue.play(id, File(path), usage(call.argument<Boolean>("call") == true)) { accepted ->
+            main.post { result.success(accepted) }
+        }
     }
 
-    private fun send(type: String, id: String?, start: Int? = null, end: Int? = null) {
+    private fun newClips(): VoiceClips {
+        val handler = Handler(HandlerThread("dsh-voice-clips").apply { start() }.looper)
+        val app = context
+        val channel = methods
+        var player: ClipPlayer? = null
+        return VoiceClips(
+            worker = Executor { handler.post(it) },
+            open = { file, usage, listener ->
+                val current = player ?: ClipPlayer(app, listener).also { player = it }
+                current.play(file, ClipPlayer.speechAttributes(usage))
+            },
+            release = { player?.release() },
+            quit = { handler.looper.quitSafely() },
+            send = { type, id -> send(type, id, channel = channel) },
+        )
+    }
+
+    private fun attributes(call: MethodCall) = ClipPlayer.speechAttributes(usage(call.argument<Boolean>("call") == true))
+
+    private fun send(type: String, id: String?, start: Int? = null, end: Int? = null, channel: MethodChannel? = methods) {
         main.post {
-            methods.invokeMethod("event", mapOf("type" to type, "id" to id, "start" to start, "end" to end))
+            if (channel === methods) channel?.invokeMethod("event", mapOf("type" to type, "id" to id, "start" to start, "end" to end))
         }
     }
 
@@ -234,11 +242,48 @@ class CompanionVoicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     companion object {
         private const val CHANNEL = "dsh/companion_voice"
-
-        /** The same as an external voice's sentences (ClipPlayer): speech on the media volume. */
-        private val SPEECH: AudioAttributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
     }
+}
+
+/** File opens, MediaPlayer calls, focus events and teardown share one serial looper.
+ * A stop cancels queued opens immediately, even while the previous release is blocked. */
+internal class VoiceClips(
+    private val worker: Executor,
+    private val open: (File, Int, ClipPlayer.Listener) -> Boolean,
+    private val release: () -> Unit,
+    private val quit: () -> Unit,
+    private val send: (String, String) -> Unit,
+) : ClipPlayer.Listener {
+    @Volatile private var generation = 0 // advanced on the platform thread
+    private var playing: String? = null // worker only
+
+    fun play(id: String, file: File, usage: Int, reply: (Boolean) -> Unit) {
+        val requested = generation
+        worker.execute {
+            if (requested != generation || !file.isFile) return@execute reply(false)
+            playing?.let { send("stopped", it) }
+            playing = id
+            val accepted = runCatching { open(file, usage, this) }.getOrDefault(false)
+            if (!accepted) playing = null
+            reply(accepted)
+        }
+    }
+
+    fun stop(done: () -> Unit) {
+        generation++
+        worker.execute {
+            playing = null
+            release()
+            done()
+        }
+    }
+
+    fun close() = stop(quit)
+
+    override fun onStarted() { playing?.let { send("start", it) } }
+    override fun onEnded() { take()?.let { send("done", it) } }
+    override fun onStopped(reason: String) { take()?.let { send("stopped", it) } }
+    override fun onError(reason: String) { take()?.let { send("error", it) } }
+
+    private fun take() = playing.also { playing = null }
 }

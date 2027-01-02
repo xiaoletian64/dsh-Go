@@ -24,6 +24,9 @@ enum SlimFeature {
   /// 酒馆: character cards and stories.
   tavern,
 
+  /// DS Bot in the mode switcher and launch choices. Keep the team and inbox available.
+  botMode,
+
   /// The pet in the chat (not the window over other apps, which 手机操控 and
   /// she share: it has its own switch).
   pets,
@@ -46,11 +49,12 @@ class SlimModeState {
 
   bool shows(SlimFeature feature) => !hidden.contains(feature);
 
-  /// 工作 always; 伙伴 and 酒馆 while they show.
+  /// 工作 always; the other modes while they show.
   bool showsMode(AppMode mode) => switch (mode) {
     AppMode.work => true,
     AppMode.companion => shows(SlimFeature.companion),
     AppMode.tavern => shows(SlimFeature.tavern),
+    AppMode.bots => shows(SlimFeature.botMode),
   };
 
   List<AppMode> get modes => [

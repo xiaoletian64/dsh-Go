@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show FilteringTextInputFormatter;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -14,17 +14,19 @@ import '../../update/release.dart' show releaseNotesFor;
 import '../../update/privileged_installer.dart';
 import '../../update/update_config.dart';
 import '../chat/render/markdown_body.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
+import '../common/empty_view.dart';
 import '../common/risk_notice.dart';
 import '../common/sheet_title_bar.dart';
-import '../settings/settings_widgets.dart' show SettingsSection;
-import '../phone/android_shell_page.dart';
+import '../common/smooth_size.dart';
+import '../settings/settings_widgets.dart' show SettingsSection, SettingsTile;
 import '../shell/brand_mark.dart';
 import '../star/star_prompt_dialog.dart' show openStarProject;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../common/brief_notice.dart';
+import 'update_route_section.dart';
 
 /// The update offer: version, size, notes, and the download → install flow
 /// (progress lives in [appUpdateProvider], so closing the sheet doesn't stop it).
@@ -57,7 +59,7 @@ Future<void> checkForUpdates(BuildContext context, WidgetRef ref) async {
 String formatUpdateSize(int bytes) => '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
 
 /// What went wrong, for the person: (title, explanation).
-(String, String) describeUpdateProblem(UpdateProblem problem, {int? size}) => switch (problem) {
+(String, String) describeUpdateProblem(UpdateProblem problem, {int? size, String? installErrorCode}) => switch (problem) {
   UpdateProblem.network => (appL10n.updateDownloadInterrupted, appL10n.updateDownloadInterruptedMessage),
   UpdateProblem.unavailable => (appL10n.updateDownloadUnavailable, appL10n.updateDownloadUnavailableMessage),
   UpdateProblem.checksum => (appL10n.updateChecksumFailed, appL10n.updateChecksumFailedMessage),
@@ -71,24 +73,32 @@ String formatUpdateSize(int bytes) => '${(bytes / 1024 / 1024).toStringAsFixed(1
   UpdateProblem.installCancelled => (appL10n.updateInstallCancelled, appL10n.updateInstallCancelledMessage),
   UpdateProblem.installUnconfirmed => (appL10n.updateInstallUnconfirmed, appL10n.updateInstallUnconfirmedMessage),
   UpdateProblem.signature => (appL10n.updateSignatureMismatch, appL10n.updateSignatureMismatchMessage),
+  UpdateProblem.signatureUnavailable => (appL10n.updateSignatureUnavailable, appL10n.updateSignatureUnavailableMessage),
   UpdateProblem.notDsh => (appL10n.updateWrongPackage, appL10n.updateWrongPackageMessage),
   UpdateProblem.downgrade => (appL10n.updateDowngradeBlocked, appL10n.updateDowngradeBlockedMessage),
   UpdateProblem.incompatible => (appL10n.updateIncompatible, appL10n.updateIncompatibleMessage),
+  UpdateProblem.invalid when installErrorCode == AppUpdateState.apkInspectionFailedCode => (
+    appL10n.updatePackageCorrupt,
+    appL10n.updatePackageUnreadableMessage,
+  ),
   UpdateProblem.invalid => (appL10n.updatePackageCorrupt, appL10n.updatePackageCorruptMessage),
   UpdateProblem.blocked => (appL10n.updateInstallBlocked, appL10n.updateInstallBlockedMessage),
   UpdateProblem.installFailed => (appL10n.updateInstallIncomplete, appL10n.updateInstallIncompleteMessage),
 };
 
-/// Problems where retrying in the app can't help: the way out is the browser.
-const _browserOnly = {
+/// Use the release page as the primary action for package conflicts and system blocks.
+const _showReleasePage = {
+  UpdateProblem.blocked,
   UpdateProblem.signature,
+  UpdateProblem.signatureUnavailable,
+  UpdateProblem.notDsh,
   UpdateProblem.noChecksum,
   UpdateProblem.incompatible,
   UpdateProblem.downgrade,
 };
 
-/// Install failures the system's own installer may get past (the package is still here).
-const _systemInstallerHelps = {UpdateProblem.installFailed, UpdateProblem.blocked};
+/// The verified package is still available to retry after the user resolves an installation problem.
+const _installProblems = {UpdateProblem.installFailed, UpdateProblem.blocked};
 
 /// An install that was cancelled, or whose result never came back: the package is ready again.
 const _installUnfinished = {UpdateProblem.installCancelled, UpdateProblem.installUnconfirmed};
@@ -147,23 +157,19 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
   }
 
   static const _buttonSize = Size.fromHeight(48);
+  static const _buttonPadding = EdgeInsets.symmetric(horizontal: 12);
 
   /// 「导出安装包」: says what signing by hand costs, then copies the verified
   /// download into `Download/DSH-Go` and shows where it landed.
   Future<void> _exportApk() async {
     final l10n = appL10n;
-    final save = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.updateExportApkTitle),
-        content: Text(l10n.updateExportApkMessage),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.updateExportApk)),
-        ],
-      ),
+    final save = await showConfirm(
+      context,
+      title: l10n.updateExportApkTitle,
+      body: l10n.updateExportApkMessage,
+      action: l10n.updateExportApk,
     );
-    if (save != true || !mounted) return;
+    if (!save || !mounted) return;
     final where = await ref.read(appUpdateProvider.notifier).exportApk();
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -176,6 +182,15 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         ),
       ),
     );
+  }
+
+  Future<void> _copyText(BuildContext context, String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (context.mounted) showBriefNotice(context, context.l10n.commonCopied);
+    } on PlatformException {
+      if (context.mounted) showBriefNotice(context, context.l10n.commonFailedTryAgain);
+    }
   }
 
   Future<void> _openPage(BuildContext context, Uri? page) async {
@@ -207,34 +222,44 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SheetTitleBar(l10n.updateCheck),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(update.hasSelfUpdateResult ? l10n.updateCurrentVersion(update.current.name) :
-                    l10n.updateUpToDateVersion(update.current.name), style: theme.textTheme.bodyLarge),
-                  if (_selfUpdateStatus(context, update) case final status?) ...[
-                    const SizedBox(height: 16),
+            if (_selfUpdateStatus(context, update) case final status?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 16,
+                  children: [
                     status,
-                    if (update.selfUpdate.canAcknowledge && update.selfUpdate.state == SelfUpdatePendingState.unknown)
-                      _endWaiting(context, update),
-                    if (update.selfUpdate.unresolved)
-                      TextButton(
-                        onPressed: () => unawaited(ref.read(appUpdateProvider.notifier).reconcileSelfUpdate()),
-                        child: Text(l10n.selfUpdateReadResult),
+                    if (update.selfUpdate.unresolved) ...[
+                      Text(
+                        l10n.updateCurrentVersion(update.current.name),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
                       ),
+                      _pendingActions(context, update),
+                    ],
                   ],
-                ],
+                ),
+              )
+            else
+              EmptyView(
+                icon: AppIcons.completed,
+                title: l10n.updateUpToDateVersion(update.current.name),
+                compact: true,
+                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 8, SheetTitleBar.inset, 32),
               ),
-            ),
           ],
         ),
       );
     }
     // The patch's size when one applies: what the download really is.
     final size = update.downloadSize;
+    // Allow verification before granting install permission, as well as after a system warning.
+    final apkReference = switch (update.task) {
+      UpdateTaskPhase.ready || UpdateTaskPhase.needsPermission || UpdateTaskPhase.failed => update.apkReference,
+      _ => null,
+    };
     final facts = [
       l10n.updateCurrentVersion(update.current.name),
       ?(size == null ? null : formatUpdateSize(size)),
@@ -247,7 +272,24 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SheetTitleBar(update.checkFailure == null ? l10n.updateNewVersionFound : l10n.updateTileUnavailable),
+          SheetTitleBar(
+            update.checkFailure == null ? l10n.updateNewVersionFound : l10n.updateTileUnavailable,
+            actions: [
+              if (update.installerLink case final installer?) ...[
+                if (update.task != UpdateTaskPhase.failed || !_showReleasePage.contains(update.problem))
+                  SheetIconButton(
+                    icon: AppIcons.openExternal,
+                    tooltip: l10n.updateOpenReleasePage,
+                    onPressed: () => _openPage(context, update.releasePage),
+                  ),
+                SheetIconButton(
+                  icon: AppIcons.copy,
+                  tooltip: l10n.updateCopyDownloadLink,
+                  onPressed: () => _copyText(context, installer.toString()),
+                ),
+              ],
+            ],
+          ),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 8),
@@ -296,19 +338,43 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
                             ),
                             const SizedBox(height: 2),
                             Text(facts, style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary)),
+                            if (latest.apkFor(update.flavor)?.runtimeVersion case final runtime?)
+                              Text(
+                                '${l10n.phoneEngineRuntime} · $runtime',
+                                style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                              ),
                           ],
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 16),
-                  if (_status(context, update) case final status?) ...[status, const SizedBox(height: 16)],
-                  if (!update.desktopInstaller && !update.busy && (update.task == UpdateTaskPhase.ready ||
-                      update.task == UpdateTaskPhase.needsPermission ||
-                      update.task == UpdateTaskPhase.failed && _systemInstallerHelps.contains(update.problem))) ...[
-                    _routeControls(context, update),
-                    const SizedBox(height: 16),
-                  ],
+                  // What goes on changes while the sheet is open; the notes below move along.
+                  SmoothSize(
+                    duration: AppMotion.of(context, AppMotion.standard),
+                    curve: AppMotion.std,
+                    alignment: Alignment.topCenter,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_status(context, update) case final status?) ...[status, const SizedBox(height: 16)],
+                        if (_choosesRoute(update)) ...[
+                          UpdateRouteSection(
+                            update: update,
+                            route: _route(update),
+                            port: _adbPort,
+                            validPort: _validPort,
+                            onPortChanged: () => setState(() {}),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        if (_packageRows(context, update, apkReference) case final rows when rows.isNotEmpty) ...[
+                          SheetGroup(margin: EdgeInsets.zero, children: rows),
+                          const SizedBox(height: 16),
+                        ],
+                      ],
+                    ),
+                  ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
                     child: Text(l10n.updateReleaseNotes, style: SettingsSection.titleStyle(context)),
@@ -331,7 +397,9 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
                       ),
                     ],
                   ),
-                  if (!update.noticeOnly)
+                  if (!update.noticeOnly &&
+                      update.problem != UpdateProblem.signature &&
+                      update.problem != UpdateProblem.signatureUnavailable)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                       child: Text(
@@ -352,88 +420,50 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
     );
   }
 
-  Widget _routeControls(BuildContext context, AppUpdateState update) {
+  bool _choosesRoute(AppUpdateState update) =>
+      !update.desktopInstaller &&
+      !update.busy &&
+      (update.task == UpdateTaskPhase.ready ||
+          update.task == UpdateTaskPhase.needsPermission ||
+          update.task == UpdateTaskPhase.failed && _installProblems.contains(update.problem));
+
+  /// What else can be done with the package already here.
+  List<Widget> _packageRows(BuildContext context, AppUpdateState update, String? apkReference) {
     final l10n = context.l10n;
     final controller = ref.read(appUpdateProvider.notifier);
-    final status = update.privilegedStatus;
-    // Root is offered only while a Root plugin is enabled on this phone.
-    final rootUnlocked = ref.watch(localRootUnlockedProvider);
-    final route = _route(update);
-    final small = Theme.of(context).textTheme.bodySmall;
-    final uid = status.shizukuUid;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DropdownButtonFormField<UpdateInstallRoute>(
-          key: ValueKey('update-route-${route.name}'),
-          initialValue: route,
-          isExpanded: true,
-          decoration: InputDecoration(labelText: l10n.selfUpdateTransport),
-          items: [
-            DropdownMenuItem(value: UpdateInstallRoute.system, child: Text(l10n.selfUpdateSystem)),
-            DropdownMenuItem(value: UpdateInstallRoute.shizuku, child: Text(l10n.selfUpdateShizuku)),
-            DropdownMenuItem(value: UpdateInstallRoute.adb, child: Text(l10n.selfUpdateAdb)),
-            if (rootUnlocked) DropdownMenuItem(value: UpdateInstallRoute.root, child: Text(l10n.selfUpdateRoot)),
-          ],
-          onChanged: update.loadingInstallStatus ? null : (value) {
-            if (value == null) return;
-            _adbPort.clear();
-            controller.selectInstallRoute(value);
+    final ready = update.task == UpdateTaskPhase.ready;
+    final failed = update.task == UpdateTaskPhase.failed;
+    // Android can also open the verified APK with the user's installer.
+    final systemInstaller =
+        _route(update) == UpdateInstallRoute.system &&
+        (ready && (_installUnfinished.contains(update.problem) || update.apkHere && !update.desktopInstaller) ||
+            failed && update.problem == UpdateProblem.installFailed);
+    return [
+      if (systemInstaller)
+        SettingsTile(
+          key: const ValueKey('update-system-installer'),
+          title: update.desktopInstaller ? l10n.updateDesktopOpenInstaller : l10n.updateInstallWithSystem,
+          onTap: () async {
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            if (!await controller.installWithSystem() && mounted && ref.read(appUpdateProvider).task == update.task) {
+              messenger?.showSnackBar(SnackBar(content: Text(appL10n.updateSystemInstallerFailed)));
+            }
           },
         ),
-        const SizedBox(height: 8),
-        Text(rootUnlocked ? l10n.selfUpdateSecurityNoteRoot : l10n.selfUpdateSecurityNote, style: small),
-        if (route != UpdateInstallRoute.system) ...[
-          const SizedBox(height: 8),
-          Text(route == UpdateInstallRoute.root ? l10n.selfUpdateRootHint : l10n.selfUpdateNativeConfirm, style: small),
-          if (route == UpdateInstallRoute.shizuku) ...[
-            const SizedBox(height: 8),
-            Text(l10n.selfUpdateShizukuStatus(
-              uid != null && uid != 2000 ? l10n.selfUpdateUnsupportedIdentity :
-                status.shizukuInstalled && status.shizukuRunning && status.shizukuGranted
-                  ? l10n.selfUpdateReady : l10n.selfUpdatePermissionRequired,
-            )),
-            Text('${l10n.androidShellUid}: ${uid ?? l10n.androidShellUidUnknown}', style: small),
-            TextButton(
-              key: const ValueKey('update-authorize-shizuku'),
-              onPressed: update.loadingInstallStatus ? null : () => unawaited(controller.requestUpdateShizukuPermission()),
-              child: Text(l10n.selfUpdateAuthorize),
-            ),
-          ] else if (route == UpdateInstallRoute.adb) ...[
-            const SizedBox(height: 8),
-            Text(status.adbPaired ? l10n.selfUpdateAdbPaired : l10n.selfUpdateAdbNotPaired),
-            Text(l10n.selfUpdateAdbHint, style: small),
-            TextField(
-              key: const ValueKey('update-adb-port'),
-              controller: _adbPort,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                labelText: l10n.androidShellConnectPort,
-                helperText: l10n.androidShellConnectPortHint,
-                helperMaxLines: 4,
-                errorText: _validPort ? null : l10n.androidShellErrorInvalidArguments,
-              ),
-            ),
-            TextButton(
-              key: const ValueKey('update-adb-pairing'),
-              onPressed: update.loadingInstallStatus ? null : () async {
-                await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const AndroidShellPage()));
-                if (mounted) unawaited(controller.refreshInstallStatus());
-              },
-              child: Text(l10n.selfUpdatePairing),
-            ),
-          ],
-          if (update.privilegedErrorCode case final code?)
-            Text(l10n.selfUpdateErrorCode(code), style: small),
-          TextButton(
-            onPressed: update.loadingInstallStatus ? null : () => unawaited(controller.refreshInstallStatus()),
-            child: Text(l10n.selfUpdateRefresh),
-          ),
-        ],
-      ],
-    );
+      // The verified package is still here: it can be saved to sign by hand (Android only).
+      if (update.apkHere && !update.desktopInstaller && (ready || failed))
+        SettingsTile(
+          key: const ValueKey('update-export-apk'),
+          title: l10n.updateExportApk,
+          onTap: () => unawaited(_exportApk()),
+        ),
+      if (apkReference != null)
+        SettingsTile(
+          title: l10n.updateCopyApkDetails,
+          chevron: false,
+          onTap: () => _copyText(context, apkReference),
+        ),
+    ];
   }
 
   Widget? _selfUpdateStatus(BuildContext context, AppUpdateState update) {
@@ -540,94 +570,78 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         final (title, text) = describeUpdateProblem(
           update.problem ?? UpdateProblem.installFailed,
           size: update.asset?.size,
+          installErrorCode: update.installErrorCode,
         );
         return _Notice(
           icon: AppIcons.error,
           background: colors.dangerContainer,
           foreground: colors.onDangerContainer,
           title: title,
-          text: text,
+          text: [text, if (update.installErrorCode case final code?) l10n.selfUpdateErrorCode(code)].join('\n'),
         );
       case UpdateTaskPhase.idle:
         return null;
     }
   }
 
-  Widget _endWaiting(BuildContext context, AppUpdateState update) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _pair(String secondary, VoidCallback? onSecondary, String primary, VoidCallback? onPrimary) => Row(
     children: [
-      const SizedBox(height: 8),
-      Text(context.l10n.selfUpdateEndWaitingNote, style: Theme.of(context).textTheme.bodySmall),
-      TextButton(
-        key: const ValueKey('update-end-waiting'),
-        onPressed: update.loadingInstallStatus ? null :
-          () => unawaited(ref.read(appUpdateProvider.notifier).acknowledgeUnknownSelfUpdate()),
-        child: Text(context.l10n.selfUpdateEndWaiting),
+      Expanded(child: _quiet(secondary, onSecondary)),
+      const SizedBox(width: 12),
+      Expanded(
+        child: FilledButton(
+          style: FilledButton.styleFrom(minimumSize: _buttonSize, padding: _buttonPadding),
+          onPressed: onPrimary,
+          child: Text(primary, textAlign: TextAlign.center),
+        ),
       ),
     ],
   );
+
+  /// The other button, as in [ConfirmDialog]: a light fill, no outline.
+  Widget _quiet(String label, VoidCallback? onPressed) {
+    final ink = Theme.of(context).colorScheme.onSurface;
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        minimumSize: _buttonSize,
+        padding: _buttonPadding,
+        foregroundColor: ink,
+        backgroundColor: ink.withValues(alpha: 0.06),
+      ),
+      onPressed: onPressed,
+      child: Text(label, textAlign: TextAlign.center),
+    );
+  }
+
+  /// An install whose result isn't known: look it up, or (the system asks first) stop waiting.
+  Widget _pendingActions(BuildContext context, AppUpdateState update) {
+    final l10n = context.l10n;
+    final controller = ref.read(appUpdateProvider.notifier);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _pair(
+          l10n.commonClose,
+          () => Navigator.of(context).pop(),
+          l10n.selfUpdateReadResult,
+          () => unawaited(controller.reconcileSelfUpdate()),
+        ),
+        if (update.selfUpdate.state == SelfUpdatePendingState.unknown && update.selfUpdate.canAcknowledge)
+          TextButton(
+            key: const ValueKey('update-end-waiting'),
+            onPressed: update.loadingInstallStatus ? null : () => unawaited(controller.acknowledgeUnknownSelfUpdate()),
+            child: Text(l10n.selfUpdateEndWaiting),
+          ),
+      ],
+    );
+  }
 
   Widget _actions(BuildContext context, WidgetRef ref, AppUpdateState update) {
     final l10n = context.l10n;
     final controller = ref.read(appUpdateProvider.notifier);
     void close() => Navigator.of(context).pop();
-    final page = update.latest?.pageUrl;
-
-    Widget pair(String secondary, VoidCallback? onSecondary, String primary, VoidCallback? onPrimary) => Row(
-      children: [
-        Expanded(
-          child: OutlinedButton(
-            style: OutlinedButton.styleFrom(minimumSize: _buttonSize),
-            onPressed: onSecondary,
-            child: Text(secondary),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: FilledButton(
-            style: FilledButton.styleFrom(minimumSize: _buttonSize),
-            onPressed: onPrimary,
-            child: Text(primary),
-          ),
-        ),
-      ],
-    );
-
-    // The in-app install was stopped or failed with the package still here.
-    Widget withSystemInstaller(Widget buttons) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        buttons,
-        TextButton(
-          key: const ValueKey('update-system-installer'),
-          onPressed: () async {
-            final messenger = ScaffoldMessenger.maybeOf(context);
-            if (!await controller.installWithSystem()) {
-              messenger?.showSnackBar(SnackBar(content: Text(appL10n.updateSystemInstallerFailed)));
-            }
-          },
-          child: Text(update.desktopInstaller ? l10n.updateDesktopOpenInstaller : l10n.updateInstallWithSystem),
-        ),
-      ],
-    );
-
-    // The verified package is still here: it can be saved to sign by hand (Android only).
-    Widget withExport(Widget buttons) => update.desktopInstaller
-        ? buttons
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              buttons,
-              TextButton(
-                key: const ValueKey('update-export-apk'),
-                onPressed: () => unawaited(_exportApk()),
-                child: Text(l10n.updateExportApk),
-              ),
-            ],
-          );
+    final page = update.releasePage;
 
     Widget busy(String label) => FilledButton(
       style: FilledButton.styleFrom(minimumSize: _buttonSize),
@@ -649,7 +663,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
               child: Text(l10n.commonClose),
             )
           else
-            pair(l10n.commonLater, close, l10n.updateOpenReleasePage, () => unawaited(_openPage(context, notice))),
+            _pair(l10n.commonLater, close, l10n.updateOpenReleasePage, () => unawaited(_openPage(context, notice))),
           if (!update.isSkipped)
             TextButton(
               onPressed: () {
@@ -661,20 +675,9 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         ],
       );
     }
-    if (update.selfUpdate.unresolved) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          pair(l10n.commonClose, close, l10n.selfUpdateReadResult,
-              () => unawaited(controller.reconcileSelfUpdate())),
-          if (update.selfUpdate.state == SelfUpdatePendingState.unknown && update.selfUpdate.canAcknowledge)
-            _endWaiting(context, update),
-        ],
-      );
-    }
+    if (update.selfUpdate.unresolved) return _pendingActions(context, update);
     if (update.asset == null) {
-      return pair(l10n.commonLater, close, l10n.updateOpenReleasePage, () => unawaited(_openPage(context, page)));
+      return _pair(l10n.commonLater, close, l10n.updateOpenReleasePage, () => unawaited(_openPage(context, page)));
     }
     switch (update.task) {
       case UpdateTaskPhase.idle:
@@ -691,13 +694,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
             if (askStar)
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(minimumSize: _buttonSize, padding: tight),
-                      onPressed: close,
-                      child: Text(l10n.commonLater),
-                    ),
-                  ),
+                  Expanded(child: _quiet(l10n.commonLater, close)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: FilledButton.tonalIcon(
@@ -719,7 +716,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
                 ],
               )
             else
-              pair(l10n.commonLater, close, l10n.updateUpdateNow, () => unawaited(controller.startDownload())),
+              _pair(l10n.commonLater, close, l10n.updateUpdateNow, () => unawaited(controller.startDownload())),
             if (!update.isSkipped)
               TextButton(
                 onPressed: () {
@@ -731,7 +728,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
           ],
         );
       case UpdateTaskPhase.downloading:
-        return pair(l10n.updateCancelDownload, controller.cancelDownload, l10n.updateDownloadInBackground, close);
+        return _pair(l10n.updateCancelDownload, controller.cancelDownload, l10n.updateDownloadInBackground, close);
       case UpdateTaskPhase.verifying:
         return busy(l10n.updateVerifying);
       case UpdateTaskPhase.installing:
@@ -741,35 +738,36 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         final unsupportedUid = route == UpdateInstallRoute.shizuku &&
             update.privilegedStatus.shizukuUid != null && update.privilegedStatus.shizukuUid != 2000;
         final installLabel = update.desktopInstaller ? l10n.updateDesktopInstallRestart : l10n.commonInstall;
-        final install = pair(l10n.commonLater, close, installLabel,
-          update.loadingInstallStatus || !_validPort || unsupportedUid ? null :
-            () => _submitInstall(),
+        return _pair(
+          l10n.commonLater,
+          close,
+          installLabel,
+          update.loadingInstallStatus || !_validPort || unsupportedUid ? null : () => _submitInstall(),
         );
-        final buttons = route == UpdateInstallRoute.system && _installUnfinished.contains(update.problem)
-            ? withSystemInstaller(install) : install;
-        return update.apkHere ? withExport(buttons) : buttons;
       case UpdateTaskPhase.needsPermission:
         if (_route(update) != UpdateInstallRoute.system) {
-          return pair(l10n.commonLater, close, l10n.commonInstall,
+          return _pair(l10n.commonLater, close, l10n.commonInstall,
             update.loadingInstallStatus || !_validPort ? null :
               () => _submitInstall());
         }
-        return pair(
+        return _pair(
           l10n.commonLater,
           close,
           l10n.updateOpenPermissionSettings,
           () => unawaited(controller.requestInstallPermission()),
         );
       case UpdateTaskPhase.failed:
-        if (_browserOnly.contains(update.problem)) {
-          final buttons = pair(l10n.commonClose, close, l10n.updateOpenReleasePage, () => unawaited(_openPage(context, page)));
-          return update.apkHere ? withExport(buttons) : buttons;
+        final retryInstall = update.loadingInstallStatus || !_validPort ? null : () => _submitInstall(retry: true);
+        if (_showReleasePage.contains(update.problem)) {
+          final blocked = update.problem == UpdateProblem.blocked;
+          return _pair(
+            blocked ? l10n.commonRetry : l10n.commonClose,
+            blocked ? retryInstall : close,
+            l10n.updateOpenReleasePage,
+            () => unawaited(_openPage(context, page)),
+          );
         }
-        final retry = pair(l10n.commonLater, close, l10n.commonRetry,
-          update.loadingInstallStatus || !_validPort ? null : () => _submitInstall(retry: true));
-        final buttons = _route(update) == UpdateInstallRoute.system && _systemInstallerHelps.contains(update.problem)
-            ? withSystemInstaller(retry) : retry;
-        return update.apkHere ? withExport(buttons) : buttons;
+        return _pair(l10n.commonLater, close, l10n.commonRetry, retryInstall);
     }
   }
 }

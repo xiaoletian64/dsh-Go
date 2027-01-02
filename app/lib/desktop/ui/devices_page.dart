@@ -21,14 +21,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
-import '../../state/hosts_state.dart' show HostKind, SshDshMode, SshHostConfig;
-import '../../ui/common/app_dialog.dart';
+import '../../ui/common/confirm_dialog.dart';
 import '../../ui/common/empty_view.dart';
 import '../../ui/common/expand_reveal.dart';
 import '../../ui/common/status_dot.dart';
 import '../../ui/hive/hive_bits.dart' show hiveAgo;
-import '../../ui/remote/host_status.dart' show hostKindIcon;
-import '../../ui/remote/ssh_host_form.dart';
 import '../../ui/shell/page_frame.dart';
 import '../../ui/theme/app_icons.dart';
 import '../../ui/theme/theme.dart';
@@ -476,37 +473,25 @@ class _PairPane extends ConsumerWidget {
           const SizedBox(height: 18),
           const PairCard(size: DevicesPage.pairWidth - 44),
           const SizedBox(height: 12),
-          DecoratedBox(
+          Row(
             key: const ValueKey('devices-pair-scope'),
-            decoration: ShapeDecoration(
-              color: desktopWell(context),
-              shape: Squircle.border(
-                AppShape.md,
-                side: BorderSide(color: DshSurfaces.of(context).card.hairline, width: 0.5),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1.5),
+                child: Icon(scopeIcon, size: 14, color: scopeColor),
               ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 1.5),
-                    child: Icon(scopeIcon, size: 13.5, color: scopeColor),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  scopeText,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: hasRelay ? theme.colorScheme.onSurfaceVariant : colors.textTertiary,
+                    height: 1.4,
                   ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      scopeText,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: hasRelay ? theme.colorScheme.onSurfaceVariant : colors.textTertiary,
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
@@ -625,16 +610,6 @@ class _DeviceListState extends ConsumerState<_DeviceList> {
               icon: AppIcons.link,
               label: l10n.desktopJoin,
               onPressed: () => unawaited(_join(context, ref)),
-            ),
-            _DeviceActionButton(
-              key: const ValueKey('devices-add-ssh'),
-              icon: hostKindIcon(HostKind.ssh),
-              label: l10n.remoteAddSshHost,
-              onPressed: () => unawaited(
-                Navigator.of(context).push<SshHostConfig>(
-                  MaterialPageRoute(builder: (_) => const SshHostFormPage(initialDshMode: SshDshMode.none)),
-                ),
-              ),
             ),
           ],
         ),
@@ -763,7 +738,7 @@ class _NoDevices extends StatelessWidget {
 }
 
 class _DeviceActionButton extends StatelessWidget {
-  const _DeviceActionButton({super.key, required this.icon, required this.label, required this.onPressed});
+  const _DeviceActionButton({required this.icon, required this.label, required this.onPressed});
 
   final IconData icon;
   final String label;
@@ -951,22 +926,14 @@ class _DeviceRowState extends ConsumerState<_DeviceRow> {
 
   Future<void> _remove(BuildContext context, WidgetRef ref) async {
     final l10n = context.l10n;
-    final sure = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.desktopRemoveAsk(widget.device.name)),
-        content: Text(l10n.desktopRemoveText),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: DshColors.of(dialog).danger),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.desktopRemove),
-          ),
-        ],
-      ),
+    final sure = await showConfirm(
+      context,
+      title: l10n.desktopRemoveAsk(widget.device.name),
+      body: l10n.desktopRemoveText,
+      action: l10n.desktopRemove,
+      danger: true,
     );
-    if (sure == true) await ref.read(thisComputerProvider.notifier).remove(widget.device.id);
+    if (sure) await ref.read(thisComputerProvider.notifier).remove(widget.device.id);
   }
 
   static String _platformName(String platform) => switch (platform) {

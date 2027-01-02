@@ -7,8 +7,11 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../l10n/question_text.dart';
 import '../../state/chat_state.dart';
+import '../../state/hosts_state.dart' show activeHostProvider;
 import '../../state/run_activity.dart';
+import '../../state/token_prices.dart';
 import '../../state/usage_state.dart';
 import '../common/tool_glyph.dart';
 import 'activity_copy.dart';
@@ -68,12 +71,41 @@ String formatCost(double amount, String currency) {
 }
 
 /// 一轮的花费估算;模型单价未知时为 null。
-String? turnCostLabel(TurnTrace trace) {
-  final model = trace.lastModel;
-  final pricing = pricingFor(model.provider, model.model);
+String? turnCostLabel(TurnTrace trace, {TokenPricing? price}) {
+  final model = measuredTokenRoute([trace]);
+  if (model == null) return null;
+  final pricing = price ?? pricingFor(model.provider, model.model);
   if (pricing == null || trace.usage.isEmpty) return null;
   return formatCost(estimateTraceCost(trace.usage, pricing), pricing.currency);
 }
+
+typedef CumulativeCost = ({double amount, String currency, bool partial});
+
+/// Price each completed turn at its own measured route, in a single pass shared
+/// by all visible footnotes. A missing rate or mixed currency breaks the sum.
+final cumulativeTurnCostsProvider = Provider.autoDispose.family<Map<int, CumulativeCost>, String>((ref, id) {
+  final (turns, partial) = ref.watch(chatProvider(id).select((s) => (s.turns, s.hasMoreHistory)));
+  final totals = <int, CumulativeCost>{};
+  if (turns.length < 2) return totals;
+  final host = ref.watch(activeHostProvider);
+  final rates = <TokenPriceKey, TokenPricing?>{};
+  String? currency;
+  var amount = 0.0;
+  for (final turn in turns) {
+    if (turn.running) break;
+    if (!turn.spans.any((s) => s.kind == TraceKind.model)) continue;
+    final route = measuredTokenRoute([turn]);
+    if (route == null) break;
+    final key = (host: host, provider: route.provider, model: route.model);
+    final rate = rates.putIfAbsent(key, () => ref.watch(tokenPriceProvider(key)).asData?.value);
+    if (rate == null || (currency != null && rate.currency != currency)) break;
+    amount += estimateTraceCost(turn.usage, rate);
+    // On the first billed turn the per-turn estimate already says it all.
+    if (currency != null) totals[turn.turn] = (amount: amount, currency: currency, partial: partial);
+    currency = rate.currency;
+  }
+  return totals;
+});
 
 /// 这些回合的出字速度:模型请求的输出 token 合计 ÷ 解码时长合计。
 ///
@@ -308,22 +340,8 @@ RunActivity? runActivityOf(ChatState s) {
     return null;
   }
 
-  if (s.questions.isNotEmpty) {
-    final question = s.questions.first.questions.firstOrNull?.question ?? '';
-    return make(
-      ActivityKind.question,
-      appL10n.commonWaitingAnswer,
-      detail: question.trim().replaceAll(RegExp(r'\s+'), ' '),
-      since: openSince((sp) => sp.kind == TraceKind.question),
-    );
-  }
-
-  final asking = [
-    for (final a in s.approvals)
-      if (!s.autoAnswered.contains(a.eventId)) a,
-  ];
-  if (asking.isNotEmpty) {
-    final request = asking.first;
+  final request = s.openApproval;
+  if (request != null) {
     final tool = request.callId == null
         ? null
         : s.items.whereType<ToolChatItem>().lastWhere(
@@ -346,6 +364,16 @@ RunActivity? runActivityOf(ChatState s) {
       since: openSince(
         (sp) => sp.kind == TraceKind.approval && (request.callId == null || sp.callId == request.callId),
       ),
+    );
+  }
+
+  if (s.questions.isNotEmpty) {
+    final question = s.questions.first.questions.firstOrNull?.promptText(appL10n) ?? '';
+    return make(
+      ActivityKind.question,
+      appL10n.commonWaitingAnswer,
+      detail: question.trim().replaceAll(RegExp(r'\s+'), ' '),
+      since: openSince((sp) => sp.kind == TraceKind.question),
     );
   }
 

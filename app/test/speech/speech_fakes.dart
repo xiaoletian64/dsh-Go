@@ -5,7 +5,16 @@ import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/speech_audio.dart';
 import 'package:dsh_app/speech/speech_out.dart';
 import 'package:dsh_app/speech/voice_cloud.dart';
+import 'package:dsh_app/state/hosts_state.dart';
 import 'package:flutter/services.dart';
+
+class FakeCallHost extends ActiveHostController {
+  @override
+  HostRef build() => HostRef.local;
+
+  @override
+  void select(HostRef host) => state = host;
+}
 
 /// The native side, played by the test: records what was asked, plays back
 /// the events the test emits.
@@ -53,11 +62,13 @@ class FakeAudio extends SpeechAudio {
   @override
   Future<CallStart> startCall({
     required bool bargeIn,
+    bool volumeGate = false,
     CallPause pause = CallPause.normal,
     bool background = false,
     String? title,
   }) async {
     calls.add('callStart:bargeIn=$bargeIn');
+    if (volumeGate) calls.add('callStart:volumeGate=true');
     calls.add('callStart:pause=${pause.name}');
     if (background) calls.add('callStart:background=true');
     if (title != null && title.isNotEmpty) calls.add('callStart:title=$title');
@@ -71,6 +82,9 @@ class FakeAudio extends SpeechAudio {
   }
 
   @override
+  Future<void> bargeIn(bool on) async => calls.add('callBargeIn:$on');
+
+  @override
   Future<void> callPause(CallPause pause) async => calls.add('callPause:${pause.name}');
 
   @override
@@ -79,8 +93,11 @@ class FakeAudio extends SpeechAudio {
   @override
   Future<void> mute(bool on) async => calls.add('mute:$on');
 
+  final speakerOverrides = <bool>[];
+
   @override
-  Future<bool> speaker(bool on) async {
+  Future<bool> speaker(bool on, {bool manual = false}) async {
+    speakerOverrides.add(manual);
     calls.add('speaker:$on');
     if (speakerWait case final wait?) await wait;
     return on;

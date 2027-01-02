@@ -23,12 +23,13 @@ Iterable<Uint8List> _megabytes(int count) sync* {
 }
 
 final class _File extends PlatformFile {
-  _File(this.name, this.chunks, {this.reportedLength, this.failure});
+  _File(this.name, this.chunks, {this.reportedLength, this.failure, this.localPath});
 
   @override
   final String name;
   final Iterable<Uint8List> chunks;
   final int? reportedLength;
+  final String? localPath;
   final Exception? failure;
   int streams = 0;
   int wholeReads = 0;
@@ -37,7 +38,7 @@ final class _File extends PlatformFile {
   bool closed = false;
 
   @override
-  Uri get uri => Uri.parse('memory:$name');
+  Uri get uri => localPath == null ? Uri.parse('memory:$name') : Uri.file(localPath!);
   @override
   Never get xFile => throw UnsupportedError('Use the picker byte stream');
   @override
@@ -173,6 +174,31 @@ void main() {
     expect(result.problem, appL10n.stateAttachmentFileLimit(large.name));
     expect(large.streams, 0);
     expect(unreadable.closed, isTrue);
+  });
+
+  test('cached files retain each block and follow the stream if the file changes size', () async {
+    final temp = await Directory.systemTemp.createTemp('picked-video-');
+    addTearDown(() => temp.delete(recursive: true));
+    final cache = File('${temp.path}/video.mp4');
+    Iterable<Uint8List> blocks() sync* {
+      // A local reader can reuse its scratch buffer after yielding a block.
+      final block = Uint8List(16)..fillRange(0, 16, 1);
+      yield block;
+      block.fillRange(0, 16, 2);
+      yield block;
+    }
+
+    for (final initialSize in [32, 24, 48]) {
+      await cache.writeAsBytes(Uint8List(initialSize));
+      final file = _File('video.mp4', blocks(), reportedLength: initialSize, localPath: cache.path);
+      picker.selected = [file];
+      final result = await device.pickFiles();
+      expect(result.problem, isNull);
+      final bytes = result.attachments.single.bytes;
+      expect(bytes, [...List.filled(16, 1), ...List.filled(16, 2)], reason: 'initial size $initialSize');
+      expect(bytes.buffer.lengthInBytes, 32);
+      expect(file.wholeReads, 0);
+    }
   });
 
   test('all failed file reads still return the first named failure', () async {
@@ -377,7 +403,7 @@ void main() {
   });
 
   testWidgets('composer passes its remaining capacity before the next file is read', (tester) async {
-    picker.selected = [for (var i = 0; i < 8; i++) _small('first-$i.txt')];
+    picker.selected = [for (var i = 0; i < maxAttachments - 1; i++) _small('first-$i.txt')];
     await _screen(tester, ChatHarness(session: 's1'));
     await _choose(tester);
     final extra = _small('not-read.txt');

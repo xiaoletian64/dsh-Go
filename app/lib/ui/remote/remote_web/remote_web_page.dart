@@ -10,6 +10,8 @@ import 'package:dsh_remote/dsh_remote.dart'
         RemoteHostSession,
         RemoteRpcException,
         RemoteTunnelCarrier;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -21,6 +23,7 @@ import '../../../state/read_list_identity.dart';
 import '../../common/empty_view.dart';
 import '../../plugins/islands/island_platform.dart';
 import '../../shell/page_frame.dart';
+import '../../features/feature_kit.dart' show QuietSpinner;
 import '../../theme/app_icons.dart';
 import '../../theme/glass.dart';
 import '../../web/web_view_guard.dart';
@@ -76,6 +79,12 @@ class _RemoteWebView extends ConsumerStatefulWidget {
 }
 
 class _RemoteWebViewState extends ConsumerState<_RemoteWebView> {
+  // AppPage can bounce even when its sliver fits the screen. Let the WebView
+  // win vertical drags inside it, leaving sideways navigation to the route.
+  static final _gestures = <Factory<OneSequenceGestureRecognizer>>{
+    Factory<VerticalDragGestureRecognizer>(VerticalDragGestureRecognizer.new),
+  };
+
   late final RemoteDshWeb _web;
   late final WebViewGuard _guard;
   late final AppLifecycleListener _lifecycle;
@@ -398,18 +407,10 @@ class _RemoteWebViewState extends ConsumerState<_RemoteWebView> {
                       )
                     : Stack(
                         children: [
-                          if (controller != null && _root != null) WebViewWidget(controller: controller),
+                          if (controller != null && _root != null)
+                            WebViewWidget(controller: controller, gestureRecognizers: _gestures),
                           if (!_ready)
-                            Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const CircularProgressIndicator(),
-                                  const SizedBox(height: 16),
-                                  Text(l10n.remoteWebOpening),
-                                ],
-                              ),
-                            ),
+                            Center(child: QuietSpinner(label: l10n.remoteWebOpening)),
                         ],
                       ),
               ),

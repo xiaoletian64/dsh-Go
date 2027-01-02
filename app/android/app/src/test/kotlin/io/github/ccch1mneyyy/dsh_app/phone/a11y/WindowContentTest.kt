@@ -6,6 +6,31 @@ import org.junit.Test
 class WindowContentTest {
     private val frame = Box(0, 0, 400, 800)
 
+    @Test fun chromeAloneRetriesThePrimaryDisplayWithoutDroppingOccludersOrTakingAnotherDisplay() {
+        data class W(val id: Int, val display: Int, val app: Boolean)
+        val chrome = W(1, 0, false)
+        val app = W(2, 0, true)
+        val virtual = W(3, 7, true)
+        fun read(windows: List<W>?, retry: () -> List<W>?) =
+            WindowContent.mainWindows(windows, { it.display == 0 }, W::app, W::id, retry)
+
+        assertEquals(listOf(app), read(listOf(virtual, app)) { error("Already has the app") })
+        assertEquals(listOf(chrome, app), read(listOf(chrome, virtual)) { listOf(virtual, chrome, app) })
+        assertEquals(listOf(chrome), read(listOf(chrome)) { listOf(app) })
+        assertEquals(listOf(app), read(emptyList()) { listOf(app, virtual) })
+        assertEquals(emptyList<W>(), read(null) { listOf(virtual) })
+        assertNull(read(null) { null })
+    }
+
+    @Test fun aStandaloneRootRequiresItsOwnActiveAppWindowOnTheMainDisplay() {
+        assertTrue(WindowContent.activeMainApp(8, 8, main = true, app = true, active = true))
+        assertFalse(WindowContent.activeMainApp(8, 7, true, true, true))
+        assertFalse(WindowContent.activeMainApp(-1, -1, true, true, true))
+        assertFalse(WindowContent.activeMainApp(8, 8, false, true, true))
+        assertFalse(WindowContent.activeMainApp(8, 8, true, false, true))
+        assertFalse(WindowContent.activeMainApp(8, 8, true, true, false))
+    }
+
     @Test fun emptyShellsAreUnreadableAtAnyWindowSizeOrDepth() {
         for (bounds in listOf(frame, Box(0, 0, 400, 350), Box(40, 100, 360, 500))) {
             val leaf = UiNode(className = "android.view.View", bounds = bounds)
@@ -41,6 +66,19 @@ class WindowContentTest {
             assertTrue(screen.elements.isEmpty())
             assertTrue(screen.text.contains(ScreenFormat.POOR_TREE_NOTE))
             assertFalse(WindowContent.unavailable(false, false, windows))
+            assertTrue(WindowContent.readIssue(null, null, windows) == null)
+        }
+    }
+
+    @Test fun aMissingRootAnEmptyLayoutAndNoWindowGiveDistinctEvidence() {
+        val missingRoot = WindowContent.readIssue("Demo", null, emptyList())!!
+        val emptyLayout = WindowContent.readIssue(null, "", emptyList())!!
+        val noWindow = WindowContent.readIssue(null, null, emptyList())!!
+        assertTrue(missingRoot.second.contains("Demo") && missingRoot.second.contains("根节点"))
+        assertTrue(emptyLayout.second.contains("节点") && emptyLayout.second.contains("有效内容"))
+        assertTrue(noWindow.second.contains("前台窗口"))
+        for ((_, text) in listOf(missingRoot, emptyLayout, noWindow)) {
+            assertFalse(text.contains("安全窗口") || text.contains("禁止截图"))
         }
     }
 

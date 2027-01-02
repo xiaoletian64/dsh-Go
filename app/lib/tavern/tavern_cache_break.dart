@@ -1,7 +1,5 @@
-/// 检视 › 缓存 (docs/design/roleplay.md): DeepSeek caches a prompt
-/// by its prefix, so the first part that differs from the previous turn's
-/// prompt, and every part after it, misses the cache. A lorebook entry that
-/// comes and goes near the top is the usual cause.
+/// Compare consecutive recorded prompts in 检视 › 缓存. A difference in
+/// their common prefix can affect cache hits, but is not a usage report.
 library;
 
 import 'dart:convert';
@@ -21,7 +19,7 @@ int? tavernCacheBreak(List<PromptSegment> previous, List<PromptSegment> current)
   return null;
 }
 
-/// The tokens from part [from] on: what misses the cache past a break.
+/// The estimated tokens from part [from] to the end of the prompt.
 int tavernTokensFrom(List<PromptSegment> segments, int from) =>
     segments.skip(from).fold(0, (sum, segment) => sum + segment.tokens);
 

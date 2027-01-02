@@ -1,10 +1,12 @@
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 
@@ -44,6 +46,7 @@ List<String> pendingActions(WidgetTester tester) {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   setUpAll(() => chatClock = () => DateTime(2026, 10, 23, 9));
 
   testWidgets('while generating, typing and tapping send goes out right away', (tester) async {
@@ -62,6 +65,33 @@ void main() {
     // The controller turns "now" into steering while a turn runs.
     expect(c.sentModes, [SendMode.now]);
   });
+
+  for (final running in [true, false]) {
+    testWidgets('queue preference only affects a running conversation ($running)', (tester) async {
+      final harness = ChatHarness(
+        session: 's1',
+        settings: const AppSettings(loaded: true, apiKey: testKey, queueDuringTurn: true),
+        states: {'s1': ChatState(loading: false, running: running)},
+      );
+      await pumpScreen(tester, harness);
+      expect(find.text('生成中 · 发送后排队'), running ? findsOneWidget : findsNothing);
+      await tester.enterText(find.byType(TextField), '第一条');
+      await pumpFrames(tester, 2);
+      await tester.tap(find.byIcon(AppIcons.send));
+      await pumpFrames(tester);
+      final c = harness.controllers['s1']!;
+      expect(c.sentModes, [running ? SendMode.queue : SendMode.now]);
+      if (!running) return;
+      await tester.enterText(find.byType(TextField), '这条插话');
+      await pumpFrames(tester, 2);
+      await tester.longPress(find.byIcon(AppIcons.send));
+      await pumpFrames(tester);
+      await tester.tap(find.text('插话'));
+      await pumpFrames(tester);
+      expect(c.sentModes, [SendMode.queue, SendMode.steer]);
+      expect(c.sent, ['第一条', '这条插话']);
+    });
+  }
 
   testWidgets('long-press send offers 插话 / 中断并发送 / 排队', (tester) async {
     final harness = ChatHarness(session: 's1', states: {'s1': runningWith(const [])});

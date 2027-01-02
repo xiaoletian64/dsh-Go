@@ -37,6 +37,22 @@ class ShellProtocolTest {
         assertEquals("invalidTimeout", ShellProtocol.timeoutError(Long.MAX_VALUE))
     }
 
+    @Test fun aRejectedProtocolIsNotReportedAsAChangedProcessIdentity() {
+        val reply = mapOf("ok" to true, "revision" to ShellProtocol.REVISION, "uid" to 2000, "instance" to "test")
+        val rejected = ShellProtocol.failure("protocolMismatch")
+        for (backend in listOf("shizuku", "adb", "root")) {
+            assertEquals("protocolMismatch", ShellProtocol.probeError(backend, rejected))
+            assertEquals("protocolMismatch", ShellProtocol.probeError(backend, reply + ("revision" to "old")))
+            assertEquals("identityChanged", ShellProtocol.probeError(backend, reply + ("instance" to "")))
+            assertEquals("identityChanged", ShellProtocol.probeError(backend, reply + ("uid" to 10000)))
+            assertEquals("identityChanged", ShellProtocol.probeError(backend, ShellProtocol.failure("identityChanged")))
+        }
+        assertNull(ShellProtocol.probeError("shizuku", reply))
+        assertNull(ShellProtocol.probeError("shizuku", reply + ("uid" to 0)))
+        assertNull(ShellProtocol.probeError("adb", reply))
+        assertEquals("identityChanged", ShellProtocol.probeError("root", reply))
+    }
+
     @Test fun actualUidMustMatchExplicitBackend() {
         assertTrue(ShellProtocol.validUid("adb", 2000))
         assertFalse(ShellProtocol.validUid("adb", 0))

@@ -1,13 +1,14 @@
 // #4188: the built-in DSH ACP backend returns only ids and cwd, and resumes without replay.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { AgentHub } from '../agent-host/lib/agents/hub.js';
 
-function fixture(t) {
+function fixture(t, { cold = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-history-'));
   const env = { DSH_HOME: home };
   const backend = {
@@ -20,9 +21,13 @@ function fixture(t) {
     }),
     replay: [],
   };
+  const cliEnv = {
+    lastResolvedAt: cold ? 0 : 1,
+    async resolve() { this.lastResolvedAt = 1; return { env }; },
+    cachedDelta() { return this.lastResolvedAt ? env : {}; },
+  };
   const hub = new AgentHub({
-    dataRoot: home,
-    cliEnv: { resolve: async () => ({ env }), cachedDelta: () => env },
+    dataRoot: home, cliEnv,
     load: async () => ({
       claudeBackend: { id: 'claude' }, codexBackend: { id: 'codex' },
       ACP_PRESETS: [backend], createAcpBackend: spec => spec,
@@ -46,7 +51,7 @@ function fixture(t) {
   const resume = async () => hub.attach(await hub.start({
     backendId: 'acp:dsh', target: { kind: 'resume', sessionId: 'saved', cwd: home },
   }), () => {});
-  return { hub, save, resume, backend };
+  return { hub, home, save, resume, backend, cliEnv };
 }
 
 const content = text => [{ type: 'text', text }];
@@ -84,6 +89,67 @@ test('DSH fills uncached metadata, previews whole turns and resumes without impo
   save(turns.slice(1, 4));
   assert.equal((await hub.sessions('acp:dsh'))[0].title, '你好');
   assert.equal((await hub.preview('acp:dsh', 'saved')).events.at(-1).reason.kind, 'interrupted');
+});
+
+test('a cold DSH preview reads the same configured history as resume before any backend scan', async t => {
+  const { hub, home, save, backend } = fixture(t, { cold: true });
+  const previous = { DSH_HOME: process.env.DSH_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  delete process.env.DSH_HOME;
+  process.env.HOME = process.env.USERPROFILE = home;
+  backend.open = () => assert.fail('preview must not start an agent');
+  save(turns);
+  const page = await hub.preview('acp:dsh', 'saved');
+  assert.equal(page?.events[0]?.title, 'Latest');
+});
+
+test('DSH reads metadata from the home used to start the catalog request', async t => {
+  const { hub, home, save, backend, cliEnv } = fixture(t);
+  save(turns);
+  const list = backend.catalog.list;
+  backend.catalog.list = async () => {
+    const rows = await list();
+    cliEnv.cachedDelta = () => ({ DSH_HOME: join(home, 'other') });
+    return rows;
+  };
+  assert.equal((await hub.sessions('acp:dsh'))[0].title, 'Latest');
+});
+
+test('a partial DSH projection does not mask a newer log or ACP timestamp', async t => {
+  const { hub, save, backend } = fixture(t);
+  save(turns);
+  const [saved] = await backend.catalog.list();
+  const dir = join(saved.cwd, 'storages', 'session_projcache', 'sessions');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'saved.json'), JSON.stringify({ record: { identity: { createdAt: 1234 } } }));
+  const [row] = await hub.sessions('acp:dsh');
+  assert.equal(row.title, 'Latest');
+  assert.ok(row.updatedAt > row.createdAt);
+  backend.catalog.list = async () => [{ ...saved, updatedAt: 5678 }];
+  assert.equal((await hub.sessions('acp:dsh'))[0].updatedAt, 5678);
+});
+
+test('DSH reads past a multi-chunk frame and dozens of small frames without accepting a corrupt tail', async t => {
+  const { hub, save, resume } = fixture(t);
+  const file = save(turns);
+  const long = randomBytes(100_000).toString('hex');
+  const record = text => JSON.stringify({ type: 'user/message', data: { content: content(text) } });
+  appendFileSync(file, zstdCompressSync(record(long) + '\n'));
+  for (let i = 0; i < 60; i++) appendFileSync(file, zstdCompressSync(record(String(i)) + '\n'));
+  appendFileSync(file, zstdCompressSync(JSON.stringify({ type: 'session/title', data: { title: 'Final' } })));
+  assert.equal((await hub.sessions('acp:dsh'))[0].title, 'Final');
+  for (const view of [await hub.preview('acp:dsh', 'saved'), await resume()]) {
+    const texts = view.events.filter(e => e.type === 'user.message').map(e => e.text);
+    assert.equal(texts[2], long);
+    assert.equal(texts.length, 63);
+    assert.equal(texts.at(-1), '59');
+  }
+  appendFileSync(file, 'corrupt');
+  assert.equal(await hub.preview('acp:dsh', 'saved'), null);
 });
 
 test('DSH prefers an actual ACP replay and does not expose unrelated, subagent or corrupt logs', async t => {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -37,6 +38,18 @@ class _MemoryStore implements SkydiveCredentialStore {
   @override
   Future<void> clear() async {
     current = null;
+  }
+}
+
+class _SlowStore extends _MemoryStore {
+  final writing = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> write(SkydiveCredentials credentials) async {
+    writing.complete();
+    await release.future;
+    await super.write(credentials);
   }
 }
 
@@ -299,6 +312,66 @@ void main() {
   });
 
   group('Token exchange & auto-refresh', () {
+    const expired = SkydiveCredentials(accessToken: 'old', refreshToken: 'first', accountId: 'A', expiresAt: 1);
+    final cancelled = throwsA(isA<SkydiveAuthException>().having((e) => e.code, 'code', 'account_changed'));
+
+    test('a previous account refresh cannot replace a new login or block its refresh', () async {
+      final store = _MemoryStore()..current = expired;
+      final waiting = Completer<void>();
+      final release = Completer<void>();
+      final next = _makeJwt({
+        'https://api.openai.com/auth': {'chatgpt_account_id': 'B'},
+        'exp': 1001,
+      });
+      var refreshes = 0;
+      final service = SkydiveAuthService(
+        store: store,
+        nowUnixSecs: () => 1000,
+        clientFactory: () => MockClient((req) async {
+          final form = Uri.splitQueryString(req.body);
+          if (form['grant_type'] == 'authorization_code') {
+            return http.Response(jsonEncode({'access_token': next, 'refresh_token': 'second'}), 200);
+          }
+          if (form['refresh_token'] == 'first') {
+            waiting.complete();
+            await release.future;
+            return http.Response('{"access_token":"stale","expires_in":3600}', 200);
+          }
+          refreshes++;
+          return http.Response('{"access_token":"renewed","expires_in":3600}', 200);
+        }),
+      );
+      final original = expectLater(service.ensureFreshCredentials(), cancelled);
+      await waiting.future;
+      await service.exchangeCode(code: 'login', codeVerifier: 'test');
+      final pending = Future.wait([service.ensureFreshCredentials(), service.ensureFreshCredentials()]);
+      await Future<void>.delayed(Duration.zero);
+      release.complete();
+      await original;
+      for (final current in await pending) {
+        expect(current?.accountId, 'B');
+        expect(current?.accessToken, 'renewed');
+      }
+      expect(refreshes, 1);
+      expect(store.current?.accountId, 'B');
+      expect(store.current?.refreshToken, 'second');
+    });
+
+    test('logout clears even a refresh write already in progress', () async {
+      final store = _SlowStore()..current = expired;
+      final service = SkydiveAuthService(
+        store: store,
+        clientFactory: () => MockClient((_) async => http.Response('{"access_token":"new","expires_in":3600}', 200)),
+      );
+      final refresh = expectLater(service.ensureFreshCredentials(), cancelled);
+      await store.writing.future;
+      final logout = service.logout();
+      store.release.complete();
+      await logout;
+      await refresh;
+      expect(store.current, isNull);
+    });
+
     test('exchanges code and refreshes using application/x-www-form-urlencoded', () async {
       final requests = <http.Request>[];
       final store = _MemoryStore();

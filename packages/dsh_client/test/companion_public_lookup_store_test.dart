@@ -529,6 +529,41 @@ void main() {
     expect(source['title'], isNull);
   });
 
+  for (final state in ['done', 'partial', 'failed', 'cancelled']) {
+    test('deleting a $state lookup removes only its own record, attempts and receipts', () {
+      final task = accept();
+      final id = task['task_id']! as String;
+      expect(() => store.deleteFinishedTask(id, expectedTaskRev: 1), failure('companion/conflict'));
+      if (state == 'done') {
+        search(task);
+        final page = fetch(task);
+        final result = proposal(page);
+        answer(task, page, result);
+        finish(task, result: result);
+      } else if (state == 'cancelled') {
+        cancel(task);
+      } else {
+        finish(task, state: state, reason: 'lookup_no_evidence');
+      }
+      final current = store.task(id)!;
+      expect(current['state'], state);
+      say('different');
+      final other = create('different');
+      final messages = store.messages();
+      final revision = current['task_rev']! as int;
+      expect(() => store.deleteFinishedTask(id, expectedTaskRev: revision + 1), failure('companion/conflict'));
+      expect(store.task(id), current);
+      store.deleteFinishedTask(id, expectedTaskRev: revision);
+      reopen();
+      expect(store.task(id), isNull);
+      expect(store.lookupAttempts(id), isEmpty);
+      expect(store.taskReceipts(id), isEmpty);
+      expect(store.messages(), messages);
+      expect(store.tasks().single['task_id'], other['task_id']);
+      expect(database.select('PRAGMA foreign_key_check'), isEmpty);
+    });
+  }
+
   test('done requires the actual answer, original date and a verbatim quote from its fetched pages', () {
     final task = accept();
     search(task, urls: const [_url, _otherUrl]);

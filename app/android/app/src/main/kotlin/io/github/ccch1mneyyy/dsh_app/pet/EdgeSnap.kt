@@ -110,11 +110,13 @@ object EdgeSnap {
         PetFrames.restOf(position(dock, reach.width, reach.height, area, margin), reach)
 
     /**
-     * The pixel pet tucked at [dock]: its rest frame ([restW] wide) half past the side, at the
-     * height [position] gives it. Frames that reach past rest only stick out further off screen.
+     * Half the body stays in view even when a pack's wide action puts all the
+     * idle art on one side of the window. Keep the same height as at rest.
      */
-    fun tucked(dock: Dock, restW: Int, reach: FramePx, area: SafeArea, margin: Int): WindowPos {
-        val x = if (dock.side == Side.LEFT) area.left - restW / 2 else area.screenW - area.right - (restW - restW / 2)
+    fun tucked(dock: Dock, body: FramePx, reach: FramePx, area: SafeArea, margin: Int): WindowPos {
+        val half = body.width / 2
+        val x = if (dock.side == Side.LEFT) area.left - body.left - half
+                else area.screenW - area.right - body.right + half
         return WindowPos(x, position(dock, reach, area, margin).y)
     }
 

@@ -6,11 +6,12 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../speech/speech_settings.dart';
 import '../../../speech/voice_cloud.dart';
 import '../../../state/account_state.dart';
 import '../../../state/android_features.dart';
 import '../../../state/connection_state.dart';
-import '../../../state/hosts_state.dart' show HostKind, activeHostProvider;
+import '../../../state/hosts_state.dart' show activeHostProvider;
 import '../../../state/streaming_asr_state.dart';
 import '../../../state/streaming_pcm_state.dart';
 import '../../../state/voice_model_state.dart';
@@ -28,13 +29,17 @@ import 'voice_controller.dart';
 /// for as long as the page's [ref] lives. Make it in initState, not on first
 /// use: [mounted] is the page's own.
 VoiceInputController chatVoiceInput(WidgetRef ref, TextEditingController input, bool Function() mounted) {
+  final android = ref.read(operatingSystemProvider) == 'android';
   final voice = VoiceInputController(
     input: input,
     bridge: ref.read(voiceBridgeProvider),
     allowRemote: ref.read(voiceSettingsProvider.notifier).allowsRemote,
+    offlineDictation: () => android && mounted() && ref.read(callSettingsProvider).offlineDictation,
     mode: () async {
+      if (android) await ref.read(callSettingsProvider.notifier).ready();
+      if (!mounted()) return VoiceMode.system;
       final mode = await ref.read(voiceSettingsProvider.notifier).ready();
-      return mounted() && ref.read(harmonyLocalVoiceProvider) ? voiceModeOnHarmonyLocal(mode) : mode;
+      return mounted() ? ref.read(dictationModeProvider) : mode;
     },
     harmony: () => ref.read(operatingSystemProvider) == 'ohos',
     cloud: (mode) => ref.read(voiceCloudProvider)(mode),
@@ -43,16 +48,9 @@ VoiceInputController chatVoiceInput(WidgetRef ref, TextEditingController input, 
     liveWords: (onWords) async {
       final pcm = ref.read(streamingPcmCaptureProvider);
       final asr = ref.read(streamingAsrProvider);
-      try {
-        final chosen = await liveWordsModel(ref);
-        if (chosen == null || !mounted()) return null;
-        final live = LiveWords(pcm, asr, chosen.model, StreamingPcmSource.dictation, onWords, trial: chosen.trial);
-        await live.start();
-        return live;
-      } on Object {
-        // Without live words dictation works as before.
-        return null;
-      }
+      final chosen = await liveWordsModel(ref);
+      if (chosen == null || !mounted()) return null;
+      return LiveWords(pcm, asr, chosen.model, StreamingPcmSource.dictation, onWords, trial: chosen.trial);
     },
     // The voice model lives in the on-device engine: it counts for that host only.
     modelReady: () =>
@@ -72,9 +70,14 @@ VoiceInputController chatVoiceInput(WidgetRef ref, TextEditingController input, 
       unawaited(voice.refreshAfterModelChange());
     }
   });
+  if (android) {
+    ref.listenManual(callSettingsProvider.select((s) => s.offlineDictation), (_, _) {
+      if (mounted()) unawaited(voice.refreshAfterModelChange());
+    });
+  }
   // Opting into a Remote recognizer can make the microphone available.
   ref.listenManual(voiceSettingsProvider, (_, _) {
-    if (mounted() && ref.read(passiveActiveConnectionProvider)?.kind == HostKind.relay) {
+    if (mounted() && usesRemoteSpeech(ref.read(passiveActiveConnectionProvider)?.kind)) {
       unawaited(voice.refreshAfterModelChange());
     }
   });

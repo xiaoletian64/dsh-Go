@@ -1,7 +1,7 @@
 // Files the App hands a live session land under its folder's .dsh-go/uploads,
 // in one piece or in chunks, and nowhere else.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -31,6 +31,64 @@ async function fixture(t, Hub, commands, run) {
 }
 
 for (const [name, Hub, commands, run] of [['host', HostHub, hostCommands, hostRun], ['bridge', BridgeHub, bridgeCommands, bridgeRun]]) {
+  test(`${name}: read-only agent files are scoped to the selected live instance and its workspace`, async t => {
+    const { cwd, hub } = await fixture(t, Hub, commands, run);
+    const key = 'codex/same', view = await hub.view(key);
+    assert.equal(view.workspaceFiles, true);
+    const ops = commands(hub);
+    const request = (method, path, extra) => run(ops, { op: 'workspace-file', key, instanceId: view.instanceId, method, path, ...extra });
+    mkdirSync(join(cwd, 'docs'));
+    writeFileSync(join(cwd, 'docs', 'report.pdf'), 'abcdef');
+    writeFileSync(join(cwd, 'readme.md'), 'one\ntwo\nthree');
+    writeFileSync(join(cwd, '.env'), 'private');
+    writeFileSync(join(cwd, 'secret.pem'), 'private');
+    writeFileSync(join(cwd, '..', 'other.pdf'), 'private');
+    symlinkSync(join(cwd, '..'), join(cwd, 'escape'), 'junction');
+    const listed = ok(await request('list', '.')).entries;
+    assert.deepEqual(listed.map(e => e.name).sort(), ['docs', 'readme.md']);
+    const note = listed.find(e => e.name === 'readme.md');
+    assert.equal(note.size, 13);
+    assert.ok(Number.isInteger(note.mtimeMs));
+    assert.deepEqual(ok(await request('search', '', { query: 'report' })), [{ path: 'docs/report.pdf', kind: 'file' }]);
+    const meta = ok(await request('stat', join(cwd, 'docs', 'report.pdf')));
+    assert.equal(meta.bytes, 6);
+    assert.equal(meta.version.split(':').length, 5);
+    const chunk = ok(await request('readBytes', 'docs/report.pdf', { range: { offset: 2, length: 2 } }));
+    assert.equal(chunk.version, meta.version);
+    assert.equal(chunk.data, b64('cd'));
+    assert.equal(chunk.eof, false);
+    assert.equal(ok(await request('read', 'readme.md', { range: { offset: 2, limit: 1 } })).text, 'two');
+    for (const path of ['../other.pdf', 'escape/other.pdf', '.env', 'secret.pem', 'https://example.org/doc.pdf']) {
+      fails(await request('stat', path), 'workspace-file/outside-workspace');
+    }
+    fails(await request('stat', 'readme.md', { instanceId: 'previous' }), 'not-live');
+    fails(await request('stat', 'readme.md', { key: 'other/same' }), 'not-live');
+    fails(await request('write', 'readme.md'), 'bad-request');
+    fails(await request('readBytes', 'readme.md', { range: { offset: -1, length: 2 } }), 'bad-request');
+  });
+
+  test(`${name}: workspace folders and timestamped files stay on their live host`, async t => {
+    const { cwd, hub } = await fixture(t, Hub, commands, run);
+    const view = await hub.view('codex/same'), ops = commands(hub);
+    const request = (method, path) => run(ops, {
+      op: 'workspace-file', key: 'codex/same', instanceId: view.instanceId, method, path, range: { offset: 1, limit: 1 },
+    });
+    mkdirSync(join(cwd, 'out'));
+    fails(await request('read', 'out'), 'workspace-file/is-directory');
+    fails(await request('read', 'file:///out'), 'workspace-file/outside-workspace');
+    fails(await request('read', 'https://example.org/out'), 'workspace-file/outside-workspace');
+    if (process.platform === 'win32') {
+      fails(await request('stat', 'out/report.txt:stream'), 'workspace-file/outside-workspace');
+    } else {
+      const name = 'report-16:30.txt', full = join(cwd, 'out', name);
+      writeFileSync(full, 'timestamp');
+      assert.deepEqual(ok(await request('list', 'out')).entries.map(e => e.name), [name]);
+      assert.equal(ok(await request('stat', full)).bytes, 9);
+      assert.equal(ok(await request('read', 'out/' + name)).text, 'timestamp');
+      fails(await request('read', 'out/../.env:16'), 'workspace-file/outside-workspace');
+    }
+  });
+
   test(`${name}: a file lands in the session folder's uploads, kept out of git; a second of its name is numbered`, async t => {
     const f = await fixture(t, Hub, commands, run);
     const first = ok(await f.put({ name: 'notes.txt', data: b64('one') }));
@@ -39,6 +97,23 @@ for (const [name, Hub, commands, run] of [['host', HostHub, hostCommands, hostRu
     assert.equal(readFileSync(join(f.cwd, '.dsh-go', '.gitignore'), 'utf8'), '*\n');
     assert.equal(ok(await f.put({ name: 'notes.txt', data: b64('two') })).path, join(f.uploads, 'notes-2.txt'));
     assert.equal(readFileSync(first.path, 'utf8'), 'one');
+  });
+
+  test(`${name}: a sent file can be read again, and nothing else under .dsh-go`, async t => {
+    const f = await fixture(t, Hub, commands, run);
+    const view = await f.hub.view('codex/same'), ops = commands(f.hub);
+    const request = (method, path) => run(ops, {
+      op: 'workspace-file', key: 'codex/same', instanceId: view.instanceId, method, path, range: { offset: 1, limit: 9 },
+    });
+    const { path } = ok(await f.put({ name: 'notes.txt', data: b64('one') }));
+    assert.equal(ok(await request('read', path)).text, 'one');
+    const key = ok(await f.put({ name: 'secret.pem', data: b64('x') })).path;
+    mkdirSync(join(f.uploads, 'deep'));
+    writeFileSync(join(f.uploads, 'deep', 'a.txt'), 'x');
+    for (const other of [key, f.uploads, join(f.cwd, '.dsh-go', '.gitignore'), join(f.uploads, 'deep', 'a.txt')]) {
+      fails(await request('stat', other), 'workspace-file/outside-workspace');
+    }
+    assert.deepEqual(ok(await request('list', '.')).entries, []);
   });
 
   test(`${name}: a name is never a path`, async t => {

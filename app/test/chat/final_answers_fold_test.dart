@@ -1,15 +1,21 @@
 import 'dart:convert';
 
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/chat/agent/agent_images.dart';
+import 'package:dsh_app/ui/chat/agent_chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
+import 'package:dsh_app/ui/chat/chat_rows_cache.dart';
 import 'package:dsh_app/ui/chat/media/media_paths.dart';
 import 'package:dsh_app/ui/chat/tool_view.dart' show ToolCardPlacement;
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
 import 'package:dsh_app/ui/chat/widgets/turn_process.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 import 'support/sample_chat.dart';
@@ -39,6 +45,123 @@ void _expectUniqueKeys(List<ChatRow> rows) {
 }
 
 void main() {
+  test('live fold length invalidates the cache but draft updates reuse the summary', () {
+    final trace = TurnTrace(turn: 1, startSeq: 0, start: _time, spans: const []);
+    final prefix = [user(1, 'q'), assistant(2, 'update'), tool('read', 'read', {})];
+    ChatState state(String text) => ChatState(
+      loading: false,
+      running: true,
+      turns: [trace],
+      items: [...prefix, assistant(4, text, streaming: true)],
+    );
+    final cache = ChatRowsCache();
+    final first = state('hello');
+    expect(cache.update(first, foldTurns: true).whereType<TurnProcessRow>(), isEmpty);
+    final folded = cache.update(first, foldTurns: true, liveProcessCount: 0);
+    final next = cache.update(state('hello world'), foldTurns: true, liveProcessCount: 0);
+    expect(next.whereType<TurnProcessRow>().single, same(folded.whereType<TurnProcessRow>().single));
+    expect(cache.onlyDraftChanged, isTrue);
+    expect(_visibleText(next), ['hello world']);
+    expect(_visibleText(cache.update(first, foldTurns: true)), ['update', 'hello']);
+  });
+
+  testWidgets('#789 external replies keep images even with no text or with reasoning hidden', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final transcript = AgentTranscript()
+      ..reset([
+        for (var i = 1; i <= 2; i++)
+          {
+            'type': 'assistant.message',
+            'attemptId': 'attempt-$i',
+            'seq': i,
+            'blocks': [
+              if (i == 2) {'type': 'reasoning', 'text': 'thinking'},
+            ],
+            'images': [
+              {'id': 'picture-$i'},
+            ],
+          },
+      ]);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: AgentChatList(items: transcript.items, turns: const [], transcript: transcript, running: false),
+        ),
+        overrides: [...ChatHarness().overrides, agentImageProvider.overrideWith((ref, key) async => null)],
+      ),
+    );
+    await pumpFrames(tester);
+    List<String> imageIds() => [
+      for (final strip in tester.widgetList<AgentImageStrip>(find.byType(AgentImageStrip))) strip.images.single.id,
+    ];
+    expect(imageIds(), unorderedEquals(['picture-1', 'picture-2']));
+    final scope = ProviderScope.containerOf(tester.element(find.byType(AgentChatList)), listen: false);
+    await scope.read(settingsProvider.notifier).setHideInlineThinking(true);
+    await pumpFrames(tester);
+    expect(imageIds(), unorderedEquals(['picture-1', 'picture-2']));
+  });
+
+  testWidgets('a running external conversation follows the live step preference without a new event', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final trace = TurnTrace(turn: 1, startSeq: 0, start: _time, spans: const []);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: AgentChatList(
+            items: [
+              user(1, 'q'),
+              assistant(2, 'step'),
+              tool('read', 'read', {}),
+              assistant(4, 'live', streaming: true),
+            ],
+            turns: [trace],
+            running: true,
+          ),
+        ),
+        overrides: ChatHarness().overrides,
+      ),
+    );
+    await pumpFrames(tester);
+    List<ChatRow> rows() => tester.widget<ChatRowList>(find.byType(ChatRowList)).rows;
+    final scope = ProviderScope.containerOf(tester.element(find.byType(AgentChatList)), listen: false);
+    expect(rows().whereType<TurnProcessRow>(), isEmpty);
+    await scope.read(settingsProvider.notifier).setLiveProcessCount(0);
+    await pumpFrames(tester);
+    expect(rows().whereType<TurnProcessRow>().single.toolCalls, 1);
+    expect(_visibleText(rows()), ['live']);
+    await scope.read(settingsProvider.notifier).setLiveProcessCount(2);
+    await pumpFrames(tester);
+    expect(_visibleText(rows()), ['step', 'live']);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('switching to all replies unfolds only text and refreshes cached rows without new events', () {
+    final turn = _trace(0, 8);
+    final state = ChatState(
+      loading: false,
+      items: [
+        user(1, 'question'),
+        assistant(2, 'First update', reasoning: 'initial plan'),
+        tool('read', 'read', {'file_path': 'example.dart'}),
+        assistant(4, 'Another update', reasoning: 'checking'),
+        assistant(6, 'Done'),
+      ],
+      turns: [turn],
+    );
+    final cache = ChatRowsCache();
+    expect(_visibleText(cache.update(state, foldTurns: true)), ['Done']);
+    final all = cache.update(state, foldTurns: true, keepFoldedReplies: true);
+    expect(_visibleText(all), ['First update', 'Another update', 'Done']);
+    final summary = all.whereType<TurnProcessRow>().single;
+    expect(summary.messages, 0);
+    expect(summary.toolCalls, 1);
+    expect(summary.rows.whereType<AssistantRow>().map((r) => r.item.reasoning), ['initial plan', 'checking']);
+    expect(all.whereType<AssistantRow>().every((r) => r.item.reasoning.isEmpty), isTrue);
+    expect(all.whereType<AssistantRow>().where((r) => r.showActions).single.footnote, same(turn));
+    _expectUniqueKeys(all);
+    expect(_visibleText(cache.update(state, foldTurns: true)), ['Done']);
+  });
+
   test('all explicit final answers stay out; progress and thinking fold', () {
     final turn = _trace(0, 9);
     final rows = deriveRows(
@@ -138,6 +261,88 @@ void main() {
     final process = rows.whereType<TurnProcessRow>().single;
     expect(process.messages, 1);
     expect((process.rows.single as AssistantRow).item.text, 'Working');
+  });
+
+  test('trailing reasoning does not bury the last answer on hosts without final metadata', () {
+    final turn = _trace(0, 8);
+    final rows = deriveRows(
+      items: [
+        user(1, 'question'),
+        assistant(2, 'Working'),
+        tool('a', 'read', {'file_path': 'a.txt'}),
+        assistant(4, 'Answer', reasoning: 'checking'),
+        assistant(5, '', reasoning: 'late thought'),
+      ],
+      turns: [turn],
+      foldTurns: true,
+    );
+    _expectUniqueKeys(rows);
+    expect(_visibleText(rows), ['Answer']);
+    final answer = rows.whereType<AssistantRow>().single;
+    expect(answer.item.reasoning, isEmpty);
+    expect(answer.footnote, same(turn));
+    expect(answer.showActions, isTrue);
+    final process = rows.whereType<TurnProcessRow>().single;
+    expect(process.messages, 1);
+    expect(process.rows.whereType<AssistantRow>().last.item.reasoning, 'late thought');
+  });
+
+  for (final marked in [false, true]) {
+    test('fold keeps a warning between the answer and trailing reasoning (marked: $marked)', () {
+      final turn = _trace(0, 8);
+      const warning = NoticeChatItem(seq: 5, kind: 'warning', text: 'Output incomplete');
+      final rows = deriveRows(
+        items: [
+          user(1, 'question'),
+          tool('check', 'read', {}),
+          assistant(4, 'Answer', isFinalAnswer: marked),
+          warning,
+          assistant(6, '', reasoning: 'late thought'),
+        ],
+        turns: [turn],
+        foldTurns: true,
+      );
+      expect(_visibleText(rows), ['Answer']);
+      expect(rows.whereType<AssistantRow>().single.footnote, same(turn));
+      expect(rows.last, isA<NoticeRowData>());
+      expect((rows.last as NoticeRowData).item, same(warning));
+      expect(rows.whereType<TurnProcessRow>().single.rows.whereType<NoticeRowData>(), isEmpty);
+      _expectUniqueKeys(rows);
+    });
+  }
+
+  test('revealing a late progress line leaves actions on the explicit answer without an empty process', () {
+    final turn = _trace(0, 5);
+    final progress = assistant(3, 'Reading a late result');
+    final rows = deriveRows(
+      items: [user(1, 'question'), assistant(2, 'Answer', isFinalAnswer: true), progress],
+      turns: [turn],
+      foldTurns: true,
+      revealReply: progress.key,
+    );
+    expect(_visibleText(rows), ['Answer', 'Reading a late result']);
+    expect(rows.whereType<TurnProcessRow>(), isEmpty);
+    final action = rows.whereType<AssistantRow>().singleWhere((row) => row.showActions);
+    expect(action.item.text, 'Answer');
+    expect(action.footnote, same(turn));
+  });
+
+  test('a search hit reveals only that progress message and retains the final answer actions', () {
+    final turn = _trace(0, 5);
+    final match = assistant(3, 'Match', reasoning: 'internal notes');
+    final rows = deriveRows(
+      items: [user(1, 'question'), assistant(2, 'Working'), match, assistant(4, 'Answer')],
+      turns: [turn],
+      foldTurns: true,
+      revealReply: match.key,
+    );
+    expect(_visibleText(rows), ['Match', 'Answer']);
+    expect(rows.whereType<TurnProcessRow>().single.messages, 1);
+    final visible = rows.whereType<AssistantRow>();
+    expect(visible.first.item.reasoning, isEmpty);
+    expect(visible.first.showActions, isFalse);
+    expect(visible.last.footnote, same(turn));
+    _expectUniqueKeys(rows);
   });
 
   test('final-answer selection never crosses a user steer or a turn boundary', () {
@@ -268,7 +473,7 @@ void main() {
       );
     }
 
-    void message(int step, String text, String phase) {
+    void message(int step, String text, String phase, {String? progress}) {
       event('step/start', {'turn': 1, 'step': step});
       event('assistant/message', {
         'turn': 1,
@@ -277,6 +482,7 @@ void main() {
           'id': 'reply-$step',
           'role': 'assistant',
           'content': [
+            if (progress != null) {'type': 'text', 'text': progress},
             {'type': 'text', 'text': text},
           ],
           'source': {
@@ -286,6 +492,11 @@ void main() {
             'replayState': {
               'response': {'kind': 'pi-ai', 'version': 2},
               'blocks': [
+                if (progress != null)
+                  {
+                    'type': 'text',
+                    'textSignature': jsonEncode({'v': 1, 'id': 'progress-$step', 'phase': 'commentary'}),
+                  },
                 {
                   'type': 'text',
                   'textSignature': jsonEncode({'v': 1, 'id': 'text-$step', 'phase': phase}),
@@ -317,16 +528,18 @@ void main() {
         'source': {'kind': kind},
       });
     }
-    message(3, 'Additional detail', 'final_answer');
+    message(3, 'Additional detail', 'final_answer', progress: 'Checking the later result');
     event('turn/end', {
       'turn': 1,
       'reason': {'kind': 'completed'},
     });
     expect(transcript.items.whereType<UserChatItem>(), hasLength(1));
-    expect(transcript.items.whereType<AssistantChatItem>().map((m) => m.isFinalAnswer), [false, true, true]);
+    expect(transcript.items.whereType<AssistantChatItem>().map((m) => m.isFinalAnswer), [false, true, false, true]);
     final rows = deriveRows(items: transcript.items, turns: transcript.turns, foldTurns: true);
     expect(_visibleText(rows), ['Full answer', 'Additional detail']);
-    expect(rows.whereType<TurnProcessRow>().single.messages, 1);
+    final process = rows.whereType<TurnProcessRow>().single;
+    expect(process.messages, 2);
+    expect(_visibleText(process.rows), ['Checking', 'Checking the later result']);
     expect(rows.whereType<AssistantRow>().last.footnote, same(transcript.turns.single));
     _expectUniqueKeys(rows);
   });

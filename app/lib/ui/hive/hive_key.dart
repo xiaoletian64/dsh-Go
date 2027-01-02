@@ -11,6 +11,7 @@ import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/hive_state.dart';
+import '../../state/hosts_state.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
 import '../agents/header_agents.dart' show HeaderBack;
@@ -36,7 +37,7 @@ class HiveOver extends InheritedWidget {
 
 /// The conversation the App has in hand, laid over the page it was opened from; 「‹ [from]」
 /// in its header and the hive key both lead back there, to where the person was.
-Route<void> hiveConversationRoute(String from) => MaterialPageRoute<void>(
+MaterialPageRoute<void> hiveConversationRoute(String from) => MaterialPageRoute<void>(
   builder: (context) => HiveOver(
     child: Consumer(
       builder: (context, ref, _) {
@@ -64,7 +65,10 @@ final hiveGlanceProvider = Provider.autoDispose<HiveGlance>((ref) {
       ? ref.watch(currentSessionProvider)
       : ref.watch(agentChatProvider.select((c) => c.sessionId));
   final key = id == null ? null : '${agent ?? 'dsh'}/$id';
-  final here = key == null ? null : model.cells.values.where((cell) => cell.session == key).firstOrNull;
+  final host = ref.watch(activeHostProvider);
+  final here = key == null
+      ? null
+      : model.cells.values.where((cell) => cell.session == key && model.devices[cell.device].host == host).firstOrNull;
   final room = model.room(here?.room);
   return (
     // Somebody besides the one being talked to, or something they do together.

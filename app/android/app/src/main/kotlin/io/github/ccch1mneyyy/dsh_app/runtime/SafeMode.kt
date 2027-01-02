@@ -87,16 +87,16 @@ object SafePolicy {
      * with PRoot instead of failing. Says nothing about plugins, so it never reaches [onFailure].
      */
     fun directLaunchFailed(failure: RunFailure, direct: Boolean): Boolean =
-        direct && failure.kind == FailureKind.LAUNCH_FAILED
+        direct && CrashClassifier.isLauncherFailure(failure)
 
     /**
-     * A tawcroot launch that exited before reporting ready should fall back to PRoot only when
-     * tawcroot actually started and the failure is not a full disk or a recognized DSH startup fatal.
+     * Before readiness, a launcher error or unexpected exit can justify a fallback. The app itself
+     * stops the child after a token or port deadline, so that exit alone says nothing about tawcroot.
      */
-    fun tawcLaunchFailed(failure: RunFailure, tawc: Boolean, launchAttempted: Boolean): Boolean =
-        tawc && launchAttempted &&
-            failure.kind != FailureKind.NO_SPACE &&
-            failure.kind != FailureKind.STARTUP_FAILED
+    fun tawcLaunchFailed(
+        failure: RunFailure, tawc: Boolean, launchAttempted: Boolean, startupTimedOut: Boolean = false,
+    ): Boolean = tawc && launchAttempted &&
+        (CrashClassifier.isLauncherFailure(failure) || (failure.kind == FailureKind.KILLED && !startupTimedOut))
 
     /**
      * A synchronous exception during process setup should mark tawcroot as failed only once
@@ -149,15 +149,17 @@ object SafeMode {
   disabled: true
 - id: tool-plugin-manager
   disabled: true
-# rc.1 Standard and Creator presets contain their own plugin-manager tools.
-# Keep the shipped PTC and Minimal compositions, which do not enable those tools.
+# These presets carry their own plugin-manager tools. Disabling the global
+# tool alone still leaves their agents waiting for a service that never starts.
+- id: preset-ptc
+  disabled: true
 - id: preset-standard
   disabled: true
 - id: preset-cordis
   disabled: true
 - id: agent-preset-registry
   config:
-    default: ptc
+    default: minimal
 # No live recomposition: edits to any profile take effect only on the next boot.
 - id: hmr
   disabled: true
@@ -377,7 +379,7 @@ object SafeMode {
         // l10n:keep agent repair briefing
         appendLine("## 原数据与救援数据")
         // l10n:keep agent repair briefing
-        appendLine("- 安全模式默认使用官方 PTC 预设，也可选择官方 Minimal；Standard 和 Creator 依赖已关闭的插件管理服务，在安全模式中不可用。正常模式的预设不变。")
+        appendLine("- 安全模式默认使用官方 Minimal 预设。PTC、Standard 和 Creator 依赖已关闭的插件管理服务，在安全模式中不可用。正常模式的预设不变。")
         // l10n:keep agent repair briefing
         appendLine("- 当前救援 DSH_HOME 是 `$HOME`；原数据在 `$ORIGINAL_HOME`，修复工具和 trial 始终针对原目录。原对话不会显示在救援会话列表里。")
         // l10n:keep agent repair briefing
@@ -462,7 +464,7 @@ object SafeMode {
         // l10n:keep agent repair briefing
         appendLine("- 不要结束 `/tmp/dsh-web.pid` 里的进程（那就是你自己），不要 `pkill node`。")
         // l10n:keep agent repair briefing
-        appendLine("- 不要删 `/root/.dsh/sessions`、`/root/.dsh/storages`、`/root/.dsh/.credentials.yaml`。")
+        appendLine("- 不要删除、移动或改名 `/root/.l2s`（PRoot 硬链接实际文件）、`/root/.dsh/sessions`、`/root/.dsh/storages`、`/root/.dsh/.credentials.yaml` 及其中的文件。")
         // l10n:keep agent repair briefing
         appendLine("- 诊断文件和日志里可能有密钥，不要整段贴给用户。")
     }

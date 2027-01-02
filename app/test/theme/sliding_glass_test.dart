@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:dsh_app/desktop/platform.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -95,6 +98,54 @@ Color _fill(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('#4466 mobile Skia uses rounded shadows only for exact RRect outlines', (tester) async {
+    if (ui.ImageFilter.isShaderFilterSupported) return;
+    final desktop = debugDesktop;
+    debugDesktop = false;
+    addTearDown(() => debugDesktop = desktop);
+    const corners = BorderRadius.all(Radius.circular(16));
+    GlassFinish finish(ShapeBorder shape) => (
+      direction: TextDirection.ltr,
+      shape: shape,
+      fill: Colors.white,
+      filter: null,
+      style: const GlassStyle(
+        fill: Colors.white,
+        fallbackFill: Colors.white,
+        hairline: Colors.transparent,
+        rim: Colors.transparent,
+        shadows: [
+          BoxShadow(color: Colors.red, blurRadius: 10),
+          BoxShadow(color: Colors.blue),
+        ],
+      ),
+    );
+    final disabled = debugDisableShadows;
+    try {
+      debugDisableShadows = false;
+      await tester.pumpWidget(
+        CustomPaint(painter: finish(const RoundedSuperellipseBorder(borderRadius: corners)).shadow),
+      );
+      expect(
+        find.byType(CustomPaint),
+        paints
+          ..clipPath()
+          ..path(color: Colors.red, hasMaskFilter: true)
+          ..path(color: Colors.blue),
+      );
+      await tester.pumpWidget(CustomPaint(painter: finish(const RoundedRectangleBorder(borderRadius: corners)).shadow));
+      expect(
+        find.byType(CustomPaint),
+        paints
+          ..clipPath()
+          ..rrect(color: Colors.red, hasMaskFilter: true)
+          ..rrect(color: Colors.blue),
+      );
+    } finally {
+      debugDisableShadows = disabled;
+    }
+  });
+
   for (final theme in [buildLightTheme(), buildDarkTheme()]) {
     testWidgets('closing immediately stops sampling behind an opaque fill: ${theme.brightness}', (tester) async {
       final motion = _Motion(vsync: tester, value: 1);

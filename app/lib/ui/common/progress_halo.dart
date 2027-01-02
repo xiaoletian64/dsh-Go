@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../l10n/l10n.dart';
+import '../../performance/refresh_rate.dart';
 import '../theme/motion.dart';
 
 /// 安静的进度光环:**细环 + 自带柔光的渐变弧 + 弧头一点光 + 背后一团缓慢呼吸的光**,
@@ -127,8 +128,15 @@ class _ProgressHaloState extends State<ProgressHalo> with TickerProviderStateMix
     _lastAt = now;
   }
 
+  // The two idle loops are passive. Actual progress and the completion burst are not.
+  final _passiveBreath = PassiveMotionHandle();
+  final _passiveSpin = PassiveMotionHandle();
+
   void _sync() {
     final reduced = AppMotion.reduced(context);
+    final ambient = !reduced && TickerMode.valuesOf(context).enabled;
+    _passiveBreath.setActive(ambient);
+    _passiveSpin.setActive(ambient && widget.value == null);
     if (reduced) {
       _breath
         ..stop()
@@ -176,6 +184,8 @@ class _ProgressHaloState extends State<ProgressHalo> with TickerProviderStateMix
 
   @override
   void dispose() {
+    _passiveBreath.dispose();
+    _passiveSpin.dispose();
     _follow.dispose();
     _shown.dispose();
     _breath.dispose();

@@ -5,7 +5,7 @@
   "agentIntroAgy": "Google 的编程 Agent",
   "agentIntroPi": "轻量的开源编程 Agent",
   "agentTipDetails": "点顶部的标题，看进度、子代理和改动",
-  "agentTipHistory": "之前的会话在侧栏里，点一下就能接着做",
+  "agentTipHistory": "之前的对话在侧栏里，点一下就能接着做",
   "agentSuggestExplain": "讲讲这个项目",
   "agentSuggestExplainHint": "结构、入口和运行",
   "agentSuggestExplainPrompt": "读一下当前目录里的项目，讲讲它是做什么的、代码怎么组织、入口在哪，以及怎么在本地跑起来。",

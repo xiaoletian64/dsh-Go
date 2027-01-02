@@ -94,6 +94,7 @@ function fixture(t, { directory, hooks = {}, launchWant = {} } = {}) {
   vm.runInNewContext(compiled.outputText, {
     module, exports: module.exports,
     require(name) {
+      if (name === '@ohos.multimedia.image') return { default: {} };
       if (name === '@ohos.notificationManager') return { default: notification };
       if (name === './TimerReminders') {
         if (!timers) {

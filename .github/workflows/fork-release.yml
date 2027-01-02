@@ -1,7 +1,8 @@
 # 个人维护版（xiaoletian64/dsh-Go）的发版流水线。
 #
 # 在 GitHub 托管的 ubuntu runner 上：
-#   1. 从作者 2.3.3 正式包里取运行时（rootfs + proot 等 .so）和鲸鱼娘伴生包，
+#   1. 从作者正式包（版本见下面的 DSH_UPSTREAM_APK_VERSION，发新版时一起改）里取运行时
+#      （rootfs + proot 等 .so）和鲸鱼娘伴生包，
 #      不重新编译引擎，只重编 App 的 Dart 代码；
 #   2. 用本仓库 secrets 里的个人签名钥匙签名；
 #   3. 产出 dsh-go-<版本>-arm64.apk、SHA256SUMS、update.json，并建 GitHub Release。
@@ -34,6 +35,8 @@ env:
   GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false
   # 托管 runner 在海外，走官方源
   DSH_MAVEN_MIRRORS: "0"
+  # Runtime, proot libs and the companion pack are taken from this upstream APK.
+  DSH_UPSTREAM_APK_VERSION: "2.4.0"
 
 jobs:
   apk:
@@ -54,12 +57,12 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Prepare runtime and companion pack from the upstream 2.3.3 APK
+      - name: Prepare runtime and companion pack from the upstream ${{ env.DSH_UPSTREAM_APK_VERSION }} APK
         run: |
           set -euo pipefail
           up="$RUNNER_TEMP/upstream.apk"
           curl -fL --retry 3 -o "$up" \
-            https://github.com/ccch1mneyyy/dsh-go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk
+            "https://github.com/ccch1mneyyy/dsh-go/releases/download/v${DSH_UPSTREAM_APK_VERSION}/dsh-go-${DSH_UPSTREAM_APK_VERSION}-arm64.apk"
           mkdir -p runtime/out/arm64-v8a/assets/runtime runtime/out/arm64-v8a/jniLibs/arm64-v8a "$RUNNER_TEMP/up"
           unzip -q -o "$up" 'assets/runtime/*' -d "$RUNNER_TEMP/up"
           cp -a "$RUNNER_TEMP/up/assets/runtime/." runtime/out/arm64-v8a/assets/runtime/
@@ -157,8 +160,9 @@ jobs:
           now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
           notes = (
               f"## {version} 个人维护版\n\n"
+              f"- 基于上游 DSH Go {version} 的源码、运行时和伙伴包。\n"
               "- **对话列表** 读取遇到瞬时拒绝（后台读队列满、解析超时、插件重载期间的 401/503）时，"
-              "按 0.4 秒、2 秒、6 秒重试，不再一次失败就整页显示「对话列表加载失败」。\n"
+              "按 0.4 秒、2 秒、6 秒（带随机抖动）重试，不再一次失败就整页显示「对话列表加载失败」。\n"
               "- 这个包是个人维护版（xiaoletian64/dsh-Go），应用内更新只查本仓库的 GitHub Releases。\n\n"
               f"## {version} personal build\n\n"
               "- **Conversation list** Transient refusals are retried after 0.4s, 2s and 6s instead of "

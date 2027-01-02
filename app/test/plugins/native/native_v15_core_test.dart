@@ -18,12 +18,14 @@ import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/workspace_state.dart';
 import 'package:dsh_app/ui/files/files_page.dart';
 import 'package:dsh_app/ui/plugins/native/native_message_scope.dart';
 import 'package:dsh_app/ui/plugins/native/native_plugin_section.dart';
 import 'package:dsh_app/ui/plugins/native/native_taps.dart';
 import 'package:dsh_app/ui/session/session_artifacts.dart';
 import 'package:dsh_app/ui/session/session_detail_page.dart';
+import 'package:dsh_app/ui/session/workspace_files.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +35,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../chat/support/harness.dart';
+import '../../files/support/memory_workspace.dart';
 import 'support.dart';
 
 class _FixedHost extends ActiveHostController {
@@ -226,6 +229,7 @@ void main() {
         {'type': 'open', 'page': 'session', 'params': {'sessionId': 's2'}},
         {'type': 'open', 'page': 'session'},
         {'type': 'open', 'page': 'files', 'params': {'path': '../etc/passwd'}},
+        {'type': 'open', 'page': 'files', 'params': {'path': 'D:/outside.mp4'}},
         {'type': 'open', 'page': 'canvas:board', 'params': {'tab': 'a'}},
         {
           'type': 'prompt',
@@ -251,7 +255,30 @@ void main() {
       expect((effects[2] as OpenEffect).page, 'session');
       expect((effects[3] as OpenEffect).canvas, 'board');
       expect((effects[4] as PromptEffect).effect.fields.single.defaultValue, 'hi');
+      expect(issues, hasLength(5));
+    });
+
+    test('session opens accept a positive turn number or a message, not both', () {
+      final issues = <NativeIssue>[];
+      final effects = parseNativeEffects([
+        for (final turn in [3, 0, 1.5, '3'])
+          {'type': 'open', 'page': 'session', 'params': {'sessionId': 's2', 'turn': turn}},
+        {'type': 'open', 'page': 'session', 'params': {'sessionId': 's2', 'turn': 2, 'messageId': 'm'}},
+      ], issues);
+      expect((effects.single as OpenEffect).params, {'sessionId': 's2', 'turn': 3});
       expect(issues, hasLength(4));
+    });
+
+    test('a regular panel on a v1.5 bridge negotiates session parameters without declaring a device capability', () async {
+      final bridge = FakeBridge(_v15Contributions([_v15Plugin('handoff')]));
+      final container = ProviderContainer(
+        overrides: [...nativeOverrides(bridge), nativeLocaleProvider.overrideWithValue('zh-CN')],
+      );
+      addTearDown(container.dispose);
+      container.listen(nativeCapabilityDiscoveryProvider, (_, _) {});
+      await container.read(nativeRawContributionsProvider.future);
+      await container.read(nativeCapabilityDiscoveryProvider.future);
+      expect(container.read(nativeCapsProvider).features, contains('open-params'));
     });
 
     test('capability discovery toggles canvas by WebView availability on v1.5 bridge', () async {
@@ -801,6 +828,85 @@ void main() {
       expect(await emptyPlatform.pick(emptyEffect), isEmpty);
     });
 
+    testWidgets('files.path previews a file directly, browses a folder and reports a missing file', (tester) async {
+      usePhoneView(tester);
+      final raw = _v15Contributions([_v15Plugin('media')]);
+      final workspace = MemoryWorkspace(
+        files: const {'clips/demo.mp4': 'movie', 'notes': 'plain text'},
+        folders: const {'folder.mp4'},
+      );
+      workspace.failures['stat folder.mp4'] = const DshRemoteException('workspace-file/not-regular-file', 'directory');
+      late WidgetRef ref;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: Consumer(
+              builder: (context, widgetRef, _) {
+                ref = widgetRef;
+                return const Text('home');
+              },
+            ),
+          ),
+          overrides: [
+            ...nativeOverrides(FakeBridge(raw)),
+            nativeContributionsProvider.overrideWithValue(nativeContributionsFrom(raw)),
+            activeConnectionProvider.overrideWithValue(const AsyncData(null)),
+            workspaceSourceProvider('s1').overrideWithValue(workspace),
+          ],
+        ),
+      );
+
+      Future<void> open(String path, {bool switchHost = false}) async {
+        unawaited(
+          runNativeAction(
+            ref.context,
+            ref,
+            NativeAction(
+              package: 'media',
+              surface: NativeSurface.composerActions,
+              id: 'show',
+              label: 'Show',
+              effects: [
+                {
+                  'type': 'open',
+                  'page': 'files',
+                  'params': {'sessionId': 's1', 'path': path},
+                },
+              ],
+            ),
+          ),
+        );
+        if (switchHost) ref.read(activeHostProvider.notifier).select(HostRef.thisComputer);
+        await pumpFrames(tester, 8);
+      }
+
+      for (final path in ['clips/demo.mp4', 'notes']) {
+        await open(path);
+        final preview = tester.widget<FilePreviewPage>(find.byType(FilePreviewPage));
+        expect(preview.sessionId, 's1');
+        expect(preview.path, '/root/work/$path');
+        expect(preview.bytes, path == 'notes' ? 10 : 5);
+        expect(workspace.calls, isNot(contains('list $path')));
+        Navigator.of(ref.context).pop();
+        await pumpFrames(tester, 5);
+      }
+      await open('folder.mp4');
+      expect(tester.widget<WorkspaceFilesPage>(find.byType(WorkspaceFilesPage)).initialPath, 'folder.mp4');
+      Navigator.of(ref.context).pop();
+      await pumpFrames(tester, 5);
+      await open('gone.mp4');
+      expect(find.byType(WorkspaceFilesPage), findsNothing);
+      expect(find.byType(FilePreviewPage), findsNothing);
+      expect(find.byType(SnackBar), findsOneWidget);
+      final issue = ref.read(nativePluginDiagnosticsProvider('media')).issues.single;
+      expect(issue.code, 'workspace-file/not-found');
+
+      // The old Host's stat completes after the user has moved on.
+      await open('notes', switchHost: true);
+      expect(find.byType(FilePreviewPage), findsNothing);
+      expect(find.byType(WorkspaceFilesPage), findsNothing);
+    });
+
     testWidgets('openNativePage consumes settings.section, session-detail.tab, files.path, artifacts.path, session.messageId', (
       tester,
     ) async {
@@ -904,6 +1010,15 @@ void main() {
       expect(reveal?.sessionId, 's2');
       expect(reveal?.messageId, 'm42');
       expect(reveal?.toTurn, isTrue);
+
+      await openNativePage(capturedCtx, capturedRef, 'session', params: const {'sessionId': 's3', 'turn': 3});
+      await pumpFrames(tester, 4);
+      expect(container.read(currentSessionProvider), 's3');
+      final turn = container.read(chatRevealProvider);
+      expect(turn?.sessionId, 's3');
+      expect(turn?.turnNumber, 3);
+      expect(turn?.messageId, isNull);
+      expect(turn?.toTurn, isTrue);
     });
   });
 }

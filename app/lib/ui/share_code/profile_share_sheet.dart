@@ -15,6 +15,7 @@ import '../../share_code/share_link.dart';
 import '../../share_code/share_models.dart';
 import '../../share_code/share_net.dart';
 import '../common/app_sheet.dart';
+import '../common/discard_guard.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/list_page_row.dart';
 import '../common/sheet_navigator.dart';
@@ -494,13 +495,17 @@ class _WorkshopSetupShareSheetState extends ConsumerState<_WorkshopSetupShareShe
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SheetHeader(l10n.pluginsWorkshopShareTitle),
-        Expanded(child: body),
-        if (footer != null) SafeArea(top: false, child: footer),
-      ],
+    return DiscardGuard(
+      listenable: _nameController,
+      isDirty: () => _nameController.text.trim().isNotEmpty,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(l10n.pluginsWorkshopShareTitle),
+          Expanded(child: body),
+          if (footer != null) SafeArea(top: false, child: footer),
+        ],
+      ),
     );
   }
 }

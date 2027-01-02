@@ -12,7 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/relay/relay_backend.dart' show RelayHost;
 import '../../state/hosts_state.dart' show defaultRelayServer, urlOpenerProvider;
-import '../../ui/common/app_dialog.dart';
+import '../../ui/common/confirm_dialog.dart';
 import '../../ui/common/expand_reveal.dart';
 import '../../ui/common/status_dot.dart';
 import '../../ui/share/qr_code.dart';
@@ -405,22 +405,14 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
   Future<void> _removeHost(RemoteAccountHost host) async {
     if (_busyHosts.contains(host.id)) return;
     final l10n = context.l10n;
-    final sure = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.remoteRemoveHostTitle(host.name)),
-        content: Text(l10n.remoteRemoveHostBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: DshColors.of(dialog).danger),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.desktopRemove),
-          ),
-        ],
-      ),
+    final sure = await showConfirm(
+      context,
+      title: l10n.remoteRemoveHostTitle(host.name),
+      body: l10n.remoteRemoveHostBody,
+      action: l10n.desktopRemove,
+      danger: true,
     );
-    if (sure != true || !mounted) return;
+    if (!sure || !mounted) return;
     setState(() {
       _busyHosts.add(host.id);
       _actionError = null;

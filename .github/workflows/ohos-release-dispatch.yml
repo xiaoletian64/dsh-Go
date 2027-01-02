@@ -12,7 +12,24 @@ jobs:
     if: github.repository == 'ccch1mneyyy/dsh-Go'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: write
     steps:
+      # ohos-compile.yml skips pushes that leave its paths alone, and artifacts expire after 14 days.
+      - name: Compile the release commit unless that was done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          have="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ohos-aot-$SOURCE_SHA&per_page=100" --jq \
+            '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length')"
+          running="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ohos-compile.yml/runs?head_sha=$SOURCE_SHA&per_page=20" --jq \
+            '[.workflow_runs[] | select(.status != "completed")] | length')"
+          if [[ "$have" == 0 && "$running" == 0 ]]; then
+            gh workflow run ohos-compile.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+            sleep 15 # The packaging job looks for this run.
+          fi
+
       - name: Queue the exact release commit in the private build repository
         env:
           GH_TOKEN: ${{ secrets.OHOS_BUILD_DISPATCH_TOKEN }}

@@ -18,6 +18,8 @@ import '../common/expand_reveal.dart';
 import '../common/risk_notice.dart';
 import '../phone/restricted_settings_guide.dart';
 import '../settings/settings_widgets.dart';
+import '../theme/app_icons.dart';
+import 'pet_app_shortcuts.dart';
 
 /// 「App 外显示」. Nothing without the native side (tests, desktop).
 class PetOverlaySettingsSection extends ConsumerStatefulWidget {
@@ -29,6 +31,9 @@ class PetOverlaySettingsSection extends ConsumerStatefulWidget {
 
 class _PetOverlaySettingsSectionState extends ConsumerState<PetOverlaySettingsSection> {
   late final AppLifecycleListener _lifecycle;
+  int? _previewOpacity;
+
+  static int _percent(double value) => 5 + (value * 95).round();
 
   @override
   void initState() {
@@ -56,6 +61,8 @@ class _PetOverlaySettingsSectionState extends ConsumerState<PetOverlaySettingsSe
     final s = ref.watch(petOverlayProvider);
     if (!s.native) return const SizedBox.shrink();
     final overlay = ref.read(petOverlayProvider.notifier);
+    final savedOpacity = ref.watch(petPrefsProvider.select((p) => p.overlayOpacity));
+    final opacity = _previewOpacity ?? savedOpacity;
     final on = s.working;
     final refused = s.refused || (s.enabled && !s.permission.usable);
     // Sideloaded on Android 13+: the system switch may be greyed out until
@@ -91,6 +98,46 @@ class _PetOverlaySettingsSectionState extends ConsumerState<PetOverlaySettingsSe
           ),
         if (on) const _OverlayRendererTile(),
         if (on) const _OverlayFramingTile(),
+        if (on && !s.ios)
+          Row(
+            children: [
+              Expanded(
+                child: SettingsSliderTile(
+                  title: l10n.botsPetOverlayOpacity,
+                  value: (opacity - 5) / 95,
+                  steps: 19,
+                  label: (v) => SettingsSliderTile.percent(_percent(v) / 100),
+                  onChanged: (v) => setState(() => _previewOpacity = _percent(v)),
+                  onChangeEnd: (v) {
+                    unawaited(ref.read(petPrefsProvider.notifier).setOverlayOpacity(_percent(v)));
+                    setState(() => _previewOpacity = null);
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 16),
+                child: Opacity(
+                  key: const ValueKey('pet-opacity-preview'),
+                  opacity: opacity / 100,
+                  child: Icon(AppIcons.pet, size: 36, color: Theme.of(context).colorScheme.primary),
+                ),
+              ),
+            ],
+          ),
+        if (on && !s.ios)
+          SettingsSwitchTile(
+            spot: Spots.petScreenshotHere,
+            subtitle: l10n.botsPetScreenshotHereHint,
+            value: ref.watch(petPrefsProvider.select((p) => p.screenshotHere)),
+            onChanged: (v) => unawaited(ref.read(petPrefsProvider.notifier).setScreenshotHere(v)),
+          ),
+        if (on && !s.ios && ref.watch(petPrefsProvider.select((p) => p.overlayRenderer)) == PetOverlayRenderer.pixel)
+          SettingsSwitchTile(
+            title: l10n.botsPetAnimateIdle,
+            subtitle: l10n.botsPetAnimateIdleHint,
+            value: ref.watch(petPrefsProvider.select((p) => p.animateIdle)),
+            onChanged: (v) => unawaited(ref.read(petPrefsProvider.notifier).setAnimateIdle(v)),
+          ),
         if (restricted)
           SettingsTile(
             title: l10n.botsPetSwitchDisabled,
@@ -108,6 +155,22 @@ class _PetOverlaySettingsSectionState extends ConsumerState<PetOverlaySettingsSe
             chevron: false,
             onTap: () => unawaited(overlay.unsnooze()),
           ),
+        if (on && !s.ios) ...[
+          if (ref.watch(petPrefsProvider.select((p) => p.overlayRenderer)) == PetOverlayRenderer.pixel)
+            SettingsSwitchTile(
+              spot: Spots.petTapAsk,
+              subtitle: l10n.botsPetTapAskHint,
+              value: s.tapAsk,
+              onChanged: (v) => unawaited(overlay.setTapAsk(v)),
+            ),
+          const PetAppShortcutsTile(),
+          SettingsSwitchTile(
+            spot: Spots.petAutoTuck,
+            subtitle: l10n.botsPetAutoTuckHint,
+            value: ref.watch(petPrefsProvider.select((p) => p.autoTuck)),
+            onChanged: (v) => unawaited(ref.read(petPrefsProvider.notifier).setAutoTuck(v)),
+          ),
+        ],
       ],
     );
   }
@@ -152,19 +215,35 @@ class _OverlayRendererTile extends ConsumerWidget {
     final l10n = context.l10n;
     final availability = ref.watch(companionFloatAvailabilityProvider);
     final running = ref.watch(companionFloatProvider);
-    final fallback = ref.watch(petOverlayProvider.select((s) => s.companionFallback));
+    final (fallback, problem) = ref.watch(petOverlayProvider.select((s) => (s.companionFallback, s.companionProblem)));
     final name = ref.watch(companionNameProvider);
     final selected = ref.watch(petPrefsProvider.select((p) => p.overlayRenderer)) == PetOverlayRenderer.companion;
     final available = availability is AsyncData<String?> && availability.value == null;
-    final reason = availability.hasError ? 'companion_storage' : availability.asData?.value ?? running.problem;
-    final failed = selected && reason == null && fallback && !running.loading;
+    final packProblem = availability.hasError ? 'companion_storage' : availability.asData?.value;
+    final reason = selected ? packProblem ?? running.problem : running.problem ?? packProblem;
+    final failed = selected && reason == null && fallback;
+    final retryHint = switch (reason) {
+      'companion_storage' => l10n.botsPetOverlayStorageFailed,
+      'companion_server_failed' => l10n.botsPetOverlayPageFailed,
+      'companion_channel_failed' => l10n.botsPetOverlayChannelFailed,
+      _ => null,
+    };
     final String? subtitle;
     if (selected && (availability.isLoading || running.loading)) {
       subtitle = l10n.botsPetOverlayLoading;
     } else if (reason != null) {
-      subtitle = _why(l10n, reason);
+      subtitle = retryHint ?? _why(l10n, reason);
+    } else if (selected && problem == 'companion_power_save') {
+      subtitle = l10n.botsPetOverlayPowerSave;
     } else if (failed) {
-      subtitle = l10n.botsPetOverlayFallback;
+      subtitle = switch (problem) {
+        'companion_start_timeout' => l10n.botsPetOverlayTimeout,
+        'companion_context_lost' ||
+        'companion_renderer_gone' ||
+        'companion_render_failed' ||
+        'companion_hardware_unavailable' => l10n.botsPetOverlayGraphics,
+        _ => l10n.botsPetOverlayFallback,
+      };
     } else {
       subtitle = selected ? l10n.botsPetOverlayCompanionHint : null;
     }
@@ -172,11 +251,14 @@ class _OverlayRendererTile extends ConsumerWidget {
     return SettingsSegmentTile<PetOverlayRenderer>(
       spot: Spots.petOverlayShows,
       subtitle: subtitle,
-      // The pixel pet is filling in: ask for her again. As small as the line
-      // it follows, as tall as a finger needs.
-      subtitleAction: failed
+      subtitleAction: (failed || retryHint != null) && !availability.isLoading && !running.loading
           ? TextButton(
-              onPressed: () => unawaited(ref.read(companionFloatProvider.notifier).retry()),
+              onPressed: () {
+                if (!available) ref.invalidate(companionFloatAvailabilityProvider);
+                if (failed || running.problem != null) {
+                  unawaited(ref.read(companionFloatProvider.notifier).retry());
+                }
+              },
               style: TextButton.styleFrom(
                 minimumSize: const Size(0, 40),
                 padding: EdgeInsets.zero,

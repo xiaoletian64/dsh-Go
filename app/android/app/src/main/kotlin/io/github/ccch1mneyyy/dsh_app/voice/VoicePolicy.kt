@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.voice
 
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Content-free facts about the recognizer selected by Android. */
 data class VoiceEnvironment(
@@ -36,13 +37,50 @@ data class VoiceEnvironment(
     )
 }
 
+/** Only bound the two waits for the service, never the time spent speaking. */
+internal class RecognitionWatch(
+    private val post: (Runnable, Long) -> Unit,
+    private val remove: (Runnable) -> Unit,
+    fail: () -> Unit,
+) {
+    private val timeout = Runnable { fail() }
+    private var starting = true
+    private var stopped = false
+
+    init {
+        post(timeout, 10_000L)
+    }
+
+    fun responded() {
+        if (!starting) return
+        starting = false
+        remove(timeout)
+    }
+
+    fun awaitFinal(stopped: Boolean = false) {
+        if (this.stopped) return
+        this.stopped = stopped
+        starting = false
+        remove(timeout)
+        // An explicit stop already has a six-second Dart fallback.
+        post(timeout, if (stopped) 5_000L else 12_000L)
+    }
+
+    fun close() = remove(timeout)
+}
+
 /** No audio, text, arbitrary exception message, or request object enters this policy. */
 object VoicePolicy {
     const val MAX_FAILURES = 20
+    const val UNRESPONSIVE = 101
 
+    fun recognitionLanguage(requested: String?, appLocale: Locale): String? =
+        requested?.takeIf { it.isNotBlank() } ?: appLocale.takeIf { it.language.isNotEmpty() }?.toLanguageTag()
+
+    // Missing or unsupported language data (12/13) only affects this language.
     // ERROR_CLIENT may also follow cancel(). The plugin retires that listener BEFORE cancel(),
     // so an explicit user cancellation never reaches this classification.
-    fun serviceFailure(code: Int): Boolean = code != 6 && code != 7 && code != 9
+    fun serviceFailure(code: Int): Boolean = code != 6 && code != 7 && code != 9 && code != 12 && code != 13
 
     fun isUnreliable(environment: VoiceEnvironment, remembered: String?): Boolean =
         environment.identity?.let { it == remembered } == true
@@ -64,6 +102,7 @@ object VoicePolicy {
         14 -> "CANNOT_CHECK_SUPPORT"
         15 -> "CANNOT_LISTEN_TO_DOWNLOAD_EVENTS"
         100 -> "RECORDER_FAILED"
+        UNRESPONSIVE -> "RECOGNIZER_UNRESPONSIVE"
         else -> "UNKNOWN"
     }
 

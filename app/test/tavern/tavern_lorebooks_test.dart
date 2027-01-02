@@ -124,7 +124,7 @@ void main() {
 
     await _act(tester, id, '删除世界书');
     expect(find.text('删除世界书「雨镇」？'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
     expect(await tavern.listLorebooks(), isEmpty);
     expect(await _global(tavern), isEmpty);

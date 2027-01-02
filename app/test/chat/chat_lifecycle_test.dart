@@ -147,7 +147,8 @@ void main() {
         }
         for (var i = 0; i < 3; i++) {
           final leave = chat.beginInteraction(() => true);
-          expect(client.optionsSeen.single.activationAllowed!(), isTrue);
+          // The route lease waits for the primary snapshot before activating.
+          expect(client.optionsSeen.single.activationAllowed!(), ready);
           leave();
           expect(client.optionsSeen.single.activationAllowed!(), isFalse);
         }

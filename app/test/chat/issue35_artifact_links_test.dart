@@ -38,12 +38,21 @@ void main() {
     '<out/word report.docx>': '$cwd/out/word report.docx',
     // A Windows Host (#1430): a click opens these as the artifact card does.
     'C:/A/probe.png': 'C:/A/probe.png',
+    '/D:/demo/docs/report/index.html#L30': 'D:/demo/docs/report/index.html',
+    'file:///C:/A/chart%2520v1.png': 'C:/A/chart%20v1.png',
+    'file://localhost/D:/demo/图%201.png': 'D:/demo/图 1.png',
     'C:/A/my%20shot.png': 'C:/A/my shot.png',
     'C:/A/report.pdf?download=1#page2': 'C:/A/report.pdf',
     '<C:/A/my%20shot.png>': 'C:/A/my%20shot.png',
   };
 
-  for (final MapEntry(key: target, value: expected) in cases.entries) {
+  const sandboxLinks = {
+    'sandbox:/mnt/data/report.pdf': '/mnt/data/report.pdf',
+    'sandbox:/mnt/data/报告%20v2.html?preview=1#intro': '/mnt/data/报告 v2.html',
+    '<sandbox:/mnt/data/a%2520b.pdf>': '/mnt/data/a%20b.pdf',
+  };
+
+  for (final MapEntry(key: target, value: expected) in {...cases, ...sandboxLinks}.entries) {
     test('artifact and inline link resolve the same file: $target', () {
       expect(MarkdownBody.workspaceLinkPath(target, baseDir: cwd), expected);
       expect(linkedPaths('[document]($target)', cwd: cwd), [expected]);
@@ -54,6 +63,13 @@ void main() {
     '#section',
     '?download=1',
     '//example.com/file.docx',
+    'sandbox://example.com/mnt/data/report.pdf',
+    'sandbox:report.pdf',
+    'sandbox:/mnt/data/../outside.pdf',
+    'sandbox:/mnt/data/%2E%2E%2Foutside.pdf',
+    'sandbox:/mnt/data/..%5Coutside.pdf',
+    'sandbox:/mnt/data2/file.pdf',
+    'sandbox:/mnt/data/%FF.pdf',
     'file://example.com/file.docx',
     'file://user@localhost/file.docx',
     'file://localhost:80/file.docx',
@@ -91,9 +107,29 @@ void main() {
     expect(MarkdownBody.workspaceLinkPath('report.docx', baseDir: 'output'), 'output/report.docx');
   });
 
+  test('images, links and file cards resolve against the Windows Markdown folder', () {
+    const target = '../images/chart%2520v1.png';
+    final source = imageSourceOf(target) as WorkspaceImageSource;
+    for (final (base, expected) in [
+      (r'D:\work\docs', r'D:\work\images\chart%20v1.png'),
+      ('D:/work/docs', 'D:/work/images/chart%20v1.png'),
+      ('C:/', 'C:/images/chart%20v1.png'),
+    ]) {
+      expect(MarkdownBody.workspaceLinkPath(target, baseDir: base), expected);
+      expect(linkedPaths('[doc]($target)', cwd: base), [expected]);
+      expect(workspaceImagePath(source.path, baseDir: base, cwd: '/elsewhere'), expected);
+      expect(workspaceImagePath(source.path, cwd: base), expected);
+      expect(workspaceImagePath('E:/other/a.png', baseDir: base), 'E:/other/a.png');
+    }
+  });
+
   test('existing Windows artifact paths keep their drive prefix', () {
     expect(linkedPaths(r'[document](C:\work\report.docx)', cwd: cwd), [r'C:\work\report.docx']);
     expect(linkedPaths('[document](C:/work/report.docx#L2)', cwd: cwd), ['C:/work/report.docx']);
+  });
+
+  test('sandbox links do not make embedded images read from the workspace on render', () {
+    expect(imageSourceOf('sandbox:/mnt/data/chart.png'), isA<UnsupportedImageSource>());
   });
 
   test('workspace images use the same local URI rules', () {

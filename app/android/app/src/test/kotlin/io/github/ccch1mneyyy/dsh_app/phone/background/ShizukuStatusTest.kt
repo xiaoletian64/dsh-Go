@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShizukuStatusTest {
+    @Test fun requestReportsDispatchFailureAndNeverGrantsPermissionItself() {
+        var sent = 0
+        assertFalse(sendShizukuPermissionRequest(false) { sent++ })
+        assertEquals(0, sent)
+        assertFalse(sendShizukuPermissionRequest(true) { sent++; error("service disconnected") })
+        assertEquals(1, sent)
+        val pending = ShizukuStatus.fromFacts(false, false, true, false)
+        assertTrue(sendShizukuPermissionRequest(pending.running) { sent++ })
+        assertEquals(2, sent)
+        assertTrue(pending.installed)
+        assertFalse(pending.granted)
+    }
+
     @Test fun appOnlyUsesTheShizukuProvider() {
         val status = ShizukuStatus.fromFacts(true, false, true, true)
         assertEquals(ShizukuStatus.SHIZUKU, status.provider)

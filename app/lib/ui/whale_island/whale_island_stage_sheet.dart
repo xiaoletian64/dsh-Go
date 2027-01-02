@@ -645,18 +645,21 @@ class _WhaleIslandStageSheetState extends ConsumerState<WhaleIslandStageSheet> w
       }
       if (!mounted || ref.read(workshopAccountProvider).phase != WorkshopAccountPhase.signedIn) return;
     }
+    final firstClaim = ref.read(easterEggProvider).stargazer?.serialNo == null;
     final synced = await ref.read(stargazerVerifyProvider.notifier).syncWhaleIslandClaim();
     if (!mounted) return;
     if (synced) {
       final stargazer = ref.read(easterEggProvider).stargazer;
       _lastCapturedKey = null;
-      setState(() {
-        _selectedMood = null;
-        _celebrationSerialNo = stargazer?.serialNo;
-      });
+      if (firstClaim) {
+        setState(() {
+          _selectedMood = null;
+          _celebrationSerialNo = stargazer?.serialNo;
+        });
+      }
       if (_stageReady) {
-        unawaited(_pushConfigToStage(triggerUnlockFx: true));
-      } else {
+        unawaited(_pushConfigToStage(triggerUnlockFx: firstClaim));
+      } else if (firstClaim) {
         _pendingUnlockFx = true;
       }
     } else {
@@ -743,6 +746,7 @@ class _WhaleIslandStageSheetState extends ConsumerState<WhaleIslandStageSheet> w
     final signedInLogin = account.phase == WorkshopAccountPhase.signedIn ? account.login : null;
     final guest = widget.guest;
     final lit = guest != null || stargazer != null;
+    final canSync = stargazer != null && (stargazer.serialNo == null || account.id == stargazer.githubId);
     final dna = _ownDna(egg, account);
     final activeMood = _selectedMood ?? dna.defaultMood;
     final stageBuilder = widget.stageBuilder ?? ref.watch(whaleIslandStageBuilderProvider);
@@ -762,9 +766,27 @@ class _WhaleIslandStageSheetState extends ConsumerState<WhaleIslandStageSheet> w
       },
     );
 
-    final stageWidget = _stageError != null
+    // A desktop build without a registered WebView cannot recover by retrying.
+    final staticPreview = stageBuilder == null && WebViewPlatform.instance == null;
+    final stageWidget = staticPreview
+        ? FractionallySizedBox(
+            alignment: Alignment(0, lit ? -0.1 : -0.35),
+            widthFactor: 0.92,
+            heightFactor: lit ? 0.72 : 0.55,
+            child: Image.asset(
+              whaleIslandCutoutAsset(dna.theme),
+              key: const ValueKey('whale-island-static-preview'),
+              fit: BoxFit.contain,
+            ),
+          )
+        : _stageError != null
         ? _StageFallbackView(
-            message: l10n.whaleIslandStageUnavailable,
+            message: switch (_stageError) {
+              'missing_js_features' => l10n.whaleIslandStageWebView,
+              'missing_webgl2' => l10n.whaleIslandStageWebGl,
+              'timeout' => l10n.whaleIslandStageTimeout,
+              _ => l10n.whaleIslandStageUnavailable,
+            },
             retryLabel: l10n.commonRetry,
             onRetry: _retryStage,
           )
@@ -813,7 +835,7 @@ class _WhaleIslandStageSheetState extends ConsumerState<WhaleIslandStageSheet> w
           // sitting on panels of its own.
           const Positioned(top: 0, left: 0, right: 0, height: 190, child: _StageScrim(top: true)),
           const Positioned(bottom: 0, left: 0, right: 0, height: 260, child: _StageScrim(top: false)),
-          if (_stageError == null && !_loadingFadedOut)
+          if (!staticPreview && _stageError == null && !_loadingFadedOut)
             IgnorePointer(
               child: AnimatedOpacity(
                 opacity: _stageReady ? 0 : 1,
@@ -967,57 +989,67 @@ class _WhaleIslandStageSheetState extends ConsumerState<WhaleIslandStageSheet> w
                           ),
                         ),
                         const SizedBox(height: 10),
-                      ] else if (guest == null && stargazer?.serialNo == null) ...[
+                      ] else if (guest == null && canSync) ...[
                         _StageCard(
                           style: chromeStyle,
-                          child: _PendingSyncSection(verify: verify, onSync: () => unawaited(_syncClaimNumber())),
+                          child: _SyncClaimSection(verify: verify, onSync: () => unawaited(_syncClaimNumber())),
                         ),
                         const SizedBox(height: 10),
                       ],
-                      GlassSurface(
-                        tier: GlassTier.chrome,
-                        grouped: true,
-                        borderRadius: BorderRadius.circular(23),
-                        style: chromeStyle,
-                        padding: const EdgeInsets.all(5),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _StageSegmentBar<WhaleIslandCameraPreset>(
-                                selected: _selectedCamera,
-                                onSelected: _selectCamera,
-                                keyOf: (preset) => ValueKey('whale-island-cam-${preset.wireId}'),
-                                items: [
-                                  (WhaleIslandCameraPreset.overview, l10n.whaleIslandCamOverview),
-                                  (WhaleIslandCameraPreset.whale, l10n.whaleIslandCamWhale),
-                                  (WhaleIslandCameraPreset.plaque, l10n.whaleIslandCamPlaque),
-                                ],
+                      if (staticPreview)
+                        _StageCard(
+                          style: chromeStyle,
+                          child: Text(
+                            l10n.whaleIslandStaticPreview,
+                            style: theme.textTheme.bodySmall?.copyWith(color: Colors.white),
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      else
+                        GlassSurface(
+                          tier: GlassTier.chrome,
+                          grouped: true,
+                          borderRadius: BorderRadius.circular(23),
+                          style: chromeStyle,
+                          padding: const EdgeInsets.all(5),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _StageSegmentBar<WhaleIslandCameraPreset>(
+                                  selected: _selectedCamera,
+                                  onSelected: _selectCamera,
+                                  keyOf: (preset) => ValueKey('whale-island-cam-${preset.wireId}'),
+                                  items: [
+                                    (WhaleIslandCameraPreset.overview, l10n.whaleIslandCamOverview),
+                                    (WhaleIslandCameraPreset.whale, l10n.whaleIslandCamWhale),
+                                    (WhaleIslandCameraPreset.plaque, l10n.whaleIslandCamPlaque),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Container(
-                              width: 0.75,
-                              height: 16,
-                              margin: const EdgeInsets.symmetric(horizontal: 6),
-                              color: Colors.white.withValues(alpha: 0.16),
-                            ),
-                            SizedBox(
-                              width: 120,
-                              child: _StageSegmentBar<WhaleIslandMood>(
-                                selected: activeMood,
-                                onSelected: _selectMood,
-                                keyOf: (mood) => ValueKey('whale-island-mood-${mood.wireId}'),
-                                glyph: (mood, color) =>
-                                    CustomPaint(size: const Size.square(18), painter: _MoodGlyphPainter(mood, color)),
-                                items: [
-                                  (WhaleIslandMood.night, l10n.whaleIslandMoodNight),
-                                  (WhaleIslandMood.sunset, l10n.whaleIslandMoodSunset),
-                                  (WhaleIslandMood.morning, l10n.whaleIslandMoodMorning),
-                                ],
+                              Container(
+                                width: 0.75,
+                                height: 16,
+                                margin: const EdgeInsets.symmetric(horizontal: 6),
+                                color: Colors.white.withValues(alpha: 0.16),
                               ),
-                            ),
-                          ],
+                              SizedBox(
+                                width: 120,
+                                child: _StageSegmentBar<WhaleIslandMood>(
+                                  selected: activeMood,
+                                  onSelected: _selectMood,
+                                  keyOf: (mood) => ValueKey('whale-island-mood-${mood.wireId}'),
+                                  glyph: (mood, color) =>
+                                      CustomPaint(size: const Size.square(18), painter: _MoodGlyphPainter(mood, color)),
+                                  items: [
+                                    (WhaleIslandMood.night, l10n.whaleIslandMoodNight),
+                                    (WhaleIslandMood.sunset, l10n.whaleIslandMoodSunset),
+                                    (WhaleIslandMood.morning, l10n.whaleIslandMoodMorning),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -1474,9 +1506,9 @@ class _UnlitClaimSection extends StatelessWidget {
   }
 }
 
-/// Serial-number sync shown once the Star is verified but the number is missing.
-class _PendingSyncSection extends StatelessWidget {
-  const _PendingSyncSection({required this.verify, required this.onSync});
+/// Claim a missing number or refresh the owner's GitHub handle.
+class _SyncClaimSection extends StatelessWidget {
+  const _SyncClaimSection({required this.verify, required this.onSync});
 
   final StargazerVerifyState verify;
   final VoidCallback onSync;
@@ -1640,6 +1672,22 @@ class _WhaleIslandWebViewStageState extends State<_WhaleIslandWebViewStage> {
         NavigationDelegate(
           onNavigationRequest: (req) =>
               server.ownsUrl(req.url) ? NavigationDecision.navigate : NavigationDecision.prevent,
+          onPageFinished: (url) async {
+            if (stale() || !server.ownsUrl(url) || _timeout?.isActive != true) return;
+            // Even if the bundle failed to parse, this separate script can
+            // check the primitives used by Three.js without a second canvas.
+            final missing = await web.runJavaScriptReturningResult(
+              "typeof FinalizationRegistry !== 'function' || typeof WeakRef !== 'function' ? 1 : "
+              "typeof WebGL2RenderingContext === 'undefined' ? 2 : 0",
+            ).catchError((_) => 0);
+            if (stale() || _timeout?.isActive != true) return;
+            switch (missing.toString()) {
+              case '1':
+                _fail('missing_js_features');
+              case '2':
+                _fail('missing_webgl2');
+            }
+          },
           onWebResourceError: (error) {
             if (!stale() && (error.isForMainFrame ?? false)) _fail('load_${error.errorCode}');
           },

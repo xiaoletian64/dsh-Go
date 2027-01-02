@@ -31,12 +31,16 @@ void main() {
   late DshClient client;
 
   setUp(() {
+    communityClock = () => DateTime(2026, 12, 1);
     SharedPreferences.setMockInitialValues({});
     carrier = FakePluginCarrier();
     client = DshClient.withCarrier(carrier);
     carrier.handlers['pluginManager/listBundles'] = (_) => sampleBundles;
   });
-  tearDown(() => client.close());
+  tearDown(() {
+    communityClock = DateTime.now;
+    return client.close();
+  });
 
   Future<void> pump(
     WidgetTester tester, {

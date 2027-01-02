@@ -6,9 +6,12 @@ import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show Consumer;
 
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
+import '../../../l10n/phone_tools.dart';
+import '../../../state/hosts_state.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/fluid_bits.dart';
 import '../../common/smooth_size.dart';
@@ -31,6 +34,7 @@ import 'question_reply_card.dart';
 import 'stream_motion.dart';
 import 'stream_row.dart';
 import 'tool_images.dart';
+import 'web_search_sources.dart';
 
 const _kDetailMaxHeight = 280.0;
 
@@ -76,6 +80,7 @@ class ToolRow extends StatefulWidget {
     this.autoAnswered = const {},
     this.onOpenSubagent,
     this.card = ToolCardPlacement.inline,
+    this.expandByDefault = false,
   });
 
   final ToolChatItem item;
@@ -84,6 +89,7 @@ class ToolRow extends StatefulWidget {
   /// 带原生卡片(`meta["dsh-go/view"]`)时卡片画在哪,见 [ToolCardPlacement]。
   /// 不带卡片的调用不受影响。
   final ToolCardPlacement card;
+  final bool expandByDefault;
 
   /// 审批卡上的"本对话都允许"(DSH 原生对话);null 时不显示。
   final ApprovalAllowAll? onAllowAll;
@@ -109,14 +115,21 @@ class _ToolRowState extends State<ToolRow> {
   _ToolHeader? _header;
   VoidCallback? _onHeaderTap;
 
-  /// 用户点过之后的展开状态;没点过时按内容定:带原生卡片的默认展开
-  /// (结果到了、卡片出现时也随之展开),其余默认收起。
+  /// 手动开合优先。原生卡片随结果展开，自动展开只作用于普通文本工具，
+  /// 不触发图片读取，也不挤占待审批卡。
   bool? _toggled;
 
   ToolView get view => _view = ToolView.of(widget.item, _view);
 
   bool _expandedFor(ToolView v) =>
-      _toggled ?? (widget.card == ToolCardPlacement.inline && (v.pluginView is DshUiParsed || v.media != null));
+      _toggled ??
+      (widget.card == ToolCardPlacement.inline &&
+          (v.pluginView is DshUiParsed ||
+              v.media != null ||
+              (widget.expandByDefault &&
+                  widget.item.pendingApproval == null &&
+                  !v.hasImages &&
+                  v.questionReplies.isEmpty)));
 
   void _tapHeader() => _onHeaderTap?.call();
 
@@ -161,14 +174,15 @@ class _ToolRowState extends State<ToolRow> {
       name: v.name,
       peer: v.peer,
       verb: v.verb,
-      summary: blocked ? l10n.chatToolNeedsApproval : title ?? v.summary,
-      code: v.summaryIsCode && !blocked && title == null,
+      summary: blocked ? l10n.chatSandboxUnavailable : title ?? (expanded ? v.summary : v.foldedSummary),
+      code: (expanded ? v.summaryIsCode : v.foldedSummaryIsCode) && !blocked && title == null,
       blocked: blocked,
       expanded: expanded,
       opens: child != null,
       trail: (
         kind: kind,
         status: v.item.status,
+        outcome: v.item.approvalOutcome,
         orb: kind == 'spinner' && !AppMotion.fluid(context) ? _orbFor(toolKindOf(v.item)) : null,
         phone: phone == null ? null : (word: phone.word, fault: phone.isFault),
         counts: kind == ToolStatus.succeeded.name ? v.diffCounts : null,
@@ -184,6 +198,41 @@ class _ToolRowState extends State<ToolRow> {
       mainAxisSize: MainAxisSize.min,
       children: [
         _header!,
+        // Remote keeps desktop consent local. A running call is not proof that an approval is pending.
+        if (widget.item.name == 'cua_run_code' && widget.item.status == ToolStatus.running && request == null)
+          Consumer(
+            builder: (context, ref, _) {
+              final host = ref.watch(activeHostProvider).kind;
+              if (host != HostKind.relay && host != HostKind.direct) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(left: 22, bottom: 6),
+                child: Text(l10n.chatComputerConsentHint, style: Theme.of(context).textTheme.bodySmall),
+              );
+            },
+          ),
+        if (v.item.subcalls.isNotEmpty)
+          ExpandReveal(
+            open: expanded,
+            // A run can contain many calls. Build their rows only when the
+            // parent is open, and keep each result closed until tapped.
+            child: Builder(
+              builder: (context) => Padding(
+                padding: const EdgeInsetsDirectional.only(start: StreamRow.lead),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final child in v.item.subcalls)
+                      ToolRow(
+                        key: ValueKey(child.callId),
+                        item: child,
+                        card: ToolCardPlacement.rowOnly,
+                        onRespond: widget.onRespond,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ExpandReveal(
           open: expanded,
           child: Padding(
@@ -231,6 +280,7 @@ class _ToolRowState extends State<ToolRow> {
 typedef _TrailData = ({
   String kind,
   ToolStatus status,
+  ApprovalOutcome? outcome,
   OrbState? orb,
   ({String word, bool fault})? phone,
   ({int added, int removed})? counts,
@@ -257,6 +307,8 @@ class _ToolHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final dsh = DshColors.of(context);
     final (:name, :peer, :verb, :summary, :code, :blocked, :expanded, :opens, :trail) = heading;
+    // A description such as “运行全部测试” already names the action.
+    final combined = !code && (name == 'bash' || name == 'pwsh') && summary.startsWith(verb);
     final failed = trail.status == ToolStatus.failed && !blocked && (trail.phone?.fault ?? true);
     final summaryColor = failed ? dsh.danger : dsh.textTertiary;
     final summaryStyle = code
@@ -266,7 +318,7 @@ class _ToolHeader extends StatelessWidget {
     return Semantics(
       button: true,
       expanded: opens ? null : expanded,
-      label: '$verb $summary',
+      label: combined ? summary : '$verb $summary',
       child: StreamRowFrame(
         onTap: onTap,
         child: Row(
@@ -278,17 +330,21 @@ class _ToolHeader extends StatelessWidget {
             else
               ToolGlyph(name: name, size: StreamRow.lead),
             const SizedBox(width: StreamRow.gap),
-            TextShimmer(verb, style: StreamRow.label(context), active: trail.kind == 'spinner', exclusive: true),
+            if (!combined)
+              TextShimmer(verb, style: StreamRow.label(context), active: trail.kind == 'spinner', exclusive: true),
             if (summary.isNotEmpty) ...[
-              const StreamDot(),
+              if (!combined) const StreamDot(),
               Expanded(
-                child: Text(
-                  summary,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: summaryStyle,
-                ),
+                child: combined
+                    ? TextShimmer(
+                        summary,
+                        style: failed ? summaryStyle : StreamRow.label(context),
+                        active: trail.kind == 'spinner',
+                        exclusive: true,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : Text(summary, maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: summaryStyle),
               ),
             ] else
               const Spacer(),
@@ -439,7 +495,7 @@ class _StatusTrail extends StatelessWidget {
         if (trail.kind == 'empty') return const SizedBox.shrink();
         return Icon(AppIcons.failed, size: 16, color: dsh.danger);
       case ToolStatus.denied:
-        return Text(l10n.commonDeclined, style: label?.copyWith(color: dsh.warning));
+        return Text(toolDenialLabel(l10n, trail.outcome), style: label?.copyWith(color: dsh.warning));
       case ToolStatus.cancelled:
         return Text(l10n.commonCancelled, style: label?.copyWith(color: dsh.textTertiary));
       case ToolStatus.succeeded:
@@ -497,6 +553,15 @@ class ToolDetail extends StatelessWidget {
           prompt: prompt,
         );
 
+    if (phoneMcpLabel(item.name) != null) {
+      sections.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Text(item.name, style: monoStyle),
+        ),
+      );
+    }
+
     // —— 参数 ——
     if (view.command case final command?) {
       section(
@@ -544,8 +609,16 @@ class ToolDetail extends StatelessWidget {
     // —— 结果 ——
     var imagesShown = false;
     final resultTitle = view.isTerminal ? l10n.chatOutput : l10n.chatResult;
+    void sandboxHint(String hint) => section(
+      l10n.chatResult,
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        child: Text(hint, style: theme.textTheme.bodySmall),
+      ),
+    );
+
     if (view.sandboxBlocked) {
-      // 被沙箱拦下的第一次尝试:行首的锁已经说明了,不另起一段。
+      sandboxHint(l10n.chatSandboxUnavailableHint);
     } else if (view.phoneResult case final phone?) {
       section(
         resultTitle,
@@ -558,12 +631,15 @@ class ToolDetail extends StatelessWidget {
         ),
       );
     } else if (view.failureText case final failure?) {
+      if (view.codeSandboxUnavailable) sandboxHint(l10n.chatCodeSandboxHint);
       section(
         l10n.chatError,
         textWell(l10n.chatError, failure, ansi: true, style: monoStyle.copyWith(color: dsh.danger)),
       );
     } else if (item.status == ToolStatus.succeeded) {
-      if (view.diff case final lines? when lines.isNotEmpty) {
+      if (webSearchSources(item, maxHeight: _kDetailMaxHeight) case final sources?) {
+        section(resultTitle, sources);
+      } else if (view.diff case final lines? when lines.isNotEmpty) {
         section(l10n.chatChanges, DiffView(lines: lines, maxHeight: _kDetailMaxHeight, embedded: true));
       } else if (view.readWindow case final window?) {
         section(
@@ -622,12 +698,16 @@ class ToolDetail extends StatelessWidget {
           );
         }
       }
+      if (item.name == 'web_search') sections.add(const WebSearchSettingsLink());
     } else if (item.status == ToolStatus.denied) {
       section(
         resultTitle,
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          child: Text(l10n.chatToolDeclined, style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary)),
+          child: Text(
+            toolDenialLabel(l10n, item.approvalOutcome, expanded: true),
+            style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
+          ),
         ),
       );
     }

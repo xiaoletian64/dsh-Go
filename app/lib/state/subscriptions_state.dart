@@ -16,16 +16,22 @@ import 'read_list_identity.dart' show readListLiveConnectionProvider;
 export 'package:dsh_client/dsh_client.dart' show LoginPhase, LoginStep, Subscription, SubscriptionStatus;
 
 /// 订阅在界面上的名字。
-String subscriptionLabel(Subscription s) => switch (s) {
-  Subscription.chatgpt || Subscription.chatgptOfficial => 'ChatGPT',
-  Subscription.claude => 'Claude',
-};
+String subscriptionLabel(Subscription s) => s.displayName;
 
-/// One short line for a failure of the bridge itself (not of the provider's
-/// own flow, whose `error` is shown as it comes).
+const _accessPolicyDenied = '3p_delegated_access_policy_denied';
+
+/// The provider can report the same denial in a login step or an RPC error.
+String? loginStepFailure(String? reason) =>
+    reason?.contains(_accessPolicyDenied) == true ? appL10n.stateSubscriptionAccessPolicy : reason;
+
+/// One short line for a failure of the bridge itself.
 String describeLoginError(Object error) {
   if (error is DshRemoteException) {
     final code = error.code;
+    if (code == _accessPolicyDenied || error.message.contains(_accessPolicyDenied)) {
+      return appL10n.stateSubscriptionAccessPolicy;
+    }
+    if (code == 'app-auth/credential-conflict') return appL10n.stateProviderConflict;
     if (code == 'gateway/method-not-found' || code == 'gateway/not-found') {
       return appL10n.stateSubscriptionUnsupported;
     }
@@ -85,8 +91,10 @@ class ClientSubscriptionBackend implements SubscriptionBackend {
 
 /// The active engine's sign-in bridge; null while not connected.
 final subscriptionBackendProvider = Provider<SubscriptionBackend?>((ref) {
-  final conn = ref.watch(activeConnectionProvider).value;
-  return conn == null ? null : ClientSubscriptionBackend(conn.client);
+  final client = ref.watch(
+    activeConnectionProvider.select((active) => active.isLoading || active.hasError ? null : active.value?.client),
+  );
+  return client == null ? null : ClientSubscriptionBackend(client);
 });
 
 /// What the bridge reports. [available] is false when it does not answer
@@ -125,8 +133,7 @@ final subscriptionsProvider = FutureProvider.autoDispose<SubscriptionsSnapshot?>
 /// The official ChatGPT flow is only exposed on the local Android host, and
 /// only when that host advertises it in appAuth/list.
 final officialChatGptStatusProvider = Provider.autoDispose<SubscriptionStatus?>((ref) {
-  if (ref.watch(readListLiveConnectionProvider)?.isLocal != true ||
-      ref.watch(operatingSystemProvider) != 'android') {
+  if (ref.watch(readListLiveConnectionProvider)?.isLocal != true || ref.watch(operatingSystemProvider) != 'android') {
     return null;
   }
   final subscriptions = ref.watch(subscriptionsProvider);
@@ -135,7 +142,7 @@ final officialChatGptStatusProvider = Provider.autoDispose<SubscriptionStatus?>(
   return snapshot.of(Subscription.chatgptOfficial);
 });
 
-/// Quota belongs to the active host and is fetched only while the sheet is open.
+/// Quota belongs to the active host and is fetched while a usage sheet or subscription page is open.
 final subscriptionUsageProvider = FutureProvider.autoDispose.family<SubscriptionUsage?, Subscription>((
   ref,
   subscription,
@@ -149,11 +156,16 @@ final subscriptionUsageProvider = FutureProvider.autoDispose.family<Subscription
 });
 
 /// After a sign-in or sign-out: the model list and both rows, now.
-void refreshAfterSubscriptionChange(WidgetRef ref) {
-  ref.read(readListCredentialEpochProvider.notifier).advance();
-  ref.invalidate(subscriptionsProvider);
-  ref.invalidate(customProvidersProvider);
-  ref.invalidate(modelCatalogProvider);
+void refreshAfterSubscriptionChange(WidgetRef ref) =>
+    refreshAfterSubscriptionChangeIn(ProviderScope.containerOf(ref.context, listen: false));
+
+/// A sign-out can finish after its details page has already closed.
+void refreshAfterSubscriptionChangeIn(ProviderContainer scope) {
+  scope.read(readListCredentialEpochProvider.notifier).advance();
+  scope.invalidate(subscriptionsProvider);
+  scope.invalidate(subscriptionProfileProvider);
+  scope.invalidate(customProvidersProvider);
+  scope.invalidate(modelCatalogProvider);
 }
 
 /// 订阅在 pi-ai 里的 route profile（`providers.openai-codex` 之类），
@@ -197,6 +209,11 @@ class LoginSession extends ChangeNotifier {
   bool _answering = false;
   int _misses = 0;
 
+  // A retry supersedes the old attempt. An answer ACK also supersedes a poll
+  // already in flight, even though it has the same host attempt ID.
+  int _revision = 0;
+  bool _current(int revision) => !_closed && revision == _revision;
+
   /// An answer to a prompt is on its way.
   bool get answering => _answering;
 
@@ -210,20 +227,30 @@ class LoginSession extends ChangeNotifier {
   }
 
   Future<void> start() async {
+    if (_closed) return;
+    final revision = ++_revision;
     _timer?.cancel();
-    final previous = _attemptId;
+    _answering = false;
+    var previous = _attemptId;
     _attemptId = null;
     _misses = 0;
-    if (previous != null) unawaited(backend.cancel(previous).catchError((_) {}));
     _set(const LoginStep(phase: LoginPhase.starting));
     try {
+      // Let the host retire its loopback listener before asking for a fresh authorization URL.
+      if (previous != null) {
+        await backend.cancel(previous);
+        if (!_current(revision)) return;
+        previous = null;
+      }
       final id = await backend.begin(subscription, newAccount: newAccount);
-      if (_closed) {
+      if (!_current(revision)) {
         unawaited(backend.cancel(id).catchError((_) {}));
         return;
       }
       _attemptId = id;
     } catch (error) {
+      if (!_current(revision)) return;
+      _attemptId = previous; // A failed cancellation still belongs to this sheet.
       _set(LoginStep(phase: LoginPhase.failed, error: describeLoginError(error)));
       return;
     }
@@ -231,44 +258,50 @@ class LoginSession extends ChangeNotifier {
   }
 
   Future<void> _poll() async {
+    final revision = _revision;
     final id = _attemptId;
     if (_closed || id == null) return;
     try {
       final next = await backend.poll(id);
-      if (_closed || id != _attemptId) return;
+      if (!_current(revision)) return;
       _misses = 0;
       if (next.phase.finished) _attemptId = null;
       _set(next);
       if (next.phase.finished) return;
     } catch (error) {
-      if (_closed || id != _attemptId) return;
+      if (!_current(revision)) return;
       if (++_misses >= maxMisses) {
         _set(LoginStep(phase: LoginPhase.failed, error: describeLoginError(error)));
         return;
       }
     }
-    // An answer may have started another poll while this one was in flight.
-    _timer?.cancel();
     _timer = Timer(interval, () => unawaited(_poll()));
   }
 
   /// Replies to a [LoginPhase.prompt], then polls right away.
   Future<void> answer(String value) async {
     final id = _attemptId;
-    if (id == null || _answering) return;
+    if (_closed || id == null || _answering) return;
+    // Polling stays live while the host processes the answer.
+    final revision = _revision;
     _answering = true;
     notifyListeners();
+    Object? failure;
     try {
       await backend.answer(id, value);
     } catch (error) {
-      _answering = false;
-      _set(LoginStep(phase: LoginPhase.failed, error: describeLoginError(error)));
+      failure = error;
+    }
+    if (!_current(revision)) return;
+    _answering = false;
+    if (id != _attemptId) return; // A poll already observed the host finish.
+    _revision++;
+    _timer?.cancel();
+    if (failure != null) {
+      _set(LoginStep(phase: LoginPhase.failed, error: describeLoginError(failure)));
       return;
     }
-    _answering = false;
-    if (_closed) return;
     notifyListeners();
-    _timer?.cancel();
     await _poll();
   }
 

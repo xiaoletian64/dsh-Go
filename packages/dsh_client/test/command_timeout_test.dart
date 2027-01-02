@@ -106,7 +106,7 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
 }
 
 void main() {
-  for (final line in ['/compact', '  /compact  ', '/compact\n']) {
+  for (final line in ['/compact', '  /compact  ', '/compact\n', '/acompact', '/acompact focus']) {
     test('$line survives the ordinary 120 second HTTP deadline', () {
       fakeAsync((async) {
         final http = _SlowHttp(const Duration(seconds: 121));
@@ -130,7 +130,7 @@ void main() {
     });
   }
 
-  for (final line in ['/permission read-only', '/compact-other']) {
+  for (final line in ['/permission read-only', '/compact-other', '/acompact-other', '/acp']) {
     test('$line keeps the ordinary 120 second HTTP deadline', () {
       fakeAsync((async) {
         final http = _SlowHttp(const Duration(seconds: 121));

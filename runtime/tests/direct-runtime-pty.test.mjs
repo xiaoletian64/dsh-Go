@@ -14,6 +14,33 @@ const { Context } = await load('cordis');
 const { LocalSubprocessRuntime } = await load('dsh-subprocess-local');
 const key = Symbol.for('dsh.go.direct');
 
+test('#3898 Direct cannot send guest cwd and argv to a native Linux scope bootstrap', async t => {
+  const ctx = new Context();
+  const previous = globalThis[key];
+  t.after(async () => {
+    if (previous === undefined) delete globalThis[key];
+    else globalThis[key] = previous;
+    await ctx.fiber.dispose();
+  });
+  await ctx.plugin(LocalSubprocessRuntime);
+  const runtime = ctx.subprocess;
+  runtime.internals.platform = 'linux';
+  let probes = 0;
+  runtime.linuxScope.select = () => {
+    probes++;
+    return { kind: 'scope', reason: 'fixture', generation: 1, literalArgv: [] };
+  };
+  delete globalThis[key];
+  assert.equal(runtime.selectContainmentMode('terminal'), 'linux-scope');
+  globalThis[key] = { command() {} };
+  assert.equal(runtime.selectContainmentMode('terminal'), 'fallback');
+  assert.equal(runtime.selectContainmentMode('ordinary'), 'fallback');
+  assert.equal(probes, 1);
+  assert.equal(runtime.fallbackWarningIssued, true);
+  delete globalThis[key];
+  assert.equal(runtime.selectContainmentMode('ordinary'), 'linux-scope');
+});
+
 for (const direct of [false, true]) test(`native PTY preserves argv and cwd with Direct=${direct}`, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'direct-native-pty-'));
   const rootfs = join(root, 'rootfs');

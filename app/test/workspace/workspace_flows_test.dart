@@ -6,13 +6,17 @@
 import 'dart:async';
 import 'dart:ui' show Tristate;
 
+import 'package:dsh_app/desktop/platform.dart';
+import 'package:dsh_app/state/agent_backend_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/drawer_view_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/common/breadcrumb_row.dart';
 import 'package:dsh_app/ui/common/list_page_row.dart';
 import 'package:dsh_app/ui/common/search_capsule.dart';
+import 'package:dsh_app/ui/shell/drawer/agent_session_list.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
@@ -113,6 +117,80 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('drawer', () {
+    testWidgets('phone project view groups and collapses rows, then returns to all chats', (tester) async {
+      final container = await _pump(
+        tester,
+        HomeShell(chatBuilder: (_) => const SizedBox.expand(), initiallyOpen: true),
+        _live(sampleWorkspaceHost()),
+      );
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      expect(container.read(workspacePrefsProvider).byProject, isTrue);
+      expect(find.text('其他对话'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-1')));
+      await _settle(tester);
+      expect(container.read(workspacePrefsProvider).collapsed, {'ws-1'});
+      expect(_titles(tester), contains('写一篇 proot 入门'));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('全部对话'));
+      await _settle(tester);
+      expect(container.read(workspacePrefsProvider).byProject, isFalse);
+      expect(_titles(tester), hasLength(6));
+    });
+
+    testWidgets('project tree follows registered parents and can switch back to flat projects', (tester) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/work', title: 'Root')
+        ..seedWorkspace('/work/app', title: 'App')
+        ..seedWorkspace('/work/app/docs/', title: 'Docs', sessionIds: ['guide'])
+        ..seedWorkspace('/work/apple', title: 'Apple', sessionIds: ['fruit'])
+        ..seedSession('guide', 'Nested guide', sampleNow)
+        ..seedSession('fruit', 'Sibling fruit', sampleNow);
+      final app = await _pump(
+        tester,
+        HomeShell(chatBuilder: (_) => const SizedBox.expand(), initiallyOpen: true),
+        _live(host),
+      );
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目树'));
+      await _settle(tester);
+      expect(tester.getTopLeft(find.text('Root')).dy, lessThan(tester.getTopLeft(find.text('App')).dy));
+      expect(tester.getTopLeft(find.text('Docs')).dx, greaterThan(tester.getTopLeft(find.text('App')).dx));
+      expect(
+        tester.getTopLeft(find.text('Nested guide')).dx,
+        greaterThan(tester.getTopLeft(find.text('Sibling fruit')).dx),
+      );
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-2')));
+      await _settle(tester);
+      expect(find.text('Docs'), findsNothing);
+      expect(_titles(tester), ['Sibling fruit']);
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-1')));
+      await _settle(tester);
+      expect(find.text('Apple'), findsNothing);
+      expect(_titles(tester), isEmpty);
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-1')));
+      await _settle(tester);
+      expect(_titles(tester), ['Sibling fruit'], reason: 'keep the previous child collapse');
+      final prefs = WorkspacePrefs.fromJson(app.read(workspacePrefsProvider).toJson());
+      expect(prefs.toJson()['nestedProjects'], isTrue);
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      expect(_titles(tester), contains('Nested guide'));
+      expect(app.read(workspacePrefsProvider).byProject, isTrue);
+    });
+
+    testWidgets('a pinned workspace and a manual group keep Manage visible on a phone', (tester) async {
+      await _pump(
+        tester,
+        HomeShell(chatBuilder: (_) => const SizedBox.expand(), initiallyOpen: true),
+        workspaceOverrides(sampleWorkspaceHost()),
+      );
+      await _openSwitcher(tester);
+      expect(find.text('管理工作区').hitTestable(), findsOneWidget);
+    });
+
     testWidgets('the switcher filters the list; 全部对话 shows everything again', (tester) async {
       final host = sampleWorkspaceHost();
       final container = await _pump(
@@ -193,6 +271,35 @@ void main() {
       await _settle(tester);
       expect(container.read(workspacePrefsProvider).selected, 'ws-2');
       expect(find.byType(WorkspaceSheet), findsNothing);
+    });
+
+    testWidgets('switcher can find a workspace inside a closed group by any parent', (tester) async {
+      final host = sampleWorkspaceHost()
+        ..seedWorkspace('/root/code/site')
+        ..seedWorkspace('/root/code/tools');
+      final prefs = WorkspacePrefs.fromJson({
+        'groups': {'ws-1': 'Child'},
+        'groupParents': {
+          'ws-1': ['Studio/Core'],
+        },
+        'collapsedGroups': ['["Studio/Core"]'],
+      });
+      await _pump(tester, Scaffold(body: WorkspaceSwitcher(onManage: () {})), workspaceOverrides(host, prefs: prefs));
+      await _openSwitcher(tester);
+      expect(find.text('Studio/Core'), findsOneWidget);
+      expect(find.widgetWithText(ListPageRow, 'notes'), findsNothing);
+      for (final query in ['studio', 'child', 'notes']) {
+        await tester.enterText(find.byType(SearchCapsule), query);
+        await tester.pump();
+        expect(find.text('Studio/Core › Child'), findsOneWidget);
+        expect(find.widgetWithText(ListPageRow, 'notes'), findsOneWidget);
+      }
+      await tester.enterText(find.byType(SearchCapsule), '');
+      await tester.pump();
+      expect(find.widgetWithText(ListPageRow, 'notes'), findsNothing);
+      await tester.tap(find.text('Studio/Core'));
+      await _settle(tester);
+      expect(find.widgetWithText(ListPageRow, 'notes'), findsOneWidget);
     });
 
     testWidgets('switcher clears a miss above the keyboard and still opens management', (tester) async {
@@ -366,6 +473,96 @@ void main() {
   });
 
   group('管理工作区', () {
+    testWidgets('manual groups nest explicitly, collapse independently and keep slash names intact', (tester) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/repo/docs')
+        ..seedWorkspace('/repo/mobile')
+        ..seedWorkspace('/repo/wiki');
+      final container = await _pump(tester, const WorkspacesPage(), _live(host));
+      final prefs = container.read(workspacePrefsProvider.notifier);
+      await prefs.setGroup('ws-1', 'Work/Personal');
+      await _settle(tester);
+      await tester.tap(find.text('mobile'));
+      await _settle(tester);
+      await tester.tap(find.text('分组'));
+      await _settle(tester);
+      await tester.tap(find.byTooltip('新建子组'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Clients');
+      await tester.tap(find.text('创建'));
+      await _settle(tester);
+      Navigator.of(tester.element(find.text('分组'))).pop();
+      await _settle(tester);
+
+      expect(find.text('Work/Personal'), findsOneWidget);
+      expect(find.text('Clients'), findsOneWidget);
+      expect(find.text('mobile'), findsOneWidget);
+      await tester.tap(find.text('Clients'));
+      await _settle(tester);
+      expect(find.text('mobile'), findsNothing);
+      expect(find.text('docs'), findsOneWidget);
+      await tester.tap(find.text('Work/Personal'));
+      await _settle(tester);
+      expect(find.text('Clients'), findsNothing);
+      expect(find.text('docs'), findsNothing);
+      expect(find.text('wiki'), findsOneWidget);
+      await tester.tap(find.text('Work/Personal'));
+      await _settle(tester);
+      expect(find.text('Clients'), findsOneWidget);
+      expect(find.text('mobile'), findsNothing);
+      await tester.tap(find.text('Clients'));
+      await _settle(tester);
+      expect(find.text('mobile'), findsOneWidget);
+    });
+
+    testWidgets('dragging one workspace only reorders its manual group on this phone', (tester) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/repo/docs')
+        ..seedWorkspace('/repo/mobile')
+        ..seedWorkspace('/repo/wiki');
+      final container = await _pump(tester, const WorkspacesPage(), _live(host));
+      final prefs = container.read(workspacePrefsProvider.notifier);
+      await prefs.setGroup('ws-1', 'Work');
+      await prefs.setGroup('ws-2', 'Work');
+      await _settle(tester);
+      final handle = find.byKey(const ValueKey('workspace-order-ws-2'));
+      final gap = tester.getTopLeft(find.text('docs')).dy - tester.getTopLeft(find.text('mobile')).dy;
+      final drag = await tester.startGesture(tester.getCenter(handle));
+      await tester.pump(const Duration(milliseconds: 100));
+      for (var i = 0; i < 12; i++) {
+        await drag.moveBy(Offset(0, gap / 12));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await drag.up();
+      await _settle(tester);
+      expect(container.read(workspacePrefsProvider).groupOrder, ['ws-1', 'ws-2']);
+      expect(tester.getTopLeft(find.text('docs')).dy, lessThan(tester.getTopLeft(find.text('mobile')).dy));
+      expect(host.workspaces.map((w) => w['title']), ['wiki', 'mobile', 'docs']);
+      expect(container.read(workspacePrefsProvider).groups, {'ws-1': 'Work', 'ws-2': 'Work'});
+    });
+
+    testWidgets('folder view collapses nested workspace paths without changing manual groups', (tester) async {
+      final host = FakeWorkspaceHost();
+      host.seedWorkspace('/work/apps/mobile');
+      host.seedWorkspace('/work/core');
+      host.seedWorkspace('/other/wiki');
+      final container = await _pump(tester, const WorkspacesPage(), _live(host));
+      final before = container.read(workspacePrefsProvider).toJson();
+      await tester.tap(find.byTooltip('按目录查看'));
+      await _settle(tester);
+      expect(find.text('/work/apps'), findsOneWidget);
+      await tester.tap(find.text('/work'));
+      await _settle(tester);
+      expect(find.text('/work/apps'), findsNothing);
+      expect(find.text('mobile'), findsNothing);
+      expect(find.text('wiki'), findsOneWidget);
+      await tester.tap(find.byTooltip('按分组查看'));
+      await _settle(tester);
+      expect(find.text('mobile'), findsOneWidget);
+      expect(container.read(workspacePrefsProvider).toJson(), before);
+    });
+
     testWidgets('rename (with a clash), pin, group, remove with confirmation', (tester) async {
       final host = sampleWorkspaceHost();
       final container = await _pump(tester, const WorkspacesPage(), _live(host));
@@ -460,6 +657,27 @@ void main() {
   });
 
   group('remote hosts', () {
+    testWidgets('enter path explains drive roots and never looks up a path on a replacement host', (tester) async {
+      final first = sampleWorkspaceHost();
+      final second = sampleWorkspaceHost();
+      const sheet = DirectoryLocationsSheet(title: '目录', confirmLabel: '添加');
+      await _pump(
+        tester,
+        sheet,
+        workspaceOverrides(first, connection: workspaceHost(first, local: false, workingDirectory: 'D:/work')),
+      );
+      await tester.tap(find.text('输入路径'));
+      await _settle(tester);
+      expect(tester.widget<TextField>(find.byType(TextField)).decoration?.hintText, 'D:/work');
+      expect(find.textContaining('输入 D:/'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'D:/private');
+      await _pump(tester, sheet, workspaceOverrides(second, connection: workspaceHost(second, local: false)));
+      await tester.tap(find.text('前往'));
+      await _settle(tester);
+      expect(first.argsOf('directoryPicker/list'), isEmpty);
+      expect(second.argsOf('directoryPicker/list'), isEmpty);
+    });
+
     List<Override> relayOverrides(FakeWorkspaceHost host) => workspaceOverrides(
       host,
       connection: HostConnection(
@@ -469,6 +687,59 @@ void main() {
         hostId: 'remote',
       ),
     );
+
+    for (final supported in [true, false]) {
+      testWidgets('a missing typed child needs explicit confirmation and parent support ($supported)', (tester) async {
+        final host = FakeWorkspaceHost(folders: ['/root/code'])..createByPath['/root/code'] = supported;
+        await _pump(
+          tester,
+          Builder(
+            builder: (context) => TextButton(onPressed: () => addWorkspace(context), child: const Text('open')),
+          ),
+          [
+            ...relayOverrides(host),
+            activeHostProvider.overrideWith(() => _FixedHost(const HostRef.relay('remote'))),
+          ],
+        );
+        await tester.tap(find.text('open'));
+        await _settle(tester);
+        await tester.tap(find.text('输入路径'));
+        await _settle(tester);
+        await tester.enterText(find.byType(TextField), '/root/code/new-app');
+        await tester.tap(find.text('前往'));
+        await _settle(tester);
+        expect(host.argsOf('workspace/create'), isEmpty);
+        expect(host.argsOf('directoryPicker/createDirectory'), isEmpty);
+        final create = find.text('创建「new-app」');
+        expect(create, supported ? findsOneWidget : findsNothing);
+        // Retrying must use the new listing, even when the parent was
+        // initially read-only or the previous error was a different object.
+        host.createByPath['/root/code'] = true;
+        await tester.tap(find.text('重试'));
+        await _settle(tester);
+        expect(create, findsOneWidget);
+        expect(host.argsOf('directoryPicker/createDirectory'), isEmpty);
+        await tester.tap(create);
+        await _settle(tester);
+        expect(host.argsOf('directoryPicker/createDirectory').single, {'path': '/root/code', 'name': 'new-app'});
+        expect(host.argsOf('workspace/create'), isEmpty);
+        await tester.tap(find.text('添加「new-app」'));
+        await _settle(tester);
+        expect(host.argsOf('workspace/create').single, {
+          'request': {'path': '/root/code/new-app'},
+        });
+      });
+    }
+
+    testWidgets('remote home prioritizes actual common folders and keeps their host paths', (tester) async {
+      final host = FakeWorkspaceHost(folders: ['/root/Applications', '/root/Documents', '/root/.cache']);
+      await _pump(tester, const DirectoryBrowserPage(), relayOverrides(host));
+      expect(tester.getTopLeft(find.text('Documents')).dy, lessThan(tester.getTopLeft(find.text('Applications')).dy));
+      expect(find.text('Downloads'), findsNothing);
+      await tester.tap(find.text('Documents'));
+      await _settle(tester);
+      expect(host.argsOf('directoryPicker/list').last, {'path': '/root/Documents'});
+    });
 
     testWidgets('Remote creation follows the current listing and never registers a workspace', (tester) async {
       final host = FakeWorkspaceHost(folders: ['/root/code'])
@@ -524,6 +795,333 @@ void main() {
       kind: HostKind.computer,
       hostId: 'paired-mac',
     );
+
+    Widget projectSidebar({VoidCallback? onNewChat}) {
+      final previous = debugDesktop;
+      debugDesktop = true;
+      addTearDown(() => debugDesktop = previous);
+      return Scaffold(
+        body: Column(
+          children: [
+            WorkspaceSwitcher(onManage: () {}),
+            Expanded(
+              child: DrawerSessionList(onClose: () {}, onProjectChat: onNewChat ?? () {}),
+            ),
+          ],
+        ),
+      );
+    }
+
+    List<Override> thisComputerOverrides(FakeWorkspaceHost host) => [
+      ...workspaceOverrides(host, livePrefs: true, connection: thisComputerConnection(host)),
+      activeHostProvider.overrideWith(() => _FixedHost(HostRef.thisComputer)),
+    ];
+
+    testWidgets('desktop files new workspace members even without the mobile drawer', (tester) async {
+      final host = FakeWorkspaceHost();
+      final data = host.seedWorkspace('/work/demo', sessionIds: ['old']);
+      host.seedSession('old', 'Older', DateTime.utc(2026));
+      host.seedSession('fresh', 'Newer', DateTime.utc(2026, 2));
+      final container = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      final view = container.read(drawerViewProvider.notifier);
+      final folder = await view.createFolder('Linked');
+      await view.linkWorkspace(folder!, container.read(workspacesProvider).workspaces.single);
+      await _settle(tester);
+      host.push({
+        'type': 'upsert',
+        'workspace': {
+          ...data,
+          'sessionIds': ['old', 'fresh'],
+        },
+      });
+      await _settle(tester);
+      expect(container.read(drawerViewProvider).byId(folder)!.sessionIds, ['fresh']);
+    });
+
+    testWidgets('desktop picker is direct even on a browsable local host, with cancel and typed path', (tester) async {
+      final picker = _installFakeSystemPicker()..queue.addAll([null, r'D:\work\app']);
+      final host = FakeWorkspaceHost(folders: [r'C:\work\app', r'D:\work\app']);
+      final container = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      for (final expected in [0, 1]) {
+        await _openSwitcher(tester);
+        await tester.tap(find.text('添加工作区'));
+        await _settle(tester);
+        expect(host.argsOf('workspace/create'), hasLength(expected));
+      }
+      expect(picker.calls, hasLength(2));
+      expect(container.read(selectedWorkspaceProvider)?.path, r'D:\work\app');
+      expect(find.byKey(const ValueKey('project-chat-ws-1')), findsOneWidget);
+
+      await _openSwitcher(tester);
+      await tester.tap(find.text('输入路径'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), r'C:\work\app\');
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.byType(FilledButton)));
+      await _settle(tester);
+      expect(picker.calls, hasLength(2));
+      expect(host.argsOf('directoryPicker/list'), isEmpty);
+      expect(container.read(selectedWorkspaceProvider)?.path, r'C:\work\app');
+      expect(find.byKey(const ValueKey('project-chat-ws-2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('project-chat-ws-1')), findsOneWidget);
+    });
+
+    testWidgets('a late desktop picker result cannot add a local path to the next connection', (tester) async {
+      final pending = Completer<String?>();
+      final picker = _installFakeSystemPicker()..pending.add(pending);
+      final host = FakeWorkspaceHost(folders: [r'C:\work\app']);
+      final next = FakeWorkspaceHost(folders: [r'C:\work\app']);
+      final sidebar = projectSidebar();
+      await _pump(tester, sidebar, thisComputerOverrides(host));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('添加工作区'));
+      await _settle(tester);
+      expect(picker.calls, hasLength(1));
+      await tester.pumpWidget(
+        goldenApp(home: sidebar, brightness: Brightness.light, overrides: thisComputerOverrides(next)),
+      );
+      await _settle(tester);
+      pending.complete(r'C:\work\app');
+      await _settle(tester);
+      expect(host.argsOf('workspace/create'), isEmpty);
+      expect(next.argsOf('workspace/create'), isEmpty);
+    });
+
+    testWidgets('desktop paired host still browses its own directories', (tester) async {
+      final picker = _installFakeSystemPicker();
+      final host = FakeWorkspaceHost(home: '/Users/me', folders: ['/Users/me/code']);
+      await _pump(tester, projectSidebar(), [
+        ...workspaceOverrides(host, livePrefs: true, connection: pairedComputerConnection(host)),
+        activeHostProvider.overrideWith(() => _FixedHost(const HostRef.computer('paired-mac'))),
+      ]);
+      await _openSwitcher(tester);
+      await tester.tap(find.text('添加工作区'));
+      await _settle(tester);
+      await tester.tap(find.text('主目录'));
+      await _settle(tester);
+      expect(find.text('code'), findsOneWidget);
+      expect(host.argsOf('directoryPicker/list'), isNotEmpty);
+      expect(picker.calls, isEmpty);
+    });
+
+    testWidgets('desktop project plus targets that project without hiding siblings or reopening collapsed ones', (
+      tester,
+    ) async {
+      final host = sampleWorkspaceHost();
+      var opened = 0;
+      final container = await _pump(tester, projectSidebar(onNewChat: () => opened++), thisComputerOverrides(host));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      expect(find.text('其他对话'), findsOneWidget);
+      await tester.tap(find.text('notes'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('project-chat-ws-2')));
+      await _settle(tester);
+      expect(opened, 1);
+      await container.read(sessionsProvider.notifier).create();
+      expect(host.argsOf('session/create').last, {
+        'request': {'workspaceId': 'ws-2'},
+      });
+      expect(container.read(workspacePrefsProvider).collapsed, {'ws-1'});
+      expect(_titles(tester), containsAll(['修复登录按钮重复提交', '写一篇 proot 入门']));
+      await tester.tap(find.text('修复登录按钮重复提交'));
+      await _settle(tester);
+      expect(container.read(currentSessionProvider), 's1');
+      await _openSwitcher(tester);
+      await tester.tap(find.text('全部对话'));
+      await _settle(tester);
+      expect(container.read(workspacePrefsProvider).byProject, isFalse);
+      expect(find.text('其他对话'), findsNothing);
+    });
+
+    testWidgets('collapsing a desktop project deselects its rows and keeps them out of select all', (tester) async {
+      final host = sampleWorkspaceHost();
+      final container = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      container.read(drawerSelectionProvider.notifier)
+        ..start('s1')
+        ..toggle('s3');
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('project-chat-ws-2')), findsNothing);
+      await tester.tap(find.text('dsh-app'));
+      await _settle(tester);
+      expect(container.read(drawerSelectionProvider), {'s3'});
+      expect(_titles(tester), isNot(contains('修复登录按钮重复提交')));
+      final prefs = WorkspacePrefs.fromJson(container.read(workspacePrefsProvider).toJson());
+      expect(prefs.byProject, isTrue);
+      expect(prefs.collapsed, {'ws-3'});
+      final blocks = drawerBlocks(
+        sessions: container.read(drawerScopeProvider)!.sessions,
+        projects: container.read(drawerProjectsProvider),
+        collapsedProjects: prefs.collapsed,
+        pinnedIds: const ['s1'],
+        view: container.read(drawerViewProvider),
+        filter: DrawerFilter.all,
+        pending: const {},
+        unread: const {},
+        createdAt: const {},
+        now: DateTime(2026, 10, 24),
+      );
+      expect(drawerSelectableIds(blocks), unorderedEquals(['s3', 's5']));
+    });
+
+    testWidgets('desktop project paths only pick up unindexed cold sessions and retain them after opening', (
+      tester,
+    ) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/root/workspace', sessionIds: ['member'])
+        ..seedSession('member', 'Member', sampleNow)
+        ..seedSession('old', 'Unattached', sampleNow)
+        ..seedSession('external', 'From desktop', sampleNow);
+      final external = host.sessions.last;
+      final projection = external.remove('projections');
+      final container = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('session-external')), findsOneWidget);
+      // Opening a cold session activates projections before the registry catches up.
+      external['projections'] = projection;
+      external['agentAvailable'] = true;
+      await container.read(sessionsProvider.notifier).refresh();
+      await _settle(tester);
+      expect(_titles(tester), containsAll(['Member', 'Unattached', 'From desktop']));
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-1')));
+      await _settle(tester);
+      expect(_titles(tester), ['Unattached']);
+    });
+
+    testWidgets('pinning a project does not move a shared chat out of its first Host project', (tester) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/root/a', sessionIds: ['shared'])
+        ..seedWorkspace('/root/b', sessionIds: ['shared'])
+        ..seedSession('shared', 'Shared', sampleNow);
+      final container = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      final prefs = container.read(workspacePrefsProvider.notifier);
+      await prefs.showProjects();
+      await _settle(tester);
+      expect(_titles(tester), ['Shared']);
+      // The Host lists B first. The drawer can reorder A before it locally.
+      await prefs.toggleProject('ws-2');
+      await _settle(tester);
+      expect(_titles(tester), isEmpty);
+      await prefs.setPinned('ws-1', true);
+      await _settle(tester);
+      expect(_titles(tester), isEmpty);
+      await prefs.toggleProject('ws-2');
+      await _settle(tester);
+      expect(_titles(tester), ['Shared']);
+    });
+
+    testWidgets('project tree collapse removes hidden selections while leaving unrelated chats visible', (
+      tester,
+    ) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace('/work/', title: 'Root')
+        ..seedWorkspace('/work/category/child', title: 'Child', sessionIds: ['child'])
+        ..seedWorkspace('/other', title: 'Other', sessionIds: ['other'])
+        ..seedSession('child', 'Nested', sampleNow)
+        ..seedSession('other', 'Unrelated', sampleNow);
+      final app = await _pump(tester, projectSidebar(), thisComputerOverrides(host));
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目树'));
+      await _settle(tester);
+      app.read(drawerSelectionProvider.notifier)
+        ..start('child')
+        ..toggle('other');
+      await _settle(tester);
+      await tester.tap(find.text('Root'));
+      await _settle(tester);
+      expect(app.read(drawerSelectionProvider), {'other'});
+      expect(drawerSelectableIds(app.read(drawerBlocksProvider(null))!), ['other']);
+      expect(_titles(tester), ['Unrelated']);
+      app.read(drawerSelectionProvider.notifier).end();
+      await app.read(workspacePrefsProvider.notifier).showProjects(startIn: 'ws-2');
+      await _settle(tester);
+      expect(_titles(tester), contains('Nested'));
+      expect(app.read(workspacePrefsProvider).selected, 'ws-2');
+    });
+
+    testWidgets('project tree shares Windows path ownership and collapse with external agents', (tester) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace(r'C:\work', title: 'Root')
+        ..seedWorkspace('c:/WORK/app', title: 'Nested')
+        ..seedWorkspace(r'D:\work\app', title: 'Other');
+      final app = await _pump(tester, projectSidebar(), [
+        ...thisComputerOverrides(host),
+        activeAgentBackendProvider.overrideWithValue('test-backend'),
+        agentBackendsConnectionProvider.overrideWithValue(null),
+        agentSessionRowsProvider(null).overrideWithValue(const [
+          (session: AgentSessionSummary(id: 'a', title: 'Chat A', cwd: 'C:/work/app'), current: false, running: false),
+          (session: AgentSessionSummary(id: 'b', title: 'Chat B', cwd: 'D:/work/app'), current: false, running: false),
+        ]),
+      ]);
+      await _openSwitcher(tester);
+      await tester.tap(find.text('项目树'));
+      await _settle(tester);
+      expect(tester.getTopLeft(find.text('Nested')).dx, greaterThan(tester.getTopLeft(find.text('Root')).dx));
+      await tester.tap(find.text('Root'));
+      await _settle(tester);
+      expect(find.text('Nested'), findsNothing);
+      expect(find.text('Chat A'), findsNothing);
+      expect(find.text('Chat B'), findsOneWidget);
+      await tester.tap(find.text('Root'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('project-chat-ws-2')));
+      await _settle(tester);
+      expect(app.read(workspacePrefsProvider).selected, 'ws-2');
+      expect(app.read(workspacePrefsProvider).toJson()['nestedProjects'], isTrue);
+    });
+
+    testWidgets('desktop external agents keep all project histories when choosing a new chat directory', (
+      tester,
+    ) async {
+      final host = FakeWorkspaceHost()
+        ..seedWorkspace(r'C:\work\app', title: 'app')
+        ..seedWorkspace(r'D:\work\app', title: 'app');
+      final container = await _pump(tester, projectSidebar(), [
+        ...thisComputerOverrides(host),
+        activeAgentBackendProvider.overrideWithValue('test-backend'),
+        agentBackendsConnectionProvider.overrideWithValue(null),
+        agentSessionRowsProvider(null).overrideWithValue(const [
+          (session: AgentSessionSummary(id: 'a', title: 'Chat A', cwd: 'C:/work/app'), current: false, running: false),
+          (session: AgentSessionSummary(id: 'b', title: 'Chat B', cwd: 'D:/work/app'), current: false, running: false),
+        ]),
+      ]);
+      await _openSwitcher(tester);
+      final choices = tester.widgetList<ListPageRow>(
+        find.descendant(of: find.byType(WorkspaceSheet), matching: find.byType(ListPageRow)),
+      );
+      expect(choices.singleWhere((r) => r.title == '项目').meta, '2');
+      expect(choices.where((r) => r.title == 'app').map((r) => r.meta), ['1', '1']);
+      await tester.tap(find.text('项目'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('project-chat-ws-2')));
+      await _settle(tester);
+      expect(container.read(agentNewChatCwdProvider), r'D:\work\app');
+      expect(find.text(r'C:\work\app'), findsOneWidget);
+      expect(find.text(r'D:\work\app'), findsOneWidget);
+      expect(find.text('Chat A'), findsOneWidget);
+      expect(find.text('Chat B'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('project-header-ws-1')));
+      await _settle(tester);
+      expect(find.text('Chat A'), findsNothing);
+      expect(find.text('Chat B'), findsOneWidget);
+    });
+
+    test('project membership precedes path; full Windows paths distinguish same-named folders', () {
+      const c = Workspace(workspaceId: 'c', path: r'C:\work\app', title: '', sessionIds: ['claimed']);
+      const d = Workspace(workspaceId: 'd', path: r'D:\work\app', title: '', sessionIds: []);
+      const paths = {'claimed': 'D:/work/app', 'matching': 'd:/WORK/app/', 'unknown': r'E:\work\app'};
+      final groups = projectRows([c, d], paths.keys.toList(), sessionId: (id) => id, cwd: (id) => paths[id]);
+      expect(workspaceTitle(c), 'app');
+      expect(groups[c], ['claimed']);
+      expect(groups[d], ['matching']);
+      expect(groups[null], ['unknown']);
+      expect(projectRows([c, d], paths.keys.toList(), cwd: (id) => paths[id])[d], ['claimed', 'matching']);
+    });
 
     testWidgets('this computer falls back to the system folder picker on pickerUnavailable and retries after cancel', (
       tester,

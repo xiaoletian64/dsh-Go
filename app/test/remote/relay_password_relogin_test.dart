@@ -67,7 +67,12 @@ Future<void> _frames(WidgetTester tester) async {
 // Exercise the real screen, sheet, account controller and server selection.
 // Remote authentication and link status/retry are controlled seams; this is
 // a login UI regression, not a transport or credential-expiry reproduction.
-Future<_Fixture> _openFailedHost(WidgetTester tester, {String? provider = 'password', String? server = _server}) async {
+Future<_Fixture> _openHost(
+  WidgetTester tester, {
+  String? provider = 'password',
+  String? server = _server,
+  HostLinkStatus link = const HostLinkStatus(HostLinkPhase.failed, error: _expired),
+}) async {
   SharedPreferences.setMockInitialValues({RelayServerController.prefsKey: ?server});
   usePhoneSurface(tester);
   final opened = <Uri>[];
@@ -78,8 +83,7 @@ Future<_Fixture> _openFailedHost(WidgetTester tester, {String? provider = 'passw
       brightness: Brightness.light,
       overrides: [
         secretStoreProvider.overrideWithValue(MemorySecretStore()),
-        hostLinkStatusProvider(_host)
-            .overrideWith((ref) => Stream.value(const HostLinkStatus(HostLinkPhase.failed, error: _expired))),
+        hostLinkStatusProvider(_host).overrideWith((ref) => Stream.value(link)),
         remoteConnectionProvider(_host).overrideWith(() => _RetryConnection(retries)),
         relayBackendProvider.overrideWith((ref) {
           // The real backend has a new identity after every server change,
@@ -103,7 +107,7 @@ Future<_Fixture> _openFailedHost(WidgetTester tester, {String? provider = 'passw
   expect(container.read(relayServerProvider), server);
   container.read(activeHostProvider.notifier).select(_host);
   await _frames(tester);
-  expect(container.read(hostLinkStatusProvider(_host)).value?.error, _expired);
+  expect(container.read(hostLinkStatusProvider(_host)).value, link);
   expect(container.read(relayAccountProvider).value?.signedIn, isTrue);
   return _Fixture(container, opened, retries);
 }
@@ -128,7 +132,7 @@ Future<void> _submit(WidgetTester tester) async {
 void main() {
   for (final server in [_server, null]) {
     testWidgets('password relogin at $server opens email and retries after success', (tester) async {
-      final f = await _openFailedHost(tester, server: server);
+      final f = await _openHost(tester, server: server);
       final backend = f.backend;
       await _openPasswordSheet(tester, server: server ?? defaultRelayServer);
       expect(backend.loginProviderIds, isEmpty);
@@ -142,11 +146,10 @@ void main() {
   }
 
   testWidgets('closing the password sheet does not retry the signed-in account', (tester) async {
-    final f = await _openFailedHost(tester);
+    final f = await _openHost(tester);
     final backend = f.backend;
     await _openPasswordSheet(tester);
-    final close = find.descendant(of: find.byType(SelfHostedLoginSheet), matching: find.byTooltip('关闭'));
-    await tester.tap(close);
+    await tester.tapAt(const Offset(20, 20));
     await _frames(tester);
     expect(find.byType(SelfHostedLoginSheet), findsNothing);
     expect(backend.passwordLogins, isEmpty);
@@ -155,7 +158,7 @@ void main() {
   });
 
   testWidgets('choosing the server alone is not a successful password relogin', (tester) async {
-    final f = await _openFailedHost(tester);
+    final f = await _openHost(tester);
     final backend = f.backend;
     await _openPasswordSheet(tester);
     await tester.tap(find.widgetWithText(TextButton, '使用此服务器'));
@@ -167,7 +170,7 @@ void main() {
   });
 
   testWidgets('password rejection stays visible without retrying', (tester) async {
-    final f = await _openFailedHost(tester);
+    final f = await _openHost(tester);
     final backend = f.backend..passwordError = const HostLinkError(HostLinkErrorKind.notLoggedIn, '测试密码错误');
     await _openPasswordSheet(tester);
     await _submit(tester);
@@ -178,7 +181,7 @@ void main() {
   });
 
   testWidgets('password completion after switching host does not reconnect it', (tester) async {
-    final f = await _openFailedHost(tester);
+    final f = await _openHost(tester);
     final gate = Completer<void>();
     addTearDown(() {
       if (!gate.isCompleted) gate.complete();
@@ -197,7 +200,7 @@ void main() {
   });
 
   testWidgets('late password completion cannot retry a replacement server owner', (tester) async {
-    final f = await _openFailedHost(tester);
+    final f = await _openHost(tester);
     final gate = Completer<void>();
     addTearDown(() {
       if (!gate.isCompleted) gate.complete();
@@ -223,9 +226,86 @@ void main() {
     expect(current.passwordLogins, isEmpty);
   });
 
+  testWidgets('an expired account leaves a healthy relay connected during email sign-in', (tester) async {
+    final f = await _openHost(tester, link: const HostLinkStatus(HostLinkPhase.connected));
+    f.backend
+      ..user = null
+      ..listError = _expired;
+    await f.container.read(relayAccountProvider.notifier).refresh();
+    await _frames(tester);
+    expect(f.container.read(relayAccountProvider).value?.signedIn, isFalse);
+    expect(find.textContaining('已连接'), findsWidgets);
+    expect(find.text(_expired.message), findsOneWidget);
+    f.backend.listError = null;
+    await _openPasswordSheet(tester);
+    await _submit(tester);
+    expect(f.container.read(relayAccountProvider).value?.signedIn, isTrue);
+    expect(find.text(_expired.message), findsNothing);
+    expect(f.retries, isEmpty);
+  });
+
+  testWidgets('password relogin still uses email after the expired credentials are cleared', (tester) async {
+    final f = await _openHost(tester);
+    f.backend.user = null;
+    final account = f.container.read(relayAccountProvider.notifier);
+    await account.recheck();
+    await account.recheck();
+    await _frames(tester);
+    expect(f.container.read(relayAccountProvider).value?.signedIn, isFalse);
+    await _openPasswordSheet(tester);
+    expect(f.opened, isEmpty);
+    await _submit(tester);
+    expect(f.retries, [_host]);
+  });
+
+  testWidgets('a second tap cannot reconnect before browser authorization completes', (tester) async {
+    final f = await _openHost(tester, provider: 'github');
+    for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(find.text('重新登录'));
+      await tester.tap(find.text('重新登录'));
+      await _frames(tester);
+    }
+    expect(f.opened, hasLength(1));
+    expect(f.retries, isEmpty);
+    f.backend.pendingLogin!.complete(sampleRelayUser);
+    await _frames(tester);
+    expect(f.retries, [_host]);
+  });
+
+  for (final outcome in ['failure', 'cancel', 'host switch', 'server switch']) {
+    testWidgets('browser relogin after $outcome cannot retry the old host', (tester) async {
+      final f = await _openHost(tester, provider: 'github');
+      final backend = f.backend;
+      await tester.ensureVisible(find.text('重新登录'));
+      await tester.tap(find.text('重新登录'));
+      await _frames(tester);
+      expect(f.opened, hasLength(1));
+      switch (outcome) {
+        case 'failure':
+          backend.pendingLogin!.completeError(_expired);
+        case 'cancel':
+          f.container.read(relayAccountProvider.notifier).cancelLogin();
+        case 'host switch':
+          f.container.read(activeHostProvider.notifier).select(HostRef.local);
+          await _frames(tester);
+          backend.pendingLogin!.complete(sampleRelayUser);
+        case 'server switch':
+          final servers = f.container.read(relayServerProvider.notifier);
+          await servers.useServer('https://other.example.com');
+          await _frames(tester);
+          await servers.useServer(_server);
+          await _frames(tester);
+          expect(f.backend, isNot(same(backend)));
+      }
+      await _frames(tester);
+      expect(f.container.read(relayAccountProvider).value?.signedIn, isTrue);
+      expect(f.retries, isEmpty);
+    });
+  }
+
   for (final (provider, server) in [('github', _server), (null, _server), ('github', null)]) {
     testWidgets('browser relogin stays available for $provider at $server', (tester) async {
-      final f = await _openFailedHost(tester, provider: provider, server: server);
+      final f = await _openHost(tester, provider: provider, server: server);
       final backend = f.backend;
       await tester.ensureVisible(find.text('重新登录'));
       await tester.tap(find.text('重新登录'));

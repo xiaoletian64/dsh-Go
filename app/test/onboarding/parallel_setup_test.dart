@@ -156,8 +156,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('slim-continue')));
       await frames(tester);
       expect(find.text('哪些用不上？'), findsOneWidget);
-      // Nothing ticked yet: nothing to put away.
-      expect(tester.widget<FilledButton>(find.byKey(const ValueKey('access-primary'))).onPressed, isNull);
+      expect(find.widgetWithText(FilledButton, '继续'), findsOneWidget);
 
       // 返回 comes back to the choice, 精简 still chosen.
       await tester.tap(find.widgetWithText(TextButton, '返回'));
@@ -167,12 +166,18 @@ void main() {
       await frames(tester);
 
       await tester.tap(find.byKey(const ValueKey('slim-feature-tavern')));
+      await tester.tap(find.byKey(const ValueKey('slim-feature-botMode')));
       await tester.tap(find.byKey(const ValueKey('slim-feature-community')));
       await frames(tester, 3);
+      expect(find.widgetWithText(FilledButton, '收起所选'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('access-primary')));
       await frames(tester);
       expect(find.byType(AppearanceStepPage), findsOneWidget);
-      expect(rig.container.read(slimModeProvider).hidden, {SlimFeature.tavern, SlimFeature.community});
+      expect(rig.container.read(slimModeProvider).hidden, {
+        SlimFeature.tavern,
+        SlimFeature.botMode,
+        SlimFeature.community,
+      });
       expect(rig.prefs.setupStep, SetupStep.appearance);
     });
 

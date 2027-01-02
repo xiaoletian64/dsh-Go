@@ -93,7 +93,7 @@ test('Responses -> OpenAI Chat / Anthropic / Gemini request mapping covers tools
   assert.deepEqual(chat.stream_options, { include_usage: true });
   assert.equal(chat.max_completion_tokens, 1024);
   assert.equal(chat.parallel_tool_calls, false);
-  assert.equal(chat.tools.length, 1);
+  assert.deepEqual(chat.tools.map(t => t.function.name), ['read_file', 'internal_patch']);
   assert.equal(chat.tools[0].function.name, 'read_file');
   assert.deepEqual(chat.tool_choice, { type: 'function', function: { name: 'read_file' } });
   assert.equal(chat.messages[0].role, 'system');
@@ -126,7 +126,7 @@ test('Responses -> OpenAI Chat / Anthropic / Gemini request mapping covers tools
   assert.ok(anth.max_tokens > 16384, 'Anthropic max_tokens must exceed thinking budget_tokens');
   assert.equal(anth.temperature, undefined, 'temperature must be stripped when thinking is enabled');
   assert.deepEqual(anth.tool_choice, { type: 'tool', name: 'read_file', disable_parallel_tool_use: true });
-  assert.equal(anth.tools.length, 1);
+  assert.deepEqual(anth.tools.map(t => t.name), ['read_file', 'internal_patch']);
   assert.equal(anth.messages[0].content[1].source.type, 'base64');
   assert.equal(anth.messages[1].role, 'assistant');
   assert.equal(anth.messages[1].content.length, 2);
@@ -244,6 +244,75 @@ test('Anthropic -> OpenAI Chat / Responses / Gemini strips cache_control, thinki
   assert.equal(resp.tool_choice, 'required');
   assert.equal(resp.input.some(i => i.type === 'function_call' && i.call_id === 'toolu_1'), true);
   assert.equal(resp.input.some(i => i.type === 'function_call_output' && i.output === '[Error] permission denied'), true);
+});
+
+test('Gemini thinking levels reach Responses and opted-in Chat routes only as supported efforts', () => {
+  const request = thinkingConfig => ({
+    contents: [{ role: 'user', parts: [{ text: 'Explain' }] }],
+    generationConfig: { thinkingConfig },
+  });
+  for (const effort of ['minimal', 'low', 'medium', 'high']) {
+    const body = request({ thinkingLevel: effort.toUpperCase() });
+    assert.deepEqual(translateRequest('gemini', 'responses', body).body.reasoning, { effort });
+    assert.equal(translateRequest('gemini', 'openai', body, { passReasoningEffort: true }).body.reasoning_effort, effort);
+    assert.equal(translateRequest('gemini', 'openai', body).body.reasoning_effort, undefined);
+  }
+  const snake = { generation_config: { thinking_config: { thinking_level: 'medium' } } };
+  assert.deepEqual(translateRequest('gemini', 'responses', snake).body.reasoning, { effort: 'medium' });
+  assert.equal(translateRequest('gemini', 'responses', request({ thinkingLevel: 'AUTO' })).body.reasoning, undefined);
+  const budget = request({ thinkingBudget: 2048, thinkingLevel: 'HIGH' });
+  assert.deepEqual(translateRequest('gemini', 'responses', budget).body.reasoning, { effort: 'low' });
+});
+
+test('Gemini functionResponse from either model or user reaches each tool result encoder', () => {
+  for (const role of ['model', 'user']) {
+    const input = { contents: [
+      { role: 'user', parts: [{ text: 'Read once' }] },
+      { role: 'model', parts: [{ functionCall: { id: 'c1', name: 'read_file', args: {} } }] },
+      { role, parts: [{ functionResponse: { id: 'c1', name: 'read_file', response: { output: 'MARKER_OK' } } }] },
+    ] };
+    const chat = translateRequest('gemini', 'openai', input).body;
+    assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant', 'tool']);
+    assert.deepEqual(chat.messages[2], { role: 'tool', tool_call_id: 'c1', content: '{"output":"MARKER_OK"}' });
+    const messages = translateRequest('gemini', 'anthropic', input).body.messages;
+    assert.equal(messages.at(-1).role, 'user');
+    assert.equal(messages.at(-1).content[0].tool_use_id, 'c1');
+    const responses = translateRequest('gemini', 'responses', input).body;
+    assert.deepEqual(responses.input.at(-1), { type: 'function_call_output', call_id: 'c1', output: '{"output":"MARKER_OK"}' });
+  }
+});
+
+test('Gemini mixed model parts keep the call, paired results and following assistant text in order', () => {
+  const input = { contents: [{ role: 'model', parts: [
+    { functionCall: { id: 'one', name: 'read', args: {} } },
+    { functionCall: { id: 'two', name: 'read', args: {} } },
+    { functionResponse: { id: 'one', name: 'read', response: { result: 'ok' } } },
+    { functionResponse: { name: 'read', response: { error: 'missing' } } },
+    { text: 'One file found' },
+  ] }] };
+  const { messages } = translateRequest('gemini', 'openai', input).body;
+  assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'tool', 'assistant']);
+  assert.deepEqual(messages.slice(1), [
+    { role: 'tool', tool_call_id: 'one', content: 'ok' },
+    { role: 'tool', tool_call_id: 'two', content: '[Error] missing' },
+    { role: 'assistant', content: 'One file found' },
+  ]);
+});
+
+test('a repeated unsigned Gemini call drops a stale signature and unrelated Chat routes never use it', () => {
+  const store = createLruCache(8);
+  const opts = { thoughtSignatureStore: store };
+  const input = { messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'one', name: 'read', input: {} }] }] };
+  store.set('one', 'original');
+  const chat = translateRequest('anthropic', 'openai', input, opts).body;
+  assert.equal(chat.messages[0].tool_calls[0].extra_content, undefined);
+  chat.messages[0].tool_calls[0].extra_content = { google: { thought_signature: 'foreign' } };
+  translateResponse('openai', 'anthropic', { choices: [{ message: chat.messages[0] }] }, opts);
+  assert.equal(store.get('one'), 'original');
+  const parts = [{ functionCall: { id: 'one', name: 'read', args: {} } }];
+  translateResponse('gemini', 'anthropic', { candidates: [{ content: { parts } }] }, opts);
+  const replay = translateRequest('anthropic', 'gemini', input, opts).body;
+  assert.equal(replay.contents[0].parts[0].thoughtSignature, undefined);
 });
 
 test('Gemini thoughtSignature LRU preserves opaque signature across tool-call turns for Anthropic/OpenAI clients', () => {
@@ -618,4 +687,250 @@ test('Anthropic SSE encoder preserves complete JSON when 3 parallel tools finish
   const byName = Object.fromEntries([...tools.values()].map(t => [t.name, JSON.parse(t.json)]));
   assert.deepEqual(byName, { t0: { k: 0 }, t1: { partial: 1 }, t2: { k: 2 } });
   assert.equal(events.find(e => e.type === 'message_delta').delta.stop_reason, 'tool_use');
+});
+
+test('#4549 Gemini results restore DeepSeek tool history without forwarding thought signatures', () => {
+  const input = { contents: [
+    { role: 'model', parts: [
+      { thought: true, text: 'foreign' },
+      { functionCall: { id: 'one', name: 'lookup', args: {} }, thoughtSignature: 'foreign' },
+      { functionResponse: { id: 'one', name: 'lookup', response: { result: 'found' } } },
+    ] },
+    { role: 'model', parts: [{ text: 'done' }] },
+  ] };
+  for (const model of ['deepseek-flash', 'provider/deepseek-chat', 'notdeepseek-chat', 'other']) {
+    const { messages } = translateRequest('gemini', 'openai', input, { model }).body;
+    assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'assistant']);
+    assert.equal(messages[0].reasoning_content, model.includes('deepseek') && !model.startsWith('not') ? '' : undefined);
+    assert.equal(messages[1].tool_call_id, 'one');
+    assert.equal(messages[2].reasoning_content, undefined);
+    assert.equal(JSON.stringify(messages).includes('foreign'), false);
+  }
+});
+
+const customTools = {
+  type: 'additional_tools', role: 'developer',
+  tools: [{
+    type: 'namespace', name: 'tasks',
+    tools: [
+      { type: 'custom', name: 'format', description: 'Format free text' },
+      { type: 'function', name: 'inspect', parameters: { type: 'object', properties: {} } },
+    ],
+  }],
+};
+
+test('#4519 namespaced Responses tools round-trip through Chat JSON and previous_response_id', () => {
+  const input = [customTools, { role: 'user', content: 'Format text' }];
+  const request = {
+    input, tools: [{ type: 'function', name: 'format' }, { type: 'web_search' }],
+    tool_choice: { type: 'custom', name: 'format', namespace: 'tasks' },
+  };
+  const { ir, body } = translateRequest('responses', 'openai', request);
+  const mapped = body.tools.map(t => t.function);
+  assert.deepEqual(mapped.map(t => t.name), ['format', 'tasks__format', 'tasks__inspect']);
+  assert.deepEqual(mapped[1].parameters.required, ['input']);
+  assert.equal(mapped[1].parameters.properties.input.type, 'string');
+  assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'tasks__format' } });
+  const text = '  hello "world"\n一行文字  ';
+  const calls = [
+    { id: 'free', type: 'function', function: { name: 'tasks__format', arguments: JSON.stringify({ input: text }) } },
+    { id: 'json', type: 'function', function: { name: 'tasks__inspect', arguments: '{}' } },
+  ];
+  const responseStore = createLruCache();
+  const chat = { choices: [{ message: { tool_calls: calls } }] };
+  const response = translateResponse('openai', 'responses', chat, {
+    responseTools: ir.responseTools,
+    onResponsesCompleted: ({ responseId, outputItems }) => responseStore.set(responseId, { items: [...input, ...outputItems] }),
+  });
+  const [free, fn] = response.output;
+  assert.equal(free.type, 'custom_tool_call');
+  assert.equal(free.name, 'format');
+  assert.equal(free.namespace, 'tasks');
+  assert.equal(free.input, text);
+  assert.equal(free.call_id, 'free');
+  assert.equal(free.arguments, undefined);
+  assert.equal(fn.type, 'function_call');
+  assert.equal(fn.namespace, 'tasks');
+  assert.equal(fn.name, 'inspect');
+  assert.equal(fn.arguments, '{}');
+  const next = translateRequest('responses', 'openai', {
+    previous_response_id: response.id,
+    input: [
+      { type: 'custom_tool_call_output', call_id: 'free', output: 'formatted' },
+      { type: 'function_call_output', call_id: 'json', output: 'checked' },
+    ],
+  }, { responseStore }).body;
+  assert.deepEqual(next.messages[1].tool_calls, calls);
+  assert.deepEqual(next.messages.slice(2), [
+    { role: 'tool', tool_call_id: 'free', content: 'formatted' },
+    { role: 'tool', tool_call_id: 'json', content: 'checked' },
+  ]);
+});
+
+test('#4519 fragmented Chat wrappers become raw Responses custom input only for declared calls', () => {
+  const { ir } = translateRequest('responses', 'openai', { input: [customTools] });
+  const text = 'line 1\n"quoted"\\end';
+  const args = JSON.stringify({ input: text });
+  const call = (index, name, id, part) => ({ index, id, function: { name, arguments: part } });
+  const raw = [
+    { tool_calls: [call(0, 'tasks__format', 'call-a', args.slice(0, 11)), call(1, 'other', 'call-b', '{')] },
+    { tool_calls: [call(1, undefined, undefined, '}'), call(0, undefined, undefined, args.slice(11))] },
+  ].map(delta => 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n').join('') + 'data: [DONE]\n\n';
+  const events = runFragmentedStream('openai', 'responses', raw, { responseTools: ir.responseTools }, 1).map(f => JSON.parse(f.data));
+  const added = events.find(e => e.type === 'response.output_item.added' && e.output_index === 0);
+  assert.equal(added.item.type, 'custom_tool_call');
+  assert.equal(added.item.namespace, 'tasks');
+  assert.equal(added.item.input, '');
+  const chunks = events.filter(e => e.type === 'response.custom_tool_call_input.delta');
+  assert.equal(chunks.map(e => e.delta).join(''), text);
+  assert.equal(chunks[0].item_id, added.item.id);
+  assert.equal(events.find(e => e.type === 'response.custom_tool_call_input.done').input, text);
+  assert.equal(events.some(e => e.type === 'response.function_call_arguments.delta' && e.output_index === 0), false);
+  const [custom, ordinary] = events.at(-1).response.output;
+  assert.equal(custom.input, text);
+  assert.equal(custom.call_id, 'call-a');
+  assert.equal(ordinary.type, 'function_call');
+  assert.equal(ordinary.arguments, '{}');
+});
+
+test('#4519 malformed tool names do not break valid Responses declarations', () => {
+  const { body } = translateRequest('responses', 'openai', {
+    input: [customTools], tools: [
+      { type: 'custom', name: 42 },
+      { type: 'namespace', name: {}, tools: [{ type: 'function', name: 'unused' }] },
+    ],
+  });
+  assert.deepEqual(body.tools.map(t => t.function.name), ['tasks__format', 'tasks__inspect']);
+});
+
+test('#4519 aliases stay reversible on collision and plain text never becomes a tool call', () => {
+  const { ir, body } = translateRequest('responses', 'openai', {
+    input: [customTools, customTools], tools: [{ type: 'function', name: 'tasks__format' }],
+    tool_choice: { type: 'custom', name: 'format', namespace: 'tasks' },
+  });
+  const alias = body.tool_choice.function.name;
+  assert.notEqual(alias, 'tasks__format');
+  assert.equal(body.tools.length, 3);
+  const answer = message => translateResponse('openai', 'responses', { choices: [{ message }] }, { responseTools: ir.responseTools });
+  const plain = answer({ content: '<DSML>tasks__format</DSML>' });
+  assert.equal(plain.output[0].type, 'message');
+  assert.equal(plain.output.length, 1);
+  const calls = name => ({ tool_calls: [{ id: 'abc', function: { name, arguments: '{}' } }] });
+  assert.equal(answer(calls('tasks__format')).output[0].type, 'function_call');
+  assert.throws(() => answer(calls(alias)), error => error instanceof TranslateError && error.code === 'invalid_tool_input');
+});
+
+test('#4519 Chat headers split by tool index keep the namespace, arguments and emitted output indices', () => {
+  const { ir } = translateRequest('responses', 'openai', { input: [customTools] });
+  const part = (index, id, name, args) => ({ index, id, function: { name, arguments: args } });
+  const chunks = [
+    [part(0, 'free', 'tasks__', ''), part(1, 'check'), part(2, 'extra', 'other')],
+    [part(1, null, 'tasks__inspect', '{"n":'), part(0, null, 'for')],
+    [part(0, null, 'mat', '{"inp'), part(1, null, 'tasks__inspect', '3}')],
+    [part(0, null, 'tasks__format', 'ut":"hello"}'), part(2, null, 'other')],
+  ];
+  const raw = chunks.map(tool_calls =>
+    'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls } }] }) + '\n\n').join('') + 'data: [DONE]\n\n';
+  const events = runFragmentedStream('openai', 'responses', raw, { responseTools: ir.responseTools }).map(f => JSON.parse(f.data));
+  const output = events.at(-1).response.output;
+  const ids = ['free', 'check', 'extra'];
+  assert.deepEqual(output.map(item => item.call_id), ids);
+  for (const type of ['response.output_item.added', 'response.output_item.done']) {
+    assert.deepEqual(events.filter(e => e.type === type).map(e => e.item.call_id), ids);
+  }
+  const calls = Object.fromEntries(output.map(item => [item.call_id, item]));
+  assert.equal(calls.free.type, 'custom_tool_call');
+  assert.equal(calls.free.name, 'format');
+  assert.equal(calls.free.namespace, 'tasks');
+  assert.equal(calls.free.input, 'hello');
+  assert.equal(calls.check.name, 'inspect');
+  assert.equal(calls.check.namespace, 'tasks');
+  assert.equal(calls.check.arguments, '{"n":3}');
+  assert.equal(calls.extra.name, 'other');
+  assert.equal(calls.extra.arguments, '{}');
+  for (const e of events.filter(e => e.type === 'response.output_item.added')) {
+    assert.equal(output[e.output_index].id, e.item.id);
+  }
+});
+
+test('#4519 empty calls keep their place and split names preserve overlapping letters', () => {
+  const names = ['noop', 'ssh_exec', 'get_weather'];
+  const { ir } = translateRequest('responses', 'openai', {
+    input: 'tools', tools: names.map(name => ({ type: 'function', name })),
+  });
+  const part = (index, name, args) => ({ index, id: 'c' + index, function: { name, arguments: args } });
+  const chunks = [
+    [part(0, 'noop', ''), part(1, 's', ''), part(2, 'get', '')],
+    [part(2, 'get_weather', '{"q":'), part(1, 'sh_exec', '{')],
+    [part(1, undefined, '}'), part(2, undefined, '1}')],
+  ];
+  const raw = chunks.map(tool_calls =>
+    'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls } }] }) + '\n\n').join('') + 'data: [DONE]\n\n';
+  const events = runFragmentedStream('openai', 'responses', raw, { responseTools: ir.responseTools }).map(f => JSON.parse(f.data));
+  const output = events.at(-1).response.output;
+  assert.equal(output.find(item => item.call_id === 'c1').name, 'ssh_exec');
+  assert.deepEqual(output.map(item => item.name), names);
+  assert.deepEqual(output.map(item => item.arguments), ['{}', '{}', '{"q":1}']);
+});
+
+test('#4519 repeated letters in a fragmented name prefer the declared tool', () => {
+  const tools = ['ssh_exec', 'sh_exec'].map(name => ({ type: 'function', name }));
+  const { ir } = translateRequest('responses', 'openai', { input: 'tools', tools });
+  const raw = ['s', 's', 'h_', 'exec'].map((name, i) => {
+    const delta = { tool_calls: [{ index: 0, id: 'one', function: { name, arguments: i === 3 ? '{}' : '' } }] };
+    return 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n';
+  }).join('');
+  const events = runFragmentedStream('openai', 'responses', raw, { responseTools: ir.responseTools });
+  assert.equal(JSON.parse(events.at(-1).data).response.output[0].name, 'ssh_exec');
+  const blocks = runFragmentedStream('openai', 'anthropic', raw, { tools: ir.tools }).map(f => JSON.parse(f.data));
+  assert.equal(blocks.find(e => e.type === 'content_block_start').content_block.name, 'ssh_exec');
+});
+
+test('#4549 paired Gemini results precede intervening text in a parallel Chat tool group', () => {
+  const call = id => ({ functionCall: { name: 'lookup', id } });
+  const answer = (id, result) => ({ functionResponse: { name: 'lookup', id, response: { result } } });
+  const { messages } = translateRequest('gemini', 'openai', { contents: [
+    { role: 'model', parts: [call('a'), call('b')] },
+    { role: 'model', parts: [answer('b', 'second'), { text: 'intervening' }, answer(undefined, 'first')] },
+    { role: 'model', parts: [call('c'), answer('c', 'third')] },
+  ] }, { model: 'deepseek-chat' }).body;
+  assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'tool', 'assistant', 'assistant', 'tool']);
+  assert.deepEqual(messages.map(m => m.content), [null, 'second', 'first', 'intervening', null, 'third']);
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['b', 'a', 'c']);
+  assert.deepEqual(messages.filter(m => m.tool_calls).map(m => m.reasoning_content), ['', '']);
+});
+
+test('#4519 text between Chat tool headers and late arguments keeps its position', () => {
+  const { ir } = translateRequest('responses', 'openai', { input: [customTools] });
+  const tool = (index, name, args = '') => ({
+    tool_calls: [{ index, id: 'c' + index, function: { name, arguments: args } }],
+  });
+  const raw = [
+    tool(0, 'noop'), { content: 'after' },
+    tool(1, 'tasks__fo'), { reasoning_content: 'thought' },
+    tool(1, 'rmat', '{"input":"'), tool(1, undefined, 'done"}'),
+  ].map(delta => 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n').join('') + 'data: [DONE]\n\n';
+  const events = runFragmentedStream('openai', 'responses', raw, { responseTools: ir.responseTools })
+    .map(frame => JSON.parse(frame.data));
+  const outputs = events.at(-1).response.output;
+  const order = ['noop', 'message', 'format', 'reasoning'];
+  assert.deepEqual(events.filter(e => e.type === 'response.output_item.added').map(e => e.item.name || e.item.type), order);
+  assert.deepEqual(outputs.map(item => item.name || item.type), order);
+  assert.equal(outputs[0].arguments, '{}');
+  assert.equal(outputs[1].content[0].text, 'after');
+  assert.equal(outputs[2].namespace, 'tasks');
+  assert.equal(outputs[2].input, 'done');
+  assert.equal(outputs[3].summary[0].text, 'thought');
+});
+
+test('#4519 sequential Anthropic blocks keep both halves of a Chat call split by text', () => {
+  const raw = [
+    { tool_calls: [{ index: 0, id: 'c', function: { name: 'read', arguments: '{"n":' } }] },
+    { content: 'after' },
+    { tool_calls: [{ index: 0, function: { arguments: '2}' } }] },
+  ].map(delta => 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n').join('');
+  const events = runFragmentedStream('openai', 'anthropic', raw).map(frame => JSON.parse(frame.data));
+  assert.deepEqual(events.filter(e => e.type === 'content_block_start').map(e => e.content_block.type), ['tool_use', 'text']);
+  assert.equal(events.filter(e => e.index === 0).map(e => e.delta?.partial_json).join(''), '{"n":2}');
+  assert.equal(events.find(e => e.index === 1 && e.delta)?.delta.text, 'after');
 });

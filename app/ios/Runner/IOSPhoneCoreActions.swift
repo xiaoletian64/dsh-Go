@@ -204,11 +204,22 @@ final class IOSPhoneCoreActions {
       } else if let failure = error as? IOSPhoneScreenError { message = failure.code }
       else if let failure = error as? IOSPhoneClipboardError { message = failure.rawValue }
       else { message = (error as? IOSPhoneOperationError)?.message ?? "手机动作未完成。" }
-      return .failure(message + (execution.mayHaveActed
-        ? "\n本次已有准备或动作可能产生效果，结果不明；请核对屏幕，不要自动重试或切换后端。"
-        : "\n没有派发这个输入；请重新观察并由用户确认，不要自动重试。")
+      return .failure(Self.failureText(message, method: plan.method, mayHaveActed: execution.mayHaveActed)
         + (IOSPhoneClipboard.shared.hasPendingRestore ? "\n请回到 DSH Go 恢复保存的原剪贴板；内容没有发送给模型。" : ""))
     }
+  }
+
+  static func failureText(_ message: String, method: IOSPhoneOperation.Method, mayHaveActed: Bool) -> String {
+    if mayHaveActed {
+      return message + "\n本次已有准备或动作可能产生效果，结果不明；请核对屏幕，不要自动重试或切换后端。"
+    }
+    if method == .screen, message == "ERR_PHONE_REQUEST_TIMEOUT" {
+      return message + "\n读屏超时。连接检查不会读取屏幕内容。请保持 iPhone 解锁，确认本机回环 VPN 仍已连接，由用户决定是否重新读屏。不要自动重试。"
+    }
+    if method == .apps, message == "ERR_PHONE_REQUEST_TIMEOUT" {
+      return message + "\n应用列表查询超时。连接检查不会读取应用列表。请保持 iPhone 解锁，确认本机回环 VPN 仍已连接，由用户决定是否重新查询。不要自动重试。"
+    }
+    return message + "\n没有派发这个输入；请重新观察并由用户确认，不要自动重试。"
   }
 
   private func type(_ plan: IOSPhoneOperation, point: CGPoint, frame: IOSPhoneScreen.FreshFrame,

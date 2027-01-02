@@ -24,6 +24,9 @@ const int _fragmentVersion = 1;
 const int _maxInFlightMessages = 8;
 const List<int> _fragmentMagic = [0x44, 0x53, 0x48, 0x46]; // DSHF
 const List<int> _binaryMagic = [0x44, 0x53, 0x48, 0x52, 0x44, 1, 0, 0]; // DSHRD v1
+const List<int> _uploadMagic = [0x44, 0x53, 0x48, 0x55, 0x50, 1, 0, 0]; // DSHUP v1
+const binaryUploadChunkBytes = 256 * 1024;
+const binaryUploadMethod = 'workspace.upload.chunk.binary';
 const int _binaryPrefixBytes = 12;
 
 const List<String> remoteMessageTypes = ['rpc.request', 'rpc.response', 'rpc.error', 'event'];
@@ -51,24 +54,31 @@ class RemoteMessage {
     return result?['kind'] == 'workspace.binary.chunk' ? result : null;
   }
 
-  static void _checkBinaryLengths(int header, int data) {
-    if (header < 1 || header > 4096 || data < 1 || data > 1024 * 1024) {
+  static void _checkBinaryLengths(int header, int data, {bool upload = false}) {
+    if (header < 1 || header > 4096 || data < 1 || data > (upload ? binaryUploadChunkBytes : 1024 * 1024)) {
       throw const ProtocolError('Invalid binary workspace chunk bounds.');
     }
   }
 
   Uint8List encode() {
-    final result = _binaryResult;
-    final data = result?['data'];
-    if (result == null || data is! Uint8List) return utf8.encode(jsonEncode(toJson()));
-    final metadata = {...result}..remove('data');
-    final header = utf8.encode(jsonEncode({
-      ...toJson(),
-      'payload': {...asMap(payload)!, 'result': metadata},
-    }));
-    _checkBinaryLengths(header.length, data.length);
+    final envelope = asMap(payload);
+    final upload = type == 'rpc.request' && envelope?['method'] == binaryUploadMethod;
+    final chunk = upload ? asMap(envelope?['params']) : _binaryResult;
+    final data = chunk?['data'];
+    if (chunk == null || data is! Uint8List) {
+      if (upload) throw const ProtocolError('Binary upload requires raw chunk bytes.');
+      return utf8.encode(jsonEncode(toJson()));
+    }
+    final metadata = {...chunk}..remove('data');
+    final header = utf8.encode(
+      jsonEncode({
+        ...toJson(),
+        'payload': {...envelope!, (upload ? 'params' : 'result'): metadata},
+      }),
+    );
+    _checkBinaryLengths(header.length, data.length, upload: upload);
     final frame = Uint8List(_binaryPrefixBytes + header.length + data.length)
-      ..setAll(0, _binaryMagic)
+      ..setAll(0, upload ? _uploadMagic : _binaryMagic)
       ..setAll(_binaryPrefixBytes, header)
       ..setAll(_binaryPrefixBytes + header.length, data);
     ByteData.sublistView(frame).setUint32(8, header.length);

@@ -1,7 +1,7 @@
 {
-  "macAutoStartHint": "Iniciar al acceder al sistema sin abrir una ventana para que este host esté siempre listo",
+  "macAutoStartHint": "Se inicia en segundo plano al entrar",
   "macCloseToMenuBar": "Seguir en ejecución al cerrar la ventana",
-  "macCloseToMenuBarHint": "El host sigue en segundo plano; vuelve a abrirlo desde el Dock o la barra de menús. Si lo desactivas, cerrar la ventana cierra la app",
+  "macCloseToMenuBarHint": "Al cerrar la ventana sigue en la barra de menús; si no, sale",
   "macMenuAbout": "Acerca de DSH Go",
   "macMenuBringAllToFront": "Traer todo al frente",
   "macMenuCloseWindow": "Cerrar ventana",

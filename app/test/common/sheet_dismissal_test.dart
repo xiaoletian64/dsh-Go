@@ -1,5 +1,6 @@
 import 'dart:ui' show SemanticsAction;
 
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/common/discard_guard.dart';
 import 'package:dsh_app/ui/common/sheet_navigator.dart';
@@ -128,17 +129,21 @@ void main() {
       });
     }
 
-    testWidgets('button policy has no handle and rejects drag/barrier, glass=$glass', (tester) async {
+    testWidgets('button policy has no handle, rejects a drag and closes by × or a tap beside, glass=$glass', (
+      tester,
+    ) async {
       await _open(tester, glass: glass, dismissal: SheetDismissal.button);
       expect(find.byType(SheetDragHandle), findsNothing);
       expect(find.byTooltip('关闭'), findsOneWidget);
-      await tester.tapAt(const Offset(195, 100));
-      await tester.pumpAndSettle();
-      expect(find.byType(SheetTitleBar), findsOneWidget);
       await tester.fling(find.byType(SheetTitleBar), const Offset(0, 240), 1500);
       await tester.pumpAndSettle();
       expect(find.byType(SheetTitleBar), findsOneWidget);
       await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SheetTitleBar), findsNothing);
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(195, 100));
       await tester.pumpAndSettle();
       expect(find.byType(SheetTitleBar), findsNothing);
     });
@@ -191,7 +196,7 @@ void main() {
     );
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(ConfirmDialog), findsOneWidget);
     await tester.tap(find.text('继续编辑'));
     await tester.pumpAndSettle();
     expect(find.text('草稿'), findsOneWidget);
@@ -200,7 +205,7 @@ void main() {
     await tester.tap(find.text('放弃'));
     await tester.pumpAndSettle();
     expect(find.byType(SheetTitleBar), findsNothing);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ConfirmDialog), findsNothing);
   });
 
   group('unsaved input holds a draggable sheet', () {
@@ -238,7 +243,7 @@ void main() {
       await tester.tap(find.text('放弃'));
       await tester.pumpAndSettle();
       expect(find.byType(SheetTitleBar), findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
     });
 
     testWidgets('flicked back up, it brakes into place and never past it', (tester) async {
@@ -296,7 +301,7 @@ void main() {
       await openDraft(tester, '');
       await tester.fling(find.byType(SheetDragHandle), const Offset(0, 240), 1500);
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
       expect(find.byType(SheetTitleBar), findsNothing);
     });
 

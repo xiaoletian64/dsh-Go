@@ -6,6 +6,7 @@ import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/harness.dart';
 
@@ -20,6 +21,7 @@ const _skill = SlashCommand(
 const _commands = [_permission, _skill];
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   setUpAll(loadTestFonts);
 
   test('a selected skill has no parameter hint to keep open', () {

@@ -992,8 +992,12 @@ class FakeHostConnection {
   bool ready = false;
   int eventsGeneration = 0;
 
-  void send(RemoteMessage message) {
-    for (final fragment in outgoing.encode(message.encode())) {
+  void send(RemoteMessage message) => sendFragments(outgoing.encode(message.encode()));
+
+  // A test can hold the tail of a large message while the first fragments
+  // follow the same encrypted path as an ordinary response.
+  void sendFragments(Iterable<Uint8List> fragments) {
+    for (final fragment in fragments) {
       if (viaRtc) {
         rtcOut.encode(noise.encrypt(fragment)).forEach(rtc!.send);
         continue;
@@ -1079,7 +1083,9 @@ class FakeRemoteHost {
   /// Candidates the Host received, by connection id, and offers in order.
   final Map<String, int> rtcCandidates = {};
   String rtcAnswerSdp = 'v=0 fake-answer';
-  final List<Map<String, Object?>> extraRtcCandidates = [];
+  final List<Map<String, Object?>> rtcAnswerCandidates = [
+    {'candidate': 'candidate:2 1 udp 2122260223 192.168.1.30 40000 typ host', 'sdpMid': '0'},
+  ];
   final List<String> rtcOffers = [];
 
   /// `harness.transport.describe` capabilities and optional extra metadata.
@@ -1112,6 +1118,7 @@ class FakeRemoteHost {
 
   /// Holds an open reply after the Host has registered its incoming transfer.
   Future<void> Function(String transferId)? beforeTransferOpenResponse;
+  Future<void> Function()? beforeTransferCloseResponse;
 
   /// Independent top-level workspace upload RPCs (plugin 0.6.2).
   Future<Object?> Function(String method, Map<String, Object?> params)? workspaceUpload;
@@ -1247,12 +1254,7 @@ class FakeRemoteHost {
           'targetDeviceId': connection.clientId,
           'sdp': rtcAnswerSdp,
         });
-        _sendControl('signal.ice', {
-          'connectionId': connection.connectionId,
-          'targetDeviceId': connection.clientId,
-          'candidate': {'candidate': 'candidate:2 1 udp 2122260223 192.168.1.30 40000 typ host', 'sdpMid': '0'},
-        });
-        for (final candidate in extraRtcCandidates) {
+        for (final candidate in rtcAnswerCandidates) {
           _sendControl('signal.ice', {
             'connectionId': connection.connectionId,
             'targetDeviceId': connection.clientId,
@@ -1300,7 +1302,7 @@ class FakeRemoteHost {
     if (ciphertext == null) return;
     final plain = connection.incoming.decode(connection.noise.decrypt(ciphertext));
     if (plain == null) return;
-    await _onMessage(connection, RemoteMessage.decode(plain));
+    await _onMessage(connection, _decodeRequest(plain));
   }
 
   /// Closes every client's DataChannel from the Host side.
@@ -1330,7 +1332,24 @@ class FakeRemoteHost {
     }
     final plain = connection.incoming.decode(connection.noise.decrypt(fromBase64Url(p['ciphertext']! as String)));
     if (plain == null) return;
-    await _onMessage(connection, RemoteMessage.decode(plain));
+    await _onMessage(connection, _decodeRequest(plain));
+  }
+
+  // DSHUP is client-to-host only. Decode it independently of the client encoder.
+  RemoteMessage _decodeRequest(Uint8List plain) {
+    if (plain[0] != 0x44) return RemoteMessage.decode(plain);
+    if (String.fromCharCodes(plain, 0, 8) != 'DSHUP\x01\x00\x00') {
+      throw StateError('invalid binary upload prefix');
+    }
+    final end = 12 + ByteData.sublistView(plain).getUint32(8);
+    final message = RemoteMessage.decode(Uint8List.sublistView(plain, 12, end));
+    final request = message.payload! as Map;
+    final params = request['params'] as Map;
+    if (request['method'] != 'workspace.upload.chunk.binary' || params.containsKey('data')) {
+      throw StateError('invalid binary upload header');
+    }
+    params['data'] = Uint8List.sublistView(plain, end);
+    return message;
   }
 
   /// Attaches [connection] to its assigned Relay node, like plugin 0.6.0.
@@ -1419,7 +1438,11 @@ class FakeRemoteHost {
         final configure = configureHistory;
         if (configure == null) return reject('METHOD_NOT_FOUND', 'Unknown history configuration method.');
         respond(await configure(params));
-      case 'workspace.upload.open' || 'workspace.upload.chunk' || 'workspace.upload.commit' || 'workspace.upload.abort':
+      case 'workspace.upload.open' ||
+          'workspace.upload.chunk' ||
+          'workspace.upload.chunk.binary' ||
+          'workspace.upload.commit' ||
+          'workspace.upload.abort':
         final upload = workspaceUpload;
         if (upload == null) return reject('FEATURE_NOT_SUPPORTED', 'No workspace upload handler.');
         respond(await upload(method, params));
@@ -1524,6 +1547,7 @@ class FakeRemoteHost {
         respond(transferRead == null ? result : await transferRead!(result));
       case 'harness.remote.transfer.close':
         connection.transfers.remove(params['transferId']);
+        if (beforeTransferCloseResponse case final hold?) await hold();
         respond({'closed': true, 'transferId': params['transferId']});
       default:
         reject('METHOD_NOT_FOUND', 'Unknown method $method.');

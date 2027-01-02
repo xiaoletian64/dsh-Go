@@ -9,7 +9,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 class EasedKeyboardInset extends StatefulWidget {
-  const EasedKeyboardInset({super.key, required this.child});
+  const EasedKeyboardInset({super.key, required this.child, this.composer});
+
+  /// Android supplies its own motion. Only soften a sudden candidate-bar
+  /// collapse just after the input method committed text.
+  final TextEditingController? composer;
 
   final Widget child;
 
@@ -18,7 +22,38 @@ class EasedKeyboardInset extends StatefulWidget {
 }
 
 class _EasedKeyboardInsetState extends State<EasedKeyboardInset> with SingleTickerProviderStateMixin {
-  late final _motion = AnimationController(vsync: this, duration: const Duration(milliseconds: 250), value: 1);
+  static const _candidateMotion = Duration(milliseconds: 120);
+  late final _motion = AnimationController(vsync: this, value: 1);
+  final _commit = Stopwatch();
+  bool _composing = false;
+
+  void _watchComposition() {
+    final range = widget.composer!.value.composing;
+    final active = range.isValid && !range.isCollapsed;
+    if (_composing && !active) {
+      _commit
+        ..reset()
+        ..start();
+    }
+    _composing = active;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.composer?.addListener(_watchComposition);
+  }
+
+  @override
+  void didUpdateWidget(EasedKeyboardInset oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.composer == widget.composer) return;
+    oldWidget.composer?.removeListener(_watchComposition);
+    _composing = false;
+    _commit.stop();
+    widget.composer?.addListener(_watchComposition);
+  }
+
   double? _to;
   double _from = 0;
 
@@ -42,7 +77,10 @@ class _EasedKeyboardInsetState extends State<EasedKeyboardInset> with SingleTick
     super.didChangeDependencies();
     final target = MediaQuery.viewInsetsOf(context).bottom;
     if (target == _to) return;
-    if (_to == null || MediaQuery.disableAnimationsOf(context)) {
+    final commit = _commit.isRunning && _commit.elapsed < _candidateMotion;
+    _commit.stop();
+    final followSystem = widget.composer != null && !(commit && target > 0 && target < (_to ?? 0));
+    if (_to == null || followSystem || MediaQuery.disableAnimationsOf(context)) {
       _to = _from = target;
       _leaving = null;
       _motion.value = 1;
@@ -54,12 +92,14 @@ class _EasedKeyboardInsetState extends State<EasedKeyboardInset> with SingleTick
       _to = target;
       final limit = 3 * (target - _from).abs();
       _leaving = speed?.clamp(-limit, limit);
+      _motion.duration = widget.composer == null ? const Duration(milliseconds: 250) : _candidateMotion;
       _motion.forward(from: 0);
     }
   }
 
   @override
   void dispose() {
+    widget.composer?.removeListener(_watchComposition);
     _motion.dispose();
     super.dispose();
   }

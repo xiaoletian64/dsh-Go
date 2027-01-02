@@ -32,6 +32,8 @@ env:
   GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -Dorg.gradle.daemon=false
   # 托管 runner 在海外，走官方源
   DSH_MAVEN_MIRRORS: "0"
+  # Runtime, proot libs and the companion pack are taken from this upstream APK.
+  DSH_UPSTREAM_APK_VERSION: "2.4.0"
   DSH_TEST_PACKAGE: io.github.ccch1mneyyy.dsh_app.test
 
 jobs:
@@ -53,12 +55,12 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Prepare runtime and companion pack from the upstream 2.3.3 APK
+      - name: Prepare runtime and companion pack from the upstream ${{ env.DSH_UPSTREAM_APK_VERSION }} APK
         run: |
           set -euo pipefail
           up="$RUNNER_TEMP/upstream.apk"
           curl -fL --retry 3 -o "$up" \
-            https://github.com/ccch1mneyyy/dsh-go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk
+            "https://github.com/ccch1mneyyy/dsh-go/releases/download/v${DSH_UPSTREAM_APK_VERSION}/dsh-go-${DSH_UPSTREAM_APK_VERSION}-arm64.apk"
           mkdir -p runtime/out/arm64-v8a/assets/runtime runtime/out/arm64-v8a/jniLibs/arm64-v8a "$RUNNER_TEMP/up"
           unzip -q -o "$up" 'assets/runtime/*' -d "$RUNNER_TEMP/up"
           cp -a "$RUNNER_TEMP/up/assets/runtime/." runtime/out/arm64-v8a/assets/runtime/
@@ -101,6 +103,19 @@ jobs:
             gradle wrapper --gradle-version 9.3.1 --distribution-type all \
               --gradle-distribution-url https://services.gradle.org/distributions/gradle-9.3.1-all.zip
           fi
+
+      - name: Analyze, then run the state tests the maintained build changes
+        run: |
+          set -euo pipefail
+          cd app
+          flutter analyze --no-pub
+          flutter test \
+            test/state/cache_state_test.dart \
+            test/state/read_list_cache_test.dart \
+            test/state/read_list_refresh_test.dart \
+            test/state/sessions_list_retry_test.dart \
+            test/state/drawer_archive_test.dart \
+            test/state/drawer_delete_test.dart
 
       - name: Materialize the signing key
         env:
@@ -161,8 +176,10 @@ jobs:
           notes = (
               f"## DSH Go 测试 {version}（并排版）\n\n"
               f"- 包名 `{pkg}`，与正式的 DSH Go 并排安装，各有各的数据目录。\n"
+              f"- 基于上游 DSH Go {version} 的源码、运行时和伙伴包。\n"
               "- 与个人维护版相同的修复：对话列表读取遇到瞬时拒绝（后台读队列满、解析超时、"
-              "插件重载期间的 401/503）时，按 0.4 秒、2 秒、6 秒重试。\n"
+              "插件重载期间的 401/503）时，按 0.4 秒、2 秒、6 秒（带随机抖动）重试；"
+              "抽屉先显示上次的列表（只读）再后台刷新。\n"
               "- 本包不检查应用内更新（更新源已全部置空）。这是预发布，不算 latest，"
               "不影响主包的 OTA。\n\n"
               f"## DSH Go 测试 {version} (side-by-side)\n\n"

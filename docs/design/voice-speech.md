@@ -24,9 +24,13 @@
 
 - **单活朗读（`read_aloud.dart`）**：同一时刻仅朗读一条回复；发新消息、切对话或进入通话均立刻停止。送 TTS 前先经 `speakable()` 剔除代码块、表格、图片与 URL（并开启服务端 `filter_markdown`）。首片到首个句末且 ≥8 字即发（降首字延迟），后续 ~120 字一片（≤300 字），最多预取 2 片。
 - **语音通话**：复用能量判停（`quick`/`normal`/`patient`）与播放电平（`playLevel`）支持打断（barge-in duck）；不凭墙钟估算已听进度。
+- **Android 通话路由**在接通时优先耳机。点外放时 `callSpeaker` 随请求发送 `manual: true`，关闭外放时优先切回耳机。结束通话用 `MODE_NORMAL` 释放本进程的音频模式。
+- **Android 通话音频诊断**使用本次通话的 `AudioRecord`。Android 10 及以上在开始录音前注册录音配置回调，结束或打开失败即解绑。`call_mic_silenced` 的 1 和 0 表示系统暂停或恢复拾音，用户静音独立。`call_audio_focus` 记录音频焦点请求失败的 0 或系统的焦点变化整数。诊断不写入录音、设备名称或音频会话标识。
+- **挂断诊断**保留 `call_ended` 的既有原因码 1–6。页面手动挂断为 0，通知栏挂断为 10，移除最近任务为 11，切换主机为 12，通话页面销毁为 13。旧版的 0 包含上述全部来源。Android 的 `callAction` 可带 `taskRemoved` 标识系统移除任务。
 
 ## 3. 端上流式识别后端（Android Sherpa-ONNX）
 
+- **输入框离线听写**默认关闭。开启后，`VoiceInputController` 在开麦前启动已安装模型和 PCM 旁路。每次端点结束保留一段识别结果，停止时等待已排队的音频和最后一段识别完成，合并后只回填当前草稿。取消会还原原稿，模型缺失或停用会提示检查设置。录音不进入系统识别、主机或云端接口。语音通话沿用原有识别方式。
 - **Provider 契约**：
   - `streamingAsrModelProvider`：管理 `download/cancel/delete/refresh`；删除模型前必须先停 PCM 旁路与识别器并等下载写盘结束。
   - `streamingAsrManifestProvider`：支持换下载源，但强校验固定 SHA-256。

@@ -4,25 +4,31 @@
 // Goldens: the skill sheet, light and dark. Regenerate with
 // `flutter test --update-goldens test/features/skill_use_test.dart`.
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/agents_state.dart';
 import 'package:dsh_app/state/composer_insert.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/workspace_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/common/app_sheet.dart';
 import 'package:dsh_app/ui/engine_settings/field_sheets.dart' show SheetActions;
+import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/features/skill_use.dart';
 import 'package:dsh_app/ui/features/skills_page.dart';
+import 'package:dsh_app/ui/session/workspace_files.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/harness.dart';
+import '../files/support/memory_workspace.dart';
 
 const _workspaceRoot = '/root/workspace/dsh-app';
 
@@ -114,6 +120,42 @@ Future<ProviderContainer> _open(
 void main() {
   setUpAll(loadTestFonts);
 
+  for (final preview in [false, true]) {
+    testWidgets('skills before the first message, cached preview: $preview', (tester) async {
+      usePhoneView(tester);
+      final item = featureSections.expand((s) => s.items).singleWhere((item) => item.id == 'skills');
+      expect(item.needsSession, isFalse);
+      await tester.pumpWidget(
+        testApp(
+          const Scaffold(body: Text('聊天')),
+          overrides: [
+            activeConnectionProvider.overrideWithValue(AsyncData(fakeConnection)),
+            recentSkillsForNewChatProvider.overrideWithValue(preview ? _skills : const []),
+            skillsProvider.overrideWith((ref, id) async => fail('no session to read: $id')),
+          ],
+        ),
+      );
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(MaterialPageRoute<void>(builder: (_) => item.native!(null)));
+      await tester.pumpAndSettle();
+      if (!preview) {
+        expect(find.text(appL10n.activitySlashSkillsAfterCreate), findsOneWidget);
+        expect(find.text(appL10n.featuresSkillsEmpty), findsNothing);
+        return;
+      }
+      final container = ProviderScope.containerOf(tester.element(find.byType(SkillsPage)));
+      await tester.tap(find.text('/pdf'));
+      await tester.pumpAndSettle();
+      expect(find.text(SkillUseActions.hereLabel), findsNothing);
+      expect(find.text(appL10n.featuresSkillRead), findsNothing);
+      await tester.tap(find.text(SkillUseActions.freshLabel));
+      await tester.pumpAndSettle();
+      expect(find.text('聊天'), findsOneWidget);
+      expect(container.read(composerInsertProvider), ComposerInsert.skill('pdf', sessionId: null));
+    });
+  }
+
   group('the sheet', () {
     testWidgets('two actions of equal size, the primary on the right', (tester) async {
       await _open(tester);
@@ -128,8 +170,7 @@ void main() {
       // Mirror insets: both edges on the sheet gutter.
       expect(fresh.left, moreOrLessEquals(kSheetGutter, epsilon: 0.5));
       expect(390 - here.right, moreOrLessEquals(kSheetGutter, epsilon: 0.5));
-      // No copy button.
-      expect(find.textContaining('复制'), findsNothing);
+      expect(find.text(appL10n.activityDiffCopyPath), findsOneWidget);
     });
 
     testWidgets('fits a 360dp phone with large text', (tester) async {
@@ -154,6 +195,84 @@ void main() {
       expect(find.widgetWithText(FilledButton, SkillUseActions.freshLabel), findsOneWidget);
       expect(find.byType(OutlinedButton), findsNothing);
     });
+  });
+
+  testWidgets('read a skill only on explicit request and copy its complete host path', (tester) async {
+    usePhoneView(tester);
+    final files = MemoryWorkspace(root: _workspaceRoot, files: {'.dsh/skills/pdf/SKILL.md': 'PDF instructions'});
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    await tester.pumpWidget(
+      testApp(
+        const SkillsPage(sessionId: 's1'),
+        overrides: [..._overrides(), workspaceSourceProvider('s1').overrideWithValue(files)],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/pdf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(appL10n.activityDiffCopyPath));
+    await tester.pumpAndSettle();
+    expect(copied, _skills.last.path);
+    expect(files.calls, isEmpty);
+    await tester.tap(find.text(appL10n.featuresSkillRead));
+    await tester.pumpAndSettle();
+    final preview = tester.widget<FilePreviewPage>(find.byType(FilePreviewPage));
+    expect(preview.sessionId, 's1');
+    expect(preview.path, _skills.last.path);
+    expect(files.calls, contains('read .dsh/skills/pdf/SKILL.md'));
+    expect(find.textContaining('PDF instructions', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('refresh reloads only the current session and missing paths have no file actions', (tester) async {
+    usePhoneView(tester);
+    var reads = 0;
+    await tester.pumpWidget(
+      testApp(
+        const SkillsPage(sessionId: 's1'),
+        overrides: [
+          activeConnectionProvider.overrideWithValue(AsyncData(fakeConnection)),
+          sessionsProvider.overrideWith(_Sessions.new),
+          currentSessionProvider.overrideWith(_Current.new),
+          hostSessionsProvider.overrideWithValue({'s1': _summary('s1')}),
+          skillsProvider.overrideWith((ref, id) async {
+            expect(id, 's1');
+            reads++;
+            return [SkillInfo(name: 'sample$reads', description: 'brief')];
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('/sample1'), findsOneWidget);
+    expect(find.byTooltip(appL10n.featuresSkillImport), findsOneWidget);
+    await tester.tap(find.byTooltip(appL10n.featuresSkillsRefresh));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/sample2'));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.featuresSkillRead), findsNothing);
+    expect(find.text(appL10n.activityDiffCopyPath), findsNothing);
+  });
+
+  testWidgets('a remote host cannot import into the local skills folder', (tester) async {
+    usePhoneView(tester);
+    await tester.pumpWidget(
+      testApp(
+        const SkillsPage(sessionId: 's1'),
+        overrides: [
+          activeConnectionProvider.overrideWithValue(
+            AsyncData(HostConnection(client: fakeConnection.client, isLocal: false)),
+          ),
+          skillsProvider.overrideWith((ref, id) async => _skills),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(appL10n.featuresSkillImport), findsNothing);
+    expect(find.byTooltip(appL10n.featuresSkillsRefresh), findsOneWidget);
   });
 
   group('using a skill', () {

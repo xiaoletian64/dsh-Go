@@ -2,7 +2,10 @@ import 'package:dsh_app/plugins/seams/seams.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_app/ui/plugins/islands/island_gate.dart';
+import 'package:dsh_app/ui/plugins/islands/island_view.dart';
 import 'package:dsh_app/ui/plugins/seats/plugin_overlay_layer.dart';
+import 'package:dsh_app/ui/plugins/seats/seat_probe.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +39,11 @@ class _Chat extends ChatController {
   @override
   ChatState build() => const ChatState();
   void emit(ChatState next) => state = next;
+}
+
+class _Local extends ActiveHostController {
+  @override
+  HostRef build() => HostRef.local;
 }
 
 void main() {
@@ -140,6 +148,33 @@ void main() {
     await tester.pump();
     expect(find.text('web overlay'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('stale occupancy requests a guarded probe only for an enabled, opted-in overlay', (tester) async {
+    for (final (selected, enabled, probe) in [('first', true, true), ('first', false, false), ('other', true, false)]) {
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            activeHostProvider.overrideWith(_Local.new),
+            islandHostGateProvider(HostRef.local).overrideWithValue(false),
+            seatInventoryProvider.overrideWithValue(
+              SeatInventory(
+                tier: ClientInventoryTier.bridge,
+                occupancyStale: true,
+                packages: {'first': PluginClientInfo(package: 'first', enabled: enabled, hasClient: true)},
+              ),
+            ),
+            seatOverridesProvider.overrideWithValue(SeatOverrides({
+              Slots.shellOverlay: {selected: SeatOverride.island},
+            })),
+          ],
+          child: const MaterialApp(home: PluginOverlayLayer()),
+        ),
+      );
+      expect(find.byType(SeatProbe), probe ? findsOneWidget : findsNothing);
+      expect(find.byType(IslandView), findsNothing, reason: 'host gate closed');
+    }
   });
 
   testWidgets('a disabled package in the last inventory is not rendered', (tester) async {

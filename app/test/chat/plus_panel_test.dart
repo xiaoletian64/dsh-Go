@@ -21,6 +21,7 @@ import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../phone/support.dart';
 import 'support/harness.dart';
@@ -188,6 +189,7 @@ void main() {
 
   group('本对话', () {
     testWidgets('权限 shows the preset and opens its page; a pick runs /permission', (tester) async {
+      SharedPreferences.setMockInitialValues({});
       final harness = await _openPanel(tester);
       final row = find.ancestor(of: find.text('权限'), matching: find.byType(ListPageRow));
       expect(find.descendant(of: row, matching: find.text('工作区内修改')), findsOneWidget);
@@ -203,6 +205,7 @@ void main() {
     });
 
     testWidgets('完全权限 asks first', (tester) async {
+      SharedPreferences.setMockInitialValues({});
       final harness = await _openPanel(tester);
       await tester.tap(find.text('权限'));
       await pumpFrames(tester);

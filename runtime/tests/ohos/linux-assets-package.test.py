@@ -220,6 +220,42 @@ class AssetTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(runtime_zip())) as archive:
             self.assertIsNone(self.check.verify_runtime_archive(archive, {'libdsh_linux.so'}))
 
+    def bootstrap(self, *, native=True, assets=True, omit=()):
+        hap = self.root / 'bootstrap.hap'
+        with zipfile.ZipFile(hap, 'w') as archive:
+            if native:
+                archive.writestr('libs/arm64-v8a/libdsh_linux.so', b'fixture native')
+            archive.writestr('libs/arm64-v8a/libunrelated.so', b'not a build input')
+            archive.writestr('resources/rawfile/dsh-runtime/runtime.zip',
+                             runtime_zip(self.assets if assets else None, omit=omit))
+        output = self.root / 'native'
+        output.mkdir(exist_ok=True)
+        result = subprocess.run(['python3', '-I', '-B', str(ROOT / 'runtime/ohos/package/linux-assets.py'),
+                                 '--bootstrap-hap', str(hap), '--native-directory', str(output)],
+                                capture_output=True, text=True)
+        return result, output
+
+    def test_bootstrap_extracts_only_the_verified_linux_pair(self):
+        result, output = self.bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name for p in output.iterdir()}, {'libdsh_linux.so', 'linux-assets'})
+        self.assertEqual((output / 'libdsh_linux.so').read_bytes(), b'fixture native')
+        self.assertEqual(json.loads(result.stdout)['linuxAssets'], self.check.verify_assets(self.assets))
+        for name in NAMES:
+            self.assertEqual((output / 'linux-assets' / name).read_bytes(), (self.assets / name).read_bytes())
+
+    def test_bootstrap_never_silently_builds_without_requested_linux(self):
+        for options in [{'native': False}, {'assets': False}, {'omit': ('tools.block',)}]:
+            with self.subTest(options=options):
+                result, output = self.bootstrap(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(list(output.iterdir()), [])
+        (self.assets / 'tools.block').write_bytes(b'x' * 512)
+        result, output = self.bootstrap()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SHA256', result.stderr)
+        self.assertEqual(list(output.iterdir()), [])
+
 
 class HapStagingTests(unittest.TestCase):
     def stage(self, *, assets=True, native=True):

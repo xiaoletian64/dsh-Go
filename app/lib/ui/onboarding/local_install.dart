@@ -109,7 +109,7 @@ class _Confirm extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final footprint = ref.watch(localFootprintProvider).value;
+    final footprint = ref.watch(installFootprintProvider);
     final colors = DshColors.of(context);
     final unpacked = footprint?.unpackedMb;
     return OnboardingScaffold(

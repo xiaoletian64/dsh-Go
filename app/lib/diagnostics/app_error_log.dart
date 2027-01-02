@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show FileSystemException, HttpException, SocketException;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException, PlatformException;
 
 import 'diagnostics_channel.dart';
 import 'redact.dart';
@@ -12,16 +14,33 @@ enum AppErrorSource { flutter, platform, session }
 /// A bounded, already-redacted record from this app process. Persistent evidence
 /// retains only its category and source locations, never the error body.
 class AppErrorRecord {
-  const AppErrorRecord({required this.at, required this.source, required this.message, required this.stack});
+  const AppErrorRecord({
+    required this.at,
+    required this.source,
+    required this.message,
+    required this.stack,
+    this.errorType = 'OtherError',
+    this.count = 1,
+    this.firstAt,
+  });
 
   final DateTime at;
   final AppErrorSource source;
   final String message;
   final String stack;
+  final String errorType;
+  final int count;
+  final DateTime? firstAt;
+
+  static final _location = RegExp('\\(($diagnosticLocationPattern)\\)');
+  Iterable<String> get sourceLocations => _location.allMatches(stack).map((m) => m[1]!);
 
   Map<String, Object?> toJson() => {
     'at': at.toUtc().toIso8601String(),
     'source': source.name,
+    'errorType': errorType,
+    if (count > 1) 'count': count,
+    if (firstAt != null) 'firstAt': firstAt!.toUtc().toIso8601String(),
     'message': message,
     'stack': stack,
   };
@@ -39,6 +58,21 @@ class AppErrorLog {
   static const maxStackLength = 8000;
   static const _maxInputLength = 16000;
 
+  // A split-debug-info stack carries both process addresses and offsets
+  // into the build's image. Only the latter can be symbolized offline.
+  static final _aotFrame = RegExp(
+    r'^[ \t]*#(\d+) +abs +[0-9a-fA-F]+ +virt +([0-9a-fA-F]{1,16})(?=\s|$)',
+    multiLine: true,
+  );
+
+  static String _stack(StackTrace stack) {
+    final text = _text(stack, maxStackLength);
+    if (!text.contains(' virt ')) return text;
+    final frames = _aotFrame.allMatches(text);
+    if (frames.isEmpty) return text;
+    return frames.map((m) => '#${m[1]} (aot:0x${m[2]!.toLowerCase()})').join('\n');
+  }
+
   final DateTime Function() _clock;
   final DiagnosticsChannel _diagnostics;
   final ValueNotifier<int> revision = ValueNotifier(0);
@@ -55,16 +89,31 @@ class AppErrorLog {
     if (_recording) return;
     _recording = true;
     try {
+      final at = _clock();
+      final type = _errorType(error);
+      final message = _text(error, maxMessageLength);
+      final trace = _stack(stack == StackTrace.empty && error is Error ? error.stackTrace ?? stack : stack);
+      final previous = _records.lastOrNull;
+      final repeated =
+          previous != null &&
+          previous.source == source &&
+          previous.errorType == type &&
+          previous.message == message &&
+          previous.stack == trace;
       final record = AppErrorRecord(
-        at: _clock(),
+        at: at,
         source: source,
-        message: _text(error, maxMessageLength),
-        stack: _text(stack, maxStackLength),
+        errorType: type,
+        message: message,
+        stack: trace,
+        firstAt: repeated ? previous.firstAt ?? previous.at : null,
+        count: repeated ? previous.count + 1 : 1,
       );
+      if (repeated) _records.removeLast();
       if (_records.length == maxRecords) _records.removeFirst();
       _records.addLast(record);
       _changed();
-      unawaited(_persist(record, error));
+      if (!repeated) unawaited(_persist(record));
     } catch (_) {
       // Diagnostics must not replace the error being reported with its own.
     } finally {
@@ -87,16 +136,35 @@ class AppErrorLog {
     });
   }
 
-  Future<void> _persist(AppErrorRecord record, Object error) async {
+  // VM-private and obfuscated class names are not stable diagnostic categories.
+  static String _errorType(Object error) => switch (error) {
+    FlutterError() => 'FlutterError',
+    AssertionError() => 'AssertionError',
+    TypeError() => 'TypeError',
+    StateError() => 'StateError',
+    RangeError() => 'RangeError',
+    ArgumentError() => 'ArgumentError',
+    FormatException() => 'FormatException',
+    TimeoutException() => 'TimeoutException',
+    PlatformException() => 'PlatformException',
+    MissingPluginException() => 'MissingPluginException',
+    SocketException() => 'SocketException',
+    HttpException() => 'HttpException',
+    FileSystemException() => 'FileSystemException',
+    UnsupportedError() => 'UnsupportedError',
+    _ => 'OtherError',
+  };
+
+  Future<void> _persist(AppErrorRecord record) async {
     try {
-      final type = error.runtimeType.toString();
-      final locations = RegExp(r'\((package:(?:dsh_app|flutter)/[A-Za-z0-9_/.-]{1,120}\.dart:[0-9]{1,7}:[0-9]{1,7})\)');
-      final stack = locations.allMatches(record.stack).take(6).map((m) => m[1]!).join('\n');
-      await _diagnostics.recordAppError(
-        source: record.source.name,
-        errorType: diagnosticErrorTypes.contains(type) ? type : 'OtherError',
-        stack: stack,
-      );
+      final frames = record.sourceLocations.toList();
+      final stack = frames
+          .where((f) => f.startsWith('package:dsh_app/'))
+          .followedBy(frames.where((f) => f.startsWith('package:flutter/')))
+          .followedBy(frames.where((f) => f.startsWith('aot:')))
+          .take(6)
+          .join('\n');
+      await _diagnostics.recordAppError(source: record.source.name, errorType: record.errorType, stack: stack);
     } catch (_) {
       // Diagnostic IO must never report another app error or alter the original handler.
     }

@@ -2,7 +2,7 @@
   "tavernPacks": "玩法包",
   "tavernPacksSubtitle": "装上后要在全局、角色或对话里加上才生效",
   "tavernPacksEmpty": "还没有玩法包",
-  "tavernPacksEmptyNote": "导入 .dshpack 玩法包。导入仅保存，不会自动启用或建角色。",
+  "tavernPacksEmptyNote": "导入 .dshpack，用的时候再启用",
   "tavernPackImport": "导入玩法包",
   "tavernPackInstalled": "已导入「{title}」{version}",
   "@tavernPackInstalled": {
@@ -49,7 +49,7 @@
   "tavernPackScopeChat": "这段对话的玩法包",
   "tavernPackForCardSubtitle": "这张卡的所有对话都用",
   "tavernPackBindingsSubtitle": "改完点保存才生效；先预览可以看组合结果",
-  "tavernPackOrderNote": "自上而下组合，冲突字段谁生效以预览为准。点一行可换版本、调顺序或绑角色。",
+  "tavernPackOrderNote": "从上往下组合，冲突结果看预览。点一行可换版本、排序或绑角色。",
   "tavernPackAdd": "添加玩法包",
   "tavernPackUnsaved": "未保存",
   "tavernPackResetPending": "保存时重置一次性状态",
@@ -92,7 +92,7 @@
       }
     }
   },
-  "tavernPackCastImportNote": "会在角色库新建角色，后续切换玩法包版本不会覆盖它。",
+  "tavernPackCastImportNote": "会在角色库新建一个角色，以后换版本也不会覆盖它。",
   "tavernPackCastImported": "已导入「{name}」",
   "@tavernPackCastImported": {
     "placeholders": {
@@ -102,7 +102,7 @@
     }
   },
   "tavernPackCastNotAdopted": "这次没有建成角色",
-  "tavernPackCastUnknown": "结果还没确认（{state}），稍后到角色库看看",
+  "tavernPackCastUnknown": "还没确认（{state}），稍后到角色库看看",
   "@tavernPackCastUnknown": {
     "placeholders": {
       "state": {
@@ -122,7 +122,7 @@
     }
   },
   "tavernPackDeclaration": "声明检查",
-  "tavernPackDeclarationNote": "导入检查结果：装上不代表每块都跑，标为 conditional 或 opaque 的视情况生效。",
+  "tavernPackDeclarationNote": "标为 conditional 或 opaque 的部分，要看情况才会生效。",
   "tavernPackNothingNoted": "没有提示",
   "tavernPackExportOriginal": "导出原文件",
   "tavernPackWithdraw": "撤下这个版本",
@@ -134,7 +134,7 @@
       }
     }
   },
-  "tavernPackWithdrawNote": "撤下后无法新选此版本，已绑定的不受影响；原文件和记录仍保留，可导出。",
+  "tavernPackWithdrawNote": "以后不能再选这个版本，已经在用的不受影响。",
   "tavernPackPreview": "预览组合",
   "tavernPackPreviewSubtitle": "按现在的改动组合一遍，不保存、不运行",
   "tavernPackPreviewSources": "来源",
@@ -142,18 +142,17 @@
   "tavernPackPreviewConflicts": "组合冲突",
   "tavernPackPreviewFields": "字段来源",
   "tavernPackPreviewState": "当前的值",
-  "tavernPackPreviewNote": "预览只读：不保存绑定、不初始化变量、不发模型请求。",
+  "tavernPackPreviewNote": "只看结果，不保存，也不调用模型",
   "tavernPackStateUnavailable": "当前对话还没有状态可查",
   "tavernPackStateNotValidated": "这次没有验证当前的值，请看定义和组合诊断",
   "tavernPackStateValid": "当前的值符合组合后的定义",
   "tavernPackStateInvalid": "当前的值和组合后的定义对不上",
   "tavernPackStateMissing": "当前对话里没有这个值",
   "tavernPackCardExport": "导出（带玩法包）",
-  "tavernPackCardExportMenuSubtitle": "把选中的玩法包资源并进卡里",
   "tavernPackCardExportSubtitle": "先预览，确认没有阻断再导出",
   "tavernPackExportFormat": "格式",
   "tavernPackExportCopyMedia": "带上卡里的图片",
-  "tavernPackExportFlattenNote": "并进单张卡后，作用域、排序、预算和计时可能与玩法包模式略有不同。",
+  "tavernPackExportFlattenNote": "并进一张卡后，排序、预算和计时可能略有不同。",
   "tavernPackExportNoResources": "这张卡启用的玩法包里没有能并进卡的资源",
   "tavernPackExportFindings": "预览结果",
   "tavernPackExportMappings": "改写 {ids} 个标识、{resources} 个资源",
@@ -171,7 +170,7 @@
   "tavernPackExportPreviewFirst": "先预览",
   "tavernPackExportBlocked": "有阻断项，不能导出",
   "tavernPackDraftExport": "导出为玩法包",
-  "tavernPackDraftExportSubtitle": "用这份草稿的角色定义和全部 {n} 处改动做一个新的 .dshpack",
+  "tavernPackDraftExportSubtitle": "用这份草稿的角色和 {n} 处改动做一个新的 .dshpack",
   "@tavernPackDraftExportSubtitle": {
     "placeholders": {
       "n": {
@@ -184,12 +183,12 @@
   "tavernPackDraftRootsHint": "如 /hp /items，空着就带整份",
   "tavernPackInstallMade": "装到本机",
   "tavernPackCommitted": "修改已生效，但后续通知失败了",
-  "tavernPackVersionConflict": "同一包标识和版本名已经有不同的内容，请换一个新版本名",
+  "tavernPackVersionConflict": "这个版本名已经有不同的内容，换一个版本名。",
   "tavernPackRevisionConflict": "配置在别处变了，已刷新，请重新确认这次修改",
   "tavernPackOperationConflict": "这次操作和之前的一次重名了，请重新做一遍",
   "tavernPackVersionNotFound": "找不到这个版本",
   "tavernPackVersionRemoved": "这个版本已经撤下，不能新选",
-  "tavernPackTimerConflict": "这次升级改了粘滞或冷却：请同时重置一次性状态，或新增一个实例。",
+  "tavernPackTimerConflict": "粘滞或冷却变了。重置一次性状态，或新增一个实例。",
   "tavernPackTargetGone": "要改的角色、对话或绑定已经不在了",
   "tavernPackAuthorityConflict": "角色来源变了，请刷新后再确认",
   "tavernPackCastUnproven": "确认不了这个角色是从这个包导入的",

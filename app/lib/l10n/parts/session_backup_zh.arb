@@ -1,11 +1,11 @@
 {
-  "backupRecordFailed": "本地没存下恢复记录。请记好上面的对话 ID，先去目标主机核对，别重复导入。",
+  "backupRecordFailed": "没存下恢复记录。请记下上面的对话 ID，先去主机核对，别重复导入。",
   "backupSearchKeywords": "备份,恢复,迁移,复制对话,同步,backup,restore",
   "backupTitle": "对话备份",
-  "backupHint": "把对话存到手机，换台主机也能恢复到已有工作区。恢复时会新建对话，不含附件、源码和关联关系。",
-  "backupCancelled": "已取消，此前存好的备份照常可用。",
-  "backupUnknown": "恢复结果未知，不会自动重导。请连回目标主机查询，或直接去目标端确认。",
-  "backupPartial": "目标主机已创建对话（ID：{id}），但历史可能不完整。请先核对，别重复导入。",
+  "backupHint": "存到手机，可恢复到其他主机；不含附件和源码",
+  "backupCancelled": "已取消，存好的备份还在",
+  "backupUnknown": "不确定恢复是否完成，请连回原主机查询",
+  "backupPartial": "已创建对话（ID：{id}），但历史可能不完整。请先核对，别重复导入",
   "@backupPartial": {
     "placeholders": {
       "id": {
@@ -13,7 +13,7 @@
       }
     }
   },
-  "backupFailed": "操作失败（{code}），请检查网络和存储空间后重试。",
+  "backupFailed": "操作失败（{code}），检查网络和存储空间后重试",
   "@backupFailed": {
     "placeholders": {
       "code": {
@@ -21,7 +21,7 @@
       }
     }
   },
-  "backupSaved": "已保存 {count} 条备份。",
+  "backupSaved": "已保存 {count} 条备份",
   "@backupSaved": {
     "placeholders": {
       "count": {
@@ -29,7 +29,7 @@
       }
     }
   },
-  "backupSavedCloseFailed": "已存好 {count} 条备份。源主机导出会话未及时关闭，断线或闲置后会自动释放。",
+  "backupSavedCloseFailed": "已保存 {count} 条备份，主机稍后会结束导出",
   "@backupSavedCloseFailed": {
     "placeholders": {
       "count": {
@@ -37,13 +37,19 @@
       }
     }
   },
-  "backupRestoreConfirm": "把「{title}」恢复到「{workspace}」？将新建对话，不会覆盖原有记录。",
-  "@backupRestoreConfirm": {
+  "backupRestoreAction": "恢复",
+  "backupRestoreBody": "会在「{workspace}」里新建一个对话，不覆盖原有记录。",
+  "@backupRestoreBody": {
+    "placeholders": {
+      "workspace": {
+        "type": "String"
+      }
+    }
+  },
+  "backupRestoreTitle": "恢复「{title}」？",
+  "@backupRestoreTitle": {
     "placeholders": {
       "title": {
-        "type": "String"
-      },
-      "workspace": {
         "type": "String"
       }
     }
@@ -56,7 +62,7 @@
       }
     }
   },
-  "backupRestoredDetached": "历史已恢复，但未挂进工作区（ID：{id}）。请直接去目标端找，别重复导入。",
+  "backupRestoredDetached": "已恢复（ID：{id}），但没放进工作区，请在主机上查找",
   "@backupRestoredDetached": {
     "placeholders": {
       "id": {
@@ -64,20 +70,35 @@
       }
     }
   },
-  "backupOriginalDevice": "请用原来的 Remote 设备身份连回目标主机再查询。",
-  "backupStorageFailed": "读取备份失败，请检查存储和系统密钥。原有备份完好，不会被清空。",
-  "backupConnectHost": "连上已配对的 Remote 主机就能备份或恢复。",
-  "backupNoWorkspace": "正在拉取工作区…如果还没有，先在主机上建一个。",
+  "backupOriginalDevice": "请用当初恢复时的 Remote 登录查询",
+  "backupStorageFailed": "没能读取备份，原有备份还在",
+  "backupConnectHost": "连上 Remote 主机后才能备份和恢复",
+  "backupNoWorkspace": "主机上还没有工作区",
   "backupWorkspace": "整个工作区",
   "backupToPhone": "备份到手机",
-  "backupExportUnsupported": "这台主机暂不支持导出，请先更新它的 Remote 插件。",
-  "backupImportUnsupported": "这台主机暂不支持恢复，请先更新它的 Remote 插件。",
+  "backupExportUnsupported": "更新主机的 Remote 插件后才能备份",
+  "backupImportUnsupported": "更新主机的 Remote 插件后才能恢复",
   "backupPending": "待核对的恢复",
   "backupCheck": "查询",
-  "backupAcknowledge": "已在目标端核对",
-  "backupAcknowledgeConfirm": "确认已经在目标端核对好了？清掉这条待确认记录后可以再手动导入，但可能产生重复对话。",
+  "backupAcknowledgeBody": "清除后可以重新导入，但可能多出一条重复的对话。",
+  "backupAcknowledgeTitle": "已经在主机上核对过了？",
+  "backupAcknowledge": "已在主机上核对",
   "backupOnPhone": "手机上的备份",
-  "backupEmpty": "这里空空的，还没有备份。备份只存在这台手机上，卸载 App 会一起丢掉。",
+  "backupEmptyTitle": "还没有备份",
+  "backupEmpty": "备份只存在这台手机上，卸载 App 会一起删除",
   "backupRestore": "恢复到当前工作区",
-  "backupDeleteConfirm": "删掉手机上这条备份及恢复记录？主机上的原对话不会受影响。"
+  "backupDeleteBody": "恢复记录也会删除，主机上的对话不受影响。",
+  "backupDeleteTitle": "删除这条备份？",
+  "backupOnlyNew": "跳过没有新消息的对话",
+  "backupNoNewMessages": "所选对话的备份已是最新。",
+  "backupOfflineTitle": "离线对话",
+  "backupOfflineSave": "保存离线对话",
+  "backupOfflineHint": "选一条对话，加密保存文字，断网也能看",
+  "backupOfflineDeleteBody": "主机上的对话会保留。",
+  "backupOfflineDelete": "删除这份离线对话？",
+  "backupOfflineUpdated": "离线对话已是最新。",
+  "backupOfflineFailed": "没能读取，请连回主机更新",
+  "backupOfflineSearch": "搜索提问和回复",
+  "backupOfflineNoMatch": "没有匹配的消息",
+  "backupOfflineAssistant": "助手"
 }

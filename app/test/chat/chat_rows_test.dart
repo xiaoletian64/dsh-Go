@@ -6,6 +6,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/sample_chat.dart';
 
 void main() {
+  test('the empty-answer hint belongs only to a completed model-only turn', () {
+    final at = DateTime(2026);
+    final reply = assistant(3, '', reasoning: 'thinking');
+    final span = TraceSpan(kind: TraceKind.model, step: 1, seq: 3, start: at, end: at, hasReasoning: true);
+    Iterable<NoticeRowData> hints({String? reason = 'completed', TraceSpan? extra, bool fold = false}) => deriveRows(
+      items: [user(2, 'q'), reply],
+      turns: [
+        TurnTrace(
+          turn: 1,
+          startSeq: 1,
+          start: at,
+          endSeq: reason == null ? null : 6,
+          end: reason == null ? null : at,
+          endReason: reason == null ? null : TurnEndReason(reason),
+          spans: [span, ?extra],
+        ),
+      ],
+      foldTurns: fold,
+    ).whereType<NoticeRowData>();
+    for (final folded in [true, false]) {
+      expect(hints(fold: folded).single.item.seq, 6);
+    }
+    expect(hints(reason: null), isEmpty);
+    expect(hints(reason: 'interrupted'), isEmpty);
+    expect(
+      hints(
+        extra: TraceSpan(kind: TraceKind.tool, step: 1, seq: 4, start: at, end: at),
+      ),
+      isEmpty,
+    );
+    expect(
+      hints(
+        extra: TraceSpan(kind: TraceKind.model, step: 2, seq: 5, start: at, end: at, hasText: true),
+      ),
+      isEmpty,
+    );
+  });
   test('only the trailing tool group is live, including before queued prompts', () {
     final tools = [
       for (var i = 0; i < 3; i++) tool('live$i', 'bash', {'command': '$i'}),

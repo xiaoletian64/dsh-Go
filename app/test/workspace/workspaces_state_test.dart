@@ -5,6 +5,7 @@
 
 import 'dart:convert';
 
+import 'package:dsh_app/runtime/container_paths.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -14,6 +15,7 @@ import 'package:dsh_app/state/workspaces_state.dart';
 import 'package:dsh_app/ui/workspace/directory_picker.dart';
 import 'package:dsh_app/ui/workspace/workspace_format.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +33,7 @@ Future<void> _settle() async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   ProviderContainer containerFor(FakeWorkspaceHost host, {bool local = true}) {
@@ -181,6 +184,18 @@ void main() {
   });
 
   group('new conversations', () {
+    test('creating an SSH chat leaves the phone runtime and permission preset alone', () async {
+      final host = FakeWorkspaceHost();
+      final container = containerFor(host, local: false);
+      await container.read(settingsProvider.notifier).setAutoApproveCommands(true);
+
+      await container.read(sessionsProvider.notifier).create();
+
+      expect(host.argsOf('session/create'), hasLength(1));
+      expect(host.argsOf('commands/execute'), isEmpty);
+      expect(container.exists(localRuntimeProvider), isFalse);
+    });
+
     test('start in the selected workspace, else in the default folder', () async {
       final host = FakeWorkspaceHost(folders: ['/root/code/app']);
       final ws = host.seedWorkspace('/root/code/app');
@@ -293,6 +308,102 @@ void main() {
       expect(container.read(workspacePrefsProvider).groups, {'ws-1': '工作'});
     });
 
+    test('only explicit parents nest, including same-name children and literal slashes', () {
+      final ws = [
+        for (final id in ['1', '2', '3', '4', '5', '6']) _w(id, id),
+      ];
+      final prefs = WorkspacePrefs.fromJson({
+        'pinned': ['3'],
+        'groups': {'1': 'Docs', '2': 'Docs', '3': 'A', '4': 'A/Docs', '6': 'Docs'},
+        'groupParents': {
+          '1': ['A'],
+          '2': ['B'],
+          '6': ['A'],
+        },
+        'groupOrder': ['6', '1'],
+      });
+      final sections = workspaceSections(ws, prefs);
+      expect(
+        [for (final s in sections) s.group?.label ?? s.title],
+        ['置顶', 'A', 'A › Docs', 'B', 'B › Docs', 'A/Docs', '其他'],
+      );
+      expect([for (final s in sections) s.items.map((w) => w.title).join()], ['3', '', '61', '', '2', '4', '5']);
+      expect(prefs.groupFor('1')!.key, isNot(prefs.groupFor('2')!.key));
+      expect(prefs.groupFor('1')!.key, isNot(prefs.groupFor('4')!.key));
+    });
+
+    test('subgroups, order and collapse survive restart and clear on reassignment', () async {
+      final host = FakeWorkspaceHost();
+      final prefs = containerFor(host).read(workspacePrefsProvider.notifier);
+      await prefs.setGroup('a', 'QA', parents: ['Team/External']);
+      await prefs.setGroup('b', 'QA', parents: ['Team/External']);
+      await prefs.orderGroup(['b', 'a']);
+      await prefs.toggleGroup(const WorkspaceGroup('Team/External'));
+      final restarted = containerFor(host);
+      final controller = restarted.read(workspacePrefsProvider.notifier);
+      await controller.selection();
+      final view = restarted.read(workspacePrefsProvider);
+      expect(view.groupFor('b')!.path, ['Team/External', 'QA']);
+      expect(view.groupOrder, ['b', 'a']);
+      expect(view.collapsedGroups, {'["Team/External"]'});
+      await controller.setGroup('a', 'Notes');
+      await controller.forget('b');
+      final latest = restarted.read(workspacePrefsProvider);
+      expect(latest.groupParents, isEmpty);
+      expect(latest.groups, {'a': 'Notes'});
+      expect(latest.groupOrder, isEmpty);
+      expect(latest.collapsedGroups, isEmpty);
+    });
+
+    test('reordering keeps pinned places and never imports rank from a different group', () async {
+      final container = containerFor(FakeWorkspaceHost());
+      final prefs = container.read(workspacePrefsProvider.notifier);
+      for (final id in ['a', 'b', 'c', 'd', 'e']) {
+        await prefs.setGroup(id, ['d', 'e'].contains(id) ? 'Other' : 'Group');
+      }
+      await prefs.orderGroup(['a', 'b', 'c']);
+      await prefs.orderGroup(['e', 'd']);
+      await prefs.setPinned('b', true);
+      await prefs.orderGroup(['c', 'a']);
+      await prefs.setPinned('b', false);
+      await prefs.setGroup('c', 'Group');
+      expect(container.read(workspacePrefsProvider).groupOrder, ['c', 'b', 'a', 'e', 'd']);
+      await prefs.setGroup('c', 'Other');
+      final ws = [
+        for (final id in ['a', 'b', 'd', 'e', 'c']) _w(id, id),
+      ];
+      final groups = workspaceSections(ws, container.read(workspacePrefsProvider));
+      expect([for (final g in groups) g.items.map((w) => w.title).join()], ['ba', 'edc']);
+    });
+
+    test('relocating local ids keeps each leaf and its own parents together', () async {
+      const native = MethodChannel('dsh/runtime');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        native,
+        (call) async => {
+          'workspaceAliases': {'a': 'b', 'c': 'd'},
+        },
+      );
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(native, null);
+        await ContainerPaths.refresh();
+      });
+      final container = containerFor(FakeWorkspaceHost());
+      final controller = container.read(workspacePrefsProvider.notifier);
+      await controller.setGroup('a', 'old', parents: ['Old']);
+      await controller.setGroup('b', 'kept');
+      await controller.setGroup('c', 'QA', parents: ['Release']);
+      await controller.orderGroup(['c', 'a', 'b']);
+      await controller.relocate(await ContainerPaths.refresh());
+      final view = container.read(workspacePrefsProvider);
+      expect(view.groups, {'b': 'kept', 'd': 'QA'});
+      expect(view.groupParents, {
+        'd': ['Release'],
+      });
+      expect(view.groupOrder, ['d', 'b']);
+    });
+
     test('sections: pinned, then groups in list order, then the rest', () {
       final ws = [_w('1', 'a'), _w('2', 'b'), _w('3', 'c'), _w('4', 'd'), _w('5', 'e')];
       const prefs = WorkspacePrefs(loaded: true, pinned: ['4'], groups: {'3': '个人', '1': '工作', '5': '工作', '4': '工作'});
@@ -324,6 +435,12 @@ void main() {
       expect(parentFolder('/root/code/app'), '/root/code');
       expect(parentFolder('/root'), '/');
       expect(parentFolder('/'), isNull);
+      expect(parentFolder('D:/project'), 'D:/');
+      expect(parentFolder('D:/'), isNull);
+      expect(parentFolder(r'C:\Users\me\app'), r'C:\Users\me');
+      expect(folderName(r'D:\work'), 'work');
+      expect(folderName(r'D:\'), r'D:\');
+      expect(folderNameProblem(r'parent\child'), isNotNull);
       expect(folderNameProblem(''), isNotNull);
       expect(folderNameProblem('a/b'), isNotNull);
       expect(folderNameProblem('..'), isNotNull);

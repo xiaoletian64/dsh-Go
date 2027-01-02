@@ -1,6 +1,7 @@
 // Onboarding choice, signing-in state and account page, driven through the UI
 // with the real controller against an in-memory Host.
 
+import 'package:dsh_app/state/account_appearance_state.dart';
 import 'package:dsh_app/state/account_state.dart';
 import 'package:dsh_app/state/onboarding_state.dart';
 import 'package:dsh_app/ui/account/account_page.dart';
@@ -13,6 +14,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 import 'support.dart';
 
@@ -192,6 +194,43 @@ void main() {
       return (api, browser);
     }
 
+    Future<void> resume(WidgetTester tester, {bool hidden = true}) async {
+      final change = tester.binding.handleAppLifecycleStateChanged;
+      change(AppLifecycleState.inactive);
+      if (hidden) {
+        change(AppLifecycleState.hidden);
+        change(AppLifecycleState.paused);
+        change(AppLifecycleState.hidden);
+        change(AppLifecycleState.inactive);
+      }
+      change(AppLifecycleState.resumed);
+      await _settle(tester);
+    }
+
+    testWidgets('#3819 resume after external top-up refreshes only the visible wallet', (tester) async {
+      final (api, _) = await pumpPage(tester, FakeAccountApi(initial: signedInView()));
+      expect(find.text('¥128.45'), findsOneWidget);
+      final before = api.calls.length;
+      api.balance = const AccountBalance(
+        recharge: [AccountWallet(currency: 'CNY', balance: '168.45')],
+        bonus: [],
+      );
+      await resume(tester, hidden: false);
+      expect(api.calls.skip(before), isEmpty);
+      await resume(tester);
+      expect(api.calls.skip(before), ['getBalance']);
+      expect(find.text('¥168.45'), findsOneWidget);
+    });
+
+    testWidgets('#3819 no wallet query when returning to a different page', (tester) async {
+      final (api, _) = await pumpPage(tester, FakeAccountApi(initial: signedInView()));
+      final nav = Navigator.of(tester.element(find.byType(AccountPage)));
+      nav.push<void>(MaterialPageRoute(builder: (_) => const Scaffold()));
+      await tester.pumpAndSettle();
+      await resume(tester);
+      expect(api.calls.where((c) => c == 'getBalance'), hasLength(1));
+    });
+
     testWidgets('shows profile and both wallets; top-up opens the Host\'s link', (tester) async {
       final (api, browser) = await pumpPage(tester, FakeAccountApi(initial: signedInView()));
       expect(find.text('雾蓝'), findsOneWidget);
@@ -203,6 +242,61 @@ void main() {
       await _settle(tester);
       expect(browser.opened.single.toString(), links.topUpUrl);
       expect(api.calls.where((c) => c == 'getBalance'), hasLength(1));
+      await resume(tester);
+      expect(api.calls.where((c) => c == 'getBalance'), hasLength(2));
+    });
+
+    testWidgets('#1226 a nickname is local, cancellable and removable', (tester) async {
+      final (api, _) = await pumpPage(tester, FakeAccountApi(initial: signedInView()));
+      final before = List.of(api.calls);
+      Future<void> edit(String name, {bool save = true}) async {
+        await tester.tap(find.byTooltip('本机头像与昵称'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('只在这台设备上显示'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), name);
+        await tester.pump();
+        if (save) {
+          await tester.tap(find.widgetWithText(FilledButton, '保存'));
+        } else {
+          // Beside the sheet: it asks before what was typed is lost.
+          await tester.tapAt(const Offset(20, 20));
+          await tester.pumpAndSettle();
+          expect(find.byType(TextField), findsOneWidget);
+          await tester.tap(find.text('放弃'));
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsNothing);
+      }
+
+      await edit('只在本机', save: false);
+      expect(find.text('雾蓝'), findsOneWidget);
+      await edit('  只在本机  ');
+      expect(find.text('只在本机'), findsOneWidget);
+      expect(find.text('138****5678'), findsOneWidget);
+      expect(_containerOf(tester, AccountPage).read(accountProvider).profile, same(sampleProfile));
+      await edit('');
+      expect(find.text('雾蓝'), findsOneWidget);
+      expect(api.calls, before);
+    });
+
+    testWidgets('#1226 clearing just the picture restores the nickname initial', (tester) async {
+      final (api, _) = await pumpPage(tester, FakeAccountApi(initial: signedInView()));
+      final key = accountAppearanceProvider(sampleProfile.id!);
+      final scope = _containerOf(tester, AccountPage);
+      final bytes = img.encodePng(img.Image(width: 10, height: 10));
+      await scope.read(key.notifier).save(AccountAppearance(nickname: '晴天', avatar: bytes));
+      await tester.pump();
+      expect(find.descendant(of: find.byType(AccountAvatar), matching: find.byType(Image)), findsOneWidget);
+      await tester.tap(find.byTooltip('本机头像与昵称'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('恢复默认头像'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '保存'));
+      await tester.pumpAndSettle();
+      expect(scope.read(key).requireValue.avatar, isNull);
+      expect(find.text('晴天'), findsOneWidget);
+      expect(find.text('晴'), findsOneWidget);
+      expect(api.profile, same(sampleProfile));
     });
 
     testWidgets('sign-out asks first, then lands on the sign-in panel', (tester) async {
@@ -210,9 +304,9 @@ void main() {
       await tester.tap(find.text('退出登录'));
       await _settle(tester);
       expect(find.text('退出 DeepSeek 账号？'), findsOneWidget);
-      expect(find.textContaining('API Key 均会保留'), findsOneWidget);
+      expect(find.textContaining('API Key 都保留'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.tap(find.widgetWithText(FilledButton, '取消'));
       await _settle(tester);
       expect(api.calls, isNot(contains('signOut')));
 
@@ -249,7 +343,7 @@ void main() {
       await pumpPage(tester, FakeAccountApi(initial: signedInView())..runningTasks = true);
       await tester.tap(find.text('退出登录'));
       await _settle(tester);
-      expect(find.textContaining('退出会立即中断正在使用账号模型的任务'), findsOneWidget);
+      expect(find.textContaining('正在用账号模型的任务会立即中断'), findsOneWidget);
     });
 
     testWidgets('a wallet failure keeps the page usable', (tester) async {

@@ -1,0 +1,41 @@
+# Share one close listener per keep-alive socket. Upstream adds one per browser login on that socket.
+# Test: runtime/tests/token-login-sockets.test.mjs
+--- a/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
+@@ -643,3 +643,4 @@
+ }
+ /** Owns one live Peer for each admitted Token browser login. */
+ var TokenLoginPeers = class {
++	sockets = new WeakMap();
+@@ -798,1 +799,7 @@
+-			for (const [socket, close] of login.carriers) socket.off("close", close);
++			for (const [socket, group] of login.carriers) {
++				group.logins.delete(login);
++				if (!group.logins.size) {
++					socket.off("close", group.close);
++					this.sockets.delete(socket);
++				}
++			}
+@@ -813,6 +820,16 @@
+-		const close = () => {
+-			login.carriers.delete(socket);
+-			this.release(login);
+-		};
+-		login.carriers.set(socket, close);
+-		socket.once("close", close);
++		let group = this.sockets.get(socket);
++		if (!group) {
++			const logins = new Set();
++			const close = () => {
++				this.sockets.delete(socket);
++				for (const current of logins) {
++					current.carriers.delete(socket);
++					this.release(current);
++				}
++			};
++			group = { logins, close };
++			this.sockets.set(socket, group);
++			socket.once("close", close);
++		}
++		group.logins.add(login);
++		login.carriers.set(socket, group);

@@ -521,6 +521,63 @@ void main() {
     expect(counted.calls, 1);
   });
 
+  test('screen detail is opt-in, respects the model and never exceeds an older target', () async {
+    const selected = ModelSelection(provider: 'screen-provider', model: 'screen-model');
+    Future<CompanionScreenCapability> resolve([int? side, int? bytes]) async {
+      host.capability = {
+        ..._capability(),
+        'kind': 'screen',
+        'provider': selected.provider,
+        'model': selected.model,
+        'reasoningEffort': null,
+        'capability': {
+          ...(_capability()['capability']! as Map),
+          'transientImage': 'jpeg-512-inline',
+          'maxImageSide': ?side,
+          'maxImageBytes': ?bytes,
+        },
+      };
+      host.answer = (request) => _json(request, host.capability);
+      return (await client.readCompanionScreenCapability(selected))!;
+    }
+
+    final methods = <String>[];
+    http.onOpen = methods.add;
+    final legacy = await resolve();
+    final ample = await resolve(2048, 2 * 1024 * 1024);
+    final small = await resolve(375, 30000);
+    expect(legacy.imageLimits(detailed: true).maxSide, 512);
+    expect(ample.imageLimits().maxSide, 512);
+    final limits = ample.imageLimits(detailed: true);
+    expect(limits.maxSide, 1024);
+    expect(limits.maxBytes, 1024 * 1024);
+    expect(small.imageLimits().maxSide, 375);
+    expect(small.imageLimits(detailed: true).maxBytes, 30000);
+
+    final pixels = base64Decode('/9j/wAALCAABAAEBAREA/9k=');
+    ByteData.sublistView(pixels).setUint16(9, 1024);
+    final raw = {'mime_type': 'image/jpeg', 'width': 1024, 'height': 1, 'bytes': pixels};
+    expect(CompanionScreenImage.fromNative(raw), isNull);
+    expect(CompanionScreenImage.fromNative({...raw, 'height': 1025}, limits: limits), isNull);
+    final image = CompanionScreenImage.fromNative(raw, limits: limits)!;
+    final probe = _Probe();
+    await expectLater(client.callCompanionScreen(
+      legacy,
+      requestId: _request,
+      system: 'Describe.',
+      input: 'Screen.',
+      image: image,
+      maxTokens: 128,
+      abort: DshHttpAbort(),
+      onDispatchUncertain: probe.uncertain,
+      onSent: probe.sent,
+      onUsage: probe.received,
+    ), throwsA(isA<CompanionAuxiliaryFailure>().having((error) => error.notSent, 'not sent', isTrue)));
+    expect(probe.events, isEmpty);
+    expect(methods, ['GET', 'GET', 'GET'], reason: 'three capability checks and no image POST');
+    await expectLater(resolve(0), throwsA(isA<DshProtocolException>()));
+  });
+
   test('actual HTTP uses one frozen selection, cookie and exact no-tools DTO', () async {
     final cap = (await client.readCompanionAuxiliaryCapability(_session))!;
     final probe = _Probe();

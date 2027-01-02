@@ -150,7 +150,12 @@ class UpdateChecker {
       final json = jsonDecode(body);
       return switch (endpoint.kind) {
         EndpointKind.githubApi => parseGithubRelease(json),
-        EndpointKind.manifest => parseUpdateManifest(json, base: endpoint.url),
+        // A cached relative asset belongs to GitHub. Persisting a proxy URL
+        // here would keep using that proxy after a switch to official sources.
+        EndpointKind.manifest => parseUpdateManifest(
+          json,
+          base: endpoint.isAccelerator ? githubLatestAsset(updateManifestName) : endpoint.url,
+        ),
       };
     } on Object {
       // FormatException, or a TypeError from a field of the wrong type. Some

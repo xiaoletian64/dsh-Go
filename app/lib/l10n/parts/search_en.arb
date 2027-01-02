@@ -19,6 +19,9 @@
   "searchKwAppRules": "apps,blocklist,allowlist,deny,app list",
   "searchKwDnd": "dnd,shizuku,sui,root,adb,background",
   "searchKwEngine": "engine,runtime,start,stop,restart,DSH",
+  "searchKwEngineHeapCap": "low memory,heap size,memory limit,Node",
+  "searchKwReleaseEngine": "free memory,release memory,stop engine,shut down local engine",
+  "searchKwSidebarBrowser": "sidebar browser,web page,open URL,in-app browser",
   "searchKwBackground": "keep alive,background activity,battery optimization,autostart,killed",
   "searchKwSystemAccess": "permissions,grant,overlay,display over other apps,accessibility,background pop-ups,microphone,file access,notification permission,restricted settings",
   "searchKwDiagnostics": "logs,troubleshoot,report,bug,errors",
@@ -54,6 +57,7 @@
   "searchKwHelp": "help,guide,ask ai,how to",
   "searchKwCommunity": "group,forum,feedback,chat group",
   "searchKwStar": "github,star",
+  "searchKwContributors": "authors,developers,credits,GitHub",
   "searchKwLicenses": "license,open source",
   "searchKwDarkMode": "dark,light,dark mode,night,theme,system,appearance",
   "searchKwAccent": "color,colour,accent,palette,wallpaper",
@@ -109,6 +113,7 @@
   "searchSuggestPermission": "Permissions",
   "searchSuggestTextSize": "Text size",
   "searchCommon": "Common",
+  "searchClearHistory": "Clear search history",
   "searchRecent": "Recent",
   "searchFeatures": "Features",
   "searchNoResults": "No matching settings",
@@ -134,5 +139,8 @@
   "searchNeedsSlimShown": "Put away in Simple mode",
   "searchKwSlimMode": "simple,simplify,hide,declutter,too many features,bloat,companion,room,tavern,pet,whale island,community,forum",
   "searchKwAgents": "agents,Claude,Codex,Antigravity,agy,external agent,agent sign-in,permission mode",
-  "searchKwAgentChannels": "custom channel,third-party channel,relay,aggregator,API key,official sign-in,OAuth,local gateway,switch channel"
+  "searchKwAgentChannels": "custom channel,third-party channel,relay,aggregator,API key,official sign-in,OAuth,local gateway,switch channel",
+  "searchKwMoveDevice": "new phone,transfer settings,device migration,change phones",
+  "searchKwHideReplyFork": "hide fork,branch conversation,reply buttons,more menu",
+  "searchKwHideReplyRegenerate": "hide regenerate,retry,generate again,reply buttons,more menu"
 }

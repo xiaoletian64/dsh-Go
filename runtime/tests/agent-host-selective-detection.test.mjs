@@ -22,7 +22,7 @@ function fixture(t, Hub, commands) {
       if (id.startsWith('acp:')) this.catalog = undefined;
       const pause = pauses.get(id);
       if (pause) { pause.entered.resolve(); await pause.finish.promise; }
-      if (id.startsWith('acp:')) this.catalog = { list: async () => [] };
+      if (id.startsWith('acp:')) this.catalog = { list: async () => [{ id: host.cwd }] };
       return { installed: id !== 'claude', version: String(calls.filter(call => call.id === id).length),
         hint: `${host.cwd}|${host.locale()}` };
     },
@@ -33,9 +33,10 @@ function fixture(t, Hub, commands) {
     ACP_PRESETS: [{ key: 'agy', label: 'agy' }],
     createAcpBackend: spec => backend(`acp:${spec.key}`),
   };
-  const hub = new Hub({ dataRoot: root, load: async () => module });
+  const cliEnv = { cachedEnv: () => process.env, cachedDelta: () => ({}), resolve: async () => ({ env: process.env }), invalidate() {} };
+  const hub = new Hub({ dataRoot: root, load: async () => module, cliEnv });
   t.after(async () => { await hub.dispose(); rmSync(root, { recursive: true, force: true }); });
-  return { hub, commands: commands(hub), calls, pauses };
+  return { hub, commands: commands(hub), calls, pauses, cliEnv };
 }
 
 function unknown(row) {
@@ -97,6 +98,50 @@ for (const [name, Hub, commands, routes] of [
       pause.finish.resolve();
       await refreshing;
     }
+  });
+
+  test(`${name}: #4036 cold history joins a selected ACP scan while its CLI environment loads`, async t => {
+    const f = fixture(t, Hub, commands);
+    const id = 'acp:agy';
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    f.cliEnv.resolve = async () => { entered.resolve(); await release.promise; return { env: process.env }; };
+    assert.deepEqual(await f.hub.sessions(id), [], 'history alone must not start detection');
+    const scanning = f.hub.list({ only: [id], cwd: '/first' });
+    await entered.promise;
+    const history = f.hub.sessions(id);
+    const cached = f.hub.sessions(id, { cached: true });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    await scanning;
+    assert.equal((await history)[0]?.id, '/first');
+    assert.equal((await cached)[0]?.id, '/first');
+    assert.deepEqual(f.calls.map(call => call.id), [id]);
+  });
+
+  test(`${name}: ACP history waits for a running probe without losing cached replies or refreshes`, async t => {
+    const f = fixture(t, Hub, commands);
+    const id = 'acp:agy';
+    await f.hub.list({ only: [id], cwd: '/old' });
+    await f.hub.sessions(id, { cwd: '/project' });
+    const pause = { entered: Promise.withResolvers(), finish: Promise.withResolvers() };
+    f.pauses.set(id, pause);
+    const refreshing = f.hub.list({ only: [id], cwd: '/current', refresh: true });
+    await pause.entered.promise;
+    const updates = [];
+    const read = f.hub.sessions(id);
+    const miss = f.hub.sessions(id, { cached: true });
+    try {
+      const hit = await f.hub.sessions(id, { cwd: '/project', cached: true, onRefresh: rows => updates.push(rows[0].id) });
+      assert.equal(hit[0].id, '/old');
+    } finally {
+      pause.finish.resolve();
+      await refreshing;
+    }
+    assert.equal((await read)[0]?.id, '/current');
+    assert.equal((await miss)[0]?.id, '/current');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(updates, ['/current']);
+    assert.equal(f.calls.length, 2, 'history must not start another probe');
   });
 
   test(`${name}: invalid only is rejected before any detection`, async t => {

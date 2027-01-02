@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../plugins/seams/seams.dart';
 import '../../../state/chat_state.dart';
+import 'seat_probe.dart';
 
 /// Only explicitly enabled, budgeted entries get a platform view. Web-link
 /// fallbacks stay in plugin details; never paint a full-screen error card here.
@@ -21,7 +22,16 @@ class PluginOverlayLayer extends ConsumerWidget {
       return const SizedBox.shrink();
     }
     final inventory = ref.watch(seatInventoryProvider);
-    if (inventory == null || inventory.occupancyStale) return const SizedBox.shrink();
+    if (inventory == null) return const SizedBox.shrink();
+    if (inventory.occupancyStale) {
+      // An opted-in overlay may be the first seat shown after an engine restart.
+      // Refresh its inventory without requiring a detour through settings.
+      final choices = ref.watch(seatOverridesProvider);
+      final selected = inventory.packages.values.any(
+        (p) => p.enabled && p.hasClient && choices.lookup(Slots.shellOverlay, p.package) == SeatOverride.island,
+      );
+      return selected ? const SeatProbe() : const SizedBox.shrink();
+    }
     final plan = ref.watch(seatPlanProvider(request));
     final render = ref.watch(seatRenderersProvider).island;
     if (render == null) return const SizedBox.shrink();

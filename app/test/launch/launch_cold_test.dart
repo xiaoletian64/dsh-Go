@@ -308,6 +308,15 @@ void main() {
   });
 
   group('no waiting', () {
+    test('startup playback off releases the native splash and creates no overlay', () async {
+      SharedPreferences.setMockInitialValues({'launch_play_on_startup': false});
+      final channel = FakeLaunchChannel(answer: {'active': true});
+      expect(await LaunchController.begin(channel: channel), isNull);
+      expect(LaunchController.active.value, isNull);
+      expect(channel.calls, ['done']);
+      expect(channel.onSystemSplash, isNull);
+    });
+
     test('a warm start of the app (its process still there): no launch screen, a custom one set or not', () async {
       final dir = Directory.systemTemp.createTempSync('launch_warm');
       addTearDown(() => dir.deleteSync(recursive: true));

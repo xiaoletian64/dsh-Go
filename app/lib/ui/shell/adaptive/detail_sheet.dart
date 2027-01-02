@@ -7,12 +7,15 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
+import '../../../state/adaptive_layout_state.dart' show layoutPrefsProvider;
 import '../../common/app_sheet.dart' show SheetDragHandle, SheetDismissal, SheetDismissScope;
 import '../../theme/theme.dart';
 import 'adaptive_layout.dart';
+import 'adaptive_scaffold.dart' show AdaptiveChrome;
 
 /// Opens [builder] in the two-height detail sheet.
 ///
@@ -173,11 +176,14 @@ class _DetailSheetState extends State<_DetailSheet> with SingleTickerProviderSta
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final size = MediaQuery.sizeOf(context);
-    if (!_promoted && widget.route.onWide != null && WindowClass.ofSize(size) == WindowClass.expanded) {
-      _promoted = true;
+    // A dialog can cover the sheet while unfolding. Recheck the available
+    // width when the sheet is current again, leaving the dialog alone.
+    if (_promoted || widget.route.onWide == null || ModalRoute.isCurrentOf(context) == false) return;
+    final prefs = ProviderScope.containerOf(context, listen: false).read(layoutPrefsProvider);
+    if (AdaptiveChrome.resolve(context, prefs).panelAvailable) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !widget.route.isCurrent) return;
+        if (!mounted || _promoted || !widget.route.isCurrent) return;
+        _promoted = true;
         widget.route.onWide!();
         Navigator.of(context).pop();
       });

@@ -13,8 +13,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
-import '../../common/app_dialog.dart';
 import '../../common/app_sheet.dart';
+import '../../common/confirm_dialog.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/overscroll_forwarder.dart';
 import '../../common/sheet_title_bar.dart';
@@ -35,6 +35,7 @@ import '../dock/todo_bar.dart';
 import '../render/ansi_text.dart' show AnsiText;
 import '../run_info.dart' show formatClock, formatSpan;
 import '../usage_sheet.dart' show formatPercent, formatTokens;
+import '../widgets/clip_words.dart';
 import '../widgets/live_clock.dart';
 import 'agent_usage_sheet.dart';
 
@@ -679,25 +680,14 @@ class _TaskCardState extends ConsumerState<_TaskCard> {
 
   Future<void> _stop() async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.featuresJobStopTitle),
-        content: Text(_taskName(widget.task), maxLines: 4, overflow: TextOverflow.ellipsis),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonStop),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.featuresJobStopTitle,
+      body: clipWords(_taskName(widget.task), 80),
+      action: l10n.commonStop,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     Feel.tick();
     setState(() => _stopping = true);
     await ref.read(agentChatProvider.notifier).stopTask(widget.task.id);

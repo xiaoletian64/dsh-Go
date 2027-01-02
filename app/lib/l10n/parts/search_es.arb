@@ -19,6 +19,9 @@
   "searchKwAppRules": "apps,lista negra,lista blanca,bloquear,permitir,aplicaciones",
   "searchKwDnd": "no molestar,Shizuku,Sui,root,ADB,segundo plano",
   "searchKwEngine": "motor,entorno,iniciar,detener,reiniciar,DSH",
+  "searchKwEngineHeapCap": "poca memoria,tamaño de heap,límite de memoria,Node",
+  "searchKwReleaseEngine": "liberar memoria,detener motor,apagar motor local",
+  "searchKwSidebarBrowser": "navegador lateral,página web,abrir URL,navegador integrado",
   "searchKwBackground": "mantener activo,segundo plano,optimización de batería,inicio automático,cerrado",
   "searchKwSystemAccess": "permisos,conceder,ventana flotante,superposición,mostrar sobre otras apps,accesibilidad,ventanas en segundo plano,micrófono,acceso a archivos,permiso de notificaciones,ajustes restringidos",
   "searchKwDiagnostics": "registros,diagnóstico,solución de problemas,informe,error,fallos",
@@ -54,6 +57,7 @@
   "searchKwHelp": "ayuda,guía,preguntar a la IA,cómo usar",
   "searchKwCommunity": "grupo,foro,comentarios,comunidad",
   "searchKwStar": "GitHub,Star,estrella",
+  "searchKwContributors": "autores,desarrolladores,créditos,GitHub",
   "searchKwLicenses": "licencias,código abierto",
   "searchKwDarkMode": "oscuro,claro,modo oscuro,noche,tema,sistema,apariencia",
   "searchKwAccent": "color,acento,paleta,fondo de pantalla",
@@ -109,6 +113,7 @@
   "searchSuggestPermission": "Permisos",
   "searchSuggestTextSize": "Tamaño de texto",
   "searchCommon": "Frecuentes",
+  "searchClearHistory": "Borrar historial de búsqueda",
   "searchRecent": "Recientes",
   "searchFeatures": "Funciones",
   "searchNoResults": "No se encontraron ajustes",
@@ -127,5 +132,8 @@
   "searchNeedsSlimShown": "Oculto en modo simple",
   "searchKwSlimMode": "simple,simplificar,ocultar,reducir,demasiadas funciones,compañero,sala,taberna,mascota,Isla de la Ballena,comunidad,foro",
   "searchKwAgents": "agentes,Claude,Codex,Antigravity,agy,agente externo,inicio de sesión de agente,modo de permisos",
-  "searchKwAgentChannels": "canal personalizado,canal de terceros,retransmisor,agregador,clave API,inicio de sesión oficial,OAuth,puerta de enlace local,cambiar canal"
+  "searchKwAgentChannels": "canal personalizado,canal de terceros,retransmisor,agregador,clave API,inicio de sesión oficial,OAuth,puerta de enlace local,cambiar canal",
+  "searchKwMoveDevice": "cambiar de móvil,teléfono nuevo,transferir ajustes",
+  "searchKwHideReplyFork": "ocultar bifurcación,ramificar conversación,botones de respuesta,menú más",
+  "searchKwHideReplyRegenerate": "ocultar regenerar,reintentar,generar de nuevo,botones de respuesta,menú más"
 }

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
 import 'package:dsh_app/ui/tavern/tavern_chat_files.dart';
@@ -258,7 +259,7 @@ void main() {
     await tester.scrollUntilVisible(find.byKey(const ValueKey('tavern-pack-withdraw')), 200);
     await tester.tap(find.byKey(const ValueKey('tavern-pack-withdraw')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('tavern-pack-confirm')));
+    await tester.tap(find.descendant(of: find.byType(ConfirmDialog), matching: find.byType(FilledButton)).last);
     await tester.pumpAndSettle();
     expect(tavern.removals.single.expected, _revision);
     // Withdrawn, still there: no withdraw again, the original still exports.

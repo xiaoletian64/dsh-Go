@@ -1,6 +1,5 @@
-import 'dart:async';
-
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteTunnelCarrier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
@@ -9,7 +8,7 @@ import '../plugins/native/native_state.dart';
 import 'android_features.dart';
 import 'connection_state.dart';
 import 'features_state.dart';
-import 'hosts_state.dart';
+import 'usage_state.dart';
 
 /// Where a slash command runs.
 enum SlashCommandKind {
@@ -167,7 +166,7 @@ SlashCommand? slashCommandFromJson(Object? json) {
       label: face.label,
       description: face.description,
       // Keep "takes input" exactly as the Host declares it.
-      hint: input is Map ? (face.hint ?? hostHint) : null,
+      hint: input is Map ? (face.hint ?? hostHint ?? '') : null,
       acceptsAttachments: attachments,
     );
   }
@@ -196,6 +195,7 @@ List<SlashCommand> mergeSlashCommands(
   List<SlashCommand> plugins = const [],
   List<SlashCommand> skills = const [],
   bool harmony = false,
+  bool contextNearlyFull = false,
 }) {
   final app = appSlashCommands(harmony: harmony);
   final seen = <String>{for (final c in app) c.name.toLowerCase()};
@@ -209,6 +209,11 @@ List<SlashCommand> mergeSlashCommands(
   for (final c in skills) {
     if (seen.add(c.name.toLowerCase())) all.add(c);
   }
+  // Fallback for hosts with a known compaction path and an incomplete
+  // commands/list. Never replace a registered command.
+  if (contextNearlyFull && !seen.contains('compact')) {
+    all.add(slashCommandFromJson(const {'name': 'compact'})!);
+  }
   int rank(SlashCommand c) {
     final i = _order.indexOf(c.name);
     return i < 0 ? _order.length : i;
@@ -221,6 +226,12 @@ List<SlashCommand> mergeSlashCommands(
     });
   return [for (final (_, c) in indexed) c];
 }
+
+/// The palette can synthesize /compact at high pressure. Prefer an explicit
+/// host alternative, never a plugin or skill with a similar name.
+String? compactCommandName(List<SlashCommand> commands) => const ['acompact', 'compact'].where((name) {
+  return commands.any((c) => c.name == name && c.kind == SlashCommandKind.host && !c.takesInput);
+}).firstOrNull;
 
 /// What the composer holds when it starts with `/`.
 class SlashInput {
@@ -287,45 +298,56 @@ bool _isSubsequence(String needle, String haystack) {
   return i == needle.length;
 }
 
-/// Last catalog per host: the new-chat palette never borrows another host's
-/// plugin commands.
-final Map<HostRef, List<SlashCommand>> _lastHostCommands = {};
+// The host merges global and agent-scoped registrations without a cwd lookup.
+// Preview by preset across projects. The new agent resolves the actual command.
+final _recentHostCommands = RecentSlashCatalog<String, SlashCommand>();
 
-/// `commands/list` for [sessionId] (null = new chat: the last known list).
-///
-/// Re-fetched when the Host reports `commands/change` (a plugin registered or
-/// dropped a command) or `agent-preset/selected`. Failures are quiet: the
-/// palette still offers the app commands.
-final hostCommandsProvider = FutureProvider.autoDispose.family<List<SlashCommand>, String?>((ref, sessionId) async {
-  final conn = ref.watch(activeConnectionProvider).value;
-  final host = ref.watch(activeHostProvider);
-  if (conn == null) return const [];
-  if (sessionId == null) return _lastHostCommands[host] ?? const [];
-  final sub = conn.client.hostEvents.listen((event) {
-    if (event is HostReadyEvent ||
-        (event is UnknownHostEvent && (event.event == 'commands/change' || event.event == 'agent-preset/selected'))) {
-      ref.invalidateSelf();
-    }
-  });
-  ref.onDispose(() => unawaited(sub.cancel()));
-  try {
-    final value = await conn.client.rpc.call('commands/list', {'agentId': sessionId});
-    final commands = parseCommandList(value);
-    // A retired request must not replace the catalog used by new chats.
-    if (ref.mounted) _lastHostCommands[host] = commands;
-    return commands;
-  } catch (_) {
-    return _lastHostCommands[host] ?? const [];
-  }
+/// Read commands for an open session. A new chat only reads the matching
+/// cached catalog, so opening its palette never takes another session's writer.
+final hostCommandsProvider = FutureProvider.autoDispose.family<List<SlashCommand>, String?>((ref, sessionId) {
+  if (sessionId != null) return _loadSessionCommands(ref, sessionId);
+  // A pasted command may be submitted in the same frame as the first slash.
+  final recent = _recentHostCommands.forPreview(ref);
+  if (recent == null || recent.isEmpty) return const [];
+  return recent[newChatCatalogPreset(ref)] ?? const [];
 });
 
-/// The session's skills as palette rows (none for a new chat).
+Future<List<SlashCommand>> _loadSessionCommands(Ref ref, String sessionId) async {
+  final source = _recentHostCommands.forSession(ref);
+  if (source == null) return const [];
+  final (:client, :recent) = source;
+  final preset = recent == null ? null : confirmedCatalogSession(ref, sessionId)?.projections.agentPreset;
+  try {
+    final value = await client.rpc.call('commands/list', {'agentId': sessionId});
+    final commands = parseCommandList(value);
+    if (ref.mounted &&
+        recent != null &&
+        preset != null &&
+        confirmedCatalogSession(ref, sessionId)?.projections.agentPreset == preset) {
+      recent[preset] = commands;
+    }
+    return commands;
+  } catch (_) {
+    return recent?[preset] ?? const [];
+  }
+}
+
+/// A new chat can preview a recent catalog from the same directory and preset.
 final skillCommandsProvider = Provider.autoDispose.family<List<SlashCommand>, String?>((ref, sessionId) {
-  if (sessionId == null) return const [];
-  final skills = ref.watch(skillsProvider(sessionId)).value ?? const [];
+  final skills = sessionId == null
+      ? ref.watch(recentSkillsForNewChatProvider)
+      : ref.watch(skillsProvider(sessionId)).value ?? const <SkillInfo>[];
   return [
     for (final s in skills)
-      SlashCommand(name: s.name, label: s.name, description: s.description, hint: '', kind: SlashCommandKind.skill),
+      SlashCommand(
+        name: s.name,
+        label: s.name,
+        description: sessionId == null
+            ? [appL10n.chatRecent, if (s.description.isNotEmpty) s.description].join(' · ')
+            : s.description,
+        hint: '',
+        kind: SlashCommandKind.skill,
+      ),
   ];
 });
 
@@ -347,11 +369,26 @@ final nativeSlashCommandsProvider = Provider.autoDispose.family<List<SlashComman
   ];
 });
 
+// A remote preset may disable /compact entirely. Only suggest an unlisted
+// command for our bundled host or an explicit Remote compaction endpoint.
+bool _hasCompactFallback(HostConnection? connection) {
+  if (connection == null) return false;
+  if (connection.isThisDevice) return true;
+  final carrier = connection.client.carrier;
+  if (carrier is! RemoteTunnelCarrier) return false;
+  final session = carrier.session;
+  return session != null && !session.isClosed && session.supportsAsyncCompaction;
+}
+
 /// Everything the palette offers for [sessionId].
 final slashCommandsProvider = Provider.autoDispose.family<List<SlashCommand>, String?>((ref, sessionId) {
-  final host = ref.watch(hostCommandsProvider(sessionId)).value ?? const [];
+  final host = ref.watch(hostCommandsProvider(sessionId)).asData?.value ?? const [];
   return mergeSlashCommands(
     host,
+    contextNearlyFull:
+        sessionId != null &&
+        ref.watch(sessionUsageProvider(sessionId).select((u) => u.contextNearlyFull)) &&
+        _hasCompactFallback(ref.watch(activeConnectionProvider).value),
     plugins: ref.watch(nativeSlashCommandsProvider('dsh')),
     skills: ref.watch(skillCommandsProvider(sessionId)),
     harmony: ref.watch(operatingSystemProvider) == 'ohos',

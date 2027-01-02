@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/engine_settings_state.dart';
+import '../common/discard_guard.dart';
 import '../theme/app_icons.dart';
 import '../web/dsh_web_launcher.dart';
 import '../web/web_target.dart';
@@ -64,6 +65,9 @@ class _SequenceFieldSheetState extends ConsumerState<SequenceFieldSheet> {
   late final _json = TextEditingController(text: const JsonEncoder.withIndent('  ').convert(widget.current));
   late final List<Object?> _draft = _initial();
   bool _busy = false;
+
+  /// Something here differs from when the sheet opened, or did for a moment.
+  bool _edited = false;
   String? _error;
   SchemaNode get _node => widget.node.effective;
   bool get _canChangeLength =>
@@ -130,6 +134,11 @@ class _SequenceFieldSheetState extends ConsumerState<SequenceFieldSheet> {
     if (ok) Navigator.of(context).pop();
   }
 
+  void _set(VoidCallback change) => setState(() {
+    change();
+    _edited = true;
+  });
+
   Widget _item(int index, SchemaNode source) {
     final node = source.effective;
     if (source.meta.hidden || node.meta.hidden) return const SizedBox.shrink();
@@ -142,7 +151,7 @@ class _SequenceFieldSheetState extends ConsumerState<SequenceFieldSheet> {
         title: Text(title),
         value: value == true,
         contentPadding: EdgeInsets.zero,
-        onChanged: feelToggle(enabled ? (next) => setState(() => _draft[index] = next) : null),
+        onChanged: feelToggle(enabled ? (next) => _set(() => _draft[index] = next) : null),
       );
     }
     if (kind == FieldKind.choice) {
@@ -153,7 +162,7 @@ class _SequenceFieldSheetState extends ConsumerState<SequenceFieldSheet> {
         isExpanded: true,
         decoration: InputDecoration(labelText: title),
         items: [for (final entry in options) DropdownMenuItem(value: entry.$1, child: Text(entry.$2))],
-        onChanged: enabled ? (next) => setState(() => _draft[index] = next) : null,
+        onChanged: enabled ? (next) => _set(() => _draft[index] = next) : null,
         validator: (_) => node.meta.required && _draft[index] == null ? context.l10n.engineFieldRequired : null,
       );
     }
@@ -196,64 +205,69 @@ class _SequenceFieldSheetState extends ConsumerState<SequenceFieldSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => FieldSheetFrame(
-    title: widget.title,
-    actions: EditorSheetActions(
-      busy: _busy,
-      onDone: () => unawaited(_save()),
-      onRestore: widget.modified ? () => unawaited(_save(reset: true)) : null,
-    ),
-    children: [
-      Form(
-        key: _form,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_node.type == 'any')
-              TextFormField(
-                key: const ValueKey('schema-json-input'),
-                controller: _json,
-                enabled: !_busy,
-                minLines: 4,
-                maxLines: 10,
-                keyboardType: TextInputType.multiline,
-                autocorrect: false,
-                validator: (text) {
-                  try {
-                    final value = jsonDecode(text ?? '');
-                    return value == null && _node.meta.required ? context.l10n.engineFieldRequired : null;
-                  } on FormatException {
-                    return context.l10n.engineFieldInvalidFormat;
-                  }
-                },
-              )
-            else ...[
-              for (var index = 0; index < (_node.type == 'tuple' ? _node.list.length : _draft.length); index++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _node.type == 'array'
-                      ? Row(
-                          children: [
-                            Expanded(child: _item(index, _node.inner!)),
-                            RemoveItemKey(
-                              onPressed: !_canChangeLength ? null : () => setState(() => _draft.removeAt(index)),
-                              tooltip: context.l10n.commonDelete,
-                            ),
-                          ],
-                        )
-                      : _item(index, _node.list[index]),
-                ),
-              if (_node.type == 'array')
-                OutlinedButton(
-                  onPressed: !_canChangeLength ? null : () => setState(() => _draft.add(false)),
-                  child: Text(context.l10n.commonAdd),
-                ),
-            ],
-          ],
-        ),
+  Widget build(BuildContext context) => DiscardGuard(
+    listenable: _json,
+    isDirty: () => !_busy && _edited,
+    child: FieldSheetFrame(
+      title: widget.title,
+      actions: EditorSheetActions(
+        busy: _busy,
+        onDone: () => unawaited(_save()),
+        onRestore: widget.modified ? () => unawaited(_save(reset: true)) : null,
       ),
-      SheetHelper(error: _error),
-    ],
+      children: [
+        Form(
+          key: _form,
+          onChanged: () => setState(() => _edited = true),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_node.type == 'any')
+                TextFormField(
+                  key: const ValueKey('schema-json-input'),
+                  controller: _json,
+                  enabled: !_busy,
+                  minLines: 4,
+                  maxLines: 10,
+                  keyboardType: TextInputType.multiline,
+                  autocorrect: false,
+                  validator: (text) {
+                    try {
+                      final value = jsonDecode(text ?? '');
+                      return value == null && _node.meta.required ? context.l10n.engineFieldRequired : null;
+                    } on FormatException {
+                      return context.l10n.engineFieldInvalidFormat;
+                    }
+                  },
+                )
+              else ...[
+                for (var index = 0; index < (_node.type == 'tuple' ? _node.list.length : _draft.length); index++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _node.type == 'array'
+                        ? Row(
+                            children: [
+                              Expanded(child: _item(index, _node.inner!)),
+                              RemoveItemKey(
+                                onPressed: !_canChangeLength ? null : () => _set(() => _draft.removeAt(index)),
+                                tooltip: context.l10n.commonDelete,
+                              ),
+                            ],
+                          )
+                        : _item(index, _node.list[index]),
+                  ),
+                if (_node.type == 'array')
+                  OutlinedButton(
+                    onPressed: !_canChangeLength ? null : () => _set(() => _draft.add(false)),
+                    child: Text(context.l10n.commonAdd),
+                  ),
+              ],
+            ],
+          ),
+        ),
+        SheetHelper(error: _error),
+      ],
+    ),
   );
 }
 

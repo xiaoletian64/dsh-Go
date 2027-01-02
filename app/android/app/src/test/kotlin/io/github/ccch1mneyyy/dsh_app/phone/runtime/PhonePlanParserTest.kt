@@ -348,7 +348,7 @@ class PhonePlanParserTest {
     }
 
     @Test fun stringBudgetsApplyToMapAndJsonEntryPoints() {
-        val maxText = "汉".repeat(2_000)
+        val maxText = "汉".repeat(8_190) + "🌠"
         val allowed = plan(mapOf("do" to "type", "text" to maxText))
         assertEquals(maxText, (PhonePlanParser.parse(allowed).steps.single().action as PlanAction.Type).text)
         assertEquals(PhonePlanParser.parse(allowed), PhonePlanParser.parse(Json.write(allowed)))
@@ -359,7 +359,7 @@ class PhonePlanParserTest {
         rejected(plan(tap(mapOf("role" to "x".repeat(65)))))
         rejected(plan(mapOf("do" to "open", "app" to "x".repeat(513))))
         rejected(plan(mapOf("do" to "open", "url" to "x".repeat(2049))))
-        val many = Array(30) { mapOf<String, Any?>("do" to "type", "text" to maxText) }
+        val many = Array(30) { mapOf<String, Any?>("do" to "type", "text" to "汉".repeat(2_000)) }
         assertEquals(30, PhonePlanParser.parse(plan(*many)).steps.size)
         val tooMuch = plan(*many.map { it + ("on" to mapOf("desc" to "x".repeat(200))) }.toTypedArray())
         rejected(tooMuch, "plan")

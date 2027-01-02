@@ -130,7 +130,7 @@ class _DelayedBackendChoice extends AgentBackendChoiceController {
   String? build() => null;
 
   @override
-  Future<void> select(String? backendId) async {
+  Future<void> select(String? backendId, {bool temporary = false}) async {
     selected.add(backendId);
     await gate.future;
     state = backendId;
@@ -144,7 +144,7 @@ class _RecordingAgentChat extends AgentChatController {
   AgentChatView build() => AgentChatView(backendId: 'claude');
 
   @override
-  Future<void> resume(AgentSessionSummary summary) async {
+  Future<void> resume(AgentSessionSummary summary, {bool attachOnly = false}) async {
     resumed.add(summary.id);
   }
 }

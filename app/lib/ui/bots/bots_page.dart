@@ -8,11 +8,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/app_mode_state.dart';
 import '../../state/bots_state.dart';
+import '../../state/slim_mode_state.dart';
+import '../common/app_sheet.dart';
 import '../common/fluid_bits.dart';
 import '../common/list_page_row.dart';
 import '../features/feature_kit.dart';
 import '../features/feature_widgets.dart';
+import '../modes/mode_switch.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -37,6 +41,10 @@ class BotsPage extends ConsumerWidget {
     return AppPage.list(
       title: 'DS Bot',
       subtitle: Text(_summary(status)),
+      actions: [
+        if (ref.watch(slimModeProvider.select((s) => s.showsMode(AppMode.bots))))
+          const ModeKey(current: AppMode.bots, size: 44, tier: GlassTier.chrome),
+      ],
       children: [
         if (status.ready && team != null)
           _Team(status: status, team: team)
@@ -73,6 +81,65 @@ String _summary(DsBotStatus status) {
   ].join(' · ');
 }
 
+List<DsBot> _orderedBots(DsBotTeam team, DsBotInbox inbox) {
+  DateTime time(DsBot bot) => inbox.latest[bot.id]?.time ?? bot.createdAt ?? DateTime(0);
+  final others = team.bots.where((bot) => !team.isMain(bot.id)).toList()
+    ..sort((a, b) => time(b).compareTo(time(a)));
+  return [for (final id in team.mainBotIds) ?team.bot(id), ...others];
+}
+
+/// Hold the drawer entry to go straight to a Bot, without stacking the
+/// whole team page underneath the chat.
+Future<void> showBotShortcuts(BuildContext context, WidgetRef ref, VoidCallback onClose) async {
+  final origin = ref.read(dsBotProvider);
+  final team = origin.team;
+  if (!origin.ready || team == null || team.bots.isEmpty) return;
+  final api = ref.read(dsBotProvider.notifier).api;
+  final inbox = ref.read(dsBotInboxProvider);
+  final bots = _orderedBots(team, inbox);
+  final id = await showAppSheet<String>(
+    context,
+    isScrollControlled: true,
+    builder: (sheet) => SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * .75),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SheetHeader(sheet.l10n.shellSelectChats),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: bots.length,
+                itemBuilder: (_, i) => BotRow(
+                  bot: bots[i],
+                  team: team,
+                  live: origin.live,
+                  inbox: inbox,
+                  onTap: () => Navigator.of(sheet).pop(bots[i].id),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || id == null) return;
+  final status = ref.read(dsBotProvider);
+  if (!status.ready ||
+      status.host != origin.host ||
+      status.hello?.boot != origin.hello?.boot ||
+      !identical(ref.read(dsBotProvider.notifier).api, api) ||
+      status.team?.bot(id) == null) {
+    return;
+  }
+  Navigator.of(context).push(BotChatPage.route(id));
+  Future<void>.delayed(AppMotion.slow, onClose);
+}
+
 class _Team extends ConsumerWidget {
   const _Team({required this.status, required this.team});
 
@@ -86,11 +153,6 @@ class _Team extends ConsumerWidget {
     final readOnly = status.readOnly != null;
     DateTime? latest(String id) => inbox.latest[id]?.time;
     int newest(DateTime? a, DateTime? b) => (b ?? DateTime(0)).compareTo(a ?? DateTime(0));
-    final mains = [for (final id in team.mainBotIds) ?team.bot(id)];
-    final others = [
-      for (final bot in team.bots)
-        if (!team.isMain(bot.id)) bot,
-    ]..sort((a, b) => newest(latest(a.id) ?? a.createdAt, latest(b.id) ?? b.createdAt));
     final rooms = [...team.rooms]..sort((a, b) => newest(latest(a.id) ?? a.createdAt, latest(b.id) ?? b.createdAt));
     var index = 0;
     return Column(
@@ -99,7 +161,7 @@ class _Team extends ConsumerWidget {
         ListPageCard(
           title: 'Bot',
           children: [
-            for (final bot in [...mains, ...others])
+            for (final bot in _orderedBots(team, inbox))
               FadeSlideIn(
                 index: index++,
                 child: BotRow(bot: bot, team: team, live: status.live, inbox: inbox),
@@ -140,7 +202,9 @@ class _Team extends ConsumerWidget {
 /// A Bot: avatar (with a dot while it works), name with a 「主」 tag, its last
 /// words or what it is doing, the time and an unread count.
 class BotRow extends StatelessWidget {
-  const BotRow({super.key, required this.bot, required this.team, required this.live, required this.inbox});
+  const BotRow({super.key, required this.bot, required this.team, required this.live, required this.inbox, this.onTap});
+
+  final VoidCallback? onTap;
 
   final DsBot bot;
   final DsBotTeam team;
@@ -172,7 +236,7 @@ class BotRow extends StatelessWidget {
     } else {
       subtitle = bot.role.isEmpty ? l10n.botsNoChats : bot.role;
     }
-    void open() => Navigator.of(context).push(BotChatPage.route(bot.id));
+    final open = onTap ?? () => Navigator.of(context).push(BotChatPage.route(bot.id));
     return Semantics(
       button: true,
       onTap: open,

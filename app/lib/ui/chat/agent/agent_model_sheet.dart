@@ -153,6 +153,31 @@ class _ModelSheet extends ConsumerStatefulWidget {
 }
 
 class _ModelSheetState extends ConsumerState<_ModelSheet> {
+  AgentLiveSession? _refreshing;
+  (AgentLiveSession, String)? _refreshNote;
+
+  Future<void> _refresh(AgentLiveSession session) async {
+    setState(() {
+      _refreshing = session;
+      _refreshNote = null;
+    });
+    final l10n = context.l10n;
+    String? note;
+    try {
+      final loaded = await ref.read(agentChatProvider.notifier).readModels(refresh: true);
+      if (loaded != null) note = loaded ? l10n.agentModelsRefreshed : l10n.agentModelsRefreshEmpty;
+    } on DshException {
+      note = l10n.agentModelsRefreshFailed;
+    } finally {
+      if (mounted && identical(_refreshing, session)) {
+        setState(() {
+          _refreshing = null;
+          if (note != null) _refreshNote = (session, note);
+        });
+      }
+    }
+  }
+
   /// Picked here and not yet switched (the check moves at once).
   String? _model;
 
@@ -189,27 +214,56 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final (:view, :unknown) = ref.watch(agentChatControlsProvider);
+    final (:view, :unknown) = ref.watch(agentPickerControlsProvider);
     final caps = view.capabilities;
-    final agent =
-        ref.watch(
-          agentBackendsProvider.select(
-            (s) => s.value?.backends.where((b) => b.id == view.backendId).firstOrNull?.label,
-          ),
-        ) ??
-        view.backendId;
-    final routes = ref.watch(
-      agentBackendsProvider.select(
-        (s) => agentHasChannels(s.value?.backends.where((b) => b.id == view.backendId).firstOrNull),
-      ),
+    // A cached menu can predate a provider change. Let an empty chat
+    // explicitly ask its host again without submitting the draft.
+    final canStart =
+        view.conversationKey == null &&
+        !view.loading &&
+        view.pending == null &&
+        ref.watch(agentChatDefaultsProvider(view.backendId).select((defaults) => defaults.loaded));
+    final (agent, routes, agyGateway, fallback) = ref.watch(
+      agentBackendsProvider.select((s) {
+        final backend = s.value?.backends.where((b) => b.id == view.backendId).firstOrNull;
+        return (
+          backend?.label ?? view.backendId,
+          agentHasChannels(backend),
+          view.backendId == 'acp:agy' && backend?.activeChannel?.transport == 'gateway',
+          backend?.activeChannel?.fallbackModel,
+        );
+      }),
     );
     // An agent that picks its model itself still shows which one it runs.
     final models = caps.models.isNotEmpty
         ? caps.models
         : [if (view.model case final id?) AgentOption(id: id, label: agentShortModel(id) ?? id)];
+    final groups = <String?, List<AgentOption>>{};
+    // Distinct slots or relay routes may share a display name. Keep
+    // both choices identifiable, including when a route is an alias.
+    final labels = <String>{};
+    final repeated = <String>{};
+    for (final option in models) {
+      (groups[option.group] ??= []).add(option);
+      if (!labels.add(option.label)) repeated.add(option.label);
+    }
     final model = _model ?? view.model;
-    final efforts = caps.efforts;
+    final efforts = view.started && _model == null ? caps.efforts : caps.effortsFor(model);
     final effort = _effort == null ? view.effort : _effort!.$1;
+    final selectedEffort = efforts.any((e) => e.id == effort) ? effort : null;
+    final explicitLevels = view.conversationKey != null && view.backendId.startsWith('acp:') && selectedEffort != null;
+    bool channelModel(String? id) => id != null && id.startsWith('dsh-go-') && id.contains('/');
+    final modelHint = switch (view.backendId) {
+      'acp:dsh' => l10n.agentDshAcpModels,
+      'acp:pi' when view.started && channelModel(view.model) && caps.models.isNotEmpty => [
+        if (caps.models.every((m) => channelModel(m.id))) l10n.agentPiChannelModels,
+        if (efforts.isEmpty) l10n.agentPiNoLevels,
+      ].join('\n'),
+      _ when agyGateway && fallback != null =>
+        '${l10n.agentAgyGatewayModels}\n${l10n.agentGatewayFallback} · $fallback',
+      _ when agyGateway => l10n.agentAgyGatewayModels,
+      _ => null,
+    };
     const inset = SheetTitleBar.inset;
 
     return SafeArea(
@@ -220,7 +274,27 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            SheetTitleBar(l10n.viewModelSelect),
+            SheetTitleBar(
+              l10n.viewModelSelect,
+              actions: [
+                if (view.session case final session?)
+                  if (identical(_refreshing, session))
+                    const Center(
+                      child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else
+                    SheetIconButton(
+                      icon: AppIcons.refresh,
+                      tooltip: l10n.agentModelsRefresh,
+                      onPressed: () => _refresh(session),
+                    ),
+              ],
+            ),
+            if (_refreshNote case (final owner, final note) when identical(owner, view.session))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(inset, 0, inset, 8),
+                child: Semantics(liveRegion: true, child: Text(note, style: Theme.of(context).textTheme.bodySmall)),
+              ),
             // What the models below come from; a tap switches it.
             if (routes)
               Padding(
@@ -236,28 +310,64 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
                   ],
                 ),
               ),
+            if (modelHint != null && modelHint.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(inset, 4, inset, 8),
+                child: Text(
+                  modelHint,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+                ),
+              ),
             // Nothing to pick from: no session of this agent seen yet, or one
             // that offers no choice.
             if (unknown || (caps.models.isEmpty && efforts.isEmpty))
               Padding(
                 padding: const EdgeInsets.fromLTRB(inset, 4, inset, 4),
                 child: Text(
-                  unknown ? l10n.agentModelLater(agent) : l10n.agentModelOwn(agent),
+                  canStart
+                      ? l10n.agentModelStartHint
+                      : unknown
+                      ? l10n.agentModelLater(agent)
+                      : l10n.agentModelOwn(agent),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
                 ),
               ),
-            if (models.isNotEmpty) ...[
-              SheetSectionLabel(agent),
+            if (canStart) ...[
+              if (view.error case final error?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: inset, vertical: 4),
+                  child: Text(
+                    error,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(inset, 12, inset, 0),
+                child: FilledButton.tonal(
+                  onPressed: view.opening
+                      ? null
+                      : () => unawaited(ref.read(agentChatProvider.notifier).startForModelSelection()),
+                  child: Text(
+                    view.opening ? l10n.chatStarting : l10n.agentModelStartEmpty,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ],
+            for (final (index, group) in groups.values.indexed) ...[
+              if (index > 0) const SizedBox(height: 16),
+              SheetSectionLabel(group.first.groupName ?? group.first.group ?? agent),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: inset),
                 child: ModelCardGrid<String>(
                   entries: [
-                    for (final option in models)
+                    for (final option in group)
                       (
                         value: option.id,
                         key: ValueKey(option.id),
-                        name: option.label,
+                        name: repeated.contains(option.label) ? '${option.id} · ${option.label}' : option.label,
                         description: switch (option.description?.trim()) {
                           final text? when text.isNotEmpty => text,
                           _ => null,
@@ -278,15 +388,19 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
               SheetSectionLabel(l10n.viewModelEffort),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: inset),
-                child: SegmentedPill<String?>(
-                  height: 40,
-                  segments: [
-                    PillSegment(null, l10n.commonDefault),
-                    for (final e in efforts) PillSegment(e.id, effortLabel(e.id, e.label)),
-                  ],
-                  selected: efforts.any((e) => e.id == effort) ? effort : null,
-                  onChanged: (next) => unawaited(_pickEffort(next)),
-                ),
+                child: explicitLevels && efforts.length == 1
+                    ? Text(effortLabel(efforts.single.id, efforts.single.label), textAlign: TextAlign.center)
+                    : SegmentedPill<String?>(
+                        key: ValueKey((view.conversation, model, efforts)),
+                        slider: true,
+                        height: 40,
+                        segments: [
+                          if (!explicitLevels) PillSegment(null, l10n.commonDefault),
+                          for (final e in efforts) PillSegment(e.id, effortLabel(e.id, e.label)),
+                        ],
+                        selected: selectedEffort,
+                        onChanged: (next) => unawaited(_pickEffort(next)),
+                      ),
               ),
             ],
             const SizedBox(height: 12),

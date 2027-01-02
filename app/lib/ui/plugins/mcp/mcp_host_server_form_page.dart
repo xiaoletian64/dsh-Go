@@ -19,7 +19,7 @@ import '../../../state/connection_state.dart' show activeConnectionProvider;
 import '../../../state/custom_mcp_state.dart';
 import '../../../state/engine_settings_state.dart' show SettingsEditSession;
 import '../../../state/mcp_host_servers_state.dart';
-import '../../common/app_dialog.dart';
+import '../../common/confirm_dialog.dart';
 import '../../common/discard_guard.dart';
 import '../../common/smooth_size.dart';
 import '../../providers/provider_widgets.dart' show FormBottomBar, FormFieldBlock, FormFieldGroup;
@@ -252,25 +252,14 @@ class _McpHostServerFormPageState extends ConsumerState<McpHostServerFormPage> {
   Future<void> _delete() async {
     final existing = widget.existing!;
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.mcpDeleteTitle(existing.name)),
-        content: Text(l10n.mcpHostDeleteBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: DshColors.of(dialog).danger,
-              foregroundColor: DshColors.of(dialog).onDanger,
-            ),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.mcpDeleteTitle(existing.name),
+      body: l10n.mcpHostDeleteBody,
+      action: l10n.commonDelete,
+      danger: true,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     setState(() {
       _deleting = true;
       _formError = null;

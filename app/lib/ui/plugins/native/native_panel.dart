@@ -37,6 +37,7 @@ class NativePanelView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(nativeCatalogObservationProvider);
     ref.watch(nativeCapabilityDiscoveryProvider);
     final l10n = context.l10n;
     final key = surfaceKey;

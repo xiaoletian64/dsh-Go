@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:dsh_tavern/dsh_tavern.dart' show TavernReasoningEffort;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,12 +18,38 @@ import '../../tavern/tavern_settings.dart';
 import '../bots/bot_sheets.dart' show confirmDelete;
 import '../common/app_sheet.dart';
 import '../common/discard_guard.dart';
+import '../common/empty_view.dart';
 import '../common/sheet_title_bar.dart';
 import '../providers/provider_widgets.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+
+/// The editor changes a draft, while the settings and stage rows apply at once.
+Widget tavernEffortTile(
+  BuildContext context, {
+  required String keyPrefix,
+  required TavernReasoningEffort selected,
+  required ValueChanged<TavernReasoningEffort> onChanged,
+  bool tinted = true,
+}) {
+  final l10n = context.l10n;
+  return SettingsSegmentTile<TavernReasoningEffort>(
+    key: ValueKey('$keyPrefix-effort'),
+    icon: AppIcons.generating,
+    tinted: tinted,
+    title: l10n.viewModelEffort,
+    segments: [
+      PillSegment(TavernReasoningEffort.auto, l10n.tavernAuxiliaryAuto),
+      PillSegment(TavernReasoningEffort.low, l10n.viewModelThinkingLow),
+      PillSegment(TavernReasoningEffort.medium, l10n.viewModelThinkingMedium),
+      PillSegment(TavernReasoningEffort.high, l10n.viewModelThinkingHigh),
+    ],
+    selected: selected,
+    onChanged: onChanged,
+  );
+}
 
 class TavernChannelsPage extends ConsumerWidget {
   const TavernChannelsPage({super.key});
@@ -123,9 +150,13 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
   late final _model = TextEditingController(text: widget.channel?.model ?? '');
   late final _headers = TextEditingController(text: tavernHeaderLines(widget.channel?.headers ?? const {}));
   late var _deepseek = widget.channel?.deepseek ?? false;
+  late var _effort = widget.channel?.reasoningEffort ?? TavernReasoningEffort.auto;
   late final _edits = Listenable.merge([_name, _baseUrl, _key, _model, _headers]);
+  int _copyRevision = 0;
   var _obscure = true;
-  var _fetching = false;
+  Object? _lookup;
+  bool get _fetching => _lookup != null;
+  Object get _modelSource => (_baseUrl.text, _key.text, _clearKey, _headers.text, _model.text);
   var _saved = false;
 
   /// A save under way: Save waits, so two taps make one channel.
@@ -144,6 +175,7 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
   @override
   void initState() {
     super.initState();
+    _edits.addListener(() => _copyRevision++);
     if (widget.channel case final channel?) {
       unawaited(
         ref.read(tavernChannelKeysProvider).read(channel.id).then((key) {
@@ -168,6 +200,7 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
           _key.text.isNotEmpty ||
           _clearKey ||
           _model.text != (widget.channel?.model ?? '') ||
+          _effort != (widget.channel?.reasoningEffort ?? TavernReasoningEffort.auto) ||
           _headers.text != tavernHeaderLines(widget.channel?.headers ?? const {}) ||
           _deepseek != (widget.channel?.deepseek ?? false));
 
@@ -186,45 +219,60 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
     if (tavernBaseUrlProblem(_baseUrl.text) != null) {
       return setState(() => _baseUrlError = l10n.tavernChannelBaseUrlInvalid);
     }
+    final request = Object(), source = _modelSource;
+    bool current() => _lookup == request && source == _modelSource;
     setState(() {
-      _fetching = true;
+      _lookup = request;
       _fetchNote = null;
     });
     try {
       final headers = tavernParseHeaders(_headers.text);
       if (headers == null) return setState(() => _headersError = l10n.tavernChannelHeadersInvalid);
-      final models = await fetchTavernModels(_baseUrl.text.trim(), await _currentKey(), headers: headers);
-      if (!mounted) return;
+      final key = await _currentKey();
+      if (!mounted || !current()) return;
+      final models = await fetchTavernModels(_baseUrl.text.trim(), key, headers: headers);
+      if (!mounted || !current()) return;
       if (models.isEmpty) return setState(() => _fetchNote = l10n.tavernChannelNoModels);
       final picked = await pickTavernModel(context, models, _model.text.trim());
-      if (picked != null && mounted) {
+      if (picked != null && mounted && current()) {
         _model.text = picked;
         setState(() => _modelError = null);
       }
     } on TavernModelsException catch (e) {
-      if (mounted) setState(() => _fetchNote = l10n.tavernChannelFetchFailed(e.detail));
+      if (mounted && current()) setState(() => _fetchNote = l10n.tavernChannelFetchFailed(e.detail));
     } finally {
-      if (mounted) setState(() => _fetching = false);
+      if (mounted && _lookup == request) setState(() => _lookup = null);
     }
   }
 
   Future<void> _paste() async {
+    final revision = ++_copyRevision;
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
-    if (!mounted) return;
+    if (!mounted || revision != _copyRevision) return;
     if (text != null && text.isNotEmpty) _key.text = text;
   }
 
   /// Fills the form from one of the app's own custom providers.
-  Future<void> _copyFrom(CustomProvider provider) async {
-    final key = (await ref.read(providerKeyVaultProvider).readAll())[provider.id];
-    if (!mounted) return;
+  Future<void> _copyFrom(ProvidersSnapshot source, CustomProvider provider) async {
+    final revision = ++_copyRevision;
+    // Only the local engine's credentials are mirrored in the app. A remote
+    // provider with the same route ID can point at an entirely different URL.
+    final key = source.local && (provider.apiKeyEnv?.isNotEmpty ?? false)
+        ? (await ref.read(providerKeyVaultProvider).readAll())[provider.id]
+        : null;
+    if (!mounted || revision != _copyRevision || !identical(source, ref.read(customProvidersProvider).value)) return;
     setState(() {
+      _lookup = null;
       _name.text = provider.displayName;
       _baseUrl.text = provider.baseUrl;
-      if (provider.models.isNotEmpty) _model.text = provider.models.first.id;
-      if (key != null) _key.text = key;
+      _model.text = provider.models.firstOrNull?.id ?? '';
+      _effort = TavernReasoningEffort.auto;
+      _key.text = key ?? '';
+      _headers.text = tavernHeaderLines(provider.headers);
       _baseUrlError = null;
       _modelError = null;
+      _headersError = null;
+      _fetchNote = null;
     });
   }
 
@@ -247,6 +295,7 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
       baseUrl: baseUrl,
       model: model,
       deepseek: _deepseek,
+      reasoningEffort: _deepseek ? TavernReasoningEffort.auto : _effort,
       headers: headers,
     );
     final controller = ref.read(tavernSettingsProvider.notifier);
@@ -284,12 +333,11 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
     final quiet = Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary);
     // The app's own OpenAI-compatible providers, offered as a starting point
     // for a new channel.
-    final appProviders = widget.channel != null
-        ? const <CustomProvider>[]
-        : [
-            for (final p in ref.watch(customProvidersProvider).value?.providers ?? const <CustomProvider>[])
-              if (p.api == ProviderApi.openaiCompletions && p.baseUrl.isNotEmpty) p,
-          ];
+    final source = widget.channel == null ? ref.watch(customProvidersProvider).value : null;
+    final appProviders = [
+      for (final p in source?.providers ?? const <CustomProvider>[])
+        if (p.api == ProviderApi.openaiCompletions && p.baseUrl.isNotEmpty) p,
+    ];
     final page = AppPage.list(
       title: widget.channel == null ? l10n.tavernChannelAdd : l10n.tavernChannelEdit,
       children: [
@@ -303,7 +351,7 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
                   icon: AppIcons.providers,
                   title: p.displayName,
                   subtitle: p.host,
-                  onTap: () => unawaited(_copyFrom(p)),
+                  onTap: () => unawaited(_copyFrom(source!, p)),
                 ),
             ],
           ),
@@ -434,8 +482,21 @@ class _TavernChannelEditPageState extends ConsumerState<TavernChannelEditPage> {
               title: l10n.tavernChannelDeepSeekApi,
               subtitle: l10n.tavernChannelDeepSeekApiNote,
               value: _deepseek,
-              onChanged: (on) => setState(() => _deepseek = on),
+              onChanged: (on) => setState(() {
+                _copyRevision++;
+                _deepseek = on;
+              }),
             ),
+            if (!_deepseek)
+              tavernEffortTile(
+                context,
+                keyPrefix: 'tavern-channel',
+                selected: _effort,
+                onChanged: (effort) => setState(() {
+                  _copyRevision++;
+                  _effort = effort;
+                }),
+              ),
           ],
         ),
         if (widget.channel != null)
@@ -525,15 +586,19 @@ class _ModelPickerState extends State<_ModelPicker> {
           ),
         ),
         Expanded(
-          child: ListView.builder(
-            itemCount: shown.length,
-            itemBuilder: (context, i) => ListTile(
-              key: ValueKey('tavern-channel-model-${shown[i]}'),
-              title: Text(shown[i], style: AppType.mono(size: 14)),
-              trailing: shown[i] == widget.current ? const Icon(AppIcons.selected, size: 18) : null,
-              onTap: () => Navigator.of(context).pop(shown[i]),
-            ),
-          ),
+          child: shown.isEmpty
+              ? EmptyView(icon: AppIcons.search, title: l10n.tavernStateNoMatch, compact: true)
+              : ListView.builder(
+                  // The rows' own insets end their text and tick at the sheet's gutter.
+                  padding: const EdgeInsets.only(left: 4, right: 8, bottom: 12),
+                  itemCount: shown.length,
+                  itemBuilder: (context, i) => SettingsTile(
+                    key: ValueKey('tavern-channel-model-${shown[i]}'),
+                    title: shown[i],
+                    trailing: SelectionTick(checked: shown[i] == widget.current),
+                    onTap: () => Navigator.of(context).pop(shown[i]),
+                  ),
+                ),
         ),
       ],
     );

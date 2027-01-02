@@ -62,6 +62,15 @@ class SafePolicyTest {
         ), SafeMode.GUEST_ENV)
     }
 
+    @Test fun rescuePresetDoesNotWaitForTheDisabledPluginManager() {
+        val overlay = SafeMode.OVERLAY_YAML
+        for (row in listOf("plugin-manager", "preset-ptc", "preset-standard", "preset-cordis")) {
+            assertTrue(overlay.contains("- id: $row\n  disabled: true"))
+        }
+        assertTrue(overlay.contains("default: minimal"))
+        assertTrue(SafeMode.renderBriefing(briefing()).contains("默认使用官方 Minimal"))
+    }
+
     @Test fun prepareCreatesAnIndependentHomeAndKeepsItsExistingDataOnRestart() {
         val root = kotlin.io.path.createTempDirectory("safe-home-prepare").toFile()
         try {

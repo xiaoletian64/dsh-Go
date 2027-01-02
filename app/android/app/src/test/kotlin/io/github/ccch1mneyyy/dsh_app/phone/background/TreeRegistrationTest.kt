@@ -5,6 +5,31 @@ import org.junit.Test
 
 /** Exercises production retention with controlled RPC outcomes; not an Android Binder test. */
 class TreeRegistrationTest {
+    @Test fun missingCleanupApiCannotLeaveARegisteredClientBlockingTheNextRead() {
+        class Manager {
+            var removed: Any? = null
+            fun unregisterUiTestAutomationService(client: Any) { removed = client }
+        }
+        val manager = Manager()
+        val owner = Any()
+        val gate = TreeTransactions<TreeRegistration<Any>> { it.close { } }
+        var opened = 0
+        val missing = runCatching {
+            gate.read(owner, { TreeRegistration.forManager(Any::class.java, manager, Any::class.java) }) {
+                it.register(owner) { opened++ }
+            }
+        }.exceptionOrNull()
+        assertTrue(missing is NoSuchMethodException)
+        assertEquals(0, opened)
+        assertTrue(gate.isIdle())
+        gate.read(owner, { TreeRegistration.forManager(Manager::class.java, manager, Any::class.java) }) {
+            it.register(owner) { opened++ }
+        }
+        assertEquals(1, opened)
+        assertSame(owner, manager.removed)
+        assertTrue(gate.isIdle())
+    }
+
     @Test fun failedRegisterReplyRetainsTheOriginalClientForCleanup() {
         val original = Any()
         val removed = ArrayList<Any>()

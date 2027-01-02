@@ -300,6 +300,14 @@ void main() {
       shot('6-narrow-big', confirming, size: const Size(360, 760), textScale: 1.3);
       shot('8-full-page', stopped, size: const Size(390, 1900));
 
+      Future<void> openRow(WidgetTester tester, String key) async {
+        final row = find.byKey(ValueKey(key));
+        await tester.scrollUntilVisible(row, 300, scrollable: find.byType(Scrollable).first);
+        await run(tester, 600);
+        await tester.tap(row);
+        await run(tester, 900);
+      }
+
       shot(
         '7-sheet-mode',
         ready,
@@ -312,18 +320,16 @@ void main() {
         '7-sheet-account',
         ready,
         act: (tester) async {
-          await tester.tap(find.byKey(const ValueKey('skydive-account-row')));
-          await run(tester, 900);
+          await openRow(tester, 'skydive-account-row');
+          expect(find.text('用浏览器重新登录'), findsOneWidget);
         },
       );
       shot(
         '7-sheet-more',
         stopped,
         act: (tester) async {
-          await tester.ensureVisible(find.byKey(const ValueKey('skydive-more-row')));
-          await tester.pump();
-          await tester.tap(find.byKey(const ValueKey('skydive-more-row')));
-          await run(tester, 900);
+          await openRow(tester, 'skydive-more-row');
+          expect(find.byKey(const ValueKey('skydive-ui-context-switch')), findsOneWidget);
         },
       );
       shot(

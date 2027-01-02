@@ -154,7 +154,8 @@ class CallScene extends ChangeNotifier {
     time = seconds;
     this.still = still;
     final target = switch (phase) {
-      CallPhase.hearing => mic,
+      // Audio capture can be working before the first speech boundary.
+      CallPhase.listening || CallPhase.hearing when !isMuted => mic,
       CallPhase.speaking => voice,
       _ => 0.0,
     }.clamp(0.0, 1.0);

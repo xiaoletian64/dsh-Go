@@ -111,7 +111,7 @@ void main() {
     final saving = hosts.saveSsh(_c);
     await started.future;
     final removing = hosts.removeSsh(_b.id);
-    final pinning = hosts.pinHostKey(_a.id, const PresentedHostKey('ssh-ed25519', 'fixture-pin'));
+    final pinning = hosts.pinHostKey(_a, const PresentedHostKey('ssh-ed25519', 'fixture-pin'));
     resume.complete();
     expect(await saving, isTrue);
     await removing;
@@ -125,10 +125,11 @@ void main() {
 
   test('resetting a saved pin can itself recover from an earlier read failure', () async {
     await seed();
-    await container.read(hostsProvider.notifier).pinHostKey(_a.id, const PresentedHostKey('ssh-ed25519', 'fixture-pin'));
+    await container.read(hostsProvider.notifier).pinHostKey(_a, const PresentedHostKey('ssh-ed25519', 'fixture-pin'));
+    final pinned = container.read(hostsProvider).sshById(_a.id)!;
     final hosts = await reopen(unavailable: true);
     store.unavailable = false;
-    await hosts.resetHostKey(_a.id);
+    await hosts.resetHostKey(pinned);
     await reopen();
     expect(savedIds(), [_a.id, _b.id]);
     expect(container.read(hostsProvider).sshById(_a.id)?.hostKeyFingerprint, isNull);

@@ -61,6 +61,36 @@ void main() {
     expect(asked, ['/home/me/出图/图 1.svg']);
   });
 
+  test('a Windows page and its relative and site-root assets reach the Host by their native paths', () async {
+    await server.close();
+    const root = r'D:\网页 1\dist';
+    const path = r'D:\网页 1\dist\首页 #1.html';
+    server = await PageServer.start((path) async {
+      asked.add(path);
+      return File('${dir.path}/${path.split(r'\').last}');
+    }, siteRoot: root);
+    File('${dir.path}/首页 #1.html').writeAsStringSync('<link rel="stylesheet" href="css/app.css">');
+    File('${dir.path}/app.css').writeAsStringSync('body{color:red}');
+    final page = server.urlOf(path);
+    expect((await get(page)).$1, 200);
+    expect(server.hostPathOf(page.toString()), path);
+    final style = page.resolve('css/app.css?v=1');
+    expect((await get(style)).$2, 'body{color:red}');
+    expect(asked, [path, r'D:\网页 1\dist\css\app.css']);
+    final script = server.rebase('${page.origin}/assets/app.js?v=2');
+    expect(server.hostPathOf(script.toString()), r'D:\网页 1\dist\assets\app.js');
+    expect(server.hostPathOf(page.resolve('docs/').toString()), r'D:\网页 1\dist\docs\index.html');
+    expect(server.hostPathOf(page.resolve('x%5C..%5Cother.html').toString()), isNull);
+    expect(server.hostPathOf(page.resolve('x%2F..%2Fother.html').toString()), isNull);
+  });
+
+  test('a drive path using forward slashes stays absolute without a leading slash', () {
+    const file = 'C:/work/index.html';
+    final page = server.urlOf(file);
+    expect(server.hostPathOf(page.toString()), file);
+    expect(server.hostPathOf(page.resolve('../images/icon.png').toString()), 'C:/images/icon.png');
+  });
+
   test('anything without the token, or climbing, is not found', () async {
     File('${dir.path}/secret.txt').writeAsStringSync('no');
     final page = server.urlOf('/home/me/site/index.html');

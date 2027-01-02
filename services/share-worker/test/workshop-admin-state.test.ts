@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { encoder } from '../src/workshop-common';
-import { approve, commitState, editState, loadState, resolveReport, STATE_CAP, STATE_KEY, withdrawSubmission, type Report, type State } from '../src/workshop-state';
+import { approve, commitState, editState, loadState, resolveReport, STATE_CAP, STATE_KEY, withdrawSubmission, workshopCapacity, type Report, type State } from '../src/workshop-state';
 import { makeEnv } from './fakes';
 import { PetBucket } from './pet-market-fakes';
 import { metaFor, pet } from './workshop-fixtures';
@@ -30,6 +30,9 @@ it('adds report capacity to withdrawal reserves instead of replacing or taking t
   expect(bytes).toBeLessThan(200 * 1024);
   expect(bytes + count * 20480).toBeLessThanOrEqual(STATE_CAP);
   expect(bytes + count * 20480 + 24576 + 12288).toBeGreaterThan(STATE_CAP);
+  const capacity = workshopCapacity(state, bytes);
+  expect(capacity.remainingBytes).toBe(STATE_CAP - budget(state).bytes);
+  expect(capacity.remainingBytes).toBeLessThan(0);
   await expect(commitState(f.env, previous, state, now)).rejects.toMatchObject({ code: 'capacity', status: 503 });
   expect(f.bucket.objects.has(STATE_KEY)).toBe(false);
 });

@@ -275,6 +275,62 @@ Future<({int done, int live, int derivations})> _count(Future<void> Function() b
 void main() {
   setUpAll(loadTestFonts);
 
+  testWidgets('#2036 resync byte progress keeps the readable history until the next snapshot', (tester) async {
+    final g = _Guard();
+    addTearDown(g.dispose);
+    await g.mount(tester);
+    g.snapshot();
+    g.client.events.add(const SessionStatusEvent(_session, false));
+    await g.settle(tester);
+    expect(g.state.running, isFalse);
+    expect(find.byType(UserBubble), findsWidgets);
+    final items = g.state.items;
+    final epoch = SessionFollowEpoch();
+    g.client.events.add(SessionSyncEvent(epoch));
+    await g.settle(tester);
+    SessionSyncEvent progress(int chunk) => SessionSyncEvent(
+      epoch,
+      transfer: (receivedBytes: chunk * 1024, totalBytes: _deltas * 1024, receivedChunks: chunk, totalChunks: _deltas),
+    );
+    final counts = await _count(() async {
+      for (var chunk = 1; chunk <= _deltas; chunk++) {
+        g.client.events.add(progress(chunk));
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(g.state.syncProgress?.transfer?.receivedChunks, chunk);
+        expect(g.state.items, same(items));
+      }
+    });
+    debugPrint('[GUARD] resync chunks=$_deltas, work=$counts');
+    expect(counts.done, 0, reason: 'transfer progress alone cannot change historical rows');
+    expect(counts.derivations, 0);
+
+    // Disconnecting retires the download. The replacement follow and new reply must render.
+    g.client.events.add(const ConnectionStateEvent(DshConnectionState.reconnecting));
+    g.client.events.add(progress(1));
+    await g.settle(tester);
+    expect(g.state.syncProgress, isNull);
+    g.snapshot(queued: ['queued on reconnect']);
+    g.log('assistant/message', {
+      'turn': 4,
+      'step': 2,
+      'message': {
+        'role': 'assistant',
+        'source': {'kind': 'llm'},
+        'content': [
+          {'type': 'text', 'text': 'updated after reconnect'},
+        ],
+      },
+    });
+    await g.settle(tester);
+    expect(g.state.pending.single.text, 'queued on reconnect');
+    expect(
+      find.byWidgetPredicate((widget) => widget is AssistantMessage && widget.item.text == 'updated after reconnect'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await g.unmount(tester);
+  });
+
   testWidgets('metadata publishes retain the unchanged live transcript', (tester) async {
     final g = _Guard();
     addTearDown(g.dispose);

@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show sleep;
 import 'dart:mirrors';
 import 'dart:typed_data';
 
@@ -206,6 +207,38 @@ void main() {
       expect(socket.packets, isEmpty);
 
       await transport.close();
+    });
+
+    test(
+        'yields to the event queue during a slow burst without losing its tail',
+        () async {
+      final socket = _CaptureSSHSocket();
+      final seen = <int>[];
+      final firstTick = Completer<int>();
+      final transport = SSHTransport(socket, onMessage: (message) {
+        seen.add(message.first);
+        if (seen.length == 1) {
+          Timer.run(() {
+            firstTick.complete(seen.length);
+            socket._inputController
+                .add(clearTextPacket(Uint8List.fromList([204])));
+            unawaited(socket._inputController.close());
+          });
+        }
+        // Force several slices, so resuming one read cannot leave EOF paused.
+        sleep(const Duration(milliseconds: 8));
+        return true;
+      });
+      setPrivate(transport, '_remoteVersion', 'SSH-2.0-test');
+      setPrivate(transport, '_kexInProgress', false);
+      socket._inputController.add(Uint8List.fromList([
+        for (var i = 200; i < 204; i++)
+          ...clearTextPacket(Uint8List.fromList([i])),
+      ]));
+
+      await transport.done;
+      expect(seen, [200, 201, 202, 203, 204]);
+      expect(await firstTick.future, 1);
     });
 
     test('uses the original sequence number for consecutive packets', () async {

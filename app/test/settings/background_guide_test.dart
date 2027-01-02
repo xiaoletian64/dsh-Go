@@ -7,7 +7,9 @@ import 'package:dsh_app/state/notify_state.dart' show notifyChannelProvider;
 import 'package:dsh_app/ui/settings/background_guide_page.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../shell/golden_harness.dart';
 
@@ -65,6 +67,56 @@ const _makers = [
 ];
 
 void main() {
+  testWidgets('#1079 hiding the task is independent of the Android 13 preview', (tester) async {
+    const channel = MethodChannel('dsh/app');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final writes = <bool>[];
+    bool hidden = false;
+    bool failWrite = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'recentsTaskHidden') throw MissingPluginException();
+      if (call.arguments case final bool next) {
+        if (failWrite) throw PlatformException(code: 'unavailable');
+        writes.add(next);
+        hidden = next;
+      }
+      return hidden;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    usePhoneSurface(tester);
+    await tester.pumpWidget(
+      goldenApp(
+        home: const BackgroundGuidePage(),
+        brightness: Brightness.light,
+        overrides: [
+          runtimeBridgeProvider.overrideWithValue(_VendorBridge('vivo')),
+          operatingSystemProvider.overrideWithValue('android'),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(SettingsSwitchTile, '从最近任务中隐藏');
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isFalse);
+    expect(writes, isEmpty);
+    final lock = find.text('在最近任务里锁定 DSH');
+    expect(lock, findsOneWidget);
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(writes, [true]);
+    expect(lock, findsNothing);
+    expect(find.text('保留「引擎运行中」通知'), findsOneWidget);
+    failWrite = true;
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsSwitchTile>(tile).value, isTrue);
+    failWrite = false;
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(writes, [true, false]);
+    expect(lock, findsOneWidget);
+  });
+
   // vivo: its own switch on top.
   goldenBoth(
     'background_guide_vivo',
@@ -227,7 +279,7 @@ void main() {
         expect(find.text(text), findsOneWidget, reason: text);
       }
       // A running turn may carry on under the system's short grant first.
-      expect(zh.harmonyBackgroundLocal, contains('短暂运行后'));
+      expect(zh.harmonyBackgroundLocal, contains('很快会暂停'));
       expect(zh.harmonyPausedInBackground, contains('可能'));
       for (final text in [
         zh.pluginsSystemBatteryOptimization,
@@ -279,9 +331,24 @@ void main() {
       expect(find.text(zh.accessOpenFailed), findsOneWidget);
     });
 
-    testWidgets('on Android the same page is still the guide', (tester) async {
-      await pump(tester, _Notify(const NotifySystemStatus()), os: 'android');
+    testWidgets('on Android the background guide follows the installed package', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final notify = _Notify(const NotifySystemStatus());
+      await pump(tester, notify, os: 'android');
       expect(find.text(zh.harmonyBackgroundSubtitle), findsNothing);
+      if (remoteChatBuild) {
+        expect(find.text(zh.phoneEngineLocal), findsNothing);
+        expect(find.byKey(const ValueKey('remote-background-location')), findsNothing);
+        final audio = find.byKey(const ValueKey('remote-background-audio'));
+        expect(tester.widget<SettingsSwitchTile>(audio).value, isFalse);
+        await tester.tap(audio);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SettingsSwitchTile>(audio).value, isTrue);
+        await tester.tap(find.byKey(row));
+        await tester.pumpAndSettle();
+        expect(notify.opened, 1);
+        return;
+      }
       expect(find.byKey(row), findsNothing);
       expect(find.text(zh.pluginsSystemBatteryOptimization), findsOneWidget);
       expect(find.text(zh.pluginsBackgroundDescription), findsOneWidget);

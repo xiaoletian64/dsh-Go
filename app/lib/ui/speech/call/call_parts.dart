@@ -10,8 +10,83 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../../feel/feel.dart';
+import '../../../l10n/l10n.dart';
+import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import 'call_visuals.dart';
+
+class MinimizedCallBar extends StatelessWidget {
+  const MinimizedCallBar({
+    super.key,
+    required this.title,
+    required this.status,
+    required this.muted,
+    required this.onMute,
+    required this.onHangUp,
+    required this.onRestore,
+  });
+
+  final String title;
+  final String status;
+  final bool muted;
+  final VoidCallback? onMute;
+  final VoidCallback? onHangUp;
+  final VoidCallback onRestore;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    return SafeArea(
+      minimum: const EdgeInsets.symmetric(horizontal: 12),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(top: kToolbarHeight + 8),
+          child: Material(
+            elevation: 4,
+            shape: const StadiumBorder(),
+            color: theme.colorScheme.surfaceContainerHigh,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: Row(
+                children: [
+                  IconButton(
+                    key: const ValueKey('call-restore'),
+                    tooltip: l10n.desktopRestore,
+                    icon: const Icon(AppIcons.collapse),
+                    onPressed: onRestore,
+                  ),
+                  Expanded(
+                    child: Text(
+                      '$status · $title',
+                      style: theme.textTheme.labelLarge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('call-mute'),
+                    tooltip: muted ? l10n.speechCallUnmute : l10n.speechCallMute,
+                    icon: Icon(muted ? AppIcons.micMuted : AppIcons.voice),
+                    onPressed: onMute,
+                  ),
+                  IconButton(
+                    key: const ValueKey('call-hang-up'),
+                    tooltip: l10n.speechCallHangUp,
+                    icon: const Icon(AppIcons.hangUp),
+                    color: theme.colorScheme.error,
+                    onPressed: onHangUp,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// A round key on frosted glass; [on] fills it white. Gives a little under
 /// the finger and springs back.
@@ -214,7 +289,9 @@ class CallStatus extends StatelessWidget {
         key: ValueKey('$text$dots'),
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(text, style: style),
+          Flexible(
+            child: Text(text, style: style, textAlign: TextAlign.center),
+          ),
           if (dots) _Dots(color: style?.color ?? CallInk.of(context).dim),
         ],
       ),

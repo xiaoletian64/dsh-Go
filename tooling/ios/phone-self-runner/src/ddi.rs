@@ -151,7 +151,7 @@ fn read_checked(directory: &File, name: &str, expected_len: usize, hash: &str) -
     if !metadata.is_file() || metadata.len() != expected_len as u64 {
         return Err(INTEGRITY);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(expected_len + 1);
     file.take((expected_len + 1) as u64).read_to_end(&mut bytes).map_err(|_| INTEGRITY)?;
     if bytes.len() != expected_len || format!("{:x}", Sha256::digest(&bytes)) != hash {
         return Err(INTEGRITY);
@@ -162,12 +162,18 @@ fn read_checked(directory: &File, name: &str, expected_len: usize, hash: &str) -
 struct Assets {
     manifest: plist::Dictionary,
     image: Vec<u8>,
+    image_digest: Vec<u8>,
     trust_cache: Vec<u8>,
     info: Vec<u8>,
     root_hash: Vec<u8>,
 }
-fn load(cache: Option<&DdiCache>, variant: Variant) -> Result<Assets, Failure> {
-    let cache = cache.ok_or_else(|| variant.missing())?;
+async fn load(cache: Option<&DdiCache>, variant: Variant) -> Result<Assets, Failure> {
+    let cache = cache.ok_or_else(|| variant.missing())?.clone();
+    // File IO, plist decoding and both image hashes must leave the single
+    // tunnel thread available for cancellation. This worker cannot mount.
+    tokio::task::spawn_blocking(move || load_assets(&cache, variant)).await.map_err(|_| INTEGRITY)?
+}
+fn load_assets(cache: &DdiCache, variant: Variant) -> Result<Assets, Failure> {
     if !cache.valid() { return Err(INTEGRITY); }
     match variant {
         Variant::Personalized if cache.personalized.is_none() => return Err(variant.missing()),
@@ -186,7 +192,8 @@ fn load(cache: Option<&DdiCache>, variant: Variant) -> Result<Assets, Failure> {
     let (info, root_hash) = if variant == Variant::Cryptex {
         (read("Image.dmg.cryptex_info")?, read("Image.dmg.root_hash")?)
     } else { (Vec::new(), Vec::new()) };
-    Ok(Assets { manifest, image, trust_cache, info, root_hash })
+    let image_digest = if variant == Variant::Personalized { Sha384::digest(&image).to_vec() } else { Vec::new() };
+    Ok(Assets { manifest, image, image_digest, trust_cache, info, root_hash })
 }
 
 fn major_version(value: &str) -> Option<u32> {
@@ -259,7 +266,7 @@ pub(crate) async fn ensure(
         }
     } else if !has_mounter { return Err(UNSUPPORTED); }
     progress(Progress::stage("verifyingAssets", variant));
-    let assets = load(cache, variant)?;
+    let assets = load(cache, variant).await?;
     progress(Progress::stage("personalizing", variant));
     match variant {
         Variant::Personalized => {
@@ -269,7 +276,7 @@ pub(crate) async fn ensure(
             let board = identifiers.get("BoardId").and_then(plist::Value::as_unsigned_integer).ok_or(UNSUPPORTED)?;
             let chip = identifiers.get("ChipID").and_then(plist::Value::as_unsigned_integer).ok_or(UNSUPPORTED)?;
             idevice::tss::select_build_identity(&assets.manifest, board, chip, None).map_err(|_| UNSUPPORTED)?;
-            let signature = match client.query_personalization_manifest("DeveloperDiskImage", Sha384::digest(&assets.image).to_vec()).await {
+            let signature = match client.query_personalization_manifest("DeveloperDiskImage", assets.image_digest).await {
                 Ok(signature) => signature,
                 Err(_) => {
                     // This request closes its service on a miss. Reconnect over
@@ -357,6 +364,16 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[tokio::test]
+    async fn async_load_preserves_missing_cache_and_integrity_errors() {
+        for variant in [Variant::Personalized, Variant::Cryptex] {
+            assert_eq!(load(None, variant).await.err().unwrap().0, variant.missing().0);
+            let invalid = DdiCache { catalog_id: "wrong".into(), directory: "/tmp".into(),
+                personalized: None, cryptex: None };
+            assert_eq!(load(Some(&invalid), variant).await.err().unwrap().0, INTEGRITY.0);
+        }
+    }
+
     #[test]
     fn only_the_fixed_catalog_is_accepted() {
         let mut value = serde_json::json!({"catalogId":CATALOG_ID,"directory":"/private/cache","personalized":{
@@ -370,9 +387,9 @@ mod tests {
         assert!(serde_json::from_value::<DdiCache>(value).is_err());
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "requires the exact verified catalog fixture, never mounts or contacts a device"]
-    fn real_pinned_catalog_files_pass_independent_native_validation() {
+    async fn real_pinned_catalog_files_pass_independent_native_validation() {
         let directory = std::env::var("DSH_TEST_DDI_CACHE").expect("set DSH_TEST_DDI_CACHE to the fixed-layout fixture");
         let cache = DdiCache { catalog_id: CATALOG_ID.into(), directory,
             personalized: Some(PersonalizedHashes {
@@ -385,11 +402,12 @@ mod tests {
                 trust_cache: expected(Variant::Cryptex,"Image.dmg.trustcache").into(),
                 info: expected(Variant::Cryptex,"Image.dmg.cryptex_info").into(),
                 root_hash: expected(Variant::Cryptex,"Image.dmg.root_hash").into() }) };
-        let personalized = load(Some(&cache), Variant::Personalized).unwrap();
+        let personalized = load(Some(&cache), Variant::Personalized).await.unwrap();
         assert_eq!(personalized.image.len(), 15_733_248);
         assert_eq!(personalized.trust_cache.len(), 1895);
+        assert_eq!(personalized.image_digest, Sha384::digest(&personalized.image).to_vec());
         assert!(personalized.manifest.get("BuildIdentities").and_then(plist::Value::as_array).is_some_and(|a| !a.is_empty()));
-        let cryptex = load(Some(&cache), Variant::Cryptex).unwrap();
+        let cryptex = load(Some(&cache), Variant::Cryptex).await.unwrap();
         assert_eq!(cryptex.image.len(), 15_895_040);
         assert_eq!(cryptex.trust_cache.len(), 1895);
         assert_eq!(cryptex.info.len(), 430); assert_eq!(cryptex.root_hash.len(), 229);

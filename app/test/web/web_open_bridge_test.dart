@@ -22,6 +22,11 @@ void main() {
   final node = _node();
   final skip = node == null ? 'node is not installed' : null;
 
+  test('only official same-origin ZIP anchors enter the native export flow', () async {
+    final result = await Process.run(node!, ['test/web/support/session_export_harness.mjs']);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+  }, skip: skip);
+
   Future<Map<String, Object?>> page(Map<String, Object?> scenario) async {
     final result = await Process.run(node!, [
       'test/web/support/open_bridge_harness.mjs',

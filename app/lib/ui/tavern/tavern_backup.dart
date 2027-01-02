@@ -6,19 +6,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dsh_tavern/dsh_tavern.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/attachments.dart' show formatBytes;
+import '../../tavern/tavern_archive.dart';
 import '../../tavern/tavern_provider.dart';
+import '../../tavern/tavern_storage.dart';
 import '../common/brief_notice.dart';
 import 'tavern_widgets.dart';
-
-/// Where a backup is written before it is handed on. Tests swap it.
-final tavernBackupDirProvider = Provider<Future<Directory> Function()>((ref) => getTemporaryDirectory);
 
 /// Hands the backup at a path to the share sheet (save to Files, send to
 /// oneself). Tests swap it.
@@ -33,13 +32,6 @@ final tavernBackupShareProvider = Provider<Future<void> Function(String path, St
   },
 );
 
-/// The path of a backup ZIP to restore, or null if none was picked. Tests
-/// swap it.
-final tavernBackupPickerProvider = Provider<Future<String?> Function()>(
-  (ref) =>
-      () async => (await FilePicker.pickFile())?.path,
-);
-
 /// Restores the ZIP at a path over the tavern: the engine closed first, and
 /// opened again after whether or not it worked (a bad archive leaves the old
 /// data as it was). Tests swap it.
@@ -51,6 +43,7 @@ final tavernRestoreProvider = Provider<Future<TavernBackupInfo> Function(String 
       return await restoreTavernDirectory(archivePath, '${support.path}/tavern');
     } finally {
       ref.invalidate(tavernProvider);
+      ref.invalidate(tavernStorageProvider);
     }
   },
 );
@@ -88,7 +81,7 @@ Future<void> backupTavern(BuildContext context, WidgetRef ref) async {
   final tavern = ref.read(tavernProvider);
   final share = ref.read(tavernBackupShareProvider);
   final name = tavernBackupName(DateTime.now());
-  final getDirectory = ref.read(tavernBackupDirProvider);
+  final getDirectory = ref.read(tavernArchiveDirProvider);
   messenger?.showBriefNotice(l10n.tavernBackingUp);
   File? file;
   final TavernBackupInfo info;
@@ -119,20 +112,64 @@ Future<void> restoreTavern(BuildContext context, WidgetRef ref) async {
   final l10n = context.l10n;
   final messenger = ScaffoldMessenger.maybeOf(context);
   final restore = ref.read(tavernRestoreProvider);
-  final path = await ref.read(tavernBackupPickerProvider)();
-  if (path == null || !context.mounted) return;
-  final ok = await confirmTavernDelete(
-    context,
-    title: l10n.tavernRestoreTitle,
-    message: l10n.tavernRestoreMessage,
-    action: l10n.tavernRestoreAction,
-  );
-  if (!ok) return;
-  messenger?.showBriefNotice(l10n.tavernRestoring);
   try {
-    final info = await restore(path);
-    messenger?.showBriefNotice(l10n.tavernRestored(info.fileCount));
+    await ref.read(tavernBackupPickerProvider)((path) async {
+      if (!context.mounted) return;
+      final ok = await confirmTavernDelete(
+        context,
+        title: l10n.tavernRestoreTitle,
+        message: l10n.tavernRestoreMessage,
+        action: l10n.tavernRestoreAction,
+      );
+      if (!ok) return;
+      messenger?.showBriefNotice(l10n.tavernRestoring);
+      final info = await restore(path);
+      messenger?.showBriefNotice(l10n.tavernRestored(info.fileCount));
+    });
   } on Object catch (e) {
     messenger?.showBriefNotice(l10n.tavernRestoreFailed('$e'));
+  }
+}
+
+final tavernPromptLimitProvider = FutureProvider.autoDispose<bool>((ref) async {
+  final settings = await ref.watch(tavernProvider).readSettings();
+  return settings['limitInspectionPrompts'] == true;
+});
+
+Future<void> setTavernPromptLimit(BuildContext context, WidgetRef ref, bool value) async {
+  try {
+    await ref.read(tavernProvider).setSettings({'limitInspectionPrompts': value});
+  } on Object catch (error) {
+    if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showBriefNotice(context.l10n.tavernGroupSaveFailed('$error'));
+  } finally {
+    if (context.mounted) ref.invalidate(tavernPromptLimitProvider);
+  }
+}
+
+Future<void> cleanupTavernPrompts(BuildContext context, WidgetRef ref) async {
+  final l10n = context.l10n;
+  final ok = await confirmTavernDelete(
+    context,
+    title: l10n.tavernPromptCleanupTitle,
+    message: l10n.tavernPromptCleanupConfirm,
+    action: l10n.commonClear,
+  );
+  if (!ok || !context.mounted) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  messenger?.showBriefNotice(l10n.tavernPromptCleaning);
+  try {
+    final result = await ref.read(tavernProvider).cleanupInspectionPrompts();
+    if (context.mounted) ref.invalidate(tavernStorageProvider);
+    messenger?.showBriefNotice(
+      result.compacted
+          ? l10n.tavernPromptCleaned(result.removed, formatBytes(result.freedBytes))
+          : l10n.tavernPromptCompactFailed(result.removed),
+    );
+  } on Object catch (error) {
+    messenger?.showBriefNotice(
+      error is TavernModelException && error.kind == TavernFailure.busy
+          ? l10n.tavernPromptCleanupBusy
+          : l10n.tavernPromptCleanupFailed,
+    );
   }
 }

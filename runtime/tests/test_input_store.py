@@ -61,8 +61,8 @@ class InputStoreTest(unittest.TestCase):
         repo = self.root / "repo"
         (repo / "runtime").mkdir(parents=True)
         shell = (REPO / "runtime/build-runtime.sh").read_text(encoding="utf-8")
-        _, pins = store.shell_inputs(REPO)
-        old = pins["proot-v5.1.107.105.zip"]
+        values, pins = store.shell_inputs(REPO)
+        old = pins[f"proot-v{values['PROOT_VERSION']}.zip"]
         (repo / "runtime/build-runtime.sh").write_text(shell.replace(old, "f" * 64), encoding="utf-8")
         shutil.copytree(REPO / "runtime/locks", repo / "runtime/locks")
         lock = repo / "runtime/locks/pnpm-11.28.5/package-lock.json"
@@ -248,6 +248,15 @@ class InputStoreTest(unittest.TestCase):
         self.assertTrue(result["stopped"])
         self.assertIn("checksum mismatch", result["errors"][0]["error"])
         self.assertFalse(list(self.cas.iterdir()))
+
+    def test_http_error_closes_its_response_when_falling_back(self):
+        payload = b"complete bytes"
+        obj = original(payload, ["https://example.invalid/archive"])
+        failed = urllib.error.HTTPError(obj["urls"][0], 404, "missing", {}, io.BytesIO(b"not found"))
+        with patch.object(store.urllib.request, "urlopen", side_effect=[failed, io.BytesIO(payload)]):
+            path, state = store.collect_one(obj, self.cas, "https://mirror.invalid/")
+        self.assertTrue(failed.closed)
+        self.assertEqual((state, path.read_bytes()), ("collected", payload))
 
     def test_partial_read_can_fall_back_and_leaves_no_partial_file(self):
         payload = b"complete bytes"

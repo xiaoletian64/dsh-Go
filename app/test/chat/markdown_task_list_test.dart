@@ -25,6 +25,17 @@ void main() {
     expect(find.byType(Checkbox), findsNothing);
   });
 
+  testWidgets('#2936 Markdown task text exposes its own checked state without a toggle action', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(testApp(const MarkdownBody(text: '- [ ] Prepare files\n- [x] Send note')));
+    final first = tester.getSemantics(find.bySemanticsLabel('Prepare files'));
+    final second = tester.getSemantics(find.bySemanticsLabel('Send note'));
+    expect(first.id, isNot(second.id));
+    expect(first, isSemantics(hasCheckedState: true, isChecked: false, hasTapAction: false));
+    expect(second, isSemantics(hasCheckedState: true, isChecked: true, hasTapAction: false));
+    semantics.dispose();
+  });
+
   test('reply links open only on the web or as email', () {
     expect(MarkdownBody.linkToOpen('https://pub.dev/x'), isNotNull);
     expect(MarkdownBody.linkToOpen('HTTP://example.com'), isNotNull);

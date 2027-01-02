@@ -9,9 +9,12 @@ import 'dart:io';
 import 'package:dsh_app/diagnostics/diagnostics_bundle.dart';
 import 'package:dsh_app/diagnostics/diagnostics_channel.dart';
 import 'package:dsh_app/diagnostics/diagnostics_export.dart';
+import 'package:dsh_app/diagnostics/diagnostics_markdown.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/state/app_info.dart';
 import 'package:dsh_app/state/artifacts.dart';
+import 'package:dsh_app/state/chat_state.dart' show ChatState;
+import 'package:dsh_client/dsh_client.dart' show TurnEndReason, TurnTrace;
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
@@ -102,6 +105,69 @@ Map<String, String> _unzip(List<int> bytes) => {
 void main() {
   test('file name: ASCII, sortable, to the second', () {
     expect(DiagnosticsBundle.fileName(_at), 'dsh-go-diagnostics-20261024-153012.zip');
+  });
+
+  test('manual export explains an observed turn using only protocol facts', () {
+    Map<String, Object?> sample(TurnEndReason? reason) {
+      final chat = ChatState(
+        title: 'PRIVATE-TITLE',
+        streamLost: true,
+        turns: [
+          TurnTrace(
+            turn: 1,
+            startSeq: 7,
+            start: _at,
+            spans: const [],
+            end: reason == null ? null : _at.add(const Duration(seconds: 12)),
+            endReason: reason,
+          ),
+        ],
+      );
+      final snapshot = DiagnosticsSnapshot(
+        at: _at,
+        status: _status(),
+        settings: const AppSettings(),
+        latestTurn: turnDiagnostics(chat),
+      );
+      final summary = jsonDecode(_unzip(DiagnosticsBundle.build(snapshot))['summary.json']!) as Map;
+      expect(jsonEncode(summary), isNot(contains('PRIVATE')));
+      return summary['latestTurn'] as Map<String, Object?>;
+    }
+
+    expect(turnDiagnostics(const ChatState()), isNull);
+    expect(DiagnosticsBundle.summary(_snapshot()), isNot(contains('latestTurn')));
+    expect(sample(null)['status'], 'running');
+    expect(sample(const TurnEndReason('interrupted'))['status'], 'interrupted');
+    expect(sample(const TurnEndReason('max-tokens'))['durationMs'], 12000);
+    expect(sample(const TurnEndReason('aborted', cancelCause: 'hook'))['cancelCause'], 'hook');
+    expect(sample(const TurnEndReason('aborted', cancelCause: 'PRIVATE-CAUSE')), isNot(contains('cancelCause')));
+    expect(sample(const TurnEndReason('PRIVATE-KIND', raw: {'error': 'PRIVATE-MESSAGE'}))['status'], 'unknown');
+  });
+
+  test('#440 only an Android device with a local engine reports the actual task-removal policy', () {
+    Map runtime(Map<String, Object?> device, {bool stop = false, bool remoteOnly = false}) {
+      final snapshot = DiagnosticsSnapshot(
+        at: _at,
+        status: RuntimeStatus(phase: RuntimePhase.installed, remoteOnly: remoteOnly),
+        settings: AppSettings(loaded: true, stopOnTaskRemoval: stop),
+        native: NativeDiagnostics(device: device),
+      );
+      final runtime = DiagnosticsBundle.summary(snapshot)['runtime'] as Map;
+      final policy = runtime['stopOnTaskRemoval'];
+      final markdown = diagnosticsMarkdown(snapshot);
+      if (policy == null) {
+        expect(markdown, isNot(contains('划掉任务时停止本机引擎')));
+      } else {
+        expect(markdown, contains('划掉任务时停止本机引擎 $policy'));
+      }
+      return runtime;
+    }
+
+    const android = {'android': '16'};
+    expect(runtime(android)['stopOnTaskRemoval'], isFalse);
+    expect(runtime(android, stop: true)['stopOnTaskRemoval'], isTrue);
+    expect(runtime(android, remoteOnly: true), isNot(contains('stopOnTaskRemoval')));
+    expect(runtime({'platform': 'ios'}), isNot(contains('stopOnTaskRemoval')));
   });
 
   group('contents', () {

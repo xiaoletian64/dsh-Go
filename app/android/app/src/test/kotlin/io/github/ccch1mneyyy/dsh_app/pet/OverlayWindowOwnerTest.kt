@@ -125,6 +125,26 @@ class OverlayWindowOwnerTest {
         assertEquals(1, next.registered.size)
     }
 
+    @Test fun screenWatchingWaitsForTheInputWindowToFinishLeaving() {
+        val owner = OverlayWindowOwner()
+        val host = Host()
+        assertTrue(owner.begin(host))
+        add(owner, host)
+        assertFalse(owner.inputWindowPresent)
+        val (input, view) = add(owner, host, OverlayWindowOwner.Role.ASK)
+        view.attached = true
+        assertTrue(owner.inputWindowPresent)
+        host.holdRemoval = true
+        owner.remove(input)
+        assertFalse(owner.owns(input))
+        assertTrue(owner.inputWindowPresent)
+        host.holdRemoval = false
+        owner.retryRemovals()
+        assertFalse(view.attached)
+        assertFalse(owner.inputWindowPresent)
+        assertEquals(1, owner.registeredWindows)
+    }
+
     @Test fun failedRemovalIsRetainedAndRecoveryUsesOriginalHost() {
         val owner = OverlayWindowOwner()
         val old = Host().apply { failRemoval = true }
@@ -227,6 +247,24 @@ class OverlayWindowOwnerTest {
         assertEquals(0, host.removeCalls)
         owner.retire()
         assertEquals(1, host.removeCalls)
+    }
+
+    @Test fun blockedOpenExplainsUnavailableNotificationsOnlyForTheCurrentPet() {
+        val host = Host()
+        val owner = OverlayWindowOwner()
+        owner.begin(host)
+        add(owner, host)
+        val token = owner.openToken()!!
+        var explanations = 0
+        owner.offerOpenFallback(token, { true }) { explanations++ }
+        assertEquals(0, explanations)
+        owner.offerOpenFallback(token, { false }) { explanations++ }
+        assertEquals(1, explanations)
+        owner.offerOpenFallback(token, { throw SecurityException("notification permission changed") }) { explanations++ }
+        assertEquals(2, explanations)
+        owner.retire()
+        owner.offerOpenFallback(token, { error("retired window") }) { explanations++ }
+        assertEquals(2, explanations)
     }
 
     @Test fun notificationTokenExpiresOnRetirementAndProcessRestart() {

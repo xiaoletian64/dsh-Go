@@ -25,8 +25,9 @@ class PhoneState {
     this.policies,
     this.retained = const [],
     this.log = const [],
+    this.logAvailable,
     this.toggling = false,
-    this.retryingCleanup = const {},
+    this.pendingTaskActions = const {},
     this.disclosureAccepted = false,
   });
 
@@ -45,11 +46,14 @@ class PhoneState {
   /// Newest first.
   final List<PhoneLogEntry> log;
 
+  /// Null before the first reply. A failed read cannot prove there were no actions.
+  final bool? logAvailable;
+
   /// The master switch is being flipped.
   final bool toggling;
 
-  /// Physical task IDs awaiting a reply to a local cleanup retry.
-  final Set<int> retryingCleanup;
+  /// Physical task IDs awaiting resume or cleanup acknowledgement.
+  final Set<int> pendingTaskActions;
 
   /// The 显著披露 was accepted once (persisted).
   final bool disclosureAccepted;
@@ -60,8 +64,9 @@ class PhoneState {
     PhonePolicies? policies,
     List<String>? retained,
     List<PhoneLogEntry>? log,
+    bool? logAvailable,
     bool? toggling,
-    Set<int>? retryingCleanup,
+    Set<int>? pendingTaskActions,
     bool? disclosureAccepted,
   }) => PhoneState(
     status: status ?? this.status,
@@ -69,8 +74,9 @@ class PhoneState {
     policies: policies ?? this.policies,
     retained: retained ?? this.retained,
     log: log ?? this.log,
+    logAvailable: logAvailable ?? this.logAvailable,
     toggling: toggling ?? this.toggling,
-    retryingCleanup: retryingCleanup ?? this.retryingCleanup,
+    pendingTaskActions: pendingTaskActions ?? this.pendingTaskActions,
     disclosureAccepted: disclosureAccepted ?? this.disclosureAccepted,
   );
 }
@@ -94,6 +100,7 @@ class PhoneController extends Notifier<PhoneState> {
   StreamSubscription<PhoneStatus>? _sub;
   Future<bool>? _applying;
   int? _statusRevision;
+  int _logRead = 0;
 
   PhoneChannel get _channel => ref.read(phoneChannelProvider);
 
@@ -167,7 +174,9 @@ class PhoneController extends Notifier<PhoneState> {
     if (policies == null) {
       final current = state.policies;
       if (current != null) {
-        state = state.copyWith(policies: current.withLocalOcrEnabled(null).withAutoDismissEnabled(null));
+        state = state.copyWith(
+          policies: current.withLocalOcrEnabled(null).withAutoDismissEnabled(null).withScreenshotLabelsEnabled(null),
+        );
       }
       return;
     }
@@ -179,13 +188,18 @@ class PhoneController extends Notifier<PhoneState> {
   }
 
   Future<void> refreshLog({int limit = 50}) async {
+    final read = ++_logRead;
     final log = await _channel.actionLog(limit: limit);
-    if (!ref.mounted) return;
+    if (!ref.mounted || read != _logRead) return;
+    if (log == null) {
+      state = state.copyWith(log: const [], logAvailable: false);
+      return;
+    }
     final sorted = [...log];
     if (sorted.every((e) => e.time != null)) {
       sorted.sort((a, b) => b.time!.compareTo(a.time!));
     }
-    state = state.copyWith(log: List.unmodifiable(sorted));
+    state = state.copyWith(log: List.unmodifiable(sorted), logAvailable: true);
   }
 
   Future<void> acceptDisclosure() async {
@@ -226,11 +240,13 @@ class PhoneController extends Notifier<PhoneState> {
 
   Future<bool> openAccessibilitySettings() => _channel.openAccessibilitySettings();
 
+  Future<bool> setAccessibilityPaused(bool paused) => _thenRefresh(_channel.setAccessibilityPaused(paused));
+
   Future<PhoneResult> grantSecureSettings() => _thenRefresh(_channel.grantSecureSettings());
 
   Future<bool> openAppDetails() => _channel.openAppDetails();
 
-  Future<ScreenTestResult> testScreen() => _channel.testScreen();
+  Future<ScreenTestResult> testScreen() => _thenRefresh(_channel.testScreen());
 
   Future<bool> stopTask({int? taskId}) async {
     final id = taskId ?? (state.status.taskProtocol == 1 ? state.status.task.id : null);
@@ -240,15 +256,19 @@ class PhoneController extends Notifier<PhoneState> {
     return ok;
   }
 
-  /// Null when the original click for this physical task is still awaiting its reply.
-  Future<bool?> retryTaskCleanup(int taskId) async {
-    if (state.retryingCleanup.contains(taskId)) return null;
-    state = state.copyWith(retryingCleanup: {...state.retryingCleanup, taskId});
+  Future<bool?> retryTaskCleanup(int taskId) => _taskAction(taskId, _channel.retryTaskCleanup);
+
+  Future<bool?> resumeTask(int taskId) => _taskAction(taskId, _channel.resumeTask);
+
+  /// Null when a previous click for this physical task is still awaiting its reply.
+  Future<bool?> _taskAction(int taskId, Future<bool> Function(int) action) async {
+    if (state.pendingTaskActions.contains(taskId)) return null;
+    state = state.copyWith(pendingTaskActions: {...state.pendingTaskActions, taskId});
     try {
-      return await _channel.retryTaskCleanup(taskId);
+      return await action(taskId);
     } finally {
       if (ref.mounted) {
-        state = state.copyWith(retryingCleanup: {...state.retryingCleanup}..remove(taskId));
+        state = state.copyWith(pendingTaskActions: {...state.pendingTaskActions}..remove(taskId));
         unawaited(refreshStatus());
       }
     }
@@ -263,12 +283,6 @@ class PhoneController extends Notifier<PhoneState> {
   Future<bool> retryTaskInterruptionStorage() async {
     final ok = await _channel.retryTaskInterruptionStorage();
     await refreshStatus();
-    return ok;
-  }
-
-  Future<bool> resumeTask(int taskId) async {
-    final ok = await _channel.resumeTask(taskId);
-    unawaited(refreshStatus());
     return ok;
   }
 
@@ -290,6 +304,8 @@ class PhoneController extends Notifier<PhoneState> {
   }
 
   Future<bool> setBackgroundPreview(bool enabled) => _thenRefresh(_channel.setBackgroundPreview(enabled));
+
+  Future<bool> setBackgroundPreviewHd(bool hd) => _thenRefresh(_channel.setBackgroundPreviewHd(hd));
 
   /// Refused before any channel call when the native side doesn't offer [mode].
   Future<PhoneResult> setPrivilegedMode(PhonePrivilegedMode mode) =>
@@ -381,6 +397,7 @@ class PhoneController extends Notifier<PhoneState> {
       unlocks: current.unlocks,
       localOcrEnabled: current.localOcrEnabled,
       autoDismissEnabled: current.autoDismissEnabled,
+      screenshotLabelsEnabled: current.screenshotLabelsEnabled,
     );
   }
 
@@ -393,6 +410,15 @@ class PhoneController extends Notifier<PhoneState> {
     final current = state.policies;
     if (current != null) {
       state = state.copyWith(policies: current.withLocalOcrEnabled(readback?.localOcrEnabled));
+    }
+    return ok;
+  }
+
+  Future<bool> setScreenshotLabelsEnabled(bool enabled) async {
+    final ok = await _channel.setScreenshotLabelsEnabled(enabled);
+    if (!ref.mounted || !ok) return ok;
+    if (state.policies case final current?) {
+      state = state.copyWith(policies: current.withScreenshotLabelsEnabled(enabled));
     }
     return ok;
   }
@@ -591,6 +617,7 @@ final phoneStopWatcherProvider = Provider<void>((ref) {
         status.task.ownerSessionId != null ||
         status.tasks.any((task) => task.sessionId != null);
     var versioned = status.taskProtocol == 1 || launch != null;
+    Object? pendingStop;
     sub = channel.statusChanges.listen((s) {
       if (disposed || !acceptStatus(s)) return;
       final capability = s.callerCapability;
@@ -598,6 +625,7 @@ final phoneStopWatcherProvider = Provider<void>((ref) {
       if (capability != null && previousLaunch != null && capability.launch < previousLaunch) return;
       final modernTasks = s.task.ownerSessionId != null || s.tasks.any((task) => task.sessionId != null);
       if (capability != null && (previousLaunch == null || capability.launch > previousLaunch)) {
+        pendingStop = null;
         launch = capability.launch;
         modernSeen = (previousLaunch == null && modernSeen) || capability.modernSeen || modernTasks;
         versioned = true;
@@ -618,8 +646,11 @@ final phoneStopWatcherProvider = Provider<void>((ref) {
       final interrupted = s.task.interrupted ?? (active || s.task.active);
       // Ambient interruption stops phone work, not every conversation on the host.
       final userStop = s.task.stopped && (s.task.stopSource == null || s.task.stopSource == 'USER');
-      if (userStop && !userStopped && interrupted && !modernSeen && (capability != null || !versioned)) {
-        unawaited(_cancelLocalTurns(ref));
+      final legacy = !modernSeen && (capability != null || !versioned);
+      if (!s.task.stopped || !legacy) pendingStop = null;
+      if (userStop && !userStopped && interrupted && legacy) {
+        final stop = pendingStop = Object();
+        unawaited(_cancelLocalTurns(ref, () => !disposed && pendingStop == stop));
       }
       // A later ambient source in the same hold must not re-arm cancel-all.
       userStopped = s.task.stopped && (userStopped || userStop);
@@ -628,14 +659,15 @@ final phoneStopWatcherProvider = Provider<void>((ref) {
   }());
 });
 
-Future<void> _cancelLocalTurns(Ref ref) async {
-  final client = ref.read(localConnectionProvider).value?.client;
+Future<void> _cancelLocalTurns(Ref ref, bool Function() stillStopped) async {
+  final client = ref.read(localConnectionProvider).asData?.value?.client;
   if (client == null) return;
   try {
     for (final s in await client.listSessions()) {
-      if (s.running) {
-        await client.cancel(s.sessionId).catchError((Object _) {});
-      }
+      if (!s.running) continue;
+      // Both listing and each cancellation can outlive the stopped task or its engine.
+      if (!stillStopped() || !identical(ref.read(localConnectionProvider).asData?.value?.client, client)) return;
+      await client.cancel(s.sessionId).catchError((Object _) {});
     }
   } catch (_) {
     // The engine may be restarting; nothing left to stop then.

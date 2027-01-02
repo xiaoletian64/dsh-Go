@@ -2,9 +2,9 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
 import '../workspace/directory_picker.dart';
 import '../workspace/text_prompt.dart';
+import 'companion_form_sheet.dart';
 
 /// Select the two original versions. The Host binds a leaf name inside a real
 /// folder reference; the phone never constructs a path or reads either body.
@@ -45,23 +45,19 @@ Future<MemoryRow?> chooseCompanionDraftInputs(
       for (final candidate in candidates) {
         byName.putIfAbsent(candidate['displayName']! as String, () => []).add(candidate);
       }
-      input = await showAppDialog<MemoryRow>(
-        context: context,
+      input = await showCompanionPick<MemoryRow>(
+        context,
         onRouteChanged: onRouteChanged,
-        builder: (dialog) => SimpleDialog(
-          title: Text(l10n.companionCompareSaved(label)),
-          children: [
-            for (final entry in byName.entries)
-              SimpleDialogOption(
-                onPressed: entry.value.length == 1 ? () => Navigator.pop(dialog, entry.value.single) : null,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [Text(entry.key), if (entry.value.length != 1) Text(l10n.companionCompareAmbiguousFile)],
-                ),
-              ),
-            SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
-          ],
-        ),
+        title: l10n.companionCompareSaved(label),
+        options: [
+          for (final entry in byName.entries)
+            CompanionPick(
+              entry.value.first,
+              entry.key,
+              note: entry.value.length == 1 ? null : l10n.companionCompareAmbiguousFile,
+              enabled: entry.value.length == 1,
+            ),
+        ],
       );
     } else {
       if (capability == null || !capability.compareDrafts || (storeId != null && capability.hostStoreId != storeId)) {

@@ -40,11 +40,11 @@ def required_entries(repo=None):
     loop. Refuse changed source shapes or disagreement instead of guessing.
     """
     repo = Path(repo) if repo is not None else Path(__file__).resolve().parents[2]
-    host = (repo / 'app/ohos/entry/src/main/cpp/host_core.cpp').read_text()
+    host = (repo / 'app/ohos/entry/src/main/cpp/host_core.cpp').read_text(encoding='utf-8')
     calls = re.findall(r'\bFile\s*\(\s*options\.runtime_root\s*,', host)
     entries = re.findall(r'\bFile\s*\(\s*options\.runtime_root\s*,\s*"([^"\n]+)"\s*\)', host)
     require(entries and len(calls) == len(entries), 'Host runtime requirements are no longer literal File calls')
-    core = (repo / 'app/ohos/entry/src/main/ets/runtime/RuntimeCore.ets').read_text()
+    core = (repo / 'app/ohos/entry/src/main/ets/runtime/RuntimeCore.ets').read_text(encoding='utf-8')
     loops = re.findall(r'for \(const entry of \[([^\]]+)\]\)', core)
     require(len(loops) == 1, 'RuntimeCore required-entry loop is no longer the checked literal array')
     try:
@@ -236,3 +236,17 @@ def audit_runtime(hap, runtime_input):
     except (ValueError, KeyError, TypeError, UnicodeError, OSError, zipfile.BadZipFile, struct.error, zlib.error) as error:
         problems.append('runtime archive: ' + str(error))
     return report, problems
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('hap', type=Path)
+    parser.add_argument('runtime', type=Path, help='Composer transport ZIP')
+    args = parser.parse_args()
+    with zipfile.ZipFile(args.hap) as package:
+        report, errors = audit_runtime(package, args.runtime)
+    if errors:
+        raise SystemExit('\n'.join(errors))
+    print(json.dumps(report, sort_keys=True))

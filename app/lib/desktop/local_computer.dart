@@ -690,6 +690,23 @@ class LocalComputerController extends ThisComputerController {
       _remoteDo('disconnect-host', params: {'hostId': ?hostId});
 
   @override
+  Future<void> remoteRoomText(RemoteAccountHost target, String room, String text, {String? to}) async {
+    final connection = _connection ?? (throw const DshClosedException('the host is not up'));
+    // The account continues to follow SSE. A late send must not restore an old account snapshot.
+    await connection.remoteAccountDo(
+      'room-text',
+      params: {
+        'hostId': target.id,
+        'node': target.roomTextNode,
+        'link': target.roomTextLink,
+        'room': room,
+        'text': text,
+        'to': ?to,
+      },
+    );
+  }
+
+  @override
   Future<void> remoteRemoveHost(String hostId) => _remoteDo('remove-host', params: {'hostId': hostId});
 
   @override

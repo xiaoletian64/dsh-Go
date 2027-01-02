@@ -15,6 +15,7 @@
 
 import 'dart:async';
 import 'dart:io' show File, PathNotFoundException, Platform, Process, exit;
+import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
@@ -125,6 +126,43 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     }
     out.write('"');
     return out.toString();
+  }
+
+  // Tray hiding and minimizing are independent. The native window can do
+  // either while the Flutter lifecycle still says inactive (frames enabled).
+  bool _hidden = false;
+  bool _minimized = false;
+  final _visible = ValueNotifier(true);
+  ValueListenable<bool> get visible => _visible;
+
+  Widget withTickerMode(Widget child) => ValueListenableBuilder<bool>(
+    valueListenable: visible,
+    builder: (context, enabled, child) => TickerMode(enabled: enabled, child: child!),
+    child: child,
+  );
+
+  void _visibility({bool? hidden, bool? minimized}) {
+    _hidden = hidden ?? _hidden;
+    _minimized = minimized ?? _minimized;
+    _visible.value = !_hidden && !_minimized;
+  }
+
+  @override
+  void onWindowEvent(String eventName) {
+    switch (eventName) {
+      case 'hide':
+        _visibility(hidden: true);
+      case 'show':
+        _visibility(hidden: false);
+      case 'minimize':
+        _visibility(minimized: true);
+      case 'restore' || 'maximize':
+        // Win32 can return directly from minimized to maximized.
+        _visibility(minimized: false);
+      case 'focus' when _isMacOS:
+        // AppKit can reveal an ordered-out window from the Dock without show.
+        _visibility(hidden: false);
+    }
   }
 
   final isMaximized = ValueNotifier(false);
@@ -258,12 +296,13 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     );
     await windowManager.ensureInitialized();
     await windowManager.setPreventClose(true);
+    _visibility(hidden: startMinimized);
     windowManager.addListener(this);
-    final bounds = await _storedBounds(prefs);
+    final (:bounds, :size) = await _initialPlacement(prefs);
     final maximized = prefs.getBool(_maximizedKey) ?? false;
     await windowManager.waitUntilReadyToShow(
       WindowOptions(
-        size: bounds?.size ?? _defaultSize,
+        size: size,
         minimumSize: minimumSize,
         center: bounds == null,
         titleBarStyle: TitleBarStyle.hidden,
@@ -479,6 +518,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
       await left.future.timeout(const Duration(seconds: 2), onTimeout: () {});
     }
     await windowManager.hide();
+    if (_isMacOS) _visibility(hidden: true);
   }
 
   /// ⌘Q, the Dock and the menu bar ask the app to end without closing its window: that takes [quit]
@@ -494,6 +534,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
   Future<void> bringForward() async {
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
+    _visibility(hidden: false, minimized: false);
     await windowManager.focus();
   }
 
@@ -536,24 +577,51 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     debugExit(0);
   }
 
-  Future<Rect?> _storedBounds(SharedPreferences prefs) async {
+  // GTK work areas are already in logical pixels. Keep the user's position
+  // on each axis that still fits after a display or scaling change.
+  @visibleForTesting
+  static Rect fitWindow(Rect area, {Rect? saved}) {
+    final rect = saved ?? (area.topLeft & _defaultSize);
+    return Rect.fromLTWH(
+      rect.width > area.width ? area.left : rect.left,
+      rect.height > area.height ? area.top : rect.top,
+      math.min(rect.width, math.max(minimumSize.width, area.width)),
+      math.min(rect.height, math.max(minimumSize.height, area.height)),
+    );
+  }
+
+  Rect? _storedBounds(SharedPreferences prefs) {
     final raw = prefs.getStringList(_boundsKey);
     if (raw == null || raw.length != 4) return null;
     final v = raw.map(double.tryParse).toList();
     if (v.any((e) => e == null)) return null;
     final rect = Rect.fromLTWH(v[0]!, v[1]!, v[2]!, v[3]!);
     if (rect.width < minimumSize.width || rect.height < minimumSize.height) return null;
-    // A window left on a screen that is gone would open out of reach.
+    return rect;
+  }
+
+  Future<({Rect? bounds, Size size})> _initialPlacement(SharedPreferences prefs) async {
+    final saved = _storedBounds(prefs);
     try {
-      final displays = await screenRetriever.getAllDisplays();
-      final visible = displays.any((d) {
-        final area = (d.visiblePosition ?? Offset.zero) & (d.visibleSize ?? d.size);
-        return reachable(rect, area);
-      });
-      return visible ? rect : null;
+      if (saved != null) {
+        final areas = (await screenRetriever.getAllDisplays())
+            .map((d) => (d.visiblePosition ?? Offset.zero) & (d.visibleSize ?? d.size))
+            .where((area) => reachable(saved, area))
+            .toList();
+        if (areas.isNotEmpty) {
+          // Leave a window spanning multiple displays where the user put it.
+          final bounds = _isLinux && areas.length == 1 ? fitWindow(areas.single, saved: saved) : saved;
+          return (bounds: bounds, size: bounds.size);
+        }
+      }
+      if (_isLinux) {
+        final display = await screenRetriever.getPrimaryDisplay();
+        return (bounds: null, size: fitWindow(Offset.zero & (display.visibleSize ?? display.size)).size);
+      }
     } on Object {
-      return null;
+      // A display may disappear while the window is opening.
     }
+    return (bounds: null, size: _defaultSize);
   }
 
   bool get _useNativeWindowsTray => debugUseNativeWindowsTray ?? _isWindows;
@@ -785,6 +853,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
     _quitting = false;
     _mayExit = false;
     _leftFullScreen = null;
+    _visibility(hidden: false, minimized: false);
     isFullScreen.value = false;
     closeToTray.value = true;
     autoStart.value = false;

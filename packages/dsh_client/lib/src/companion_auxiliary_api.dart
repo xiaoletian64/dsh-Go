@@ -119,20 +119,36 @@ class CompanionAuxiliaryCapability {
   final bool agentSupported;
 }
 
+/// Single JPEG budget, capped by both the selected model and the mobile profile.
+class CompanionImageLimits {
+  const CompanionImageLimits._(this.maxSide, this.maxBytes);
+
+  static const standard = CompanionImageLimits._(512, 1024 * 1024);
+  final int maxSide;
+  final int maxBytes;
+}
+
 /// One explicitly selected image route. It belongs to this client and bridge,
 /// not a Session or the companion's ordinary chat model.
 class CompanionScreenCapability {
   const CompanionScreenCapability._({
     required DshClient owner,
+    required CompanionImageLimits limits,
     required this.instanceId,
     required this.selection,
     required this.supported,
-  }) : _owner = owner;
+  }) : _owner = owner, _limits = limits;
 
   final DshClient _owner;
   final String instanceId;
   final ModelSelection selection;
   final bool supported;
+  final CompanionImageLimits _limits;
+
+  CompanionImageLimits imageLimits({bool detailed = false}) =>
+      detailed || _limits.maxSide <= CompanionImageLimits.standard.maxSide
+          ? _limits
+          : CompanionImageLimits._(CompanionImageLimits.standard.maxSide, _limits.maxBytes);
 }
 
 /// A single transient JPEG produced by the qualified native screen sampler.
@@ -144,7 +160,7 @@ class CompanionScreenImage {
   final int width;
   final int height;
 
-  static CompanionScreenImage? fromNative(Object? raw) {
+  static CompanionScreenImage? fromNative(Object? raw, {CompanionImageLimits limits = CompanionImageLimits.standard}) {
     if (raw is! Map) return null;
     final bytes = raw['bytes'];
     final width = raw['width'];
@@ -152,15 +168,15 @@ class CompanionScreenImage {
     if (raw['mime_type'] != 'image/jpeg' ||
         bytes is! Uint8List ||
         bytes.length < 4 ||
-        bytes.length > 512 * 512 * 4 ||
+        bytes.length > limits.maxBytes ||
         bytes[0] != 0xff ||
         bytes[1] != 0xd8 ||
         width is! int ||
         height is! int ||
         width < 1 ||
-        width > 512 ||
+        width > limits.maxSide ||
         height < 1 ||
-        height > 512) {
+        height > limits.maxSide) {
       return null;
     }
     return CompanionScreenImage._(bytes, width, height);
@@ -441,8 +457,14 @@ extension CompanionAuxiliaryApi on DshClient {
             detail['maxPhysicalRequests'] != 1)) {
       throw const DshProtocolException('invalid screen observation capability');
     }
+    final side = detail?['maxImageSide'] ?? CompanionImageLimits.standard.maxSide;
+    final bytes = detail?['maxImageBytes'] ?? CompanionImageLimits.standard.maxBytes;
+    if (side is! int || bytes is! int || side < 1 || bytes < 1) {
+      throw const DshProtocolException('invalid screen image limits');
+    }
     return CompanionScreenCapability._(
       owner: this,
+      limits: CompanionImageLimits._(side.clamp(1, 1024), bytes.clamp(1, CompanionImageLimits.standard.maxBytes)),
       instanceId: map['instanceId'] as String,
       selection: selection,
       supported: supported,
@@ -610,6 +632,9 @@ extension CompanionAuxiliaryApi on DshClient {
         utf8.encode(system).length + utf8.encode(input).length > _maxInputBytes ||
         maxTokens < 1 ||
         maxTokens > 3000 ||
+        image.width > host._limits.maxSide ||
+        image.height > host._limits.maxSide ||
+        image._bytes.length > host._limits.maxBytes ||
         headerTimeout <= Duration.zero ||
         idleTimeout <= Duration.zero) {
       throw const CompanionAuxiliaryFailure(code: 'invalid-request', terminal: 'preflight_error', notSent: true);

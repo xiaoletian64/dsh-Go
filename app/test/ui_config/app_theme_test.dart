@@ -4,6 +4,7 @@ import 'package:dsh_app/app.dart';
 import 'package:dsh_app/state/appearance_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/ui/settings/appearance/appearance_page.dart';
 import 'package:dsh_app/ui_config/ui_config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,7 +24,11 @@ class _NoWallpaper extends DynamicColorChannel {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Future<ProviderContainer> pump(WidgetTester tester, Map<HostRef, UiConfigSource> sources) async {
+  Future<ProviderContainer> pump(
+    WidgetTester tester,
+    Map<HostRef, UiConfigSource> sources, {
+    Widget child = const Text('theme target'),
+  }) async {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
     final container = ProviderContainer(
@@ -37,7 +42,7 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: const DshApp(home: Scaffold(body: Text('theme target'))),
+        child: DshApp(home: Scaffold(body: child)),
       ),
     );
     await tester.pumpAndSettle();
@@ -45,6 +50,45 @@ void main() {
   }
 
   Brightness brightness(WidgetTester tester) => Theme.of(tester.element(find.text('theme target'))).brightness;
+
+  testWidgets('RGB, preset and removal change the primary color of the real app', (tester) async {
+    final source = FakeUiSource();
+    await pump(tester, {HostRef.local: source});
+    Color primary() => Theme.of(tester.element(find.text('theme target'))).colorScheme.primary;
+    final saved = primary();
+    final colors = <Color>{};
+    for (final rgb in ['#FF0000', '#5D3D21', '#00FF00']) {
+      source.text('{"version":1,"theme":{"accent":"$rgb"}}');
+      await tester.pumpAndSettle();
+      colors.add(primary());
+    }
+    expect(colors, hasLength(3));
+    source.text('{"version":1,"theme":{"accentPreset":"amber"}}');
+    await tester.pumpAndSettle();
+    expect(primary(), isNot(saved));
+    source.push(const UiConfigAbsent());
+    await tester.pumpAndSettle();
+    expect(primary(), saved);
+  });
+
+  testWidgets('custom palette stores RGB exactly and ignores incomplete input', (tester) async {
+    final container = await pump(tester, {HostRef.local: FakeUiSource()}, child: const CustomAccentPanel());
+    final input = find.descendant(
+      of: find.byKey(const ValueKey('custom-accent-hex')),
+      matching: find.byType(TextField),
+    );
+    for (final text in ['#5D3D21', '#A', '#zzzzzz']) {
+      await tester.enterText(input, text);
+      await tester.pumpAndSettle();
+      expect(container.read(appearanceProvider).customColor, 0xff5d3d21);
+    }
+    await tester.enterText(input, 'decade');
+    await tester.pumpAndSettle();
+    expect(container.read(appearanceProvider).customColor, 0xffdecade);
+    container.invalidate(appearanceProvider);
+    await tester.pumpAndSettle();
+    expect(container.read(appearanceProvider).customColor, 0xffdecade);
+  });
 
   testWidgets('file mode changes native appearance; removing it restores the saved setting', (tester) async {
     final local = FakeUiSource();

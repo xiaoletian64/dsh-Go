@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/notify_state.dart';
@@ -14,6 +15,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../phone/support.dart' show FakePhoneNative, phoneStatus;
 import 'support.dart';
+
+class _AnsweringChat extends ChatController {
+  _AnsweringChat() : super('s1');
+
+  @override
+  ChatState build() => const ChatState(autoApprove: true, autoAnswered: {'shared'});
+}
 
 class _Local extends LocalConnectionController {
   _Local(this.connection);
@@ -155,6 +163,32 @@ void main() {
     expect(post.fullText, '运行：echo ok');
   });
 
+  test('private approval opens the request but carries no action or expanded text (#4194)', () {
+    final post = postFor(
+      const ChatAlert(
+        host: _ssh,
+        sessionId: 's9',
+        kind: AlertKind.approval,
+        key: 'e1',
+        eventId: 'e1',
+        title: 'hidden title',
+        text: 'hidden preview',
+        fullText: 'hidden command',
+        canApprove: true,
+        petToken: 42,
+      ),
+      reAlert: false,
+      hideDetails: true,
+    );
+    final wire = post.toMap(ohos: true);
+    expect(wire.toString(), isNot(contains('hidden')));
+    expect(wire, containsPair('reAlert', false));
+    expect(wire, containsPair('eventId', 'e1'));
+    expect(wire, containsPair('attention', true));
+    expect(wire.keys, isNot(contains('canApprove')));
+    expect(wire.keys, isNot(contains('requestToken')));
+  });
+
   group('NotifyTap.fromMap', () {
     test('parses our payload', () {
       final tap = NotifyTap.fromMap({'sessionId': 's1', 'host': _ssh.encode(), 'kind': 'approval', 'eventId': 'e1'});
@@ -176,7 +210,7 @@ void main() {
     late FakeAlertSource remote;
     late ProviderContainer container;
 
-    ProviderContainer make({HostConnection? active}) {
+    ProviderContainer make({HostConnection? active, bool answering = false}) {
       final localConn = fakeHostConnection();
       container = ProviderContainer(
         overrides: [
@@ -185,6 +219,7 @@ void main() {
           alertTimingProvider.overrideWithValue((announce: Duration.zero, reconcile: const Duration(milliseconds: 30))),
           localConnectionProvider.overrideWith(() => _Local(localConn)),
           activeConnectionProvider.overrideWithValue(AsyncData(active ?? localConn)),
+          if (answering) chatProvider('s1').overrideWith(_AnsweringChat.new),
         ],
       );
       addTearDown(container.dispose);
@@ -203,6 +238,82 @@ void main() {
       container.read(appForegroundProvider.notifier).set(value);
       await settle();
     }
+
+    Future<void> finish(FakeAlertSource source, String id, TurnOutcome result) async {
+      source.outcomes[id] = result;
+      source.emit(SessionStatusEvent(id, true));
+      source.emit(SessionStatusEvent(id, false));
+      await settle();
+    }
+
+    test('an automatic answer only suppresses the same request on its own host (#4593)', () async {
+      remote.sessions = [session('s1', title: 'remote')];
+      SharedPreferences.setMockInitialValues({ActiveHostController.prefsKey: _ssh.encode()});
+      make(active: fakeHostConnection(local: false, kind: HostKind.ssh, hostId: _ssh.id), answering: true);
+      await container.read(activeHostProvider.notifier).ready;
+      expect(container.read(activeHostProvider), _ssh);
+      container.listen(chatProvider('s1'), (_, _) {});
+      await foreground(false);
+      remote.emit(approval('shared', 's1'));
+      local.emit(approval('shared', 's1'));
+      remote.emit(approval('unanswered', 's1'));
+      await settle();
+      expect(channel.shown.map((post) => (post.host, post.key)),
+          unorderedEquals([(HostRef.local, 'shared'), (_ssh, 'unanswered')]));
+    });
+
+    test('mute only host turn results, preserving attention and send failures (#3803)', () async {
+      remote.sessions = [session('s1', title: '服务器上的任务')];
+      make(
+        active: fakeHostConnection(local: false, kind: HostKind.relay, hostId: 'lab'),
+      );
+      await foreground(false);
+      final prefs = container.read(notifyPrefsProvider.notifier);
+      final key = resultMuteKey(HostRef.local, 's1');
+      await prefs.setResultMuted(key, true);
+      await finish(local, 's1', outcome(1, 'completed', reply: '（无输出）'));
+      await finish(local, 's1', outcome(2, 'error'));
+      await finish(local, 's1', outcome(3, 'aborted', cause: 'timeout'));
+      await finish(local, 's1', outcome(4, 'blocked'));
+      expect(channel.shown, isEmpty);
+
+      await finish(local, 's2', outcome(1, 'completed'));
+      await finish(remote, 's1', outcome(1, 'completed'));
+      expect(channel.shown.map((p) => p.group), ['local:local|s2', 'relay:lab|s1']);
+      channel.shown.clear();
+      local.emit(approval('confirm', 's1'));
+      local.emit(question('ask', 's1', ['继续吗？']));
+      await settle();
+      expect(channel.shown.map((p) => p.key), unorderedEquals(['confirm', 'ask']));
+      container.read(chatAlertsProvider.notifier).reportSendFailure(host: HostRef.local, sessionId: 's1', text: '发送失败');
+      await settle();
+      expect(channel.shown.last.text, '发送失败');
+      await prefs.setResultMuted(key, false);
+      await finish(local, 's1', outcome(5, 'completed'));
+      expect(channel.shown, hasLength(4));
+      expect(channel.shown.last.group, 'local:local|s1');
+    });
+
+    test('muting retires banners and stays in effect when a session goes cold (#3803)', () async {
+      make();
+      await settle();
+      final prefs = container.read(notifyPrefsProvider.notifier);
+      final key = resultMuteKey(HostRef.local, 's1');
+      await finish(local, 's1', outcome(1, 'error'));
+      await finish(local, 's2', outcome(2, 'completed'));
+      expect(container.read(chatAlertsProvider)?.sessionId, 's1');
+      await prefs.setResultMuted(key, true);
+      expect(container.read(chatAlertsProvider)?.sessionId, 's2');
+      await finish(local, 's1', outcome(3, 'error'));
+      await foreground(false);
+      expect(channel.shown.map((p) => p.group), ['local:local|s2']);
+      local.emit(const SessionRemovedEvent('s1'));
+      await settle();
+      expect(container.read(notifyPrefsProvider).mutedResults, {key});
+      local.emit(SessionAddedEvent(session('s1', title: '修复登录按钮')));
+      await finish(local, 's1', outcome(4, 'completed'));
+      expect(channel.shown.map((p) => p.group), ['local:local|s2']);
+    });
 
     test('in the background: a system notification', () async {
       make();
@@ -504,6 +615,52 @@ void main() {
   });
 
   group('NotifyPrefs', () {
+    test('result mutes persist without raw identifiers and distinguish SSH targets (#3803)', () async {
+      SharedPreferences.setMockInitialValues({});
+      const id = 'private-session-id';
+      final key = resultMuteKey(_ssh, id, sshTarget: 'first');
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final prefs = container.read(notifyPrefsProvider.notifier);
+      await prefs.setResultMuted(key, true);
+      await prefs.setDone(false);
+      final storage = await SharedPreferences.getInstance();
+      expect(storage.getStringList('notify_muted_results_v1')!.single, isNot(contains(id)));
+      final fresh = ProviderContainer();
+      addTearDown(fresh.dispose);
+      fresh.read(notifyPrefsProvider);
+      await settle();
+      final saved = fresh.read(notifyPrefsProvider);
+      expect(saved.done, isFalse);
+      expect(saved.mutedResults, {key});
+      expect(saved.mutedResults, isNot(contains(resultMuteKey(_ssh, id, sshTarget: 'other'))));
+    });
+
+    test('preview privacy is opt-in and clears previous system cards on activation (#4194)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final channel = FakeNotifyChannel();
+      final container = ProviderContainer(
+        overrides: [
+          notifyChannelProvider.overrideWithValue(channel),
+          localConnectionProvider.overrideWith(() => _Local(null)),
+          activeConnectionProvider.overrideWithValue(const AsyncData(null)),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(chatAlertsProvider, (_, _) {});
+      expect(container.read(notifyPrefsProvider).redact, isTrue);
+      await settle();
+      expect(container.read(notifyPrefsProvider).redact, isFalse);
+      final controller = container.read(notifyPrefsProvider.notifier);
+      await controller.setHideDetails(true);
+      expect(container.read(notifyPrefsProvider).redact, isTrue);
+      expect(channel.cancelledAll, 1);
+      expect((await SharedPreferences.getInstance()).getBool('notify_hide_details'), isTrue);
+      await controller.setHideDetails(false);
+      expect(container.read(notifyPrefsProvider).redact, isFalse);
+      expect(channel.cancelledAll, 1);
+    });
+
     test('defaults on, persisted, and a flip right after launch survives the load', () async {
       SharedPreferences.setMockInitialValues({'notify_question': false});
       final c = ProviderContainer();
@@ -654,6 +811,35 @@ void main() {
       container.read(appForegroundProvider.notifier).set(false); // later leaves app
       await settle();
       expect(channel.shown, hasLength(1));
+    });
+
+    test('private notifications reach the right chat without exposing a send failure (#4194)', () async {
+      SharedPreferences.setMockInitialValues({'notify_hide_details': true});
+      final channel = FakeNotifyChannel();
+      final container = ProviderContainer(
+        overrides: [
+          notifyChannelProvider.overrideWithValue(channel),
+          alertSourceFactoryProvider.overrideWithValue((_) => FakeAlertSource()),
+          localConnectionProvider.overrideWith(() => _Local(fakeHostConnection())),
+          activeConnectionProvider.overrideWithValue(const AsyncData(null)),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(chatAlertsProvider, (_, _) {});
+      container.read(appForegroundProvider.notifier).set(false);
+      await settle();
+      container.read(chatAlertsProvider.notifier).reportSendFailure(
+        host: HostRef.local,
+        sessionId: 's1',
+        title: 'hidden project',
+        text: 'hidden chat',
+        detail: 'hidden error details',
+      );
+      final post = channel.shown.single;
+      expect(post.sessionId, 's1');
+      expect(post.kind, 'failed');
+      expect(post.text, post.publicText);
+      expect(post.toMap().toString(), isNot(contains('hidden')));
     });
 
     test('reportSendFailure alerts when backgrounded and stays silent on the active chat screen', () async {

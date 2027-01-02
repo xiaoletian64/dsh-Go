@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const TARGETS = [
   ['host', '../agent-host/'],
@@ -22,7 +23,7 @@ test('agent-host and dsh-go-bridge keep catalog-filter.js and hub.js byte-identi
 });
 
 for (const [name, base] of TARGETS) {
-  const [{ isUnderTempRoot, normalizeCatalogRows, positiveTimestamp }, { AgentHub }] = await Promise.all([
+  const [{ agyWorkspace, isUnderTempRoot, normalizeCatalogRows, positiveTimestamp }, { AgentHub }] = await Promise.all([
     import(new URL(`${base}lib/agents/catalog-filter.js`, import.meta.url)),
     import(new URL(`${base}lib/agents/hub.js`, import.meta.url)),
   ]);
@@ -90,7 +91,7 @@ for (const [name, base] of TARGETS) {
       record: {
         identity: { createdAt: 1000 },
         rows: {
-          sessionListMetadata: { val: { blank: false, lastPromptAt: 5000 } },
+          sessionListMetadata: { val: { blank: false, lastPromptAt: 5000, lastReplyAt: 8000 } },
           timeContext: { val: { lastMessageTime: 4000 } },
           title: { val: '  Fix ACP catalog  ' },
           titleInput: { val: { first: { seq: 1, text: 'ignored prompt' } } },
@@ -135,7 +136,7 @@ for (const [name, base] of TARGETS) {
     writeJson(join(projDir, 'string-prompt.json'), {
       identity: { createdAt: 2500 },
       rows: {
-        sessionListMetadata: { val: { blank: false, lastPromptAt: 2600 } },
+        sessionListMetadata: { val: { blank: false, lastPromptAt: 2600, lastReplyAt: 2300 } },
         title: { val: null },
         titleInput: { val: { first: 'Plain string first line\nsecond line' } },
       },
@@ -160,8 +161,8 @@ for (const [name, base] of TARGETS) {
 
     const rows = await normalizeCatalogRows(raw, { backendId: 'acp:dsh', dshHome: root, tempRoots: [] });
     assert.deepEqual(rows.map(r => r.id), [
-      'prompt-title',
       'titled',
+      'prompt-title',
       'created-only',
       'string-prompt',
       'missing-cache',
@@ -177,7 +178,7 @@ for (const [name, base] of TARGETS) {
     assert.equal(byId.get('prompt-title').model, 'deepseek-reasoner');
 
     assert.equal(byId.get('titled').title, 'Fix ACP catalog');
-    assert.equal(byId.get('titled').updatedAt, 5000);
+    assert.equal(byId.get('titled').updatedAt, 8000);
     assert.equal(byId.get('titled').createdAt, 1000);
     assert.equal(byId.get('titled').model, 'deepseek-chat');
 
@@ -214,6 +215,21 @@ for (const [name, base] of TARGETS) {
 
     assert.equal(isUnderTempRoot('/custom-temp/one', ['/custom-temp']), true);
     assert.equal(isUnderTempRoot('/tmp/one', ['/custom-temp']), false);
+  });
+
+  test(`${name}: #4550 #4607 only convert agy URI workspaces, once`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'catalog-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const project = join(root, '中文 %20');
+    mkdirSync(project);
+    const encoded = pathToFileURL(project).pathname;
+    const rows = await normalizeCatalogRows([{ id: 'agy', cwd: encoded }], { backendId: 'acp:agy' });
+    assert.equal(rows[0].cwd, project);
+    assert.equal(await agyWorkspace(project), project, 'literal percent in existing path');
+    assert.equal(await agyWorkspace('/d%3A/dev/%E5%9B%BE%20%2520', 'win32'), 'D:\\dev\\图 %20');
+    assert.equal(await agyWorkspace('D:\\dev\\%20', 'win32'), 'D:\\dev\\%20');
+    assert.equal(await agyWorkspace('/tmp/%zz', 'linux'), '/tmp/%zz');
+    assert.equal((await normalizeCatalogRows([{ cwd: encoded }], { backendId: 'acp:other', cwd: root }))[0].cwd, encoded);
   });
 
   test(`${name}: all-projects ACP listing drops only missing temp dirs, never normal or existing dirs`, async t => {

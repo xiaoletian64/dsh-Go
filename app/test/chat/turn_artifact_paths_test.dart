@@ -1,3 +1,4 @@
+import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
 import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/state/connection_state.dart';
@@ -30,6 +31,52 @@ const _groups = [
 
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('the desktop media filter keeps the latest version, resets on switch and opens all files', (tester) async {
+    final previous = debugDesktop;
+    debugDesktop = true;
+    addTearDown(() => debugDesktop = previous);
+    const groups = [
+      ..._groups,
+      TurnArtifacts(turn: 3, endSeq: 12, files: [
+        Artifact(path: '/ws/notes.txt', origin: ArtifactOrigin.delivered, turn: 3),
+        Artifact(path: '/ws/clip.mp4', origin: ArtifactOrigin.delivered, turn: 3),
+        Artifact(path: '/ws/song.mp3', origin: ArtifactOrigin.delivered, turn: 3),
+      ]),
+    ];
+    Widget app(String id) => testApp(
+      Scaffold(body: SingleChildScrollView(child: SessionArtifactsSection(sessionId: id))),
+      overrides: [
+        activeConnectionProvider.overrideWithValue(const AsyncData<HostConnection?>(null)),
+        sessionArtifactsProvider('s1').overrideWithValue(groups),
+        sessionArtifactsProvider('s2').overrideWithValue(groups),
+        artifactThumbnailProvider.overrideWith((ref, key) async => null),
+        turnArtifactThumbnailProvider.overrideWith((ref, key) async => null),
+      ],
+    );
+    await tester.pumpWidget(app('s1'));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(find.text('chart.png'), findsNothing);
+    await tester.tap(find.text('只看图片、音频和视频'));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt'), findsNothing);
+    final shown = tester.widgetList<ArtifactTile>(find.byType(ArtifactTile)).map((tile) => tile.artifact);
+    expect(shown.map((file) => file.name), ['clip.mp4', 'song.mp3', 'chart.png']);
+    expect(shown.last.turn, 2);
+
+    await tester.pumpWidget(app('s2'));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(find.text('chart.png'), findsNothing);
+    await tester.tap(find.text('只看图片、音频和视频'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('产出的文件'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SessionArtifactsPage>(find.byType(SessionArtifactsPage)).sessionId, 's2');
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('the per-turn files page uses snapshots while the latest-path section stays live', (tester) async {
     usePhoneView(tester);

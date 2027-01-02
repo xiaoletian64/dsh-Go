@@ -915,12 +915,14 @@ void main() {
       await tester.pumpWidget(wrapInterface('linux'));
       await tester.pump();
       expect(find.text('按 Enter 发送'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('输入框按钮'), 280, scrollable: find.byType(Scrollable).first);
       expect(find.text('声音'), findsNothing);
       expect(find.text('界面音效'), findsNothing);
       expect(find.text('启动音效'), findsNothing);
 
       await tester.pumpWidget(wrapInterface('windows'));
       await tester.pump();
+      await tester.scrollUntilVisible(find.text('声音'), 280, scrollable: find.byType(Scrollable).first);
       expect(find.text('声音'), findsOneWidget);
       expect(find.text('界面音效'), findsOneWidget);
 
@@ -928,6 +930,7 @@ void main() {
       debugDesktop = false;
       await tester.pumpWidget(wrapInterface('linux'));
       await tester.pump();
+      await tester.scrollUntilVisible(find.text('声音与触感'), 320, scrollable: find.byType(Scrollable).first);
       expect(find.text('声音与触感'), findsOneWidget);
       expect(find.text('界面音效'), findsOneWidget);
     });

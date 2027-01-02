@@ -14,7 +14,9 @@ import 'package:dsh_app/state/workshop_publication.dart';
 import 'package:dsh_app/state/workshop_publish_sources.dart';
 import 'package:dsh_app/state/workshop_publish_state.dart';
 import 'package:dsh_app/themes/theme_pack.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/workshop/workshop_auto_cover.dart';
+import 'package:dsh_app/ui/workshop/workshop_mine_text.dart' show workshopStamp;
 import 'package:dsh_app/ui/workshop/workshop_publish_page.dart';
 import 'package:dsh_app/ui/workshop/workshop_publish_preview.dart';
 import 'package:dsh_app/ui/workshop/workshop_publish_text.dart';
@@ -184,7 +186,12 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 /// Lets a brief notice run out, so no timer outlives the test.
-Future<void> _clearNotice(WidgetTester tester) => tester.pump(const Duration(seconds: 4));
+Future<void> _clearNotice(WidgetTester tester) async {
+  // In, its time, out.
+  await tester.pump(const Duration(milliseconds: 500));
+  await tester.pump(const Duration(seconds: 4));
+  await tester.pump(const Duration(milliseconds: 300));
+}
 
 Future<void> _open(
   WidgetTester tester,
@@ -268,7 +275,7 @@ Future<void> _toUnknown(WidgetTester tester, _World world) async {
 const _bothPreviews = ['pet-idle', 'companion-preview'];
 final _previewSwitch = find.byKey(const ValueKey('workshop-publish-preview-switch'));
 final _letGo = find.widgetWithText(TextButton, '放下这条记录');
-final _letGoDialog = find.byType(AlertDialog);
+final _letGoDialog = find.byType(ConfirmDialog);
 
 WorkshopPublishState _publish(WidgetTester tester) => _container(tester).read(workshopPublishProvider);
 
@@ -410,7 +417,7 @@ void main() {
       await tester.tap(find.text('同意并继续'));
       await _settle(tester);
 
-      expect(find.text('这次同意已经生效，但没能记在本机，下次可能再问一遍。'), findsOneWidget);
+      expect(find.text('这次同意有效，但没能记住，下次会再问。'), findsOneWidget);
       expect(find.text('选一个要投稿的'), findsOneWidget);
       _expectWords(tester);
     });
@@ -444,12 +451,16 @@ void main() {
       final first = world.client.creates.single.requestId;
 
       // The app is opened again: same phone record, new controllers.
+      final startedAt = world.preferences.pending.values.single.startedAt!;
       await tester.pumpWidget(const SizedBox.shrink());
       world.client.creating = null;
       await _open(tester, world);
 
       expect(find.text('有一份投稿还没结束'), findsOneWidget);
       expect(find.text('小猫'), findsOneWidget);
+      expect(find.text('本机开始时间'), findsOneWidget);
+      expect(find.text(workshopStamp(startedAt)), findsOneWidget);
+      expect(find.textContaining('不确定工坊有没有收到'), findsOneWidget);
       expect(find.text('选一个要投稿的'), findsNothing);
       expect(find.text('下一步'), findsNothing);
       expect(world.client.creates, hasLength(1), reason: 'restoring sends nothing');
@@ -458,6 +469,7 @@ void main() {
       await _settle(tester);
       expect(world.client.creates, hasLength(2));
       expect(world.client.creates.last.requestId, first);
+      expect(_publish(tester).pendingStartedAt, isNull);
       expect(find.text('已交给工坊，等待审核'), findsOneWidget);
     });
   });
@@ -740,6 +752,29 @@ void main() {
       expect(find.text('已交给工坊，等待审核'), findsOneWidget);
     });
 
+    for (final unknown in [false, true]) {
+      testWidgets('server capacity explains the next step without losing the submission (unknown: $unknown)', (
+        tester,
+      ) async {
+        final world = _World();
+        world.client.creating = (_) async =>
+            throw WorkshopException('workshop_capacity', status: 503, resultUnknown: unknown);
+        await _open(tester, world);
+        await _toReview(tester);
+        await tester.tap(find.widgetWithText(FilledButton, '投稿'));
+        await _settle(tester);
+        expect(find.textContaining('工坊服务器满了'), findsOneWidget);
+        expect(find.textContaining('工坊暂未响应'), findsNothing);
+        expect(find.text('不确定有没有交上去'), unknown ? findsOneWidget : findsNothing);
+        final first = world.client.creates.single.requestId;
+        world.client.creating = null;
+        await tester.tap(find.widgetWithText(FilledButton, unknown ? '查看结果' : '继续投稿'));
+        await _settle(tester);
+        expect(world.client.creates.map((call) => call.requestId), [first, first]);
+        expect(find.text('已交给工坊，等待审核'), findsOneWidget);
+      });
+    }
+
     testWidgets('an unknown result is called unknown and only the same request can be asked again', (tester) async {
       final world = _World();
       world.client.creating = (_) async => throw const WorkshopException('workshop_timeout', resultUnknown: true);
@@ -784,7 +819,7 @@ void main() {
 
       expect(find.text('有一份投稿还没结束'), findsOneWidget);
       expect(find.text('伙伴类作品暂时关闭了。'), findsOneWidget);
-      expect(find.textContaining('暂时不能修改'), findsOneWidget);
+      expect(find.textContaining('内容已锁定，不能修改'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '继续投稿'), findsOneWidget);
       expect(find.text('更换'), findsNothing);
       expect(find.text('修改资料'), findsNothing);
@@ -808,8 +843,8 @@ void main() {
       await _settle(tester);
 
       expect(find.text('有一份投稿还没结束'), findsOneWidget);
-      expect(find.textContaining('这次还没有发出去'), findsOneWidget);
-      expect(find.textContaining('暂时不能修改'), findsNothing);
+      expect(find.textContaining('还没发出去'), findsOneWidget);
+      expect(find.textContaining('内容已锁定，不能修改'), findsNothing);
       expect(find.widgetWithText(FilledButton, '继续投稿'), findsOneWidget);
       _expectWords(tester);
 
@@ -1040,7 +1075,7 @@ void main() {
       await _fillCompanion(tester);
 
       expect(find.text('封面（选填）'), findsOneWidget);
-      expect(find.text('支持 JPEG、PNG、WebP 等，上传前自动缩小。不选就显示名字的第一个字。'), findsOneWidget);
+      expect(find.text('不选就用名字的第一个字'), findsOneWidget);
       expect(find.text('预览图'), findsNothing);
       expect(_publish(tester).source?.preview, isNull, reason: 'a companion starts without a cover');
 
@@ -1050,7 +1085,7 @@ void main() {
       expect(find.text('换一张'), findsOneWidget);
       expect(find.text('移除'), findsOneWidget);
       expect(find.text('选一张封面'), findsNothing);
-      expect(find.textContaining('不选就显示'), findsNothing);
+      expect(find.textContaining('不选就用名字'), findsNothing);
       expect(_publish(tester).source?.previewSource, 'companion-preview');
       // The form's own text is not touched by the picture.
       expect(tester.widget<TextField>(_field('id')).controller!.text, 'buddy');
@@ -1090,7 +1125,7 @@ void main() {
         await _tapVisible(tester, find.text('选一张封面'));
 
         expect(find.text(words), findsOneWidget);
-        expect(find.textContaining('不选就显示'), findsNothing, reason: 'the reason takes the helper line');
+        expect(find.textContaining('不选就用名字'), findsNothing, reason: 'the reason takes the helper line');
         expect(find.text('选一张封面'), findsOneWidget);
         expect(find.byType(WorkshopCoverThumb), findsNothing);
         expect(_publish(tester).source?.preview, isNull);
@@ -1107,7 +1142,7 @@ void main() {
       await _tapVisible(tester, find.text('选一张封面'));
 
       expect(find.text('选一张封面'), findsOneWidget);
-      expect(find.textContaining('不选就显示'), findsOneWidget);
+      expect(find.textContaining('不选就用名字'), findsOneWidget);
       expect(_publish(tester).source?.preview, isNull);
     });
 
@@ -1139,7 +1174,7 @@ void main() {
       expect(_publish(tester).source?.preview, isNull);
       expect(find.byType(WorkshopCoverThumb), findsNothing);
       expect(find.text('选一张封面'), findsOneWidget);
-      expect(find.textContaining('不选就显示'), findsOneWidget);
+      expect(find.textContaining('不选就用名字'), findsOneWidget);
     });
 
     testWidgets('another source starts with no cover', (tester) async {
@@ -1206,7 +1241,7 @@ void main() {
       await tester.tap(find.text('下一步'));
       await _settle(tester);
 
-      expect(find.text('这只宠物的画面超过 512 像素，做不了预览图。关掉预览图可以照常投稿。'), findsOneWidget);
+      expect(find.text('这只宠物画面太大（超过 512 像素），请关掉预览图再投。'), findsOneWidget);
       expect(find.text('下一步'), findsOneWidget);
       _expectWords(tester);
 
@@ -1228,7 +1263,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '投稿'));
       await _settle(tester);
 
-      expect(find.text('这个工坊现在不收预览图。去掉预览图可以照常投稿。'), findsOneWidget);
+      expect(find.text('工坊暂不支持预览图，请去掉再投。'), findsOneWidget);
       _expectWords(tester);
 
       // The workshop's answer, read again, no longer lists any picture.
@@ -1385,18 +1420,18 @@ void main() {
       expect(_letGoDialog, findsOneWidget);
       Finder said(String part) => find.descendant(of: _letGoDialog, matching: find.textContaining(part));
       expect(find.text('放下本机的这条记录？'), findsOneWidget);
-      expect(said('这个 GitHub 账号'), findsOneWidget);
+      expect(said('这个账号'), findsOneWidget);
       expect(said(authWorker.host), findsOneWidget);
-      expect(said('只删除这台手机上'), findsOneWidget);
+      expect(said('会删除本机上'), findsOneWidget);
       expect(said('所有账号'), findsNothing);
-      expect(said('工坊不会收到取消'), findsOneWidget);
+      expect(said('工坊那边'), findsOneWidget);
       expect(said('我的投稿'), findsOneWidget);
-      expect(said('会多出一份'), findsOneWidget);
-      expect(find.descendant(of: _letGoDialog, matching: find.widgetWithText(TextButton, '取消')), findsOneWidget);
+      expect(said('再投会多一份'), findsOneWidget);
+      expect(find.descendant(of: _letGoDialog, matching: find.widgetWithText(FilledButton, '取消')), findsOneWidget);
       expect(find.descendant(of: _letGoDialog, matching: find.widgetWithText(FilledButton, '放下记录')), findsOneWidget);
       _expectWords(tester);
 
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.tap(find.widgetWithText(FilledButton, '取消'));
       await _settle(tester);
       expect(_letGoDialog, findsNothing);
       expect(world.journal.abandoned, isEmpty);
@@ -1408,7 +1443,7 @@ void main() {
       // Asking again is a new offer, and a new question.
       await _tapVisible(tester, _letGo);
       expect(_letGoDialog, findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.tap(find.widgetWithText(FilledButton, '取消'));
       await _settle(tester);
     });
 
@@ -1419,13 +1454,12 @@ void main() {
 
       await _tapVisible(tester, _letGo);
       Finder said(String part) => find.descendant(of: _letGoDialog, matching: find.textContaining(part));
-      expect(said('整体读不出来'), findsOneWidget);
+      expect(said('读不出来'), findsOneWidget);
       expect(said('所有账号'), findsOneWidget);
-      expect(said('只删除这台手机上'), findsNothing);
-      expect(said('这个 GitHub 账号'), findsOneWidget);
+      expect(said('会删除本机上'), findsNothing);
       expect(said(authWorker.host), findsOneWidget);
-      expect(said('工坊不会收到取消'), findsOneWidget);
-      expect(said('会多出一份'), findsOneWidget);
+      expect(said('工坊那边'), findsOneWidget);
+      expect(said('再投会多一份'), findsOneWidget);
       _expectWords(tester);
 
       await tester.tap(find.widgetWithText(FilledButton, '放下记录'));
@@ -1487,8 +1521,8 @@ void main() {
 
       await _tapVisible(tester, _letGo);
       Finder said(String part) => find.descendant(of: _letGoDialog, matching: find.textContaining(part));
-      expect(said('工坊不会收到取消'), findsOneWidget);
-      expect(said('结果不变'), findsOneWidget);
+      expect(said('工坊那边'), findsOneWidget);
+      expect(said('投稿仍在「我的投稿」'), findsOneWidget);
       expect(said('重新投稿'), findsNothing, reason: 'the workshop has it: nothing needs sending again');
       final offer = _publish(tester).abandonOffer;
       await tester.tap(find.widgetWithText(FilledButton, '放下记录'));

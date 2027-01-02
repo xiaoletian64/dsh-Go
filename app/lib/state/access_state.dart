@@ -71,7 +71,7 @@ List<AccessFeature> accessFeaturesFor(String os) => switch (os) {
 
 /// Whether 语音输入 on [os] means the offline model's download: HarmonyOS and
 /// iOS use the system's recogniser and have no model.
-bool accessVoiceDownloads(String os) => androidSystemFeaturesOn(os);
+bool accessVoiceDownloads(String os) => os == 'android' || androidSystemFeaturesOn(os);
 
 /// One system permission or maker's switch, in the order first run walks
 /// them: the system's own dialogs first, then settings pages, the makers'
@@ -103,7 +103,7 @@ enum AccessItem {
   /// returns. HarmonyOS and iOS ask for notifications that way; Android's come
   /// with their channels, and this opens their settings page.
   bool dialogOn(String os) =>
-      this == mic || this == storage || this == battery || (this == notifications && !androidSystemFeaturesOn(os));
+      this == mic || this == storage || this == battery || (this == notifications && (os == 'ios' || os == 'ohos'));
 }
 
 /// Where an item stands.
@@ -377,7 +377,7 @@ class SystemAccessDriver implements AccessDriver {
           return true;
         case AccessItem.notifications:
           final notify = ref.read(notifyChannelProvider);
-          if (again || androidSystemFeaturesOn(ref.read(operatingSystemProvider))) return notify.openSettings();
+          if (again || !item.dialogOn(ref.read(operatingSystemProvider))) return notify.openSettings();
           // The system's dialog; refused, the step says so and 重试 comes back
           // here with [again], for the settings a dialog can no longer reach.
           await notify.requestPermission();

@@ -96,6 +96,37 @@ class ParallelXZInputStreamTest {
         } }
     }
 
+    @Test fun decodingFailureRemovesOnlyStagingAndIdentifiesTheLayer() = Fixture().use { f ->
+        f.archive(listOf(ByteArray(1024), pattern(1)))
+        corruptCheck(f.file, 1)
+        val staging = File(f.dir, "staging").apply { mkdirs() }
+        File(staging, "base").writeText("previous layer")
+        val active = File(f.dir, "rootfs").apply { mkdirs() }
+        val note = File(active, "note").apply { writeText("preserve") }
+        val engine = RuntimeArchive("engine-arm64-v8a.tar.xz", f.file.length(), null, 0)
+        val error = assertThrows(RuntimeUpgradeBlocked::class.java) {
+            engine.extractToStaging(staging) {
+                TarExtractor(staging) {}.extractDecoded(ParallelXZInputStream.open(f::factory))
+            }
+        }
+        assertEquals("runtime_upgrade_blocked:archive_extract,layer=engine", error.message)
+        assertTrue(error.cause is CorruptedInputException)
+        assertFalse(staging.exists())
+        assertEquals("preserve", note.readText())
+        f.allClosed()
+    }
+
+    @Test fun diskWriteFailuresKeepTheirOwnReason() = Fixture().use { f ->
+        val staging = File(f.dir, "staging").apply { mkdirs() }
+        val full = IOException("ENOSPC")
+        val base = RuntimeArchive("base-arm64-v8a.tar.xz", 1, null, 0)
+        val failure = assertThrows(IOException::class.java) {
+            base.extractToStaging(staging) { throw full }
+        }
+        assertSame(full, failure)
+        assertFalse(staging.exists())
+    }
+
     @Test fun truncatedIndexFailsBeforePublishingStreamAndClosesConstructorInput() = Fixture().use { f ->
         f.archive(List(2) { pattern(it) }); RandomAccessFile(f.file, "rw").use { it.setLength(it.length() - 7) }
         expectIo { ParallelXZInputStream.open(f::factory).close() }; f.allClosed()

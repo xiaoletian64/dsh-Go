@@ -16,6 +16,69 @@ import { serve as serveBridge } from '../bridge/dsh-go-bridge/lib/agents/routes.
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const delta = text => ({ type: 'assistant.delta', attemptId: 'a1', delta: { kind: 'text', text } });
 
+async function until(check) {
+  for (let n = 0; n < 200; n++) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail(`timed out waiting for ${check}`);
+}
+
+async function freshHost(t, Hub, { auth, vendor, slow } = {}) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'agent-presence-'));
+  const env = { DSH_HOME: join(dataRoot, 'dsh'), HOME: dataRoot, USERPROFILE: dataRoot };
+  const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const calls = [], release = Promise.withResolvers();
+  const signedIn = new Set();
+  const backend = id => ({
+    id, descriptor: { label: id },
+    async open(target) {
+      return {
+        ref: { backendId: id, sessionId: 'local' }, cwd: target.cwd, status: 'idle',
+        capabilities: { auth: { login: async () => { signedIn.add(id); } } },
+        history: async () => [], subscribe: () => () => {}, dispose: async () => {},
+      };
+    },
+    async detect() {
+      calls.push(id);
+      if (id === slow) await release.promise;
+      return { installed: id !== 'claude', auth: signedIn.has(id) ? 'ok' : auth };
+    },
+  });
+  const dsh = {
+    owns: key => key.startsWith('dsh/'), sessions: () => [],
+    agents: async () => [{ id: 'dsh', label: 'DSH' }],
+  };
+  let resolves = 0;
+  const cliEnv = {
+    invalidate() {},
+    cachedEnv: () => process.env, cachedDelta: () => ({}),
+    async resolve() { resolves++; return { env: process.env }; },
+  };
+  const hub = new Hub({ dataRoot, peers: [dsh], cliEnv, load: async () => ({
+    ...vendor, claudeBackend: backend('claude'), codexBackend: backend('codex'),
+    ACP_PRESETS: [{ key: 'qwen', label: 'Qwen', command: 'qwen', args: [] }],
+    createAcpBackend: spec => backend(`acp:${spec.key}`),
+  }) });
+  t.after(async () => {
+    release.resolve();
+    await hub.dispose();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(dataRoot, { recursive: true, force: true });
+  });
+  await hub.rooms.ready;
+  const here = () => [...hub.node.feed('hive').entries.values()].map(([, body]) => body.here).findLast(Boolean);
+  const ids = () => here()?.agents.map(agent => agent.id);
+  await settle();
+  assert.deepEqual(ids(), ['dsh']);
+  assert.deepEqual(here().sessions, []);
+  assert.equal(resolves, 0, 'cold presence must not even resolve the CLI environment');
+  return { hub, calls, here, ids, release, resolves: () => resolves };
+}
+
 async function fixture(t, Hub, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'agent-link-')), answered = [];
   let emit;
@@ -57,6 +120,68 @@ function client(hub, serve) {
 }
 
 for (const [name, Hub, serve] of [['host', HostHub, serveHost], ['bridge', BridgeHub, serveBridge]]) {
+  test(`${name}: directory retries stop for pure relays and cancel on route loss`, async t => {
+    const { hub } = await fixture(t, Hub, { peers: [] });
+    await hub.rooms.ready;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const watch = t.mock.method(hub.node, 'subscribe');
+    const relay = client(hub, serve), gone = client(hub, serve);
+    const opens = peer => watch.mock.calls.filter(call => call.arguments[0] === `${peer.node.id}/hive`).length;
+    await relay.link();
+    await gone.link();
+    await settle();
+    gone.drop();
+    t.after(() => relay.drop());
+    for (const delay of [2_000, 5_000, 10_000, 60_000]) {
+      t.mock.timers.tick(delay);
+      await settle();
+    }
+    assert.equal(opens(relay), 4);
+    assert.equal(opens(gone), 1);
+  });
+
+  test(`${name}: a late phone directory becomes selectable on the same mesh route`, async t => {
+    const { hub } = await fixture(t, Hub, { peers: [] });
+    await hub.rooms.ready;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const relay = client(hub, serve), ui = client(hub, serve);
+    await relay.link();
+    await ui.link();
+    const phone = new Node('late-phone');
+    let opens = 0;
+    const a = phone.link(relay.node.id, frame => setImmediate(() => b.receive(frame)));
+    const b = relay.node.link(phone.id, frame => {
+      if (frame[0] === 'open' && frame[2] === 'late-phone/hive') opens++;
+      setImmediate(() => a.receive(frame));
+    });
+    t.after(() => { a.down(); b.down(); relay.drop(); ui.drop(); });
+    await settle();
+    assert.equal(opens, 1);
+    assert.equal(hub.node.reaches(phone.id), true);
+    assert.equal(hub.peers.others.reaches('phone-1'), false);
+
+    // The client can read a late feed, but room-open uses the Host's own directory.
+    phone.feed('hive').append({
+      here: { id: 'phone-1', name: 'Pixel', phone: true, agents: [{ id: 'dsh', label: 'DSH' }], sessions: [] },
+    });
+    const visible = [];
+    ui.node.subscribe('late-phone/hive', {}, entries => visible.push(...entries.map(([, body]) => body.here.id)));
+    await settle();
+    assert.deepEqual(visible, ['phone-1']);
+    t.mock.timers.tick(1_999);
+    await settle();
+    assert.equal(hub.peers.others.reaches('phone-1'), false);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(hub.peers.others.reaches('phone-1'), true);
+    assert.equal(hub.peers.others.nodeOf('phone-1'), phone.id);
+    assert.deepEqual(hub.peers.others.agents().map(a => a.id), ['dsh@phone-1']);
+    t.mock.timers.reset();
+    const opened = await ui.request('room-open', { text: 'check phone', agents: ['claude', 'dsh@phone-1'], cwd: '/work' });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    assert.ok(opened.result.room);
+  });
+
   test(`${name}: a linked client reads the session's feed, and misses nothing when it comes back`, async t => {
     const f = await fixture(t, Hub), seen = [];
     let c = client(f.hub, serve); await c.link();
@@ -106,7 +231,6 @@ for (const [name, Hub, serve] of [['host', HostHub, serveHost], ['bridge', Bridg
     const sub = c.node.subscribe(result.feed, {}, () => {}); await settle();
     await f.hub.settings({ idleMinutes: 0 });
     assert.equal(f.hub.liveSessions().length, 1);
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
     sub.close(); await settle();
     assert.equal(f.hub.liveSessions().length, 0);
   });
@@ -191,26 +315,152 @@ test('host relays neighbour hive, talk and room feeds to a linked desktop UI cli
   assert.ok(opened.result.room);
 });
 
-test('phone runtime sets here.phone on its hive feed while desktop omits it', async t => {
-  const prev = process.env.DSH_GO_RUNTIME_ROOT;
-  try {
-    process.env.DSH_GO_RUNTIME_ROOT = '/fixture-phone';
-    const phone = await fixture(t, BridgeHub, { peers: [] });
-    await phone.hub.rooms.ready;
-    phone.hub.rooms.look();
-    await new Promise(resolve => setTimeout(resolve, 200));
-    const phoneHere = [...phone.hub.node.feed('hive').entries.values()].map(([, body]) => body).find(body => body.here)?.here;
-    assert.equal(phoneHere?.phone, true);
+for (const [name, marker] of [['Android', 'DSH_GO_RUNTIME_ROOT'], ['iOS/OHOS', 'DSH_GO_OHOS_NATIVE_LIBRARY_DIR'], ['desktop', undefined]]) {
+  test(`${name}: an empty host advertises native DSH without scanning`, async t => {
+    for (const key of ['DSH_GO_RUNTIME_ROOT', 'DSH_GO_OHOS_NATIVE_LIBRARY_DIR', 'IS_SANDBOX', 'MCP_TOOL_TIMEOUT']) {
+      const saved = process.env[key];
+      t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+      if (key === marker) process.env[key] = '/fixture-phone'; else delete process.env[key];
+    }
+    const f = await freshHost(t, marker ? BridgeHub : HostHub);
+    assert.equal(f.here().phone, marker ? true : undefined);
+    assert.deepEqual(f.calls, []);
+  });
+}
 
-    delete process.env.DSH_GO_RUNTIME_ROOT;
-    const desktop = await fixture(t, HostHub, { peers: [] });
-    await desktop.hub.rooms.ready;
-    desktop.hub.rooms.look();
-    await new Promise(resolve => setTimeout(resolve, 200));
-    const desktopHere = [...desktop.hub.node.feed('hive').entries.values()].map(([, body]) => body).find(body => body.here)?.here;
-    assert.equal(desktopHere?.phone, undefined);
-  } finally {
-    if (prev === undefined) delete process.env.DSH_GO_RUNTIME_ROOT;
-    else process.env.DSH_GO_RUNTIME_ROOT = prev;
-  }
+test('Hive fills selective scan gaps, then probes only TTL-expired backends', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 });
+  const f = await freshHost(t, HostHub);
+  await f.hub.list({ only: ['claude'], cwd: '/other', locale: 'zh' });
+  assert.deepEqual(f.calls, ['claude']);
+  t.mock.timers.tick(5_000);
+  const { agents } = await f.hub.peers.around();
+  assert.deepEqual(agents.map(a => a.id), ['codex', 'acp:qwen', 'dsh']);
+  assert.deepEqual(f.calls, ['claude', 'codex', 'acp:qwen']);
+  t.mock.timers.tick(25_000);
+  await f.hub.peers.around({ passive: true });
+  assert.equal(f.calls.length, 3);
+  f.hub.rooms.look({ discover: true });
+  await until(() => f.calls.length > 3);
+  assert.deepEqual(f.calls.slice(3), ['claude']);
+  t.mock.timers.tick(5_000);
+  await f.hub.peers.around();
+  assert.deepEqual(f.calls.slice(4), ['codex', 'acp:qwen']);
+});
+
+test('socket link publishes DSH before a slow probe, then updates the subscribed client once', async t => {
+  const f = await freshHost(t, HostHub, { slow: 'codex' });
+  await f.hub.list({ only: ['claude'] });
+  const c = client(f.hub, serveHost), seen = [];
+  t.after(() => c.drop());
+  await c.link();
+  c.node.subscribe(`${f.hub.node.id}/hive`, {}, entries => {
+    for (const [, { here }] of entries) if (here) seen.push(here.agents.map(a => a.id));
+  });
+  await until(() => seen.length && f.calls.includes('codex'));
+  assert.deepEqual(seen[0], ['dsh']);
+  f.hub.rooms.look({ discover: true });
+  f.hub.rooms.look({ discover: true });
+  await settle();
+  assert.equal(f.resolves(), 2, 'the selective list and one shared link scan');
+  f.release.resolve();
+  await until(() => seen.at(-1)?.includes('codex'));
+  assert.deepEqual(seen.at(-1), ['codex', 'acp:qwen', 'dsh']);
+  f.hub.rooms.look({ discover: true });
+  await settle();
+  assert.deepEqual(f.calls, ['claude', 'codex', 'acp:qwen']);
+});
+
+test('Remote watch discovers before the first client frame and disposal waits for background detection', async t => {
+  const f = await freshHost(t, BridgeHub, { slow: 'codex' });
+  const frames = watchFrames(f.hub, 'remote');
+  assert.equal((await frames.next()).value.node, f.hub.node.id);
+  await until(() => f.calls.includes('codex'));
+  assert.deepEqual(f.ids(), ['dsh']);
+  await frames.return();
+  let disposed = false;
+  const stopping = f.hub.dispose().then(() => { disposed = true; });
+  await settle();
+  assert.equal(disposed, false);
+  f.release.resolve();
+  await stopping;
+  f.hub.peers.discover();
+  await settle();
+  assert.equal(f.resolves(), 1);
+  assert.deepEqual(f.ids(), ['dsh']);
+});
+
+test('host keys and bound model channels make installed agents available without account auth', async t => {
+  const vendor = await import('../agent-host/lib/vendor/agent-backends/agent-backends.mjs');
+  const f = await freshHost(t, HostHub, { vendor, auth: 'missing' });
+  const key = 'sk-test-0000000000000000wxyz';
+  await f.hub.saveApiKey('codex', { name: 'Relay', key, baseUrl: 'https://relay.example.com/v1' });
+  await until(() => f.ids().includes('codex'));
+  assert.deepEqual(f.ids(), ['codex', 'dsh']);
+  await f.hub.useApiKey('codex', null);
+  await until(() => !f.ids().includes('codex'));
+  await f.hub.useApiKey('codex', 'relay');
+  await until(() => f.ids().includes('codex'));
+  await f.hub.removeApiKey('codex', 'relay');
+  await until(() => !f.ids().includes('codex'));
+  await f.hub.saveChannel({
+    name: 'Qwen', key, transport: 'direct', models: ['qwen'],
+    endpoints: { openai: 'https://relay.example.com/v1' },
+  });
+  await f.hub.useChannel('qwen', 'acp:qwen', true);
+  await until(() => f.ids().includes('acp:qwen'));
+  assert.deepEqual(f.ids(), ['acp:qwen', 'dsh']);
+  assert.ok(!JSON.stringify(f.here()).includes(key));
+  await f.hub.useChannel('qwen', 'acp:qwen', false);
+  await until(() => !f.ids().includes('acp:qwen'));
+});
+
+test('a successful in-session login publishes the newly signed-in backend without reconnecting', async t => {
+  const f = await freshHost(t, HostHub, { auth: 'missing' });
+  await f.hub.list();
+  const key = await f.hub.start({ backendId: 'codex', target: { kind: 'create', cwd: process.cwd() } });
+  await until(() => f.here().sessions.some(s => s.key === key));
+  assert.deepEqual(f.ids(), ['dsh']);
+  await f.hub.auth(key, 'login');
+  await until(() => f.ids().includes('codex'));
+  assert.deepEqual(f.ids(), ['codex', 'dsh']);
+});
+
+test('restored route metadata alone cannot advertise a backend with missing credentials', async t => {
+  const vendor = await import('../agent-host/lib/vendor/agent-backends/agent-backends.mjs');
+  const refs = new Map();
+  let reads = 0;
+  const fileChannelTokens = () => ({
+    read: id => { reads++; return refs.get(id); }, write: (id, value) => refs.set(id, value), erase: id => refs.delete(id),
+  });
+  const f = await freshHost(t, HostHub, { vendor: { ...vendor, fileChannelTokens }, auth: 'missing' });
+  const key = 'sk-test-0000000000000000wxyz';
+  await f.hub.saveApiKey('codex', { name: 'Relay', key, baseUrl: 'https://relay.example.com/v1' });
+  await f.hub.saveChannel({
+    name: 'Qwen', key, transport: 'direct', models: ['qwen'],
+    endpoints: { openai: 'https://relay.example.com/v1' },
+  });
+  await f.hub.useChannel('qwen', 'acp:qwen', true);
+  await until(() => f.ids().includes('codex') && f.ids().includes('acp:qwen'));
+  refs.clear();
+  const rows = await f.hub.list({ refresh: true });
+  assert.ok(rows.find(row => row.id === 'codex').apiKey);
+  assert.ok(rows.find(row => row.id === 'acp:qwen').activeChannel);
+  const { agents } = await f.hub.peers.around({ passive: true });
+  assert.deepEqual(agents.map(agent => agent.id), ['dsh']);
+  const after = reads;
+  await f.hub.peers.around({ passive: true });
+  assert.equal(reads, after, 'passive updates reuse detection without reopening the credential store');
+});
+
+test('a custom agent added during discovery is probed and removed from Hive on deletion', async t => {
+  const f = await freshHost(t, HostHub, { slow: 'codex' });
+  f.hub.rooms.look({ discover: true });
+  await until(() => f.calls.includes('codex'));
+  const { id } = await f.hub.addCustomAgent({ label: 'Extra', command: 'extra', args: [] });
+  f.release.resolve();
+  await until(() => f.ids().includes(id));
+  assert.deepEqual(f.calls, ['claude', 'codex', 'acp:qwen', id]);
+  await f.hub.removeCustomAgent(id);
+  await until(() => !f.ids().includes(id));
 });

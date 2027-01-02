@@ -1,30 +1,49 @@
 {
   "fileSharingTitle": "Общий доступ к папкам Ubuntu",
   "fileSharingWorkspaceTitle": "Открыть доступ к рабочей области",
-  "fileSharingWorkspaceHint": "Разрешить внешним файловым менеджерам и приложениям читать и изменять /root/workspace (включая одновременный доступ при работе движка).",
-  "fileSharingWorkspaceActive": "Включено: приложения с поддержкой SAF могут работать с /root/workspace.",
+  "fileSharingWorkspaceHint": "Другие приложения смогут читать и менять /root/workspace",
+  "fileSharingWorkspaceActive": "Включено: приложения могут читать и менять /root/workspace",
   "fileSharingRootMaintenanceTitle": "Корень Ubuntu (режим обслуживания)",
-  "fileSharingRootMaintenanceHint": "Опасно: останавливает и блокирует запуск движка, чтобы внешние файловые менеджеры могли чинить системные библиотеки и конфиги в rootfs.",
-  "fileSharingRootMaintenanceActive": "Режим обслуживания включён: запуск движка заблокирован. Отключите после завершения.",
+  "fileSharingRootMaintenanceHint": "Останавливает движок и открывает системные файлы для ремонта. Ошибка может сломать запуск",
+  "fileSharingRootMaintenanceActive": "Движок заблокирован. Выключите, когда закончите",
   "fileSharingOpenFilesTitle": "Открыть в файловом менеджере",
-  "fileSharingOpenFilesHint": "Доступ открыт только через Android SAF; при подключении к ПК по USB (MTP) эта папка не отображается.",
+  "fileSharingOpenFilesHint": "Не видно на компьютере по USB",
   "fileSharingWorking": "Выполняется…",
-  "fileSharingEnableRootTitle": "Включить режим обслуживания корня Ubuntu?",
-  "fileSharingEnableRootBody": "Ubuntu и движок DSH будут полностью остановлены, а запуск движка — заблокирован, чтобы внешние правки системных файлов не вызвали конфликтов.\n\nПолный rootfs (системные библиотеки, скрипты и настройки) станет доступен на чтение и запись авторизованным вами SAF-файловым менеджерам. После восстановления сразу отключите режим обслуживания.",
+  "fileSharingEnableRootTitle": "Остановить движок и включить обслуживание?",
+  "fileSharingEnableRootBody": "Файловые менеджеры с вашим разрешением смогут менять все системные файлы; ошибка может сломать запуск. Движок не запустится, пока режим включён.",
   "fileSharingEnableRootConfirm": "Остановить и включить",
-  "fileSharingDisableRootTitle": "Выключить режим и вернуть запуск",
   "fileSharingBannerTitle": "Включён режим обслуживания корня Ubuntu",
-  "fileSharingBannerBody": "Запуск движка заблокирован, внешние файловые менеджеры могут изменять rootfs. Отключите режим после ремонта.",
+  "fileSharingBannerBody": "Движок заблокирован. Закончив, выключите обслуживание и запустите его.",
   "fileSharingBannerOpen": "Как подключить",
   "fileSharingBannerExitAndStart": "Выключить и запустить",
-  "fileSharingBannerExitOnly": "Только выключить",
   "fileSharingMountGuideTitle": "Как подключить папки DSH Go",
-  "fileSharingMountGuideBody": "В вашей системе нет встроенного выбора файлов DocumentsUI (часто бывает в кастомных прошивках Android). Подключите папку вручную через файловый менеджер с поддержкой SAF:\n\n1. Откройте MT Manager или Material Files\n2. В боковом меню выберите «Добавить локальное хранилище» / «Storage Access Framework»\n3. Выберите рабочую область или rootfs «DSH Go» и выдайте доступ\n\nПримечание: по USB (MTP) на компьютере эта папка не видна. Отключение переключателя выше сразу отзывает доступ у сохранённых закладок.",
-  "fileSharingMountGuideEnableFirst": "Сначала включите «Открыть доступ к рабочей области» или «Корень Ubuntu (режим обслуживания)», затем подключите папку в файловом менеджере.",
+  "fileSharingMountGuideBody": "В системе нет готового входа, добавьте папку в файловом менеджере:\n\n1. Откройте MT Manager или Material Files\n2. В боковой панели выберите «Добавить локальное хранилище»\n3. Выберите папку в «DSH Go» и разрешите доступ\n\nДоступ исчезнет, как только вы выключите общий доступ.",
+  "fileSharingMountGuideEnableFirst": "Сначала включите один из переключателей выше.",
   "fileSharingFailureAction": "Режим обслуживания rootfs",
   "fileSharingEngineLocked": "Режим обслуживания rootfs (запуск заблокирован)",
   "fileSharingUnavailable": "В этой версии общий доступ к папкам Ubuntu не поддерживается. Обновите приложение.",
   "fileSharingSaveFailed": "Не удалось сохранить настройку общего доступа. Попробуйте позже.",
-  "fileSharingErrorLocked": "Включён режим обслуживания rootfs. Сначала отключите его, затем запустите движок.",
-  "fileSharingErrorFailed": "Операция не завершена. Проверьте статус движка и логи."
+  "fileSharingErrorLocked": "Включён режим обслуживания. Выключите его, чтобы запустить движок.",
+  "fileSharingErrorFailed": "Операция не завершена. Проверьте статус движка и логи.",
+  "fileSharingBackupTitle": "Копия домашней папки",
+  "fileSharingBackupHint": "Сохраняет /root в ZIP вместе со скрытыми файлами",
+  "fileSharingBackupBody": "ZIP не зашифрован и может содержать чаты, ключи и данные входа — сохраните его в надёжном месте. До конца не меняйте файлы и не выходите из режима обслуживания.",
+  "fileSharingBackupSaved": "Файлов сохранено: {files}. Пропущено: {skipped}.",
+  "fileSharingBackupFailed": "Копия не завершена. Проверьте место, удалите неполный ZIP и повторите.",
+  "fileSharingBackupDestination": "Выберите место вне общих папок DSH Go.",
+  "fileSharingBackupUnavailable": "Не удалось выбрать место. Проверьте, что обслуживание включено, или скопируйте файлы вручную.",
+  "@fileSharingBackupSaved": {
+    "placeholders": {
+      "files": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "fileSharingBackupDshOnly": "Только /root/.dsh",
+  "fileSharingBackupDshOnlyHint": "Чаты, история и настройки, без рабочих областей",
+  "fileSharingBackupAsk": "Сохранить домашнюю папку?",
+  "fileSharingBackupConfirm": "Выбрать место"
 }

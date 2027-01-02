@@ -11,7 +11,12 @@ import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/ask_ai.dart';
 import 'package:dsh_app/state/compose_inbox.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/live_activity_state.dart';
+import 'package:dsh_app/state/notify_state.dart' show LiveSystemStatus;
 import 'package:dsh_app/state/settings_state.dart';
+import 'package:dsh_app/state/update_state.dart' show updateSourcesProvider;
+import 'package:dsh_app/tavern/tavern_preview.dart';
+import 'package:dsh_app/tavern/tavern_provider.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/settings/index/spot_anchor.dart';
 import 'package:dsh_app/ui/settings/index/spots.dart';
@@ -19,6 +24,8 @@ import 'package:dsh_app/ui/settings/search/settings_search.dart';
 import 'package:dsh_app/ui/settings/search/settings_search_page.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart' show IdentityBar;
+import 'package:dsh_app/ui/tavern/tavern_card_storage_page.dart';
+import 'package:dsh_app/update/update_config.dart' show buildUpdateSources;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -89,6 +96,69 @@ void main() {
       expect(index.search('First').single.synonym, 'First');
     });
 
+    test('changing phones finds both portable settings and configuration sharing', () {
+      for (final query in ['换机', '迁移设备', 'new phone', 'transfer settings']) {
+        expect(_ids(query), containsAll(['app-settings-backup', 'share-config', 'import-config']), reason: query);
+      }
+    });
+
+    test('memory and browser shortcuts are searchable without knowing the exact title', () {
+      for (final query in ['低内存', 'memory limit']) {
+        expect(_ids(query), contains(Spots.engineHeapCap.id), reason: query);
+      }
+      for (final query in ['清理内存', 'release memory']) {
+        expect(_ids(query), contains(Spots.releaseEngine.id), reason: query);
+      }
+      for (final query in ['打开网址', 'open URL']) {
+        expect(_ids(query), contains(Spots.sidebarBrowser.id), reason: query);
+      }
+    });
+
+    test('the share destination preference is discoverable on mobile only', () {
+      const query = '接收分享时选择对话';
+      expect(_search(query).first.spot, Spots.chooseShareChat);
+      final desktop = searchSettings(
+        query,
+        spots: SettingsIndex.spots,
+        features: const [],
+        zh: _zh,
+        en: _en,
+        desktop: true,
+      );
+      expect(desktop.map((hit) => hit.spot), isNot(contains(Spots.chooseShareChat)));
+    });
+
+    test('desktop search omits Android download routes and task-removal settings', () {
+      for (final spot in [Spots.updateSource, Spots.stopOnTaskRemoval, Spots.engineHeapCap, Spots.releaseEngine]) {
+        final title = spot.title(_zh);
+        expect(_search(title).first.spot, spot);
+        final desktop = searchSettings(
+          title,
+          spots: SettingsIndex.spots,
+          features: const [],
+          zh: _zh,
+          en: _en,
+          desktop: true,
+        );
+        expect(desktop.map((hit) => hit.spot), isNot(contains(spot)));
+      }
+    });
+
+    test('chat pane width appears in desktop search only', () {
+      for (final query in ['对话宽度', 'chat width']) {
+        final desktop = searchSettings(
+          query,
+          spots: SettingsIndex.spots,
+          features: const [],
+          zh: _zh,
+          en: _en,
+          desktop: true,
+        );
+        expect(desktop.first.spot, Spots.chatFollowWindow);
+        expect(_search(query).map((hit) => hit.spot), isNot(contains(Spots.chatFollowWindow)));
+      }
+    });
+
     test('iOS search keeps the available PiP setting and filters unsupported renderer controls', () {
       List<String?> ids(String query) => [
         for (final hit in searchSettings(
@@ -104,6 +174,18 @@ void main() {
       ];
       expect(ids('桌面宠物'), contains(Spots.petOutsideApp.id));
       expect(ids('悬浮窗里显示'), isNot(contains(Spots.petOverlayShows.id)));
+    });
+
+    test('#2215 appearance search finds the reply start preference', () {
+      expect(_search('隐藏行内思考').first.spot, Spots.hideInlineThinking);
+      expect(_search('Hide inline reasoning').first.spot, Spots.hideInlineThinking);
+      expect(_search('回复结束后回到开头').first.spot, Spots.jumpToReplyStart);
+      expect(_search('Jump to the start of long replies').first.spot, Spots.jumpToReplyStart);
+    });
+
+    test('appearance search finds the live process count', () {
+      expect(_search('生成中保留条数').first.spot, Spots.liveProcessCount);
+      expect(_search('Steps to keep visible while generating').first.spot, Spots.liveProcessCount);
     });
 
     test('Android system commands find the phone page, not the engine shell', () {
@@ -196,6 +278,12 @@ void main() {
       expect(_ids('自动执行命令').first, permission);
     });
 
+    test('direct servers are discoverable by name and protocol', () {
+      for (final query in [_zh.remoteDirectAdd, _en.remoteDirectAdd, 'HTTPS', 'DSH Web']) {
+        expect(_ids(query), contains(Spots.addDirectHost.id));
+      }
+    });
+
     test('「api key」 finds the account and web search', () {
       final ids = _ids('api key');
       expect(ids, contains(SettingsIndex.entry(SettingsPageId.account).id));
@@ -218,6 +306,8 @@ void main() {
     test('全部功能 cards are searched too, but not the ones that open a settings page', () {
       expect(_ids('自动化'), contains('feature:schedules'));
       expect(_ids('Automations'), contains('feature:schedules'));
+      expect(_ids('产物'), contains('feature:artifacts'));
+      expect(_ids('Artifacts'), contains('feature:artifacts'));
       expect(_ids('权限').where((id) => id.startsWith('feature:')), isEmpty);
     });
 
@@ -228,6 +318,21 @@ void main() {
   });
 
   group('the page', () {
+    for (final run in [false, true]) {
+      testWidgets('download source search follows the configured release routes (Run=$run)', (tester) async {
+        await _pumpSearch(
+          tester,
+          overrides: [
+            ..._overrides(),
+            operatingSystemProvider.overrideWithValue('android'),
+            updateSourcesProvider.overrideWithValue(buildUpdateSources(updateChannel: run ? 'run' : '')),
+          ],
+        );
+        await _type(tester, '更新下载');
+        expect(find.textContaining(_zh.updateSourceTitle, findRichText: true), run ? findsNothing : findsWidgets);
+      });
+    }
+
     testWidgets('before typing: common words fill the field', (tester) async {
       await _pumpSearch(tester);
       for (final word in SettingsSearchPage.suggestions(_zh)) {
@@ -237,6 +342,51 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('外观'), findsWidgets);
       expect(find.text('设置 › 外观 › 主题'), findsOneWidget);
+    });
+
+    testWidgets('memory search points to the running local engine without stopping it', (tester) async {
+      await _pumpSearch(tester, overrides: [..._overrides(), operatingSystemProvider.overrideWithValue('android')]);
+      expect(_ids(_en.performanceEngineHeapCap), contains(Spots.engineHeapCap.id));
+      await _type(tester, '释放内存');
+      await tester.tap(find.text(_zh.diagnosticsReleaseEngine));
+      await tester.pumpAndSettle();
+      expect(find.byKey(SpotKey(Spots.releaseEngine.id)).hitTestable(), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('a stopped local engine tells search why the release action is absent', (tester) async {
+      await _pumpSearch(tester, overrides: [
+        operatingSystemProvider.overrideWithValue('android'),
+        localRuntimeProvider.overrideWith(() => FakeRuntime(const LocalRuntimeState(loaded: true))),
+      ]);
+      await _type(tester, '释放内存');
+      expect(find.text(_zh.shellEngineNotRunning), findsOneWidget);
+    });
+
+    testWidgets('card recovery opens from Diagnostics even without visiting the tavern', (tester) async {
+      var opens = 0;
+      await _pumpSearch(
+        tester,
+        overrides: [
+          ..._overrides(),
+          tavernProvider.overrideWith((ref) {
+            opens++;
+            return PreviewTavern();
+          }),
+        ],
+      );
+      expect(_ids('Manage card storage'), contains(Spots.tavernStorage.id));
+      await _type(tester, '角色卡存储');
+      await tester.tap(find.text('管理角色卡存储'));
+      await tester.pumpAndSettle();
+      expect(opens, 0);
+      final row = find.byKey(SpotKey(Spots.tavernStorage.id));
+      expect(row.hitTestable(), findsOneWidget);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(opens, 1);
+      expect(find.byType(TavernCardStoragePage), findsOneWidget);
+      expect(find.text('从备份恢复'), findsOneWidget);
     });
 
     testWidgets('a synonym hit names the synonym after the title', (tester) async {
@@ -267,6 +417,34 @@ void main() {
       expect(prefs.getStringList(RecentSearches.key), ['字号']);
     });
 
+    test('a search added during startup keeps older queries', () async {
+      SharedPreferences.setMockInitialValues({
+        RecentSearches.key: ['保活'],
+      });
+      final scope = ProviderContainer();
+      addTearDown(scope.dispose);
+      await scope.read(recentSearchesProvider.notifier).add('字号');
+      expect(scope.read(recentSearchesProvider), ['字号', '保活']);
+    });
+
+    testWidgets('deleting a recent query or clearing history persists without opening a result', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        RecentSearches.key: ['保活', 'api key'],
+      });
+      await _pumpSearch(tester);
+      final prefs = await SharedPreferences.getInstance();
+      await tester.tap(find.byTooltip('删除').first);
+      await tester.pumpAndSettle();
+      expect(prefs.getStringList(RecentSearches.key), ['api key']);
+      expect(find.text('保活'), findsNothing);
+      expect(find.text('api key'), findsOneWidget);
+      await tester.tap(find.text('清空搜索记录'));
+      await tester.pumpAndSettle();
+      expect(prefs.containsKey(RecentSearches.key), isFalse);
+      expect(find.text('最近'), findsNothing);
+      expect(_container(tester).read(recentSearchesProvider), isEmpty);
+    });
+
     testWidgets('recent searches show before typing and fill the field', (tester) async {
       SharedPreferences.setMockInitialValues({
         RecentSearches.key: ['保活', 'api key'],
@@ -282,6 +460,19 @@ void main() {
       await _pumpSearch(tester, overrides: _overrides(host: const HostRef.ssh('lab')));
       await _type(tester, '个人偏好');
       expect(find.text('连接本机时可用'), findsOneWidget);
+    });
+
+    testWidgets('a user without notification promotion sees why the chip option is unavailable', (tester) async {
+      await _pumpSearch(
+        tester,
+        overrides: [
+          ..._overrides(),
+          operatingSystemProvider.overrideWithValue('android'),
+          liveSystemStatusProvider.overrideWith((ref) async => const LiveSystemStatus()),
+        ],
+      );
+      await _type(tester, '收起时显示状态');
+      expect(find.text(_zh.searchNeedsLiveUpdates), findsOneWidget);
     });
 
     testWidgets('nothing found: 问 AI with the question as typed, into a new chat', (tester) async {

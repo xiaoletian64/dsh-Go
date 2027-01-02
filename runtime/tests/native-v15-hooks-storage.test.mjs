@@ -219,6 +219,40 @@ test("onEvent delivers DSH, external agent and app events with isolation and no 
   assert.equal(extTool.isError, true);
 });
 
+test("onEvent pairs nested DSH results with their own session and reports the actual turn reason", async (t) => {
+  const host = makeFakeHost(t, [
+    { name: "observer", dshGo: { v: 1, capabilities: ["hooks"], contributes: {} } },
+  ]);
+  const core = new NativeCore(host.ctx, LIMITS, "0.5.0", { storageRoot: host.storageRoot });
+  t.after(() => core.dispose());
+  const caller = host.callerOf(host.entries[0]);
+  const got = [];
+  for (const name of ["agent.toolDone", "turn.completed"]) {
+    core.service.onEvent.call({ ctx: caller }, name, ({ at, ...event }) => got.push(event));
+  }
+  // Provider-generated IDs can repeat across sessions.
+  const callId = "toolcall0";
+  core.hooks.observeDshEvent("a", { type: "tool/call", data: { turn: 3, callId, name: "bash" } });
+  core.hooks.observeDshEvent("b", { type: "tool/call", data: { turn: 8, callId, name: "read" } });
+  const result = { type: "tool/result", data: { turn: 3, message: {
+    role: "tool", source: { kind: "tool", callId }, toolCallId: callId, isError: true, content: [{ text: "private" }],
+  } } };
+  core.hooks.observeDshEvent("a", result);
+  core.hooks.observeDshEvent("a", { ...result, surfaceOp: { op: "replace" } });
+  core.hooks.observeDshEvent("b", { type: "tool/result", data: { turn: 8, message: { source: { kind: "tool", callId } } } });
+  core.hooks.observeDshEvent("a", { type: "turn/end", data: { turn: 3, reason: { kind: "failed" } } });
+  core.hooks.observeDshEvent("b", { type: "turn/end", data: { turn: 8, reason: { kind: "stopped" } } });
+  await new Promise(resolve => setImmediate(resolve));
+  const a = { sessionId: "a", backend: "dsh", turnId: "3" };
+  const b = { sessionId: "b", backend: "dsh", turnId: "8" };
+  assert.deepEqual(got, [
+    { type: "agent.toolDone", scope: { ...a, callId }, toolName: "bash", isError: true },
+    { type: "agent.toolDone", scope: { ...b, callId }, toolName: "read", isError: false },
+    { type: "turn.completed", scope: a, reason: "failed" },
+    { type: "turn.completed", scope: b, reason: "stopped" },
+  ]);
+});
+
 test("onBeforeSend: fail-open 300ms timeout, slash-command rewrite block, and 5-violation degrade circuit break", async (t) => {
   const host = makeFakeHost(t, [
     { name: "slow-guard", dshGo: { v: 1, capabilities: ["before-send"], contributes: {} } },

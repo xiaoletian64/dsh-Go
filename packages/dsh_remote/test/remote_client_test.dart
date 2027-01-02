@@ -781,15 +781,17 @@ void main() {
       int describes() => host.rpcMethods.where((m) => m == 'harness.transport.describe').length;
       final before = describes();
 
+      // listSessions shares concurrent reads. Exercise the actual RPC limit
+      // by requesting one independent wire call per slot.
       final reads = Future.wait([
         for (var i = 0; i < maxPendingRpc; i++)
-          client.listSessions().then<Object>((rows) => rows.single.sessionId, onError: (Object error) => error),
+          client.rpc.call('session/list', {'_request': <String, Object?>{}}),
       ]);
       // Let the reads reserve their slots before the loopback Host can reply.
       await Future<void>.microtask(() {});
       final healthy = await carrier.probe();
 
-      expect(await reads, everyElement('session-1'));
+      expect(await reads, everyElement(containsPair('items', [containsPair('sessionId', 'session-1')])));
       expect(healthy, isTrue);
       expect(session.isClosed, isFalse);
       expect(describes(), before);
@@ -797,6 +799,128 @@ void main() {
       expect(describes(), before + 1);
       expect(carrier.session, same(session));
     });
+
+    test('a delayed describe cannot close a tunnel that replied during the probe', () async {
+      final target = await signInAndFindHost();
+      final client = await account.connectHost(target, muxOptions: fastMux);
+      final carrier = client.remoteCarrier!;
+      final session = carrier.session!;
+      final generation = client.mux.generation;
+      host.stallDescribe = true;
+      final probe = carrier.probe(timeout: const Duration(milliseconds: 500));
+      expect(await client.listSessions(), hasLength(1));
+      expect(await probe, isTrue);
+      expect(carrier.session, same(session));
+      expect(session.isClosed, isFalse);
+      expect(client.mux.generation, same(generation));
+      expect(host.rpcMethods.where((m) => m == 'harness.transport.describe'), hasLength(2));
+    });
+
+    test('an authenticated fragment keeps a slow stream alive before its first complete message', () async {
+      final target = await signInAndFindHost();
+      final client = await account.connectHost(target, muxOptions: fastMux);
+      final carrier = client.remoteCarrier!, session = carrier.session!;
+      final generation = client.mux.generation;
+      final connection = host.connections.values.single;
+      final data = 'a' * (120 * 1024);
+      final message = RemoteMessage('event', {'event': 'slow-frame', 'data': data});
+      final fragments = connection.outgoing.encode(message.encode());
+      expect(fragments.length, greaterThan(1));
+      final events = <RemoteEvent>[];
+      final sub = session.rpc.events.where((e) => e.event == 'slow-frame').listen(events.add);
+      addTearDown(sub.cancel);
+
+      host.stallDescribe = true;
+      final probe = carrier.probe(timeout: const Duration(milliseconds: 500));
+      await _eventually(() => host.rpcMethods.where((m) => m == 'harness.transport.describe').length == 2);
+      connection.sendFragments(fragments.take(1));
+      expect(await probe, isTrue);
+      expect(events, isEmpty, reason: 'only a complete payload can be delivered to the application');
+      connection.sendFragments(fragments.skip(1));
+      await _eventually(() => events.isNotEmpty);
+      expect(events.single.data, data);
+      expect(carrier.session, same(session));
+      expect(client.mux.generation, same(generation));
+      expect(host.rpcMethods.where((m) => m == 'harness.transport.describe'), hasLength(2));
+      expect(await client.listSessions(), hasLength(1));
+    });
+
+    test('a workspace denial during a delayed probe leaves the tunnel usable', () async {
+      final target = await signInAndFindHost();
+      final client = await account.connectHost(target, muxOptions: fastMux);
+      final carrier = client.remoteCarrier!;
+      final session = carrier.session!;
+      final generation = client.mux.generation;
+      host.handlers['workspaceFiles/read'] = (_) => {
+        'ok': false,
+        'error': {
+          'code': 'WORKSPACE_PATH_DENIED',
+          'message': 'outside workspace',
+          'details': {'reason': 'outside-root'},
+        },
+      };
+      host.stallDescribe = true;
+      final probe = carrier.probe(timeout: const Duration(milliseconds: 500));
+      await expectLater(
+        client.readWorkspaceText('s', 'C:/Users/other/note.txt'),
+        throwsA(isA<DshRemoteException>()
+            .having((e) => e.code, 'code', 'WORKSPACE_PATH_DENIED')
+            .having((e) => e.details['reason'], 'reason', 'outside-root')),
+      );
+      expect(await probe, isTrue);
+      expect(await client.listSessions(), hasLength(1));
+      expect(carrier.session, same(session));
+      expect(session.isClosed, isFalse);
+      expect(client.mux.generation, same(generation));
+    });
+
+    test('one lost probe during a pending RPC is confirmed without repeating that RPC', () async {
+      final target = await signInAndFindHost();
+      final client = await account.connectHost(
+        target,
+        muxOptions: fastMux,
+        healthTimeout: const Duration(milliseconds: 300),
+      );
+      final carrier = client.remoteCarrier!, session = carrier.session!;
+      final held = Completer<Object?>();
+      host.configureHistory = (_) => held.future;
+      final pending = session.rpc.call('remote.history.configure', const {});
+      await _eventually(() => host.historyConfigurations.isNotEmpty);
+      host.stallDescribe = true;
+      final first = carrier.probe();
+      expect(carrier.probe(), same(first));
+      await _eventually(() => host.rpcMethods.where((m) => m == 'harness.transport.describe').length == 2);
+      host.stallDescribe = false;
+      expect(await first, isTrue);
+      expect(carrier.session, same(session));
+      held.complete({'configured': true});
+      expect(await pending, {'configured': true});
+      expect(host.historyConfigurations, hasLength(1));
+      expect(host.rpcMethods.where((m) => m == 'harness.transport.describe'), hasLength(3));
+    });
+
+    for (final explicit in [false, true]) {
+      test('a busy but silent tunnel still expires (explicit deadline: $explicit)', () async {
+        const deadline = Duration(milliseconds: 120);
+        final target = await signInAndFindHost();
+        final client = await account.connectHost(target, muxOptions: fastMux, healthTimeout: deadline);
+        final carrier = client.remoteCarrier!, session = carrier.session!;
+        host.configureHistory = (_) => Completer<Object?>().future;
+        final pending = expectLater(
+          session.rpc.call('remote.history.configure', const {}),
+          throwsA(isA<RemoteRpcException>()),
+        );
+        await _eventually(() => host.historyConfigurations.isNotEmpty);
+        host.stallDescribe = true;
+        final failure = carrier.failures.first;
+        expect(await carrier.probe(timeout: explicit ? deadline : null), isFalse);
+        expect((await failure).code, 'RPC_TIMEOUT');
+        expect(host.rpcMethods.where((m) => m == 'harness.transport.describe'), hasLength(explicit ? 2 : 3));
+        expect(session.isClosed, isTrue);
+        expect(host.historyConfigurations, hasLength(1));
+        await pending;
+      });
+    }
 
     test('probe detects a stalled tunnel, shares its RPC, and reconnects', () async {
       final target = await signInAndFindHost();
@@ -908,6 +1032,36 @@ void main() {
         account.connectHost(target, muxOptions: fastMux),
         throwsA(isA<RemoteConnectException>().having((e) => e.code, 'code', 'HARNESS_VERSION_INCOMPATIBLE')),
       );
+    });
+
+    test('control close during capability discovery retains its WebSocket code', () async {
+      final target = await signInAndFindHost();
+      final device = (await account.currentUser())!.deviceId;
+      host.stallDescribe = true;
+      final failed = expectLater(
+        account.connectHost(target, muxOptions: fastMux),
+        throwsA(
+          isA<RemoteConnectException>()
+              .having((e) => e.code, 'code', 'CONNECTION_REPLACED')
+              .having((e) => e.failure.message, 'message', isNot(contains('private-value')))
+              .having((e) => e.failure.closeCode, 'closeCode', 4003),
+        ),
+      );
+      await _eventually(() => host.rpcMethods.contains('harness.transport.describe'));
+      await server.dropControl(device, code: 4003, reason: 'private-value');
+      await failed;
+    });
+
+    test('control close retains its WebSocket code through the active client', () async {
+      final target = await signInAndFindHost();
+      final client = await account.connectHost(target, muxOptions: fastMux);
+      final device = (await account.currentUser())!.deviceId;
+      final failed = client.remoteStates!.firstWhere((s) => s.phase == RemoteConnectionPhase.failed);
+      await server.dropControl(device, code: 4003, reason: 'CONNECTION_REPLACED');
+      final state = await failed.timeout(const Duration(seconds: 5));
+      expect(state.failure?.code, 'CONNECTION_REPLACED');
+      expect(state.failure?.retryable, isFalse);
+      expect(state.failure?.closeCode, 4003);
     });
 
     test('being replaced by another client of the same device stops the reconnect loop', () async {

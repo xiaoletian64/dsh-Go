@@ -21,6 +21,7 @@ import 'companion_state.dart' show companionScreenOriginsProvider;
 import 'companion_widget.dart';
 
 const _screenMemoryKey = 'companion_screen_memory';
+const _autoOrganizeKey = 'companion_memory_auto_organize';
 const _hostUsageRefresh = Duration(seconds: 15);
 const _memoryBudgetKey = 'companion_memory_budget';
 
@@ -65,6 +66,7 @@ final companionMemoryOwnerProvider = FutureProvider.family<CompanionMemoryOwner,
       legacyScreenHost: origins.recordedHost,
     ),
     CompanionLocal.at(root),
+    autoOrganize: preferences.getBool(_autoOrganizeKey) ?? true,
   );
   ref.onDispose(memory.dispose);
   return memory;
@@ -76,6 +78,7 @@ class CompanionMemoryOwner extends ChangeNotifier {
     this.legacy, {
     int Function()? nowMilliseconds,
     CompanionMemoryEmbeddings? embeddings,
+    this._autoOrganize = true,
   }) : _now = nowMilliseconds ?? (() => DateTime.now().millisecondsSinceEpoch),
        embeddings = embeddings ?? CompanionMemoryEmbeddings() {
     store.onParkedHostChatUsage = _retryUnwrittenHostUsage;
@@ -163,13 +166,29 @@ class CompanionMemoryOwner extends ChangeNotifier {
 
   Future<CompanionMemoryReadiness> maintenanceReadiness() async {
     final room = _room;
-    if (_disposed || room == null) return (available: false, reason: 'inactive');
+    if (_disposed || !_autoOrganize || room == null) return (available: false, reason: 'inactive');
     if (!_roomReady) return (available: false, reason: 'opening');
     final result = await _worker!.readiness();
-    if (_disposed || !identical(_room, room) || !_roomReady) {
+    if (_disposed || !_autoOrganize || !identical(_room, room) || !_roomReady) {
       return (available: false, reason: 'room_changed');
     }
     return result;
+  }
+
+  // Automatic extraction and daily consolidation share the phone's choice.
+  // Manual edits and explicit memory tools never go through this worker.
+  bool _autoOrganize;
+  bool get autoOrganize => _autoOrganize;
+
+  Future<void> setAutoOrganize(bool enabled) async {
+    _autoOrganize = enabled;
+    if (!enabled) {
+      _worker?.cancelMaintenance();
+      maintenanceWork.value = null;
+    }
+    changed();
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setBool(_autoOrganizeKey, enabled)) throw StateError('memory choice not saved');
   }
 
   bool get screenMemoryEnabled => store.screenMemoryEnabled;
@@ -335,7 +354,7 @@ class CompanionMemoryOwner extends ChangeNotifier {
       identical(_room, room) && _roomReady && _worker?.acceptsControl(revision) == true;
 
   Future<CompanionMemoryWork> extract(Object room, {bool forceTail = false, int? offsetMinutes}) async {
-    if (!identical(_room, room) || !_roomReady) return CompanionMemoryWork.idle;
+    if (!_autoOrganize || !identical(_room, room) || !_roomReady) return CompanionMemoryWork.idle;
     final result = await _worker!.extract(forceTail: forceTail, offsetMinutes: offsetMinutes);
     _recordMaintenanceWork(room, result, memoryChanged: result == CompanionMemoryWork.committed);
     return result;
@@ -362,7 +381,7 @@ class CompanionMemoryOwner extends ChangeNotifier {
       : Future.value(null);
 
   Future<CompanionMemoryWork> consolidate(Object room, {int? offsetMinutes}) async {
-    if (!identical(_room, room) || !_roomReady) return CompanionMemoryWork.idle;
+    if (!_autoOrganize || !identical(_room, room) || !_roomReady) return CompanionMemoryWork.idle;
     // The Agent adapter and local merge callback notify at actual commits.
     final result = await _worker!.consolidate(offsetMinutes: offsetMinutes);
     _recordMaintenanceWork(room, result, memoryChanged: false);
@@ -371,7 +390,7 @@ class CompanionMemoryOwner extends ChangeNotifier {
 
   void _recordMaintenanceWork(Object room, CompanionMemoryWork? result, {required bool memoryChanged}) {
     if (_disposed) return;
-    if (result != null && identical(_room, room)) maintenanceWork.value = result;
+    if (_autoOrganize && result != null && identical(_room, room)) maintenanceWork.value = result;
     if (memoryChanged) changed();
   }
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/artifact_files.dart';
 import 'package:dsh_app/state/artifacts.dart';
 import 'package:dsh_app/state/attachments.dart';
@@ -64,6 +65,10 @@ Widget scene(
 
 Future<void> openDetails(WidgetTester tester) async {
   await tester.tap(find.byType(ToolRow));
+  await decodeImages(tester);
+}
+
+Future<void> decodeImages(WidgetTester tester) async {
   await tester.pumpAndSettle();
   await tester.runAsync(() async {
     // Image widgets exist before their first decoded frame makes them tappable.
@@ -103,6 +108,24 @@ ImageAttachment imageAt(int i) =>
 
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('#4038 sent attachments are visible inline without exposing paths or gallery search results', (
+    tester,
+  ) async {
+    usePhoneView(tester);
+    final sent = result(name: 'send_meme', arguments: '{"action":"send","path":"/private/meme.jpg"}');
+    await tester.pumpWidget(
+      scene(sent, overrides: [sessionImageProvider(('child-session', imageAt(0))).overrideWith((ref) async => png)]),
+    );
+    await decodeImages(tester);
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.textContaining('/private/'), findsNothing);
+    expect(ToolView.of(result(name: 'send_meme', arguments: '{"action":"search"}')).hasInlineImagePreview, isFalse);
+    expect(ToolView.of(result(name: 'send_meme', arguments: sent.arguments, count: 0)).hasImages, isFalse);
+    await tester.tap(find.byType(Image));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewerPage), findsOneWidget);
+  });
 
   testWidgets('one image loads only on expansion and opens the existing viewer', (tester) async {
     usePhoneView(tester);
@@ -206,8 +229,8 @@ void main() {
           overrides: [artifactFilesProvider.overrideWithValue(files)],
         ),
       );
-      await tester.tap(find.byType(ToolRow));
-      await tester.pumpAndSettle();
+      // A successful read_image already shows its preview inline.
+      expect(find.byType(ToolImages), findsOneWidget);
       final container = ProviderScope.containerOf(tester.element(find.byType(ToolImages)));
       await container.read(artifactThumbnailProvider(('child-session', '/remote/screen.png')).future);
     });
@@ -216,6 +239,62 @@ void main() {
     expect(carrier.calls.every((c) => c.$2['workspaceFileScopeId'] == 'child-session'), isTrue);
     expect(find.byType(Image), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a detached Agent cannot borrow the active DSH session for a path-only Windows image', (tester) async {
+    const path = r'C:\outside\picture.webp';
+    final view = ToolView.of(result(count: 0, name: 'read_image', arguments: jsonEncode({'path': path})));
+    final calls = <(String, String)>[];
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: MarkdownImageScope(
+            sessionId: null,
+            child: Column(
+              children: [
+                ToolImages(view: view, inline: true),
+                const ToolImageStrip(images: [ToolImageRef.workspacePath(path)]),
+              ],
+            ),
+          ),
+        ),
+        overrides: [
+          ...ChatHarness(session: 'other-chat').overrides,
+          artifactThumbnailProvider.overrideWith((ref, key) async {
+            calls.add(key);
+            return MemoryImage(png);
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    expect(find.byType(Image), findsNothing);
+    expect(find.text(appL10n.chatImageOffline), findsOneWidget);
+  });
+
+  testWidgets('an unavailable Windows thumbnail offers the original instead of a dead tile', (tester) async {
+    const path = r'C:\outside\picture.webp';
+    final calls = <(String, String)>[];
+    await tester.pumpWidget(
+      scene(
+        result(count: 0, name: 'read_image', arguments: jsonEncode({'path': path})),
+        overrides: [
+          artifactThumbnailProvider.overrideWith((ref, key) async {
+            calls.add(key);
+            return null;
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, [('child-session', path)]);
+    final open = find.text(appL10n.chatImageTapToView);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    final page = tester.widget<ArtifactPreviewPage>(find.byType(ArtifactPreviewPage));
+    expect(page.artifact.path, path);
+    expect(page.sessionId, 'child-session');
   });
 
   test('path is fallback only, and failure/ordinary text reads never guess images', () {

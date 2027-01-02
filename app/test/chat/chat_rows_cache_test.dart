@@ -86,6 +86,64 @@ List<ChatRow> check(
 }
 
 void main() {
+  test('#789 hiding reasoning removes empty rows and keeps images and interrupted messages', () {
+    final cache = ChatRowsCache();
+    const items = [
+      AssistantChatItem(id: 'thought', seq: 1, text: '', reasoning: 'reason'),
+      AssistantChatItem(id: 'tag', seq: 2, text: '<thinking>tagged</thinking>', reasoning: ''),
+      AssistantChatItem(id: 'stop', seq: 3, text: '', reasoning: 'partial', interrupted: true),
+      AssistantChatItem(id: 'done', seq: 4, text: 'answer', reasoning: 'analysis'),
+    ];
+    final state = ChatState(loading: false, items: items);
+    List<String> ids(List<ChatRow> rows) => [for (final row in rows.whereType<AssistantRow>()) row.item.id];
+    expect(ids(cache.update(state, foldTurns: false)), hasLength(4));
+    expect(ids(cache.update(state, foldTurns: false, hideReasoning: true)), ['stop', 'done']);
+    expect(cache.index, hasLength(2));
+    expect(ids(cache.update(state, foldTurns: false)), hasLength(4));
+    final images = deriveRows(items: items, hideReasoning: true, hasReplyImages: (key) => key == 'thought');
+    expect(ids(images), ['thought', 'stop', 'done']);
+  });
+
+  test('#789 hidden reasoning keeps the live indicator until an answer takes its place', () {
+    final cache = ChatRowsCache();
+    AssistantChatItem project(String text, {required bool streaming}) {
+      final state = ChatState(
+        loading: false,
+        running: streaming,
+        items: [AssistantChatItem(id: 'live', text: text, reasoning: 'analysis', streaming: streaming)],
+      );
+      return cache.update(state, foldTurns: true, hideReasoning: true).whereType<AssistantRow>().single.item;
+    }
+
+    expect(project('', streaming: true).streaming, isTrue);
+    expect(project('partial', streaming: true).text, 'partial');
+    expect(project('answer', streaming: false).text, 'answer');
+  });
+
+  test('detail mode splits large text batches into lazy rows and preserves image strips', () {
+    final cache = ChatRowsCache();
+    final state = ChatState(
+      loading: false,
+      items: [
+        for (var i = 0; i < 100; i++) tool('b$i', 'bash', {'command': 'echo $i'}, result: 'done $i'),
+      ],
+    );
+    expect(cache.update(state, foldTurns: false).single, isA<ToolGroupRow>());
+    final rows = cache.update(state, foldTurns: false, expandTools: true);
+    expect(rows, hasLength(100));
+    expect(rows, everyElement(isA<ToolCallRow>()));
+    expect(cache.index, hasLength(100));
+    expect(cache.update(state, foldTurns: false, expandTools: true), same(rows));
+    expect(cache.update(state, foldTurns: false).single, isA<ToolGroupRow>());
+    final images = ChatState(
+      loading: false,
+      items: [
+        for (var i = 0; i < 20; i++) tool('i$i', 'read_image', {'path': 'private-$i.png'}),
+      ],
+    );
+    expect(cache.update(images, foldTurns: false, expandTools: true).single, isA<ToolGroupRow>());
+  });
+
   test('1000 historical rows and the key index survive each streaming update', () {
     final history = [for (var i = 0; i < 1000; i++) assistant(i, 'History $i')];
     final queued = PendingPrompt(requestId: 'queued', text: 'Next', time: DateTime(2026));
@@ -113,6 +171,36 @@ void main() {
       }
       expect(identical(cache.index, index), isTrue);
       expect((first[1000] as AssistantRow).item.reasoning, '0', reason: 'previous results stay immutable');
+    }
+  });
+
+  test('long runs of peer lookups stay folded and streaming updates reuse the process', () {
+    final calls = [for (var i = 0; i < 4000; i++) tool('p$i', 'peers', {})];
+    final turn = TurnTrace(turn: 1, startSeq: 1, start: DateTime(2026), spans: const []);
+    final prompt = user(2, 'status');
+    final cache = ChatRowsCache();
+    List<ChatRow> update(int i) => cache.update(
+      ChatState(
+        loading: false,
+        running: true,
+        turns: [turn],
+        items: [prompt, ...calls, assistant(3, 'Reply $i', streaming: true)],
+      ),
+      foldTurns: true,
+      liveProcessCount: 7,
+    );
+
+    final first = update(0);
+    final process = first.whereType<TurnProcessRow>().single;
+    expect(process.toolCalls, calls.length - 7);
+    expect(process.rows.single, isA<ToolGroupRow>());
+    expect(process.liveTail, hasLength(7));
+    final before = cache.index;
+    for (var i = 1; i <= 10; i++) {
+      final rows = update(i);
+      expect(rows.whereType<TurnProcessRow>().single, same(process));
+      expect(cache.index, same(before));
+      expect((rows.last as AssistantRow).item.text, 'Reply $i');
     }
   });
 
@@ -356,6 +444,82 @@ void main() {
     const artifact = TurnArtifacts(turn: 1, endSeq: 8, files: []);
     check(cache, state, foldTurns: true, artifacts: const [artifact]);
     check(cache, state, foldTurns: true);
+  });
+
+  test('a late tool name switches from an ordinary draft to a peer row before patching arguments', () {
+    final transcript = ChatTranscript();
+    final cache = ChatRowsCache();
+    transcript.apply(AssistantStreamStarted('att', 1, turn: 1, step: 1, startedAfterSeq: 0));
+    List<ChatRow> emit(int index, ToolCallDeltaChunk chunk) {
+      transcript.apply(AssistantChunkEvent('att', index + 2, index: index, time: DateTime(2026), chunk: chunk));
+      return check(cache, ChatState(items: transcript.items, running: true), foldTurns: true);
+    }
+
+    final first = emit(0, const ToolCallDeltaChunk(0, id: 'p', argumentsDelta: '{'));
+    expect(first.single, isA<ToolCallRow>());
+    final second = emit(1, const ToolCallDeltaChunk(0, id: 'p', name: 'peers_send', argumentsDelta: '"to":'));
+    expect(second.single, isA<PeerTalkRow>());
+    final third = emit(2, const ToolCallDeltaChunk(0, id: 'p', argumentsDelta: '"worker"}'));
+    expect(cache.onlyDraftChanged, isTrue);
+    expect((third.single as PeerTalkRow).tools.single.arguments, '{"to":"worker"}');
+    expect((first.single as ToolCallRow).item.arguments, '{');
+  });
+
+  test('#1058 separated peer exchanges retain only the preceding calls of their own turn', () {
+    const count = 2048;
+    final rows = deriveRows(
+      items: [
+        user(1, 'first'),
+        for (var i = 0; i < count; i++) ...[
+          tool('send$i', 'peers_send', {'to': 'worker'}),
+          tool('file$i', 'read', {}),
+        ],
+        user(2, 'next'),
+        tool('new', 'peers_wait', {}),
+      ],
+    );
+    final talks = rows.whereType<PeerTalkRow>().toList();
+    expect(talks, hasLength(count + 1));
+    expect(talks.first.earlier, isEmpty);
+    expect(talks[1].earlier.single.callId, 'send0');
+    expect(talks[count - 1].earlier.map((t) => t.callId), [for (var i = 0; i < count - 1; i++) 'send$i']);
+    expect(talks.last.earlier, isEmpty);
+  });
+
+  test('#1058 an individually revealed peer draft also updates the waiting row', () {
+    final cache = ChatRowsCache();
+    final read = tool('file', 'read', {}, status: ToolStatus.running);
+    final wait = tool('wait', 'peers_wait', {}, status: ToolStatus.streaming);
+    List<ChatRow> update(String message) {
+      final send = tool('send', 'peers_send', {'message': message}, status: ToolStatus.streaming);
+      return cache.update(ChatState(running: true, items: [send, read, wait]), foldTurns: false, revealReply: send.key);
+    }
+
+    final first = update('one');
+    final second = update('two');
+    expect(first.first, isA<ToolCallRow>());
+    expect((first.last as PeerTalkRow).earlier.single.arguments, contains('"one"'));
+    expect((second.last as PeerTalkRow).earlier.single.arguments, contains('"two"'));
+  });
+
+  test('a tool draft also updates the earlier messages of a later peer wait', () {
+    final cache = ChatRowsCache();
+    final prompt = user(1, 'question');
+    final read = tool('read', 'read', {}, status: ToolStatus.running);
+    final wait = tool('wait', 'peers_wait', {}, status: ToolStatus.streaming);
+    ChatState state(String message) => ChatState(
+      running: true,
+      items: [
+        prompt,
+        tool('ask', 'peers_send', {'to': 'worker', 'message': message}, status: ToolStatus.streaming),
+        read,
+        wait,
+      ],
+    );
+    final first = check(cache, state('a'), foldTurns: true);
+    final next = check(cache, state('ab'), foldTurns: true);
+    expect((first.last as PeerTalkRow).earlier.single.arguments, contains('"a"'));
+    expect((next.last as PeerTalkRow).earlier.single.arguments, contains('"ab"'));
   });
 
   test('LiveChatItems fast path and multi-draft overlays preserve snapshot immutability', () {

@@ -51,7 +51,15 @@ for (const line of stdout.split('\n').filter(Boolean)) {
 report.stderrTail = stderr.slice(-1500);
 const rows = report.rows;
 const expectedKinds = ['js-start', 'native-result', 'js-start', 'recovery-ok', 'native-result'];
-const valid = report.exit?.code === 0 && report.errors.length === 0 && rows.length === 5 &&
+// A standalone simulator process can have zero iOS budget. Check each decision
+// against the actual reading and require V8 to adopt every increase.
+const limits = [...stderr.matchAll(/IOS_HOST_HEAP oldMiB=(\d+) availableMiB=(\d+) nextMiB=(\d+)/g)];
+const validLimits = limits.length > 0 && limits.every(([, old, available, next], i) => {
+  const expected = +available >= 256 ? Math.min(+old + 128, 2048) : +old;
+  return +old === (i ? +limits[i - 1][3] : 256) && +next === expected &&
+    (+next === +old) === (i === limits.length - 1);
+});
+const valid = validLimits && report.exit?.code === 0 && report.errors.length === 0 && rows.length === 5 &&
   rows.every((row, index) => row !== null && typeof row === 'object' && row.kind === expectedKinds[index] && row.pid > 0 && row.round === (index < 2 ? 1 : 2)) &&
   new Set(rows.map(row => row.pid)).size === 1 &&
   rows.filter(row => row.kind !== 'native-result').every(row => row.heapLimit >= 256 * 1024 * 1024 && row.heapLimit <= 300 * 1024 * 1024) &&

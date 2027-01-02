@@ -75,13 +75,24 @@ class PageServer {
   final _requests = <Future<void>>{};
   Future<void>? _closing;
 
+  // The server belongs to one page. Keep the Host's path spelling for the
+  // fetch (and its cache key), while WebView resolves relative URLs with /.
+  static final _drive = RegExp(r'^[A-Za-z]:[\\/]');
+  String? _driveSeparator;
+
   /// The address of the Host file at [hostPath] (absolute).
-  Uri urlOf(String hostPath) => Uri(
-    scheme: 'http',
-    host: '127.0.0.1',
-    port: _server.port,
-    pathSegments: [_token, ...hostPath.split('/').where((s) => s.isNotEmpty)],
-  );
+  Uri urlOf(String hostPath) {
+    if (_drive.hasMatch(hostPath)) {
+      _driveSeparator ??= hostPath[2];
+      hostPath = hostPath.replaceAll(r'\', '/');
+    }
+    return Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: _server.port,
+      pathSegments: [_token, ...hostPath.split('/').where((s) => s.isNotEmpty)],
+    );
+  }
 
   /// The Host path [url] stands for; null when it isn't one of this page's.
   String? hostPathOf(String url) {
@@ -96,6 +107,10 @@ class PageServer {
     if (segments.isEmpty || segments.first != _token || segments.length < 2) return null;
     final rest = _indexed(segments.sublist(1));
     if (rest == null) return null;
+    if (_driveSeparator case final separator?) {
+      final path = rest.join(separator);
+      return _drive.hasMatch(path) ? path : null;
+    }
     return '/${rest.join('/')}';
   }
 
@@ -110,8 +125,9 @@ class PageServer {
 
   /// Dot segments are resolved by the page before it asks; one that arrives
   /// anyway must not climb.
-  static bool _plain(List<String> segments) =>
-      !segments.any((s) => s.isEmpty || s == '.' || s == '..' || s.contains('\\') || s.contains('\u0000'));
+  static bool _plain(List<String> segments) => !segments.any(
+    (s) => s.isEmpty || s == '.' || s == '..' || s.contains('/') || s.contains('\\') || s.contains('\u0000'),
+  );
 
   /// A link to a root path on this server ([url] without the token), as the
   /// page's own address for it; null for anything else.
@@ -131,8 +147,9 @@ class PageServer {
     if (segments.isNotEmpty && segments.first == _token) return null;
     final named = _indexed(segments);
     if (named == null) return null;
-    final base = root.endsWith('/') ? root.substring(0, root.length - 1) : root;
-    return '$base/${named.join('/')}';
+    final separator = _drive.hasMatch(root) ? root[2] : '/';
+    final base = root.endsWith(separator) ? root.substring(0, root.length - 1) : root;
+    return [base, ...named].join(separator);
   }
 
   /// What [request] asks for: a token path, or a root path asked by one of

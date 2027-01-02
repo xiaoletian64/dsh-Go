@@ -934,6 +934,11 @@ void main() {
       expect(_map(chatDshgo['chatJsonl'])['opaqueLatestInspection'], oldLatest);
       final files = codec.exportChat(current, chat);
       final encoded = utf8.decode(files.single.encode());
+      expect(encoded, isNot(contains('"opaqueInspection":')));
+      final row = files.single.messages.single;
+      for (final item in [row, _map((row['swipe_info']! as List).single)]) {
+        expect(_map(_map(item['extra'])['dshgo'])['inspection'], oldInspection);
+      }
       expect(encoded.contains('"files":'), isFalse);
       expect(encoded.contains('"sources":{"'), isFalse);
       if (encodedLength != null) {

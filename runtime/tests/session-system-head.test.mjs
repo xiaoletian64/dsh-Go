@@ -188,3 +188,50 @@ test('a nonzero-offset surface window retains its existing system acceptance', a
   windowLog.push(update);
   assert.deepEqual(surface.nodes, [100, 101]);
 });
+
+for (const [description, order, expected] of [
+  ['omitted order added by an assembly hook', undefined, 0],
+  ['negative zero from a numbered section', -0, 0],
+  ['explicit order supplied by a hook', -2.5, -2.5],
+]) {
+  test(`session prompt preserves plugin text with ${description} across JSONL reopen`, async t => {
+    const f = await fixture(t, { persisted: true, withHead: true });
+    const extra = Object.freeze({ name: 'plugin-text', text: 'Added by hook', ...(order === undefined ? {} : { order }) });
+    f.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const value = await next();
+      return { ...value, sections: [extra, ...value.sections] };
+    });
+    f.session.append('turn/start', { turn: 2 });
+    f.session.append('step/start', { turn: 2, step: 1 });
+    const [{ message, intent }] = await updatesFor(f.ctx, f.session);
+    f.session.append('system/message', { turn: 2, step: 1, message }, intent);
+    const section = message.source.sections.find(s => s.name === extra.name);
+    assert.equal(section.order, expected);
+    assert.equal(message.content[section.contentIndex].text, extra.text);
+    const second = await f.ctx.systemPrompt.assemble({ session: f.session });
+    assert.deepEqual(second.systemUpdates(false), []);
+    f.session.append('step/end', { turn: 2, step: 1 });
+    f.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } });
+    const events = f.session.snapshotEvents();
+    assert.equal(await f.ctx.sessions.flush(f.session), true);
+    await f.close();
+    const cold = await f.openContext();
+    const read = await cold.sessionData.open(f.header.id, { mode: 'read' });
+    t.after(() => read.close());
+    assert.deepEqual(read.snapshotEvents(), events);
+  });
+}
+
+test('a plugin replacing a registered section can retain its declared position', async t => {
+  const { ctx, session } = await fixture(t);
+  ctx.systemPrompt.section({ name: 'fixture', order: -30, text: 'original' });
+  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+    const value = await next();
+    return { ...value, sections: value.sections.map(s => s.name === 'fixture'
+      ? { name: s.name, text: 'rewritten' } : s) };
+  });
+  const [{ message }] = await updatesFor(ctx, session);
+  const section = message.source.sections.find(s => s.name === 'fixture');
+  assert.equal(section.order, -30);
+  assert.equal(message.content[section.contentIndex].text, 'rewritten');
+});

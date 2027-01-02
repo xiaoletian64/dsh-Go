@@ -25,7 +25,7 @@ abstract class RemoteShell {
 /// SSH can finish a startup script before a background child releases the
 /// session. Ordinary commands keep the full drain-and-exit contract of run.
 abstract interface class RemoteBootstrapShell implements RemoteShell {
-  Future<RemoteExecResult> runBootstrap(String script, {required Duration timeout});
+  Future<RemoteExecResult> runBootstrap(String script, {required Duration timeout, bool login = true});
 }
 
 /// Scripts on a Windows host run in Git Bash, whose `$HOME` is an MSYS path
@@ -41,12 +41,14 @@ String redactRemoteTokens(String text) => text.replaceAll(RegExp(r'token=[^\s&#]
 String shQuote(String value) => "'${value.replaceAll("'", r"'\''")}'";
 
 /// `sh -lc '<script>'`: works under bash, zsh, fish and busybox accounts alike.
-String loginShell(String script) {
+String loginShell(String script) => shellCommand(script, login: true);
+
+String shellCommand(String script, {required bool login}) {
   // Unlike POSIX sh, fish interprets \\ and \' inside single quotes. Keep
   // both backslashes and quotes outside quoted spans so the account shell
   // passes the same script to sh, including its nested trap quoting.
   final escaped = script.replaceAllMapped(RegExp(r"['\\]"), (match) => "'\\${match[0]}'");
-  return "sh -lc '$escaped'";
+  return "sh ${login ? '-lc' : '-c'} '$escaped'";
 }
 
 /// Runs scripts with the local `/bin/sh` (tests, and a "remote" that is this

@@ -53,13 +53,28 @@ object OverlayAccess {
 
     /**
      * Whether a failed attempt may be forgotten and the window tried again: when the reported
-     * permission changed, or — while the system claims it is granted, so a vendor switch may have
+     * permission was granted, or — while the system claims it is granted, so a vendor switch may have
      * been flipped meanwhile — after [RETRY_MS]. A plain denial waits for the permission to change.
      */
     fun retry(lastAdd: AddResult?, failedAt: Long, now: Long, canDraw: Boolean, canDrawChanged: Boolean): Boolean =
-        lastAdd != AddResult.FAILED || canDrawChanged || (canDraw && now - failedAt >= RETRY_MS)
+        lastAdd != AddResult.FAILED || (canDraw && (canDrawChanged || now - failedAt >= RETRY_MS))
 
     const val RETRY_MS = 60_000L
+}
+
+/** One wake after a transient application-window failure. Keep the spent deadline until
+ * the window recovers or the pet leaves the background, even if another add fails. */
+internal class ApplicationOverlayRetry {
+    private var deadline: Long? = null
+
+    fun remaining(lastAdd: AddResult?, failedAt: Long, now: Long, canDraw: Boolean, background: Boolean): Long? {
+        if (!background || !canDraw || lastAdd != AddResult.FAILED) {
+            deadline = null
+            return null
+        }
+        val at = deadline ?: (failedAt + OverlayAccess.RETRY_MS).also { deadline = it }
+        return (at - now).takeIf { it > 0 }
+    }
 }
 
 /** Failed accessibility windows wait even when removal callbacks immediately evaluate again. */

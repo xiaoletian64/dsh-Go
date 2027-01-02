@@ -777,6 +777,7 @@ class TraceSpan {
     this.model,
     this.firstToken,
     this.lastToken,
+    this.streamTiming,
     this.retries = 0,
     this.retryFailures = const [],
     this.hasText = false,
@@ -815,6 +816,7 @@ class TraceSpan {
 
   /// Last streamed token, when recorded.
   final DateTime? lastToken;
+  final ({int chunks, DateTime first, DateTime last, DateTime? firstText})? streamTiming;
   final int retries;
   final List<String> retryFailures;
   final bool hasText;
@@ -1042,7 +1044,7 @@ class _TurnTracer {
         stepStarts[step] = event.time;
         if (step > lastStep) lastStep = step;
       case AssistantAttemptEvent(:final step):
-        final first = _streamBounds(event.data['stream']).first;
+        final first = _streamBounds(event.chunks)?.first;
         if (first != null) {
           final known = attemptFirstToken[step];
           if (known == null || first.isBefore(known)) attemptFirstToken[step] = first;
@@ -1051,8 +1053,8 @@ class _TurnTracer {
         (retries[step] ??= []).add(failure?.message ?? '');
       case AssistantMessageEvent(:final step, :final message):
         if (step > lastStep) lastStep = step;
-        final bounds = _streamBounds(event.data['stream']);
-        var first = bounds.first;
+        final bounds = _streamBounds(event.chunks);
+        var first = bounds?.first;
         final attempt = attemptFirstToken.remove(step);
         if (attempt != null && (first == null || attempt.isBefore(first))) first = attempt;
         final failures = retries.remove(step) ?? const [];
@@ -1067,7 +1069,8 @@ class _TurnTracer {
             provider: message.source.provider,
             model: message.source.model,
             firstToken: first,
-            lastToken: bounds.last,
+            lastToken: bounds?.last,
+            streamTiming: bounds,
             retries: failures.length,
             retryFailures: List.unmodifiable(failures.where((f) => f.isNotEmpty)),
             hasText: message.text.trim().isNotEmpty,
@@ -1212,37 +1215,18 @@ class _TurnTracer {
   }
 }
 
-/// First and last token times of a stored assistant stream (the compact
-/// `AssistantStreamRecord[]` of `assistant/message` / `assistant/attempt`),
-/// without expanding every chunk.
-({DateTime? first, DateTime? last}) _streamBounds(Object? records) {
-  int? first;
-  int? last;
-  void see(int time) {
-    if (first == null || time < first!) first = time;
-    if (last == null || time > last!) last = time;
-  }
-
-  for (final record in asListOrEmpty(records)) {
-    final map = asMapOrEmpty(record);
-    switch (asString(map['type'])) {
-      case 'chunk':
-        final type = asString(asMapOrEmpty(map['chunk'])['type']);
-        if (type == 'text-delta' || type == 'reasoning-delta' || type == 'tool-call-delta') {
-          final time = asInt(map['time']);
-          if (time != null) see(time);
-        }
-      case 'text-chunks' || 'reasoning-chunks' || 'tool-call-chunks':
-        final time0 = asInt(map['time0']);
-        if (time0 == null) break;
-        see(time0);
-        var time = time0;
-        for (final dt in asListOrEmpty(map['dt'])) {
-          time += asInt(dt) ?? 0;
-        }
-        see(time);
-    }
-  }
-  DateTime? at(int? ms) => ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
-  return (first: at(first), last: at(last));
+// This full rebuild intentionally expands every compact record, independently
+// of the single-pass timing collector in the incremental transcript.
+({int chunks, DateTime first, DateTime last, DateTime? firstText})? _streamBounds(List<TimedChunk> stream) {
+  final tokens = stream.where((event) => switch (event.chunk) {
+    TextDeltaChunk(:final text) || ReasoningDeltaChunk(:final text) => text.isNotEmpty,
+    ToolCallDeltaChunk(:final name, :final argumentsDelta) => name != null || argumentsDelta.isNotEmpty,
+    _ => false,
+  }).toList();
+  if (tokens.isEmpty) return null;
+  final text = tokens.where((event) => switch (event.chunk) {
+    TextDeltaChunk(:final text) => text.trim().isNotEmpty,
+    _ => false,
+  });
+  return (chunks: tokens.length, first: tokens.first.time, last: tokens.last.time, firstText: text.firstOrNull?.time);
 }

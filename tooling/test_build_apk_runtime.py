@@ -67,7 +67,11 @@ apk.write_bytes(b'fake APK: shell flow only')
 ''')
         flutter.chmod(0o755)
         aapt = tools / "aapt2"
-        aapt.write_text(f"#!{sys.executable}\n" + '''print("package: name='fixture' versionCode='10251234' versionName='1.0.0'")
+        aapt.write_text(f"#!{sys.executable}\n" + '''import os,sys
+if "xmltree" in sys.argv:
+    print(os.environ.get("RUNTIME_GATE_CHAT_PERMISSION", "android.permission.INTERNET"))
+else:
+    print("package: name='fixture.chat' versionCode='10251234' versionName='1.0.0'")
 ''')
         aapt.chmod(0o755)
         self.env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
@@ -80,6 +84,34 @@ apk.write_bytes(b'fake APK: shell flow only')
                                *(["--keep-daemon"] if keep_daemon else []),
                                "--build-name", "1.0.0", "-n", "10251234", *args],
                               env=self.env, capture_output=True, text=True, timeout=15)
+
+    def test_signed_release_checks_final_apk_without_changing_local_builds(self):
+        self.make_bundle("arm64", 2)
+        calls = self.root / "signature-checks"
+        verifier = self.root / "bin/apksigner"
+        verifier.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+assert sys.argv[1] == "verify" and Path(sys.argv[-1]).is_file()
+Path({str(calls)!r}).write_text(" ".join([*sys.argv[1:-1], Path(sys.argv[-1]).name]))
+sys.exit(int(os.environ.get("VERIFY_EXIT", "0")))
+""")
+        verifier.chmod(0o755)
+        self.env["VERIFY_EXIT"] = "1"
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertFalse(calls.exists())
+
+        key = self.root / "app/android/key.properties"
+        key.parent.mkdir(exist_ok=True)
+        key.write_text("keyAlias=fixture\n")
+        self.assertEqual(self.run_script("--debug").returncode, 0)
+        self.assertFalse(calls.exists())
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signature", result.stderr)
+        self.assertEqual(calls.read_text(), "verify --min-sdk-version 21 app-arm64-release.apk")
+        self.env["VERIFY_EXIT"] = "0"
+        self.assertEqual(self.run_script().returncode, 0)
 
     def test_release_places_and_checks_the_companion_pack(self):
         self.make_bundle("arm64", 2)
@@ -186,6 +218,36 @@ apk.write_bytes(b'fake APK: shell flow only')
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)
         self.assertEqual(self.calls(), [], "preflight must finish before any Flutter build")
+
+    def test_remote_only_both_flavors_need_no_local_runtime_or_helpers(self):
+        self.env.update(TAWCROOT_EXIT="1", ROOT_PTY_EXIT="1")
+        result = self.run_script("--remote-only", "-f", "all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 2)
+        for args in self.calls():
+            self.assertIn("--dart-define=DSH_REMOTE_ONLY=true", args)
+            self.assertNotIn("--dart-define=DSH_REMOTE_CHAT=true", args)
+
+    def test_remote_chat_is_opt_in_and_skips_local_binaries_on_both_abis(self):
+        self.env.update(TAWCROOT_EXIT="1", ROOT_PTY_EXIT="1")
+        result = self.run_script("--remote-chat", "-f", "all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 2)
+        for args in self.calls():
+            self.assertIn("--dart-define=DSH_REMOTE_ONLY=true", args)
+            self.assertIn("--dart-define=DSH_REMOTE_CHAT=true", args)
+
+    def test_remote_only_environment_matches_option(self):
+        self.env["DSH_REMOTE_ONLY"] = "1"
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--dart-define=DSH_REMOTE_ONLY=true", self.calls()[0])
+
+    def test_remote_chat_checks_the_merged_manifest(self):
+        self.env["RUNTIME_GATE_CHAT_PERMISSION"] = "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+        result = self.run_script("--remote-chat")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected device access", result.stderr)
 
     def test_release_missing_runtime_blocks_each_flavor(self):
         for flavor in ("arm64", "x64", "all"):

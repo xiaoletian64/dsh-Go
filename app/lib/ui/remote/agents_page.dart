@@ -13,10 +13,9 @@
 //   │      2.1.346 · API Key · DeepSeek                    │
 //   │ [◎]  Codex                                       ◐ › │
 //   │      0.177.4 · 还没登录                              │
-//   │ [A]  Antigravity                              [安装] │
-//   ╰      未安装                                          ╯
+//   ╰                                                       ╯
 //     更多 Agent
-//   ╭ [O]  OpenCode                                      › ╮
+//   ╭ [↓]  未安装                                      2 ⌄ ╮
 //   ╰ [⚙]  自定义 Agent                                  › ╯
 // ```
 
@@ -25,7 +24,9 @@ import 'dart:async';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../desktop/desktop_next.dart';
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart';
 import '../../feel/feel.dart';
@@ -55,6 +56,7 @@ import 'agent_host_card.dart';
 import 'agent_live_card.dart';
 import 'agent_scan_widgets.dart';
 import 'agent_settings_page.dart';
+import 'direct_host_form.dart' show connectDesktopNext;
 import 'model_channels_page.dart';
 import 'agent_sign_in_page.dart' show AgentRowSpinner, agentSignInSummary;
 
@@ -71,9 +73,27 @@ class AgentsPage extends ConsumerStatefulWidget {
 }
 
 class _AgentsPageState extends ConsumerState<AgentsPage> {
+  static const _expandedKey = 'agents.showUninstalled';
+  bool? _showUninstalled;
+
+  Future<void> _restoreExpansion() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted && _showUninstalled == null && prefs.getBool(_expandedKey) == true) {
+      setState(() => _showUninstalled = true);
+    }
+  }
+
+  Future<void> _toggleUninstalled() async {
+    final show = _showUninstalled != true;
+    setState(() => _showUninstalled = show);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_expandedKey, show);
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_restoreExpansion());
     Future.microtask(() {
       if (mounted) unawaited(ref.read(agentBackendsScanProvider.notifier).maybeRefresh());
     });
@@ -88,6 +108,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final backends = snapshot.value?.backends;
     final host = ref.watch(activeHostProvider);
     final hostView = ref.watch(agentHostProvider(host));
+    final next = host.isThisComputer && ref.watch(desktopNextFoundProvider).value == true
+        ? ListPageRow(
+            key: const ValueKey('agents-connect-next'),
+            leading: const AgentMark.dsh(),
+            title: desktopNextName,
+            subtitle: l10n.remoteDirectAdd,
+            onTap: () => unawaited(connectDesktopNext(context, ref)),
+          )
+        : null;
     // A computer where agents are off, being set up, or could not be: the switch says it.
     if (connection != null &&
         hostView.supported &&
@@ -95,7 +124,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       return AppPage.list(
         title: l10n.agentsTitle,
         subtitle: Text(connection.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-        children: [AgentHostCard(host: host)],
+        children: [
+          if (next != null) ListPageCard(children: [next]),
+          AgentHostCard(host: host),
+        ],
       );
     }
     if (connection == null || backends == null) {
@@ -103,6 +135,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         title: l10n.agentsTitle,
         actions: [if (connection != null) const AgentRescanAction(buttonKey: ValueKey('agents-rescan'))],
         children: [
+          if (next != null) ListPageCard(children: [next]),
           if (connection == null)
             const FeatureOffline()
           else if (snapshot.isLoading)
@@ -141,25 +174,35 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       );
     }
 
-    final choice = ref.watch(agentBackendChoiceProvider);
+    final choice = ref.watch(agentEngineChoiceProvider);
     final installs = ref.watch(agentInstallsProvider);
     final hasNativeDsh = ref.watch(activeHostHasNativeDshProvider);
-    final acpDshInstalled = backends.any((b) => b.id == acpDshBackendId && b.installed);
-    final showNativeDsh = hasNativeDsh || !acpDshInstalled;
-    final visibleBackends = [
-      for (final b in backends)
-        if (!showNativeDsh || b.id != acpDshBackendId) b,
-    ];
-    // The host sheet's split: the native adapters and agy first, other ACP
-    // agents with them once installed or detected on disk.
-    final main = [
-      for (final b in visibleBackends)
-        if (!b.acp || b.id == 'acp:agy' || b.installed || b.cliFound || b.id == choice) b,
-    ];
-    final more = [
-      for (final b in visibleBackends)
-        if (!main.contains(b)) b,
-    ];
+    final fallback = dshFallback(backends, hasNativeDsh: hasNativeDsh);
+    final showNativeDsh = fallback == null;
+    // Only fold unused built-ins. Keep custom entries and anything the
+    // user may need to fix, finish installing or switch away from in view.
+    final main = <AgentBackendInfo>[];
+    final more = <AgentBackendInfo>[];
+    final uninstalled = <AgentBackendInfo>[];
+    for (final backend in backends) {
+      final id = backend.id;
+      if (isDshBackend(id) && id != fallback) continue;
+      if (backend.installed || backend.cliFound || id == choice || installs.containsKey(id)) {
+        main.add(backend);
+      } else if (backend.isNotInstalled &&
+          !backend.stale &&
+          !backend.hasWslMatches &&
+          backend.overridePath == null &&
+          backend.diagnostic == null &&
+          !id.startsWith('acp:custom-')) {
+        uninstalled.add(backend);
+      } else if (!backend.acp || id == 'acp:agy') {
+        main.add(backend);
+      } else {
+        more.add(backend);
+      }
+    }
+    final expanded = _showUninstalled ?? false;
     final ready = main.where((b) => agentBackendStatus(l10n, b).$1 == StatusTone.ok).length;
     void push(Route<void> route) => unawaited(Navigator.of(context).push(route));
     Future<void> useEngine(String? backendId) async {
@@ -312,6 +355,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               },
               onTap: () => push(ModelChannelsPage.route()),
             ),
+            ?next,
             const StartupAgentRow(),
           ],
         ),
@@ -361,6 +405,21 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
           title: l10n.agentBackendMore,
           children: [
             for (final backend in more) row(backend),
+            if (uninstalled.isNotEmpty) ...[
+              Semantics(
+                expanded: expanded,
+                child: ListPageRow(
+                  key: const ValueKey('agents-uninstalled'),
+                  leading: const AgentMark.icon(AppIcons.download),
+                  title: l10n.agentBackendNotInstalled,
+                  meta: '${uninstalled.length}',
+                  trailing: Icon(expanded ? AppIcons.collapse : AppIcons.expand, size: 18, color: colors.textTertiary),
+                  onTap: _toggleUninstalled,
+                ),
+              ),
+              if (expanded)
+                for (final backend in uninstalled) row(backend),
+            ],
             ListPageRow(
               leading: const AgentMark.icon(AppIcons.configure),
               title: l10n.agentCustomTitle,
@@ -455,7 +514,7 @@ Future<void> showStartupAgentSheet(BuildContext context, WidgetRef ref) async {
   final byId = <String, ({String id, String label, String? subtitle, StatusTone? tone})>{};
   for (final b in liveBackends) {
     if (!b.installed) continue;
-    if (showNativeDsh && b.id == acpDshBackendId && current != b.id) continue;
+    if (b.id == nativeDshBackendId || (showNativeDsh && b.id == acpDshBackendId && current != b.id)) continue;
     final (tone, state) = agentBackendStatus(l10n, b);
     final signIn = agentSignInSummary(l10n, b);
     final detail = [
@@ -466,7 +525,7 @@ Future<void> showStartupAgentSheet(BuildContext context, WidgetRef ref) async {
   }
   for (final a in known) {
     if (byId.containsKey(a.id)) continue;
-    if (showNativeDsh && a.id == acpDshBackendId && current != a.id) continue;
+    if (a.id == nativeDshBackendId || (showNativeDsh && a.id == acpDshBackendId && current != a.id)) continue;
     byId[a.id] = (id: a.id, label: a.label, subtitle: null, tone: a.signInMissing ? StatusTone.warn : null);
   }
   if (current != null && current != dshStartupAgentId && !byId.containsKey(current)) {

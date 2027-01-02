@@ -32,6 +32,11 @@ class CompanionScreenObserver {
   static const _channel = MethodChannel('dsh/phone');
   static const _events = EventChannel('dsh/companion_screen/state');
   final state = ValueNotifier<Map<String, Object?>>(const {'enabled': false});
+
+  // Settings can explain a skipped read without persisting a window or app identity.
+  final _captureIssue = ValueNotifier<String?>(null);
+  ValueListenable<String?> get captureIssue => _captureIssue;
+
   final _pace = CompanionScreenPace();
   CompanionScreenHistoryScope? _quipHistoryScope;
   late final void Function(String) _userCallback;
@@ -50,6 +55,7 @@ class CompanionScreenObserver {
   /// Publishes the state again when a 先别吵 runs out, for what shows "quiet until".
   Timer? _muteEnd;
   bool _active = false;
+  Future<void>? _registering;
   bool _disposed = false;
   bool _sampling = false;
   bool _validating = false;
@@ -90,15 +96,26 @@ class CompanionScreenObserver {
         _cancel();
       },
     );
-    unawaited(
-      _channel
-          .invokeMethod<Object?>('companionScreenState', const {'op': 'resident', 'active': true})
-          .then(_stateReply())
-          .catchError((Object error) {
-            _cancel();
-          }),
-    );
+    unawaited(_registerResident());
     _schedule();
+  }
+
+  Future<void> _registerResident() {
+    if (_registering case final pending?) return pending;
+    final accept = _stateReply();
+    late final Future<void> request;
+    request = _channel
+        .invokeMethod<Object?>('companionScreenState', const {'op': 'resident', 'active': true})
+        .then((raw) {
+          if (_registering == request) accept(raw);
+        })
+        .catchError((Object error) {
+          if (_registering == request) _cancel();
+        })
+        .whenComplete(() {
+          if (_registering == request) _registering = null;
+        });
+    return _registering = request;
   }
 
   /// The resident owner forwards actual system low-battery/power-save state.
@@ -117,6 +134,7 @@ class CompanionScreenObserver {
     if (_disposed || _interactive == value) return;
     _interactive = value;
     if (value == true) _inactive = false;
+    if (value == false) _captureIssue.value = null;
     _schedule();
   }
 
@@ -155,6 +173,7 @@ class CompanionScreenObserver {
 
   void stop() {
     _active = false;
+    _registering = null;
     _inactive = false;
     _timer?.cancel();
     _timer = null;
@@ -181,6 +200,7 @@ class CompanionScreenObserver {
     if (agent.onScreenVisionResult == _visionCallback) agent.onScreenVisionResult = null;
     if (agent.onScreenRouteChanged == _routeCallback) agent.onScreenRouteChanged = null;
     if (agent.onScreenCancelled == _cancelCallback) agent.onScreenCancelled = null;
+    _captureIssue.dispose();
     state.dispose();
   }
 
@@ -188,6 +208,21 @@ class CompanionScreenObserver {
     if (_disposed) return;
     try {
       await _readState();
+      if (_disposed) return;
+      // A cold start can race native plugin registration. Recover on a
+      // settings refresh only when watching is already enabled and permitted.
+      final snapshot = state.value;
+      final canRead =
+          snapshot['accessibility'] == true ||
+          (snapshot['projection_active'] == true && snapshot['usage_access'] != false);
+      if (_active &&
+          _interactive != false &&
+          !_muted &&
+          snapshot['enabled'] == true &&
+          snapshot['resident_active'] == false &&
+          canRead) {
+        await _registerResident();
+      }
       await _refreshVision();
     } on Object {
       if (!_disposed) _cancel();
@@ -202,11 +237,18 @@ class CompanionScreenObserver {
     List<String>? excludedPackages,
     int? seriousPerHour,
     bool? visionEnabled,
+    bool? visionDetail,
     Map<String, Object?>? visionSelection,
     String? visionHost,
   }) async {
     if (_disposed) return;
-    if (enabled == false || visionEnabled != null || visionSelection != null || visionHost != null) _cancel();
+    if (enabled == false ||
+        visionEnabled != null ||
+        visionDetail != null ||
+        visionSelection != null ||
+        visionHost != null) {
+      _cancel();
+    }
     final enabledCommand = enabled == null ? null : ++_enabledCommand;
     // Turning watching back on after a pause also ends native quiet.
     final muteCommand = enabled == true ? ++_muteCommand : null;
@@ -217,6 +259,7 @@ class CompanionScreenObserver {
       'excluded_packages': ?excludedPackages,
       'serious_per_hour': ?seriousPerHour,
       'vision_enabled': ?visionEnabled,
+      'vision_detail': ?visionDetail,
       'vision_selection': ?visionSelection,
       'vision_host': ?visionHost,
     }, enabledCommand: enabledCommand, muteCommand: muteCommand, resume: enabled == true);
@@ -314,11 +357,13 @@ class CompanionScreenObserver {
       _inactive = false;
     }
     if (next['generation'] != state.value['generation'] ||
+        (state.value['resident_active'] == true && next['resident_active'] == false) ||
         next['enabled'] != true ||
         (next['muted_until_ms'] as num? ?? 0) > DateTime.now().millisecondsSinceEpoch) {
       _cancel();
     }
     final visionChanged = next['vision_enabled'] != state.value['vision_enabled'] ||
+        next['vision_detail'] != state.value['vision_detail'] ||
         next['vision_host'] != state.value['vision_host'] ||
         !mapEquals(
           ModelSelection.fromJson(next['vision_selection'])?.toJson(),
@@ -397,6 +442,7 @@ class CompanionScreenObserver {
   // This callback only drops the sample; it never cancels the Agent again.
   void _retireSample() {
     _generation++;
+    _captureIssue.value = null;
     _sampling = false;
     _validating = false;
     _inFlightSample = null;
@@ -679,12 +725,24 @@ class CompanionScreenObserver {
       final vision = await _refreshVision(onPrepared: () => preparedVision = true);
       if (preparedVision && (await isPresenting?.call() ?? false)) return;
       if (!_enabled || generation != _generation || agent.running || (vision != null && !vision.isCurrent())) return;
+      final limits = vision?.available == true ? vision!.limits : null;
       final sample = await _channel.invokeMapMethod<String, Object?>(
         'companionScreenSample',
-        vision?.available == true ? {'image': true, 'generation': state.value['generation']} : null,
+        limits == null
+            ? null
+            : {
+                'image': true,
+                'generation': state.value['generation'],
+                if (limits.maxSide != CompanionImageLimits.standard.maxSide) 'max_side': limits.maxSide,
+                if (limits.maxBytes != CompanionImageLimits.standard.maxBytes) 'max_bytes': limits.maxBytes,
+              },
       );
       if (!_enabled || generation != _generation) return;
       final status = sample?['status'];
+      _captureIssue.value = _interactive != false && status is String &&
+              const {'protected', 'phone_busy', 'ocr_unavailable'}.contains(status)
+          ? status
+          : null;
       // A known-inactive probe asks for text only. Native checks its live gate
       // before and after capture; a non-inactive reply restores normal ticks.
       // A missing reply is not evidence of recovery.
@@ -713,7 +771,9 @@ class CompanionScreenObserver {
       sampledToken = token;
       sampledPackage = app;
       _inFlightSample = token;
-      final image = vision?.available == true ? CompanionScreenImage.fromNative(sample['image']) : null;
+      final image = limits != null && vision?.available == true
+          ? CompanionScreenImage.fromNative(sample['image'], limits: limits)
+          : null;
       final context = <String, Object?>{
         'type': 'screen_observation',
         'frequency': _pace.frequency,

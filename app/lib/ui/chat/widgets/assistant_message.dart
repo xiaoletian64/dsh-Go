@@ -10,19 +10,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../desktop/platform.dart';
 import '../../../l10n/l10n.dart';
+import '../../../performance/performance_state.dart';
 import '../../../performance/refresh_rate.dart';
 import '../../../speech/read_aloud.dart';
 import '../../../state/chat_state.dart';
+import '../../../state/settings_state.dart';
 import '../../../ui_config/ui_config.dart' show UiHideItem, uiHiddenProvider;
 import '../../speech/speech_ui.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/typing_indicator.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../assistant_text.dart';
 import '../dsh_ui/dsh_ui.dart';
 import '../../plugins/native/message_plugin_menu.dart';
+import '../../plugins/native/native_taps.dart' show NativeComposerScope;
+import '../../share/share_content.dart' show shareSegments;
 import '../../share/share_entry.dart' show shareReply;
 import '../render/markdown_body.dart';
+import 'foldable_message.dart';
 import 'message_actions.dart';
 import 'message_selection.dart';
 import 'stream_row.dart';
@@ -34,6 +40,13 @@ const _handOffOut = Duration(milliseconds: 90);
 const _handOffIn = AppMotion.quick;
 const _handOffCurve = Cubic(0.23, 1, 0.32, 1);
 const _handOffRise = 3.0;
+
+/// The device preference and the current host can each hide inline reasoning.
+final inlineThinkingHiddenProvider = Provider.autoDispose<bool>(
+  (ref) =>
+      ref.watch(settingsProvider.select((s) => s.hideInlineThinking)) ||
+      ref.watch(uiHiddenProvider(UiHideItem.reasoningDetails)),
+);
 
 /// 思考之后的第一段正文淡入。
 const _firstTextIn = Duration(milliseconds: 200);
@@ -56,6 +69,10 @@ class AssistantMessage extends StatefulWidget {
     super.key,
     required this.item,
     this.showActions = false,
+    this.expandThinking = false,
+    this.translateOnOpen,
+    this.foldAfterLines = 0,
+    this.olderPage = false,
     this.onBranch,
     this.branching = false,
     this.onRegenerate,
@@ -71,6 +88,10 @@ class AssistantMessage extends StatefulWidget {
 
   /// 是否在正文下方显示复制等操作(只给一轮里最后一条助手正文)。
   final bool showActions;
+  final bool expandThinking;
+  final TranslationTarget? translateOnOpen;
+  final int foldAfterLines;
+  final bool olderPage;
 
   /// "从这里分叉";null = 这条不是已完成一轮的最后一条回复。
   final VoidCallback? onBranch;
@@ -118,6 +139,8 @@ class _AssistantMessageState extends State<AssistantMessage> {
 
   /// 正文是思考之后才开始的:第一段淡入。
   bool _textAfterThinking = false;
+  bool _showContext = false;
+  bool _historyExpanded = false;
 
   static bool _waiting(AssistantChatItem item) =>
       item.streaming && item.text.trimRight().isEmpty && item.reasoning.trim().isEmpty;
@@ -142,6 +165,10 @@ class _AssistantMessageState extends State<AssistantMessage> {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.item;
     final item = widget.item;
+    if (old.id != item.id) {
+      _showContext = false;
+      _historyExpanded = false;
+    }
     _waited = _waited || _waiting(item);
     if (!_textAfterThinking &&
         old.streaming &&
@@ -158,11 +185,20 @@ class _AssistantMessageState extends State<AssistantMessage> {
     if (pill != null &&
         pill.reasoning == reasoning &&
         pill.active == active &&
+        pill.expandByDefault == widget.expandThinking &&
+        pill.translateOnOpen == widget.translateOnOpen &&
         pill.streaming == streaming &&
         pill.growIn == _waited) {
       return pill;
     }
-    return _thinking = ThinkingPill(reasoning: reasoning, active: active, streaming: streaming, growIn: _waited);
+    return _thinking = ThinkingPill(
+      reasoning: reasoning,
+      active: active,
+      streaming: streaming,
+      growIn: _waited,
+      expandByDefault: widget.expandThinking,
+      translateOnOpen: widget.translateOnOpen,
+    );
   }
 
   /// 同一段文字只建一次 Markdown 子树:列表每 32ms 重建一次时,
@@ -206,18 +242,20 @@ class _AssistantMessageState extends State<AssistantMessage> {
     if (!_hasProviderScope(context)) return _buildContent(context, hideReasoning: false);
     return Consumer(
       builder: (context, ref, _) =>
-          _buildContent(context, hideReasoning: ref.watch(uiHiddenProvider(UiHideItem.reasoningDetails))),
+          _buildContent(context, ref: ref, hideReasoning: ref.watch(inlineThinkingHiddenProvider)),
     );
   }
 
-  Widget _buildContent(BuildContext context, {required bool hideReasoning}) {
+  Widget _buildContent(BuildContext context, {WidgetRef? ref, required bool hideReasoning}) {
     final l10n = context.l10n;
     final item = widget.item;
-    final text = item.text.trimRight();
-    final reasoning = hideReasoning ? '' : item.reasoning.trim();
+    final parts = AssistantText(item.text, reasoning: item.reasoning, streaming: item.streaming);
+    final text = _showContext ? parts.original : parts.body;
+    final display = !item.streaming && text == AssistantText.strayClosers ? l10n.chatIncompleteToolCall : text;
+    final reasoning = hideReasoning ? '' : parts.reasoning;
     final streaming = item.streaming;
 
-    if (text.isEmpty && reasoning.isEmpty) {
+    if (text.isEmpty && reasoning.isEmpty && !parts.hasContext) {
       if (streaming) {
         _waited = true;
         return _HandOff(
@@ -235,6 +273,15 @@ class _AssistantMessageState extends State<AssistantMessage> {
 
     final textAfterThinking = _textAfterThinking && reasoning.isNotEmpty;
     final actions = widget.showActions && !streaming && text.isNotEmpty;
+    // Clipping a Markdown table still lays out every cell. Mount the full
+    // tree only on request for large replies fetched while scrolling back.
+    final preview =
+        widget.olderPage &&
+        !streaming &&
+        !_showContext &&
+        display.length >= 4096 &&
+        ref != null &&
+        ref.watch(performanceDefaultsProvider.select((p) => p.lightweight));
     final reply = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -247,21 +294,44 @@ class _AssistantMessageState extends State<AssistantMessage> {
         if (text.isNotEmpty)
           _wrapAssistantBody(
             context,
+            ref,
             MessageSelection(
               text: text,
               onQuote: widget.onQuote,
               onMore: () => _menu(text),
               onTap: widget.onTap,
               live: streaming,
-              extraActions: (selected, clearSelection) => nativeSelectionToolbarItems(
-                context,
-                resolveMessageId: (ref, sessionId) =>
-                    ref.read(chatProvider(sessionId).notifier).replyMessageId(widget.item),
-                selected: selected,
-                clearSelection: clearSelection,
-              ),
-              child: textAfterThinking ? _FirstTextIn(child: _markdown(text, streaming)) : _markdown(text, streaming),
+              extraActions: (selected, clearSelection) {
+                final insert = _draftInsertion(clearSelection);
+                return [
+                  if (insert != null)
+                    ContextMenuButtonItem(label: l10n.chatInsertInDraft, onPressed: () => insert(selected)),
+                  ...nativeSelectionToolbarItems(
+                    context,
+                    resolveMessageId: (ref, sessionId) =>
+                        ref.read(chatProvider(sessionId).notifier).replyMessageId(widget.item),
+                    selected: selected,
+                    clearSelection: clearSelection,
+                  ),
+                ];
+              },
+              child: preview && !_historyExpanded
+                  ? _historyPreview(display)
+                  : textAfterThinking
+                  ? _FirstTextIn(child: _markdown(display, streaming))
+                  : _markdown(display, streaming),
             ),
+            preview: preview,
+          ),
+        if (preview)
+          TextButton(
+            onPressed: () => setState(() => _historyExpanded = !_historyExpanded),
+            child: Text(_historyExpanded ? l10n.commonCollapse : l10n.chatTimelineReadMore),
+          ),
+        if (parts.hasContext)
+          TextButton(
+            onPressed: () => setState(() => _showContext = !_showContext),
+            child: Text(_showContext ? l10n.commonCollapse : l10n.chatContextExcerpt),
           ),
         if (item.interrupted) const _InterruptedMark(),
         ?widget.stamp,
@@ -273,20 +343,32 @@ class _AssistantMessageState extends State<AssistantMessage> {
           curve: AppMotion.std,
           child: actions
               ? Consumer(
-                  builder: (context, ref, _) => ReplyActionRow(
-                    // Copy / share carry a one-line summary of each visual
-                    // reply, never its raw JSON.
-                    text: () => dshUiPlainText(text),
-                    onBranch: widget.onBranch,
-                    branching: widget.branching,
-                    onShare: () => shareReply(context, widget.item),
-                    onReadAloud: isDesktop ? null : () => readAloudReply(context, widget.item.key, dshUiPlainText(text)),
-                    reading: ref.watch(readAloudProvider.select((s) => s.phaseOf(widget.item.key))),
-                    onRegenerate: widget.onRegenerate,
-                    regenerating: widget.regenerating,
-                    onMore: () => _menu(text),
-                    trailing: widget.footnote,
-                  ),
+                  builder: (context, ref, _) {
+                    final id = widget.item.key;
+                    final reading = ref.watch(readAloudProvider.select((s) => s.id == id ? s : const ReadAloudState()));
+                    final (hideFork, hideRegenerate) = ref.watch(
+                      settingsProvider.select((s) => (s.hideReplyFork, s.hideReplyRegenerate)),
+                    );
+                    return ReplyActionRow(
+                      // Copy / share carry a one-line summary of each visual
+                      // reply, never its raw JSON.
+                      text: () => dshUiPlainText(text),
+                      onBranch: hideFork ? null : widget.onBranch,
+                      branching: widget.branching,
+                      onShare: () => shareReply(context, widget.item),
+                      onReadAloud: isDesktop
+                          ? null
+                          : () => readAloudReply(context, id, dshUiPlainText(text), pausable: true),
+                      reading: reading.phase,
+                      onPauseReading: reading.canPause
+                          ? () => ref.read(readAloudProvider.notifier).togglePause(id)
+                          : null,
+                      onRegenerate: hideRegenerate ? null : widget.onRegenerate,
+                      regenerating: widget.regenerating,
+                      onMore: () => _menu(text),
+                      trailing: widget.footnote,
+                    );
+                  },
                 )
               : const SizedBox.shrink(),
         ),
@@ -304,12 +386,29 @@ class _AssistantMessageState extends State<AssistantMessage> {
     return _waited ? _HandOff(waiting: false, child: message) : message;
   }
 
-  Widget _wrapAssistantBody(BuildContext context, Widget child) {
+  Widget _historyPreview(String display) {
+    final theme = DshThemeStyle.of(context);
+    final style = AppType.chatBody(context, color: theme.onAssistantBubble ?? Theme.of(context).colorScheme.onSurface);
+    return Text(
+      menuPreview(dshUiPlainText(display).characters.take(640).toString()),
+      style: theme.components.useReadingFontForReply ? theme.readingTextStyle(style) : style,
+      maxLines: widget.foldAfterLines > 0 ? widget.foldAfterLines : 6,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+
+  Widget _wrapAssistantBody(BuildContext context, WidgetRef? ref, Widget child, {required bool preview}) {
+    if (!preview && !_showContext && widget.foldAfterLines > 0 && widget.showActions && !widget.item.streaming) {
+      child = FoldableMessage(key: ValueKey(widget.item.id), lines: widget.foldAfterLines, child: child);
+    }
     final themeStyle = DshThemeStyle.of(context);
-    if (themeStyle.pack == null) return child;
+    final style = themeStyle.pack == null
+        ? ref?.watch(settingsProvider.select((s) => s.assistantStyle)) ?? ThemeAssistantStyle.plain
+        : themeStyle.components.assistantStyle;
+    if (themeStyle.pack == null && style == ThemeAssistantStyle.plain) return child;
     final scheme = Theme.of(context).colorScheme;
     final rule = themeStyle.rule ?? scheme.primary.withValues(alpha: 0.65);
-    final Widget body = switch (themeStyle.components.assistantStyle) {
+    final Widget body = switch (style) {
       ThemeAssistantStyle.plain => child,
       // Full width: a short reply's card is as wide as a long one's.
       ThemeAssistantStyle.card => SizedBox(
@@ -380,9 +479,34 @@ class _AssistantMessageState extends State<AssistantMessage> {
         ),
       ),
     };
-    final tag = themeRoleTag(context, themeStyle, user: false);
+    final tag = themeRoleTag(
+      context,
+      themeStyle,
+      user: false,
+      avatarSize: themeStyle.components.assistantAvatar == null
+          ? AssistantAvatarSize.standard
+          : ref?.watch(settingsProvider.select((s) => s.assistantAvatarSize)) ?? AssistantAvatarSize.standard,
+    );
     if (tag == null) return body;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [tag, body]);
+  }
+
+  /// Both the selection toolbar and the reply menu can outlive their draft.
+  ValueChanged<String>? _draftInsertion([VoidCallback? clearSelection]) {
+    final composer = widget.onQuote == null ? null : NativeComposerScope.maybeOf(context);
+    final sessionId = composer?.sessionId;
+    if (composer == null || sessionId == null) return null;
+    final owner = composer.draftOwner;
+    return (text) {
+      if (!mounted ||
+          widget.onQuote == null ||
+          composer.sessionId != sessionId ||
+          !identical(owner, composer.draftOwner)) {
+        return;
+      }
+      clearSelection?.call();
+      composer.insert(text);
+    };
   }
 
   Future<void> _menu(String markdown) async {
@@ -390,11 +514,21 @@ class _AssistantMessageState extends State<AssistantMessage> {
     final onBranch = widget.onBranch;
     final onRegenerate = widget.onRegenerate;
     final onQuote = widget.onQuote;
+    final insert = widget.item.streaming || widget.item.interrupted ? null : _draftInsertion();
+    final options = insert == null ? const <String>[] : _replyOptions(text);
     final action = await showMessageMenu(
       context,
       text: text,
-      // Plugins' items for this reply, under each plugin's name.
-      extra: nativeMessageMenuGroups(context, widget.item, text: markdown),
+      extra: [
+        ...nativeMessageMenuGroups(context, widget.item, text: markdown),
+        if (insert != null && options.isNotEmpty)
+          MenuGroup(
+            title: context.l10n.chatInsertInDraft,
+            items: [
+              for (final option in options) MenuItem(icon: AppIcons.add, label: option, onTap: () => insert(option)),
+            ],
+          ),
+      ],
       actions: [
         MessageAction.copy,
         MessageAction.selectText,
@@ -417,17 +551,33 @@ class _AssistantMessageState extends State<AssistantMessage> {
       case MessageAction.share:
         await shareReply(context, widget.item);
       case MessageAction.readAloud:
-        readAloudReply(context, widget.item.key, text);
+        readAloudReply(context, widget.item.key, text, pausable: true);
       case MessageAction.secondLook:
         widget.onSecondLook?.call();
       case MessageAction.regenerate:
         onRegenerate?.call();
       case MessageAction.branch:
         onBranch?.call();
-      case MessageAction.edit:
+      case MessageAction.edit || MessageAction.branchBefore:
         break;
     }
   }
+}
+
+/// Only inspect a completed reply when its menu opens. The same Markdown
+/// split as sharing keeps fenced code (including open fences) out of the list.
+List<String> _replyOptions(String text) {
+  final last = shareSegments(text).lastOrNull;
+  if (last == null || last.code || last.isImages) return const [];
+  final item = RegExp(r'^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+(\S.*)$');
+  final options = <String>[];
+  for (final line in last.text.split('\n').reversed) {
+    if (line.isEmpty) continue;
+    final match = item.firstMatch(line.trimRight());
+    if (match == null) break;
+    options.add(match[1]!);
+  }
+  return options.length < 2 ? const [] : options.reversed.toList();
 }
 
 bool _hasProviderScope(BuildContext context) {

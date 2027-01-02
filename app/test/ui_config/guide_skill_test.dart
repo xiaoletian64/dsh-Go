@@ -180,8 +180,9 @@ void main() {
     for (final lang in ['zh', 'en']) {
       test('no $lang page names a row only Android has as if it were on screen', () {
         final l10n = lookupL10n(Locale(lang));
-        // 系统操作 has a row called this too.
-        final shared = {l10n.systemActionsConfirmTitle};
+        // System actions and the Linux environment have rows with these titles too.
+        final shared = {l10n.systemActionsConfirmTitle, l10n.linuxProxyTitle};
+        expect(harmony.files['$lang/03-engine-hosts.md'], contains('**${l10n.linuxProxyTitle}**'));
         final absent = {
           for (final spot in SettingsIndex.spots)
             if (SettingsIndex.androidOnly(spot)) spot.title(l10n),

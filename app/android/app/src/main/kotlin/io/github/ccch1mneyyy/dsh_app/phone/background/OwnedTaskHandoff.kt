@@ -12,6 +12,13 @@ internal data class BackgroundTaskHandoff(val state: HandoffMoveState, val packa
 internal class OwnedTaskHandoff {
     data class Root(val id: Int, val user: Int, val packageName: String, val token: Any)
     companion object {
+        /** Some displays report no focused task. Never infer a top task among multiple roots. */
+        fun <T : Any> source(rows: List<T>, focused: (T) -> Boolean, visible: (T) -> Boolean,
+                             matchesTop: (T) -> Boolean): T? {
+            rows.singleOrNull(focused)?.let { return it.takeIf(visible) }
+            return rows.singleOrNull()?.takeIf { visible(it) && matchesTop(it) }
+        }
+
         fun isSingleLeaf(task: Int, user: Int, childIds: IntArray?, childUsers: IntArray?): Boolean =
             childIds?.singleOrNull() == task && childUsers?.singleOrNull() == user
     }

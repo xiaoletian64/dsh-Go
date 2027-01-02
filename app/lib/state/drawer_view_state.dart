@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
+import 'agent_backend_state.dart' show activeAgentBackendProvider;
 import 'bots_state.dart';
 import 'hosts_state.dart';
 import 'read_list_cache.dart';
@@ -26,7 +27,12 @@ import 'session_attention_state.dart';
 import 'session_created_state.dart';
 import 'session_list_snapshot.dart';
 import 'sessions_state.dart';
+import 'workspace_tree.dart';
 import 'workspaces_state.dart';
+
+export 'workspace_tree.dart' show normalizeWorkspacePath;
+
+part 'drawer_workspace_filing.dart';
 
 // ── Folders ──────────────────────────────────────────────────────────────────
 
@@ -40,6 +46,8 @@ class DrawerFolder {
     this.emoji,
     this.collapsed = false,
     this.sessionIds = const [],
+    this.autoFile,
+    this.byTitle,
   });
 
   static DrawerFolder? fromJson(Object? json) {
@@ -57,6 +65,17 @@ class DrawerFolder {
       emoji: emoji is String && emoji.isNotEmpty ? emoji : null,
       collapsed: json['collapsed'] == true,
       sessionIds: ids is List ? ids.whereType<String>().toList() : const [],
+      byTitle: switch (json['byTitle']) {
+        {'prefix': String prefix, 'seen': List<Object?> seen} when prefix.trim().isNotEmpty => (
+          prefix: prefix.trim(),
+          seen: seen.whereType<String>().toSet(),
+        ),
+        _ => null,
+      },
+      autoFile: switch (json['autoFile']) {
+        {'workspace': String id, 'seen': List<Object?> seen} => (id: id, seen: seen.whereType<String>().toSet()),
+        _ => null,
+      },
     );
   }
 
@@ -72,6 +91,12 @@ class DrawerFolder {
   /// Members, most recently added first.
   final List<String> sessionIds;
 
+  /// Workspace membership at link time plus every chat already considered.
+  final ({String id, Set<String> seen})? autoFile;
+
+  /// Check existing and future titles once. Moving a match out overrides the rule.
+  final ({String prefix, Set<String> seen})? byTitle;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
@@ -79,7 +104,24 @@ class DrawerFolder {
     'emoji': ?emoji,
     if (collapsed) 'collapsed': true,
     'sessions': sessionIds,
+    if (byTitle case final rule?) 'byTitle': {'prefix': rule.prefix, 'seen': rule.seen.toList()},
+    if (autoFile case final rule?) 'autoFile': {'workspace': rule.id, 'seen': rule.seen.toList()},
   };
+
+  /// Removing a chat from a folder leaves its filing history alone. A
+  /// permanent deletion should also forget the id in both rules.
+  DrawerFolder _forgetDeleted(Set<String> ids) {
+    final workspace = autoFile;
+    final title = byTitle;
+    return copyWith(
+      sessionIds: [
+        for (final id in sessionIds)
+          if (!ids.contains(id)) id,
+      ],
+      autoFile: workspace == null ? null : () => (id: workspace.id, seen: workspace.seen.difference(ids)),
+      byTitle: title == null ? null : () => (prefix: title.prefix, seen: title.seen.difference(ids)),
+    );
+  }
 
   DrawerFolder copyWith({
     String? name,
@@ -87,6 +129,8 @@ class DrawerFolder {
     String? Function()? emoji,
     bool? collapsed,
     List<String>? sessionIds,
+    ({String id, Set<String> seen})? Function()? autoFile,
+    ({String prefix, Set<String> seen})? Function()? byTitle,
   }) => DrawerFolder(
     id: id,
     name: name ?? this.name,
@@ -94,6 +138,8 @@ class DrawerFolder {
     emoji: emoji == null ? this.emoji : emoji(),
     collapsed: collapsed ?? this.collapsed,
     sessionIds: sessionIds ?? this.sessionIds,
+    autoFile: autoFile == null ? this.autoFile : autoFile(),
+    byTitle: byTitle == null ? this.byTitle : byTitle(),
   );
 }
 
@@ -108,11 +154,20 @@ enum DrawerSort {
 
 /// The drawer's view of one host: folders in display order and the sort.
 class DrawerView {
-  const DrawerView({this.loaded = false, this.folders = const [], this.sort = DrawerSort.activity});
+  const DrawerView({
+    this.loaded = false,
+    this.folders = const [],
+    this.sort = DrawerSort.activity,
+    this.showTimes = false,
+    this.groupVersions = true,
+    this.pinnedCollapsed = false,
+    this.pinOrder = const [],
+  });
 
   factory DrawerView.fromJson(Object? json) {
     final map = json is Map ? json : const {};
     final folders = map['folders'];
+    final pins = map['pinOrder'];
     final seen = <String>{};
     return DrawerView(
       loaded: true,
@@ -121,6 +176,10 @@ class DrawerView {
           for (final raw in folders)
             if (DrawerFolder.fromJson(raw) case final f? when seen.add(f.id)) f,
       ],
+      showTimes: map['showTimes'] == true,
+      groupVersions: map['groupVersions'] != false,
+      pinnedCollapsed: map['pinnedCollapsed'] == true,
+      pinOrder: pins is List ? pins.whereType<String>().toSet().toList() : const [],
       sort: map['sort'] == 'created' ? DrawerSort.created : DrawerSort.activity,
     );
   }
@@ -128,10 +187,20 @@ class DrawerView {
   final bool loaded;
   final List<DrawerFolder> folders;
   final DrawerSort sort;
+  final bool showTimes;
+  final bool groupVersions;
+  final bool pinnedCollapsed;
+
+  /// Manual order of pinned groups on this device. The host still owns membership.
+  final List<String> pinOrder;
 
   Map<String, Object?> toJson() => {
     'folders': [for (final f in folders) f.toJson()],
     'sort': sort.name,
+    if (showTimes) 'showTimes': true,
+    if (!groupVersions) 'groupVersions': false,
+    if (pinnedCollapsed) 'pinnedCollapsed': true,
+    if (pinOrder.isNotEmpty) 'pinOrder': pinOrder,
   };
 
   DrawerFolder? byId(String? id) {
@@ -148,13 +217,27 @@ class DrawerView {
       for (final id in f.sessionIds) id: f.id,
   };
 
-  DrawerView copyWith({List<DrawerFolder>? folders, DrawerSort? sort}) =>
-      DrawerView(loaded: loaded, folders: folders ?? this.folders, sort: sort ?? this.sort);
+  DrawerView copyWith({
+    List<DrawerFolder>? folders,
+    DrawerSort? sort,
+    bool? showTimes,
+    bool? groupVersions,
+    bool? pinnedCollapsed,
+    List<String>? pinOrder,
+  }) => DrawerView(
+    loaded: loaded,
+    folders: folders ?? this.folders,
+    sort: sort ?? this.sort,
+    showTimes: showTimes ?? this.showTimes,
+    groupVersions: groupVersions ?? this.groupVersions,
+    pinnedCollapsed: pinnedCollapsed ?? this.pinnedCollapsed,
+    pinOrder: pinOrder ?? this.pinOrder,
+  );
 }
 
 /// [DrawerView] of the active host, in shared preferences.
 class DrawerViewController extends Notifier<DrawerView> {
-  String _key = '';
+  FutureOr<String> _key = '';
   Future<void> _loading = Future.value();
   int _seq = 0;
 
@@ -166,7 +249,7 @@ class DrawerViewController extends Notifier<DrawerView> {
 
   @override
   DrawerView build() {
-    final key = keyFor(ref.watch(activeHostProvider));
+    final key = hostViewKey(ref, keyFor);
     _key = key;
     _loading = _load(key);
     return const DrawerView();
@@ -175,10 +258,10 @@ class DrawerViewController extends Notifier<DrawerView> {
   /// Completes once the stored view has loaded.
   Future<void> ready() => _loading;
 
-  Future<void> _load(String key) async {
+  Future<void> _load(Future<String> key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(key);
+      final raw = prefs.getString(await key);
       if (_key != key || state.loaded) return;
       state = raw == null ? const DrawerView(loaded: true) : DrawerView.fromJson(jsonDecode(raw));
     } catch (_) {
@@ -190,14 +273,16 @@ class DrawerViewController extends Notifier<DrawerView> {
   /// Applies [change] once the stored view is in, so an early tap can't be
   /// undone by a late load.
   Future<void> _update(DrawerView Function(DrawerView view) change, {bool Function()? isCurrent}) async {
+    final loading = _loading;
+    await loading;
+    if (!identical(loading, _loading) || (isCurrent != null && !isCurrent())) return;
     final key = _key;
-    await _loading;
-    if (key != _key || (isCurrent != null && !isCurrent())) return;
     final next = change(state);
+    if (identical(next, state)) return;
     state = next;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key, jsonEncode(next.toJson()));
+      await prefs.setString(await key, jsonEncode(next.toJson()));
     } catch (_) {
       // Kept in memory for this run.
     }
@@ -249,17 +334,14 @@ class DrawerViewController extends Notifier<DrawerView> {
   /// Removes a folder (its conversations stay); returns it and where it was,
   /// for [restoreFolder].
   Future<(DrawerFolder, int)?> deleteFolder(String id, {bool Function()? isCurrent}) async {
-    final key = _key;
-    await _loading;
-    if (key != _key || (isCurrent != null && !isCurrent())) return null;
-    final index = state.folders.indexWhere((f) => f.id == id);
-    if (index < 0) return null;
-    final folder = state.folders[index];
-    await _update(
-      (view) => view.copyWith(folders: [...view.folders]..removeWhere((f) => f.id == id)),
-      isCurrent: isCurrent,
-    );
-    return (folder, index);
+    (DrawerFolder, int)? removed;
+    await _update((view) {
+      final index = view.folders.indexWhere((f) => f.id == id);
+      if (index < 0) return view;
+      removed = (view.folders[index], index);
+      return view.copyWith(folders: [...view.folders]..removeAt(index));
+    }, isCurrent: isCurrent);
+    return removed;
   }
 
   /// Puts a deleted folder back. Conversations filed elsewhere since stay
@@ -267,7 +349,11 @@ class DrawerViewController extends Notifier<DrawerView> {
   Future<void> restoreFolder(DrawerFolder folder, int index, {bool Function()? isCurrent}) => _update((view) {
     if (view.byId(folder.id) != null) return view;
     final taken = view.folderOf;
+    final reassigned = folder.autoFile != null && view.folders.any((f) => f.autoFile?.id == folder.autoFile?.id);
+    final prefixTaken = folder.byTitle != null && view.folders.any((f) => f.byTitle?.prefix == folder.byTitle?.prefix);
     final restored = folder.copyWith(
+      byTitle: prefixTaken ? () => null : null,
+      autoFile: reassigned ? () => null : null,
       sessionIds: [
         for (final id in folder.sessionIds)
           if (!taken.containsKey(id)) id,
@@ -277,20 +363,16 @@ class DrawerViewController extends Notifier<DrawerView> {
     return view.copyWith(folders: folders);
   }, isCurrent: isCurrent);
 
-  Future<void> setCollapsed(String id, bool collapsed) => _update(
+  Future<void> toggleCollapsed(String id) => setCollapsed(id, null);
+
+  Future<void> setCollapsed(String id, bool? collapsed) => _update(
     (view) => view.copyWith(
       folders: [
         for (final f in view.folders)
-          if (f.id == id) f.copyWith(collapsed: collapsed) else f,
+          if (f.id == id) f.copyWith(collapsed: collapsed ?? !f.collapsed) else f,
       ],
     ),
   );
-
-  Future<void> toggleCollapsed(String id) async {
-    await _loading;
-    final folder = state.byId(id);
-    if (folder != null) await setCollapsed(id, !folder.collapsed);
-  }
 
   /// Moves [ids] into [folderId] (null: out of any folder). Returns where
   /// each one was before, for [restoreAssignments].
@@ -299,16 +381,13 @@ class DrawerViewController extends Notifier<DrawerView> {
     String? folderId, {
     bool Function()? isCurrent,
   }) async {
-    final key = _key;
-    await _loading;
-    if (key != _key || (isCurrent != null && !isCurrent())) return const {};
-    final moving = ids.toList();
-    final before = state.folderOf;
-    final previous = {for (final id in moving) id: before[id]};
-    if (folderId != null && state.byId(folderId) == null) return const {};
-    final set = moving.toSet();
-    await _update(
-      (view) => view.copyWith(
+    Map<String, String?> previous = const {};
+    await _update((view) {
+      if (folderId != null && view.byId(folderId) == null) return view;
+      final moving = ids.toSet();
+      final before = view.folderOf;
+      previous = {for (final id in moving) id: before[id]};
+      return view.copyWith(
         folders: [
           for (final f in view.folders)
             if (f.id == folderId)
@@ -316,20 +395,19 @@ class DrawerViewController extends Notifier<DrawerView> {
                 sessionIds: [
                   ...moving,
                   for (final id in f.sessionIds)
-                    if (!set.contains(id)) id,
+                    if (!moving.contains(id)) id,
                 ],
               )
             else
-              _without(f, set),
+              _without(f, moving),
         ],
-      ),
-      isCurrent: isCurrent,
-    );
+      );
+    }, isCurrent: isCurrent);
     return previous;
   }
 
   /// Puts conversations back where [moveSessions] found them.
-  Future<void> restoreAssignments(Map<String, String?> previous) => _update((view) {
+  Future<void> restoreAssignments(Map<String, String?> previous, {bool Function()? isCurrent}) => _update((view) {
     final set = previous.keys.toSet();
     return view.copyWith(
       folders: [
@@ -344,7 +422,7 @@ class DrawerViewController extends Notifier<DrawerView> {
           ),
       ],
     );
-  });
+  }, isCurrent: isCurrent);
 
   /// Moves the folder at [oldIndex] to [newIndex] (its index once moved).
   Future<void> reorderFolders(int oldIndex, int newIndex) => _update((view) {
@@ -355,35 +433,45 @@ class DrawerViewController extends Notifier<DrawerView> {
     return view.copyWith(folders: folders);
   });
 
+  /// Freeze the displayed section on the first move. Pins from another
+  /// project, a hidden workspace or a temporary unpin keep their places.
+  Future<void> swapPins(List<String> section, int index, int other) => _update((view) {
+    final order = {...view.pinOrder, ...section}.toList();
+    final first = order.indexOf(section[index]);
+    final second = order.indexOf(section[other]);
+    order[first] = section[other];
+    order[second] = section[index];
+    return view.copyWith(pinOrder: order);
+  });
+
+  Future<void> togglePinnedCollapsed() => _update((view) => view.copyWith(pinnedCollapsed: !view.pinnedCollapsed));
+
   Future<void> setSort(DrawerSort sort) => _update((view) => view.copyWith(sort: sort));
+
+  Future<void> setGroupVersions(bool value) => _update((view) => view.copyWith(groupVersions: value));
+
+  Future<void> setShowTimes(bool value) => _update((view) => view.copyWith(showTimes: value));
 
   /// Drops only confirmed deleted members, including the last session in a
   /// folder; unlike a guessed empty inventory this is authoritative.
   Future<void> forgetSessions(Set<String> ids, {required bool Function() isCurrent}) => _update(
-    (view) => view.copyWith(folders: [for (final folder in view.folders) _without(folder, ids)]),
+    (view) => view.copyWith(
+      folders: [for (final folder in view.folders) folder._forgetDeleted(ids)],
+      pinOrder: view.pinOrder.where((id) => !ids.contains(id)).toList(),
+    ),
     isCurrent: isCurrent,
   );
 
   /// Drops members the host no longer has ([known]: every stored
   /// conversation, archived ones included, so an unarchive finds its folder).
-  Future<void> forgetMissing(Set<String> known) async {
-    await _loading;
-    final stale = state.folders.any((f) => f.sessionIds.any((id) => !known.contains(id)));
-    if (!stale) return;
-    await _update(
-      (view) => view.copyWith(
-        folders: [
-          for (final f in view.folders)
-            f.copyWith(
-              sessionIds: [
-                for (final id in f.sessionIds)
-                  if (known.contains(id)) id,
-              ],
-            ),
-        ],
-      ),
+  Future<void> forgetMissing(Set<String> known) => _update((view) {
+    final stale = view.folders.any((f) => f.sessionIds.any((id) => !known.contains(id)));
+    if (!stale && view.pinOrder.every(known.contains)) return view;
+    return view.copyWith(
+      pinOrder: view.pinOrder.where(known.contains).toList(),
+      folders: [for (final f in view.folders) f.copyWith(sessionIds: f.sessionIds.where(known.contains).toList())],
     );
-  }
+  });
 
   static String _clean(String name) {
     final trimmed = name.trim();
@@ -409,15 +497,23 @@ enum DrawerFilter {
   all,
   running,
   pending,
-  unread;
+  unread,
+  completed,
+  untitled;
 
   String get label => switch (this) {
     all => appL10n.stateDrawerAll,
     running => appL10n.commonRunning,
     pending => appL10n.stateCordisPending,
     unread => appL10n.stateDrawerUnread,
+    completed => appL10n.commonCompleted,
+    untitled => appL10n.commonUntitledChat,
   };
 }
+
+/// A title can be missing after a one-shot run or in a regular chat. The
+/// host does not distinguish these, so keep both in All until the user acts.
+bool isUntitledChat(SessionSummary s) => !s.blank && (s.title?.trim().isEmpty ?? true);
 
 class DrawerFilterController extends Notifier<DrawerFilter> {
   @override
@@ -437,13 +533,44 @@ class DrawerSelectionController extends Notifier<Set<String>?> {
   @override
   Set<String>? build() {
     ref.watch(activeHostProvider);
+    _release = null;
     return null;
   }
 
   bool get active => state != null;
 
-  /// Turns multi-select on, with [first] chosen.
-  void start([String? first]) => state = {?first};
+  void Function()? _release;
+
+  /// IDs can be reused on another client or account. Only listen while
+  /// selecting, so opening an external-agent drawer does not start DSH.
+  void start([String? first]) {
+    if (!active) {
+      if (ref.read(activeAgentBackendProvider) != null) return;
+      DshClient? client;
+      ReadListIdentity? identity;
+      // The drawer stays open across engine changes on the same Host. Its
+      // selection and bulk actions belong only to the native DSH list.
+      final engines = ref.listen(activeAgentBackendProvider, (_, backend) {
+        if (backend != null) end();
+      });
+      final clients = ref.listen(readListLiveConnectionProvider, (_, next) {
+        if (next == null) return;
+        client ??= next.client;
+        if (!identical(client, next.client)) end();
+      }, fireImmediately: true);
+      final inventories = ref.listen(readListIdentityProvider, (_, next) {
+        // Losing proof during a reconnect does not change the last known owner.
+        identity ??= next;
+        if (next != null && identity != next) end();
+      }, fireImmediately: true);
+      _release = () {
+        engines.close();
+        clients.close();
+        inventories.close();
+      };
+    }
+    state = {?first};
+  }
 
   void toggle(String id) {
     final current = state;
@@ -451,12 +578,21 @@ class DrawerSelectionController extends Notifier<Set<String>?> {
     state = current.contains(id) ? ({...current}..remove(id)) : {...current, id};
   }
 
+  void deselect(Iterable<SessionSummary> rows) {
+    final selected = state;
+    if (selected != null) state = {...selected}..removeAll(rows.map((s) => s.sessionId));
+  }
+
   /// Chooses exactly [ids] (全选 / 取消全选).
   void setAll(Iterable<String> ids) {
     if (state != null) state = ids.toSet();
   }
 
-  void end() => state = null;
+  void end() {
+    _release?.call();
+    _release = null;
+    state = null;
+  }
 }
 
 final drawerSelectionProvider = NotifierProvider<DrawerSelectionController, Set<String>?>(
@@ -498,6 +634,7 @@ class DrawerScope {
     this.readOnly = false,
     this.status = ReadListStatus.current,
     this.workspaceLabel,
+    this.snapshotAt,
   });
 
   /// All conversations in scope before status filtering and version folding,
@@ -511,6 +648,7 @@ class DrawerScope {
   final bool scoped;
   final bool readOnly;
   final ReadListStatus status;
+  final DateTime? snapshotAt;
 
   /// Display text only, never a workspace path or an edit/create target.
   final String? workspaceLabel;
@@ -519,44 +657,10 @@ class DrawerScope {
 /// Matches two absolute directory paths for workspace membership, normalizing
 /// trailing separators and Windows drive/UNC slash & case conventions.
 bool sameWorkspacePath(String a, String b) {
-  final left = _normalizeWorkspacePath(a);
-  final right = _normalizeWorkspacePath(b);
+  final left = normalizeWorkspacePath(a);
+  final right = normalizeWorkspacePath(b);
   return left != null && left == right;
 }
-
-String? _normalizeWorkspacePath(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  final isWindowsDrive =
-      trimmed.length >= 3 &&
-      _isAsciiLetter(trimmed.codeUnitAt(0)) &&
-      trimmed.codeUnitAt(1) == 0x3A && // ':'
-      (trimmed.codeUnitAt(2) == 0x5C || trimmed.codeUnitAt(2) == 0x2F);
-  final isUnc = trimmed.startsWith(r'\\') || trimmed.startsWith('//');
-  if (isWindowsDrive || isUnc) {
-    var normalized = trimmed.replaceAll('/', r'\');
-    if (isWindowsDrive) {
-      while (normalized.length > 3 && normalized.endsWith(r'\')) {
-        normalized = normalized.substring(0, normalized.length - 1);
-      }
-    } else {
-      while (normalized.length > 2 && normalized.endsWith(r'\')) {
-        normalized = normalized.substring(0, normalized.length - 1);
-      }
-    }
-    return normalized.toLowerCase();
-  }
-  if (trimmed.startsWith('/')) {
-    var normalized = trimmed;
-    while (normalized.length > 1 && normalized.endsWith('/')) {
-      normalized = normalized.substring(0, normalized.length - 1);
-    }
-    return normalized;
-  }
-  return null;
-}
-
-bool _isAsciiLetter(int code) => (code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A);
 
 /// True when `session/list` returned a cold row with no projections at all —
 /// the signature of a session written by another DSH process (such as DSH
@@ -573,6 +677,37 @@ final _externalUnindexedProvider = Provider<Set<String>>((ref) {
   return <String>{};
 });
 
+// Only combine the two lists once they belong to the same live host.
+({List<SessionSummary> rows, WorkspacesState registry})? _workspaceChats(Ref ref) {
+  final sessions = ref.watch(sessionsProvider);
+  final rows = sessions.asData?.value;
+  final registry = ref.watch(workspacesProvider);
+  if (rows == null || sessions.isLoading || !registry.ready) return null;
+  final cache = ref.watch(readListCacheProvider);
+  final identity = ref.watch(readListIdentityProvider);
+  final client = ref.watch(readListLiveConnectionProvider)?.client;
+  if (!cache.current(rows, identity, client) || !cache.current(registry, identity, client)) return null;
+  return (rows: rows, registry: registry);
+}
+
+/// Workspaces own sessions by ID. Even a chat with a matching cwd may have
+/// been created outside the workspace registry (e.g. from another client).
+final ungroupedChatsProvider = Provider.autoDispose<List<SessionSummary>>((ref) {
+  final chats = _workspaceChats(ref);
+  if (chats == null) return const [];
+  final (:rows, :registry) = chats;
+  final assigned = {
+    for (final w in registry.workspaces) ...w.sessionIds,
+    ...registry.archivedSessionIds,
+    ...ref.watch(dsBotOwnedSessionsProvider),
+  };
+  final blank = ref.read(sessionsProvider.notifier).blankSessions;
+  return [
+    for (final row in rows.followedBy(blank))
+      if (!assigned.contains(row.sessionId)) row,
+  ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+});
+
 /// Null until the list (and a selected workspace's members) have arrived.
 final drawerScopeProvider = Provider<DrawerScope?>((ref) {
   final sessions = ref.watch(sessionsProvider);
@@ -586,9 +721,9 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
   final prefs = ref.watch(workspacePrefsProvider);
   final registry = ref.watch(workspacesProvider);
   final registryCurrent = cache.current(registry, identity, connection?.client);
-  final workspace = ref.watch(selectedWorkspaceProvider);
+  final workspace = registry.byId(prefs.filterId);
   final key = prefs.loaded
-      ? readListKey(identity, ReadListKind.sessions, prefs.selected == null ? 'all' : 'workspace:${prefs.selected}')
+      ? readListKey(identity, ReadListKind.sessions, prefs.filterId == null ? 'all' : 'workspace:${prefs.filterId}')
       : null;
   final validSource = all != null && cache.current(all, identity, connection?.client);
   final activity = cache.refresh(ReadListKind.sessions, identity, all);
@@ -599,14 +734,14 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
       ? ReadListStatus.offline
       : ReadListStatus.updating;
   final pending = ref.watch(workspaceFilterPendingProvider);
-  final workspaceKnown = prefs.selected == null || registryCurrent && registry.ready && workspace != null;
+  final workspaceKnown = prefs.filterId == null || registryCurrent && registry.ready && workspace != null;
   if (!validSource || pending || !workspaceKnown || cache.origin(all) != null && !prefs.loaded) {
     final cached = cache.get<CachedSessions>(key);
     if (cached == null) return null;
     // Once a registry is known, deletion or a changed path/membership version
     // invalidates the old projection. Offline, only the exact last confirmed
     // selected workspace may be shown; never fall back to all sessions.
-    if (prefs.selected != null &&
+    if (prefs.filterId != null &&
         registryCurrent &&
         registry.ready &&
         (workspace == null || readWorkspaceVersion(workspace) != cached.workspaceVersion)) {
@@ -619,6 +754,7 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
       readOnly: true,
       status: status,
       workspaceLabel: cached.workspaceLabel,
+      snapshotAt: cache.snapshotAt(key),
     );
   }
   // A workspace is selected but its members haven't arrived: wait rather
@@ -628,9 +764,7 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
     if (isExternalColdSession(s)) externalUnindexed.add(s.sessionId);
   }
   final members = workspace?.sessionIds.toSet();
-  final claimed = workspace == null
-      ? const <String>{}
-      : {for (final w in registry.workspaces) ...w.sessionIds};
+  final claimed = workspace == null ? const <String>{} : {for (final w in registry.workspaces) ...w.sessionIds};
   final archived = registryCurrent && registry.ready ? registry.archivedSessionIds.toSet() : const <String>{};
   final inScope = [
     for (final s in all)
@@ -656,6 +790,7 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
     scoped: workspace != null,
     readOnly: readOnly,
     status: readOnly ? status : ReadListStatus.current,
+    snapshotAt: readOnly ? cache.origin(all)?.at : null,
     workspaceLabel: workspace == null
         ? null
         : workspace.title.trim().isNotEmpty
@@ -718,8 +853,10 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
   return result;
 });
 
-/// The reply-version index is local to the current host.
+/// Grouping only affects how the current host's rows are listed and managed.
+/// Keep the message arrows and stored version relationships independent.
 final drawerReplyVersionsProvider = Provider<ReplyVersionsState?>((ref) {
+  if (!ref.watch(drawerViewProvider.select((view) => view.groupVersions))) return null;
   final versions = ref.watch(replyVersionsProvider).value;
   return versions?.host == ref.watch(activeHostProvider) ? versions : null;
 });
@@ -764,6 +901,31 @@ final drawerOrganizationProvider = Provider<DrawerOrganization>(
   ),
 );
 
+/// Host membership wins over cwd. External agents have their own id space
+/// and only provide the directory. Unmatched chats follow the last project.
+Map<Workspace?, List<T>> projectRows<T>(
+  List<Workspace> projects,
+  List<T> rows, {
+  required String? Function(T) cwd,
+  String Function(T)? sessionId,
+  List<Workspace>? registryOrder,
+}) {
+  final groups = <Workspace?, List<T>>{for (final w in projects) w: []};
+  // A shared chat is shown once, under the first project in Host order.
+  // Local pins and groups only change the order of the headers.
+  final byId = {
+    if (sessionId != null)
+      for (final w in (registryOrder ?? projects).reversed)
+        for (final id in w.sessionIds) id: w,
+  };
+  final byPath = {for (final w in projects) ?normalizeWorkspacePath(w.path): w};
+  for (final row in rows) {
+    final project = byId[sessionId?.call(row)] ?? byPath[normalizeWorkspacePath(cwd(row) ?? '')];
+    (groups[project] ??= []).add(row);
+  }
+  return groups;
+}
+
 /// One block of the drawer list.
 sealed class DrawerBlock {
   const DrawerBlock(this.items);
@@ -773,7 +935,9 @@ sealed class DrawerBlock {
 
 /// Pinned conversations that are in no folder.
 final class PinnedBlock extends DrawerBlock {
-  const PinnedBlock(super.items);
+  const PinnedBlock(super.items, {this.collapsed = false});
+
+  final bool collapsed;
 }
 
 /// A folder and its members in scope (pinned members first).
@@ -781,6 +945,15 @@ final class FolderBlock extends DrawerBlock {
   const FolderBlock(this.folder, super.items, {this.pinnedIds = const {}});
 
   final DrawerFolder folder;
+  final Set<String> pinnedIds;
+}
+
+final class ProjectBlock extends DrawerBlock {
+  const ProjectBlock(this.workspace, super.items, {required this.collapsed, required this.pinnedIds, this.depth = 0});
+
+  final Workspace? workspace;
+  final int depth;
+  final bool collapsed;
   final Set<String> pinnedIds;
 }
 
@@ -798,6 +971,32 @@ final class FilteredBlock extends DrawerBlock {
   final DrawerFilter filter;
 }
 
+/// Unread belongs to the version shown in the workspace. A different
+/// version may still need attention, so active and pending filters continue
+/// to choose a representative from their own matches.
+Iterable<SessionSummary> drawerRowsForFilter(
+  List<SessionSummary> sessions,
+  DrawerFilter filter, {
+  ReplyVersionsState? versions,
+  Map<String, PendingKind> pending = const {},
+  Set<String> unread = const {},
+}) {
+  bool matches(SessionSummary s) => switch (filter) {
+    DrawerFilter.running => s.running,
+    DrawerFilter.pending => pending.containsKey(s.sessionId),
+    DrawerFilter.unread => unread.contains(s.sessionId),
+    DrawerFilter.completed => !s.running && !s.blank && !pending.containsKey(s.sessionId),
+    DrawerFilter.untitled => isUntitledChat(s),
+    DrawerFilter.all => true,
+  };
+  if (filter == DrawerFilter.unread) {
+    if (unread.isEmpty) return const [];
+    return (versions?.collapse(sessions) ?? sessions).where(matches);
+  }
+  final eligible = filter == DrawerFilter.all ? sessions : sessions.where(matches).toList();
+  return versions?.collapse(eligible) ?? eligible;
+}
+
 /// The drawer list as blocks. Every conversation shows once: in its folder
 /// if it has one, else under 置顶 if pinned, else under its day.
 List<DrawerBlock> drawerBlocks({
@@ -810,20 +1009,17 @@ List<DrawerBlock> drawerBlocks({
   required Map<String, DateTime> createdAt,
   required DateTime now,
   bool scoped = false,
+  List<Workspace> projects = const [],
+  List<Workspace>? registryOrder,
+  Set<String> collapsedProjects = const {},
+  Map<String, String> projectParents = const {},
+  Set<String> externalUnindexed = const {},
   ReplyVersionsState? versions,
 }) {
   DateTime keyOf(SessionSummary s) =>
       view.sort == DrawerSort.created ? (createdAt[s.sessionId] ?? s.updatedAt) : s.updatedAt;
-  bool matches(SessionSummary s) => switch (filter) {
-    DrawerFilter.running => s.running,
-    DrawerFilter.pending => pending.containsKey(s.sessionId),
-    DrawerFilter.unread => unread.contains(s.sessionId),
-    DrawerFilter.all => true,
-  };
-  // Workspace and status decide eligibility before the last selected branch
-  // can represent its group. Never fold the inventory shared with search.
-  final eligible = filter == DrawerFilter.all ? sessions : sessions.where(matches).toList();
-  final sorted = [...(versions?.collapse(eligible) ?? eligible)]
+  final rows = drawerRowsForFilter(sessions, filter, versions: versions, pending: pending, unread: unread);
+  final sorted = [...rows]
     ..sort((a, b) {
       final byKey = keyOf(b).compareTo(keyOf(a));
       return byKey != 0 ? byKey : a.sessionId.compareTo(b.sessionId);
@@ -832,13 +1028,59 @@ List<DrawerBlock> drawerBlocks({
     return [FilteredBlock(filter, sorted)];
   }
   final organization = DrawerOrganization(view, pinnedIds, versions);
-  final byGroup = {for (final s in sorted) organization.groupId(s.sessionId): s};
+  // Apply manual order before partitioning into projects or folders. Unpinned
+  // chats and newly pinned chats keep the selected activity/creation sort.
+  final manual = <String, SessionSummary?>{
+    for (final id in view.pinOrder)
+      if (organization.isPinned(id)) organization.groupId(id): null,
+  };
+  if (manual.isNotEmpty) {
+    sorted.removeWhere((session) {
+      final id = organization.groupId(session.sessionId);
+      if (!manual.containsKey(id)) return false;
+      manual[id] = session;
+      return true;
+    });
+    sorted.insertAll(0, manual.values.whereType<SessionSummary>());
+  }
   final blocks = <DrawerBlock>[];
+  if (projects.isNotEmpty) {
+    // Match the single-workspace filter. Registering an existing directory
+    // must not pull previously unattached chats into the project (#52).
+    final groups = projectRows(
+      projects,
+      sorted,
+      cwd: (s) => externalUnindexed.contains(s.sessionId) ? s.cwd : null,
+      sessionId: (s) => s.sessionId,
+      registryOrder: registryOrder,
+    );
+    for (final (project, rows, depth) in visibleProjectRows(groups, projectParents, collapsedProjects)) {
+      final pinned = {
+        for (final s in rows)
+          if (organization.isPinned(s.sessionId)) s.sessionId,
+      };
+      blocks.add(
+        ProjectBlock(
+          project,
+          [
+            for (final s in rows)
+              if (pinned.contains(s.sessionId)) s,
+            for (final s in rows)
+              if (!pinned.contains(s.sessionId)) s,
+          ],
+          depth: depth,
+          collapsed: collapsedProjects.contains(project?.workspaceId),
+          pinnedIds: pinned,
+        ),
+      );
+    }
+    return blocks;
+  }
   final pinned = [
-    for (final group in organization._pinned.keys)
-      if (byGroup[group] case final s? when organization.folderIdFor(s.sessionId) == null) s,
+    for (final s in sorted)
+      if (organization.isPinned(s.sessionId) && organization.folderIdFor(s.sessionId) == null) s,
   ];
-  if (pinned.isNotEmpty) blocks.add(PinnedBlock(pinned));
+  if (pinned.isNotEmpty) blocks.add(PinnedBlock(pinned, collapsed: view.pinnedCollapsed));
   final membersByFolder = <String, List<SessionSummary>>{};
   for (final s in sorted) {
     final folderId = organization.folderIdFor(s.sessionId);
@@ -871,11 +1113,12 @@ List<DrawerBlock> drawerBlocks({
   return blocks;
 }
 
-/// What 全选 picks: every conversation on screen (members of a collapsed
-/// folder are not).
+/// 全选 skips rows hidden in collapsed sections.
 List<String> drawerSelectableIds(List<DrawerBlock> blocks) => [
   for (final block in blocks)
-    if (block is! FolderBlock || !block.folder.collapsed)
+    if ((block is! FolderBlock || !block.folder.collapsed) &&
+        (block is! PinnedBlock || !block.collapsed) &&
+        (block is! ProjectBlock || !block.collapsed))
       for (final s in block.items) s.sessionId,
 ];
 
@@ -883,13 +1126,14 @@ List<String> drawerSelectableIds(List<DrawerBlock> blocks) => [
 final drawerClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
 /// [drawerBlocks] over the live providers; null while the list loads.
-List<DrawerBlock>? watchDrawerBlocks(WidgetRef ref, {DateTime? now}) {
+final drawerBlocksProvider = Provider.autoDispose.family<List<DrawerBlock>?, DateTime?>((ref, now) {
   final scope = ref.watch(drawerScopeProvider);
   if (scope == null) return null;
   final view = ref.watch(drawerViewProvider);
+  final registry = ref.watch(workspacesProvider);
   return drawerBlocks(
     sessions: scope.sessions,
-    pinnedIds: ref.watch(workspacesProvider.select((s) => s.pinnedSessionIds)),
+    pinnedIds: registry.pinnedSessionIds,
     view: view,
     filter: ref.watch(drawerFilterProvider),
     pending: scope.readOnly ? const {} : ref.watch(pendingInteractionsProvider),
@@ -897,6 +1141,11 @@ List<DrawerBlock>? watchDrawerBlocks(WidgetRef ref, {DateTime? now}) {
     createdAt: view.sort == DrawerSort.created ? ref.watch(sessionCreatedProvider) : const {},
     now: now ?? ref.watch(drawerClockProvider)(),
     scoped: scope.scoped,
+    projects: ref.watch(drawerProjectsProvider),
+    projectParents: ref.watch(drawerProjectParentsProvider),
+    registryOrder: registry.workspaces,
+    collapsedProjects: ref.watch(workspacePrefsProvider.select((p) => p.collapsed)),
+    externalUnindexed: ref.watch(_externalUnindexedProvider),
     versions: ref.watch(drawerReplyVersionsProvider),
   );
-}
+});

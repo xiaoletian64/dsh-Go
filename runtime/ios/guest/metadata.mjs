@@ -1,5 +1,6 @@
 export const guestInstallRequiredMessage = 'ERR_IOS_GUEST_INSTALL_REQUIRED: 请先在设置中安装 Linux 环境，然后重新启动本机引擎。';
 export const guestSuspendedMessage = 'ERR_IOS_GUEST_SUSPENDED: Linux 环境上次运行未正常结束，已暂停；请在设置中重新启用，然后重新启动本机引擎。';
+export const guestFaultedMessage = 'ERR_IOS_GUEST_FAULTED: 无法确认 Linux 任务已安全退出，当前环境已停用。请完全退出并重新打开 DSH Go，再检查上次任务的结果。';
 // Owner-side metadata store only. No channel/native imports, filesystem probes,
 // command execution, or guest boot. Publishing is a trusted bootstrap operation;
 // it must never be exposed as a model/config/HTTP mutation API.
@@ -48,6 +49,7 @@ export function guestDescription(metadata) {
   if (metadata?.suspended || metadata?.state === 'suspended') return guestSuspendedMessage;
   if (!metadata || metadata.source === 'none') return '可选 Linux 执行环境当前不可用，安装状态未知。' + unknown.hint;
   if (metadata.testOnly) return '当前仅接入 Linux 测试后端，不代表 iSH 已安装或可用于设备。';
+  if (metadata.state === 'faulted') return guestFaultedMessage;
   if (!metadata.available) return '可选 Linux 执行环境当前不可用（' + metadata.state + '）。' + unknown.hint;
   return '可信原生 owner 的缓存报告：Linux 执行环境可用；约束状态为 ' + metadata.enforcement + '。本查询没有启动或探测环境。'
     + '普通 shell 脚本（包括环境探测、管道、脚本文件和批量 stdin）默认整段在 Linux /bin/sh（Alpine ash）执行，不保证 Bash 专有语法。'

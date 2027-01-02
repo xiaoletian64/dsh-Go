@@ -168,7 +168,10 @@ void main() {
 
     test('quick picks read as the sizes models are sold in', () {
       expect(contextPresets.map(formatTokens), ['32K', '64K', '128K', '200K', '256K', '1M']);
-      expect(maxOutputPresets.map(formatTokens), ['8K', '16K', '32K', '64K', '128K']);
+      expect(maxOutputPresets, [8192, 16384, 32768, 64000, 65536, 131072]);
+      for (final value in [...contextPresets, ...maxOutputPresets]) {
+        expect(parseTokenCount(editableTokenCount(value)), value);
+      }
     });
   });
 
@@ -178,11 +181,11 @@ void main() {
       expect(find.text('Qwen3 Coder'), findsWidgets);
       expect(find.text('qwen3-coder'), findsWidgets, reason: 'the id under the title, the name field\'s hint');
       expect(_text(tester, _field('名称')), 'Qwen3 Coder');
-      expect(_text(tester, _field('上下文长度')), '256K');
-      expect(_text(tester, _field('最大输出')), '64K');
+      expect(_text(tester, _field('上下文长度')), '262144');
+      expect(_text(tester, _field('最大输出')), '65536');
       expect(_chosen(tester, _pick('上下文长度', '256K')), isTrue);
       expect(_chosen(tester, _pick('上下文长度', '128K')), isFalse);
-      expect(_chosen(tester, _pick('最大输出', '64K')), isTrue);
+      expect(_chosen(tester, _pick('最大输出', '65536')), isTrue);
       expect(_imagesChosen(tester), isFalse);
       expect(_switchOn(tester), isTrue);
       expect(_ticked(tester), ['高'], reason: '不思考 is not a level to tick');
@@ -198,8 +201,8 @@ void main() {
       expect(_text(tester, _field('名称')), '');
       expect(_hint(tester, _field('名称')), 'kimi-k2-0905');
       expect(_text(tester, _field('上下文长度')), '');
-      expect(_hint(tester, _field('上下文长度')), '默认 128K');
-      expect(_hint(tester, _field('最大输出')), '默认 8K');
+      expect(_hint(tester, _field('上下文长度')), '默认 131072');
+      expect(_hint(tester, _field('最大输出')), '默认 8192');
       expect(_chosen(tester, _pick('上下文长度', '128K')), isFalse, reason: 'a default is not a choice');
       expect(_imagesChosen(tester), isTrue, reason: 'the route takes images');
       expect(_switchOn(tester), isFalse);
@@ -227,10 +230,10 @@ void main() {
       final opener = await _open(tester, _qwen);
       await tester.enterText(_field('名称'), '  Qwen Coder  ');
       await _tap(tester, _pick('上下文长度', '128K'));
-      expect(_text(tester, _field('上下文长度')), '128K');
+      expect(_text(tester, _field('上下文长度')), '131072');
       await tester.enterText(_field('最大输出'), '16000');
       await tester.pump();
-      expect(_chosen(tester, _pick('最大输出', '64K')), isFalse);
+      expect(_chosen(tester, _pick('最大输出', '65536')), isFalse);
       await _tap(tester, find.text('文本和图片'));
       await _tap(tester, _level('中'));
       await _tap(tester, find.text('完成'));
@@ -242,6 +245,15 @@ void main() {
         'maxTokens': 16000,
         'input': ['text', 'image'],
       });
+    });
+
+    testWidgets('64000 can replace 65536 without clearing the limit', (tester) async {
+      final opener = await _open(tester, _qwen);
+      await _tap(tester, _pick('最大输出', '64000'));
+      expect(_chosen(tester, _pick('最大输出', '64000')), isTrue);
+      expect(_chosen(tester, _pick('最大输出', '65536')), isFalse);
+      await _tap(tester, find.text('完成'));
+      expect(opener.result!.maxTokens, 64000);
     });
 
     testWidgets('picking the chosen quick pick again empties the field', (tester) async {
@@ -278,6 +290,90 @@ void main() {
       });
     });
 
+    for (final (before, edited, expected) in <(String?, String, String?)>[
+      ('off', '', null),
+      ('none', '   ', null),
+      (null, 'none', 'none'),
+      ('none', 'off', 'off'),
+    ]) {
+      testWidgets('off wire value changes from $before to $expected independently of thinking levels', (tester) async {
+        final model = ProviderModelSpec(
+          id: 'imported',
+          extra: {
+            'reasoningEfforts': {'off': before, 'high': 'strong'},
+            'compat': {'supportsDeveloperRole': false},
+          },
+        );
+        final opener = await _open(tester, model);
+        final field = _field('不思考时的参数值');
+        expect(_text(tester, field), before ?? '');
+        await tester.enterText(field, edited);
+        await _tap(tester, _level('低'));
+        await _tap(tester, find.text('完成'));
+        expect(opener.result!.extra, {
+          'reasoningEfforts': {'off': expected, 'low': 'low', 'high': 'strong'},
+          'compat': {'supportsDeveloperRole': false},
+        });
+      });
+    }
+
+    testWidgets('the off wire field stays above the keyboard and done button on a phone', (tester) async {
+      final opener = await _open(tester, _qwen);
+      tester.view.physicalSize = const Size(390 * 2, 780 * 2);
+      await settle(tester);
+      final field = _field('不思考时的参数值');
+      await tester.dragUntilVisible(field, find.byType(Scrollable).first, const Offset(0, -300));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -300));
+      await settle(tester);
+      await tester.tap(field);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 290 * 2);
+      await settle(tester);
+      await tester.enterText(field, 'none');
+      await settle(tester);
+      final done = find.widgetWithText(FilledButton, '完成');
+      final editable = find.descendant(of: field, matching: find.byType(EditableText));
+      for (final height in [290.0, 340.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: height * 2);
+        await settle(tester);
+        final state = tester.state<EditableTextState>(editable);
+        expect(state.widget.focusNode.hasFocus, isTrue);
+        final render = state.renderEditable;
+        final caret = render.getLocalRectForCaret(state.widget.controller.selection.extent);
+        expect(tester.getRect(field).contains(render.localToGlobal(caret.center)), isTrue);
+        expect(tester.getBottomLeft(field).dy, lessThan(tester.getTopLeft(done).dy));
+        expect(tester.getBottomLeft(done).dy, lessThanOrEqualTo(780 - height));
+        expect(field.hitTestable(), findsOneWidget);
+        expect(done.hitTestable(), findsOneWidget);
+      }
+      await tester.tap(find.text('完成'));
+      await settle(tester);
+      expect(opener.result!.reasoningEfforts?['off'], 'none');
+    });
+
+    testWidgets('an unrelated edit preserves a custom off wire value verbatim', (tester) async {
+      const model = ProviderModelSpec(
+        id: 'custom',
+        extra: {
+          'reasoningEfforts': {'off': 'DISABLED', 'medium': 'normal'},
+          'other': 7,
+        },
+      );
+      final opener = await _open(tester, model);
+      expect(_text(tester, _field('不思考时的参数值')), 'DISABLED');
+      await tester.enterText(_field('名称'), 'Renamed');
+      await _tap(tester, find.text('完成'));
+      expect(opener.result!.name, 'Renamed');
+      expect(opener.result!.extra, model.extra);
+    });
+
+    testWidgets('off wire value can be set as thinking is enabled for the first time', (tester) async {
+      final opener = await _open(tester, _bare);
+      await _toggleThinking(tester);
+      await tester.enterText(_field('不思考时的参数值'), 'none');
+      await _tap(tester, find.text('完成'));
+      expect(opener.result!.reasoningEfforts, {'off': 'none', 'low': 'low', 'medium': 'medium', 'high': 'high'});
+    });
+
     testWidgets('a model declared without 不思考 (always thinks) keeps it that way', (tester) async {
       const always = ProviderModelSpec(
         id: 'deepseek-reasoner',
@@ -286,6 +382,7 @@ void main() {
         },
       );
       final opener = await _open(tester, always);
+      expect(find.text('不思考时的参数值'), findsNothing);
       expect(_ticked(tester), ['高', '最高']);
       await _tap(tester, _level('中'));
       await _tap(tester, find.text('完成'));
@@ -363,8 +460,8 @@ void main() {
       final field = tester.getRect(_field('上下文长度'));
       expect(tester.getRect(_pick('上下文长度', '32K')).left, field.left);
       expect(tester.getRect(_pick('上下文长度', '1M')).right, moreOrLessEquals(field.right));
-      expect(tester.getRect(_pick('最大输出', '8K')).left, tester.getRect(_field('最大输出')).left);
-      expect(tester.getRect(_pick('最大输出', '128K')).right, moreOrLessEquals(tester.getRect(_field('最大输出')).right));
+      expect(tester.getRect(_pick('最大输出', '8192')).left, tester.getRect(_field('最大输出')).left);
+      expect(tester.getRect(_pick('最大输出', '131072')).right, moreOrLessEquals(tester.getRect(_field('最大输出')).right));
       final widths = {
         for (final p in ['32K', '200K', '1M']) tester.getSize(_pick('上下文长度', p)).width.toStringAsFixed(2),
       };
@@ -488,6 +585,25 @@ void main() {
     });
   });
 
+  test('a pushed name refresh survives edits to model thinking levels', () async {
+    final backend = sampleBackend();
+    final app = ProviderContainer.test(overrides: providerOverrides(backend));
+    app.listen(customProvidersProvider, (_, _) {});
+    final provider = (await app.read(customProvidersProvider.future))!.byId(gateway.route)!;
+    final renamed = ProviderModelSpec.fromJson({...provider.models.first.toJson(), 'name': 'Custom name'})!;
+    await backend.update(gateway.route, models: [renamed, ...provider.models.skip(1)]);
+    backend.notifyChanged();
+    await app.pump();
+    await app.read(customProvidersProvider.future);
+    final actions = app.read(providerActionsProvider);
+    await actions.saveModel(provider, provider.models.first.withReasoningEfforts(['medium']));
+    await app.read(customProvidersProvider.future);
+    await actions.saveModel(provider, provider.models.last.withReasoningEfforts(['high']));
+    expect(backend.profiles.first.models.first.name, 'Custom name');
+    expect(backend.profiles.first.models.first.thinkingLevels, ['medium']);
+    expect(backend.profiles.first.models.last.thinkingLevels, ['high']);
+  });
+
   test('saving a model re-reads the model catalog', () async {
     final backend = sampleBackend();
     var reads = 0;
@@ -517,7 +633,7 @@ void main() {
   group('golden', () {
     goldenTall(
       'provider_model',
-      height: 1340,
+      height: 1520,
       () => const ProviderModelPage(model: _qwen),
       overrides: () => providerOverrides(FakeProviderBackend()),
     );
@@ -526,7 +642,7 @@ void main() {
       useEnglish();
       await tester.runAsync(loadGoldenFonts);
       tester.view.devicePixelRatio = 2;
-      tester.view.physicalSize = const Size(390 * 2, 1340 * 2);
+      tester.view.physicalSize = const Size(390 * 2, 1520 * 2);
       tester.view.padding = const FakeViewPadding(top: 32 * 2, bottom: 24 * 2);
       tester.view.viewPadding = const FakeViewPadding(top: 32 * 2, bottom: 24 * 2);
       addTearDown(tester.view.reset);
@@ -555,6 +671,10 @@ class _RefusingBackend extends FakeProviderBackend {
     ProviderApi? api,
     String? baseUrl,
     String? apiKeyEnv,
+    bool? useSystemRole,
+    ProviderLimitEdit? defaultContextWindow,
+    ProviderLimitEdit? defaultMaxTokens,
+    ProviderLimitEdit? maxRetries,
     List<ProviderModelSpec>? models,
     Map<String, String>? headers,
     int? expectedRevision,

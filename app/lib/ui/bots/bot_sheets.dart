@@ -5,8 +5,9 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
+import '../common/confirm_dialog.dart';
+import '../common/discard_guard.dart';
 import '../common/sheet_title_bar.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
@@ -25,7 +26,6 @@ Future<String?> showTextEditSheet(
 }) {
   return showAppSheet<String>(
     context,
-    dismissal: SheetDismissal.button,
     isScrollControlled: true,
     builder: (sheet) => _TextEditSheet(
       title: title,
@@ -74,35 +74,39 @@ class _TextEditSheetState extends State<_TextEditSheet> {
   @override
   Widget build(BuildContext context) {
     final ok = widget.allowEmpty || _controller.text.trim().isNotEmpty;
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetTitleBar(widget.title),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
-              child: TextField(
-                controller: _controller,
-                autofocus: true,
-                maxLength: widget.maxLength,
-                minLines: widget.multiline ? 3 : 1,
-                maxLines: widget.multiline ? 8 : 1,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(hintText: widget.hint),
+    return DiscardGuard(
+      listenable: _controller,
+      isDirty: () => _controller.text != widget.initial,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetTitleBar(widget.title),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: SheetTitleBar.inset),
+                child: TextField(
+                  controller: _controller,
+                  autofocus: true,
+                  maxLength: widget.maxLength,
+                  minLines: widget.multiline ? 3 : 1,
+                  maxLines: widget.multiline ? 8 : 1,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(hintText: widget.hint),
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 12, SheetTitleBar.inset, 16),
-              child: FilledButton(
-                onPressed: ok ? () => Navigator.of(context).pop(_controller.text.trim()) : null,
-                child: Text(widget.action),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 12, SheetTitleBar.inset, 16),
+                child: FilledButton(
+                  onPressed: ok ? () => Navigator.of(context).pop(_controller.text.trim()) : null,
+                  child: Text(widget.action),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -121,7 +125,6 @@ Future<List<String>?> showBotPickerSheet(
 }) {
   return showAppSheet<List<String>>(
     context,
-    dismissal: single ? SheetDismissal.drag : SheetDismissal.button,
     isScrollControlled: true,
     builder: (sheet) => _BotPickerSheet(
       title: title,
@@ -241,24 +244,5 @@ class _BotPickerSheetState extends State<_BotPickerSheet> {
 }
 
 /// 「删除…？」 with a red confirm; true when confirmed.
-Future<bool> confirmDelete(BuildContext context, {required String title, required String body}) async {
-  final ok = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: DshColors.of(dialog).danger,
-            foregroundColor: DshColors.of(dialog).onDanger,
-          ),
-          onPressed: () => Navigator.pop(dialog, true),
-          child: Text(context.l10n.commonDelete),
-        ),
-      ],
-    ),
-  );
-  return ok ?? false;
-}
+Future<bool> confirmDelete(BuildContext context, {required String title, required String body}) =>
+    showConfirm(context, title: title, body: body, action: context.l10n.commonDelete, danger: true);

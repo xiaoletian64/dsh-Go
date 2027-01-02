@@ -54,6 +54,17 @@ Future<void> _openEntry(WidgetTester tester, {required bool settings}) async {
 void main() {
   setUpAll(loadTestFonts);
 
+  testWidgets('dismissing the banner offers a temporary action, then clears the composer', (tester) async {
+    await _openEntry(tester, settings: false);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('本次打开不再提醒余额'), findsOneWidget);
+    expect(find.byType(SnackBarAction), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   for (final settings in [true, false]) {
     final entry = settings ? 'balance sheet' : 'low-balance banner';
     for (final outcome in ['false', 'exception', 'success']) {

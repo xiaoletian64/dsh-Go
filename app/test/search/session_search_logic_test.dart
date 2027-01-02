@@ -7,7 +7,7 @@ import 'dart:async';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/session_search.dart';
 import 'package:dsh_app/state/sessions_state.dart';
-import 'package:dsh_app/ui/shell/session_search_page.dart' show searchDateLabel;
+import 'package:dsh_app/ui/common/session_date.dart' show searchDateLabel;
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +19,32 @@ import 'support.dart';
 List<String> ids(List<SessionSearchResult> results) => [for (final r in results) r.session.sessionId];
 
 void main() {
+  test('copied session IDs find the exact local conversation before title or content mentions', () {
+    const id = '7b1a-3dC5-9f7f';
+    final sessions = [
+      searchSession('title', 'Review $id', searchNow),
+      searchSession(id, 'Follow-up', searchNow.subtract(const Duration(hours: 2))),
+      searchSession('content', 'Original', searchNow),
+    ];
+    final results = deriveSessionSearchResults(
+      sessions: sessions,
+      query: ' $id\n',
+      contentQuery: id,
+      hits: const [
+        (sessionId: 'content', snippet: 'Prior message'),
+        (sessionId: id, snippet: 'Same conversation'),
+      ],
+    );
+    expect(ids(results.active), [id, 'title', 'content']);
+    expect(results.active.first.snippet, 'Same conversation');
+    final archived = deriveSessionSearchResults(sessions: const [], query: id, archived: sessions);
+    expect(archived.active, isEmpty);
+    expect(ids(archived.archived), [id, 'title']);
+    expect(archived.archived.first.snippet, id);
+    expect(ids(deriveSessionSearchResults(sessions: sessions, query: '7b1a').active), ['title']);
+    expect(ids(deriveSessionSearchResults(sessions: sessions, query: id.toLowerCase()).active), ['title']);
+  });
+
   group('folding and terms', () {
     test('case and full-width fold without changing offsets', () {
       const text = 'ＡＰＩ Key　登录Ü';
@@ -520,6 +546,45 @@ void main() {
       expect(c.read(sessionSearchProvider).content, ContentSearchStatus.ready);
       await tester.pump(Duration.zero); // Riverpod's own refresh tick
     });
+
+    for (final (code, withFallback) in [('gateway/service-unavailable', false), ('gateway/lookup-unavailable', true)]) {
+      testWidgets('$code does not disable indexed search on this connection', (tester) async {
+        var requests = 0;
+        final carrier = FakePluginCarrier()
+          ..handlers['session/search'] = (_) {
+            if (++requests == 1) throw DshRemoteException(code, 'active service unavailable');
+            return {
+              'items': [
+                {'sessionId': 's1', 'snippet': 'host hit'},
+              ],
+            };
+          };
+        final client = DshClient.withCarrier(carrier);
+        addTearDown(client.close);
+        final backend = HostContentSearch(
+          client,
+          fallbackSearch: (_) async =>
+              withFallback ? (items: <ContentHit>[(sessionId: 's2', snippet: 'local hit')], hasMore: false) : null,
+        );
+        final c = containerWith(backend);
+        type(c, 'first');
+        await tester.pump(SessionSearchController.debounce);
+        await tester.pump();
+        expect(requests, 1);
+        if (withFallback) {
+          expect(c.read(sessionSearchProvider).hits.single.snippet, 'local hit');
+          type(c, 'next');
+          await tester.pump(SessionSearchController.debounce);
+        } else {
+          expect(c.read(sessionSearchProvider).content, ContentSearchStatus.failed);
+          c.read(sessionSearchProvider.notifier).retry();
+        }
+        await tester.pump();
+        expect(requests, 2);
+        expect(c.read(sessionSearchProvider).hits.single.snippet, 'host hit');
+        await tester.pump(Duration.zero); // Flush the retry's provider refresh.
+      });
+    }
 
     for (final timely in [true, false]) {
       testWidgets('a slow successful Host keeps its page when the corpus finishes in time: $timely', (tester) async {

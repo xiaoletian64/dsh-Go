@@ -19,6 +19,7 @@ app/android/build/
 *.aab
 # golden-test failure dumps (flutter test writes them next to the goldens)
 **/test/**/failures/
+**/test/_bundles/
 
 # local scratch (agent notes, review packets)
 AGENTS.local.md

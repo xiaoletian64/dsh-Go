@@ -24,6 +24,7 @@ class _ReadFailurePreferences extends InMemorySharedPreferencesStore {
 
   bool failRead = true;
   Completer<void>? readGate;
+  Completer<void>? nextWrite;
   int reads = 0;
   int writes = 0;
 
@@ -36,8 +37,11 @@ class _ReadFailurePreferences extends InMemorySharedPreferencesStore {
   }
 
   @override
-  Future<bool> setValue(String valueType, String key, Object value) {
+  Future<bool> setValue(String valueType, String key, Object value) async {
     writes++;
+    final gate = nextWrite;
+    nextWrite = null;
+    if (gate != null) await gate.future;
     return super.setValue(valueType, key, value);
   }
 
@@ -136,6 +140,49 @@ void main() {
     store.save('a', 'late outgoing screen', const []);
     await store.flush();
     expect((await backend.saved()).containsKey('a'), isFalse);
+  });
+
+  test('a delayed draft write cannot restore a deleted conversation or overwrite newer text', () async {
+    backend.failRead = false;
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await _initialLoad(container);
+    final store = container.read(draftStoreProvider.notifier);
+    final gate = backend.nextWrite = Completer<void>();
+    store.save('a', 'first edit', const []);
+    final old = store.flush();
+    await pumpEventQueue();
+    expect(backend.writes, 1);
+    store.forget('b');
+    store.save('a', 'latest edit', const []);
+    final recent = store.flush();
+    await pumpEventQueue();
+    gate.complete();
+    await Future.wait([old, recent]);
+    final saved = await backend.saved();
+    expect(saved.keys, ['a']);
+    expect(saved['a']['t'], 'latest edit');
+  });
+
+  test('a malformed draft entry does not drop other conversations during restore and flush', () async {
+    backend.failRead = false;
+    await backend.setValue('String', 'flutter.${DraftStore.preferenceKey}', jsonEncode({
+      'a': {'t': 'saved A', 'at': 1},
+      'invalid': {'at': 2},
+      'b': {'t': 'saved B', 'at': 3},
+      'invalid-time': {'t': 'unreadable', 'at': 9223372036854775807},
+      'c': {'t': 'saved C', 'at': 4},
+    }));
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await _initialLoad(container);
+    final store = container.read(draftStoreProvider.notifier);
+    store.save('a', 'edited A', const []);
+    await store.flush();
+    final saved = await backend.saved();
+    expect(saved['a']['t'], 'edited A');
+    expect(saved['b']['t'], 'saved B');
+    expect(saved['c']['t'], 'saved C');
   });
 
   test('concurrent flushes wait for recovery before writing', () async {

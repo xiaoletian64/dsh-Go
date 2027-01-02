@@ -105,6 +105,7 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
   }
 
   private func fixture(_ native: Recorder, port: @escaping () async -> UInt16 = { 49152 },
+                       now: @escaping () -> Date = Date.init,
                        stopNow: @escaping () -> TimeInterval? = IOSPhoneContinuousTime.now,
                        lifecycle suppliedLifecycle: Lifecycle? = nil) throws -> Fixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("core-device-tests-" + UUID().uuidString)
@@ -113,7 +114,7 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
     try pairing.replace(syntheticRecord(), storage: .session)
     let lifecycle = suppliedLifecycle ?? Lifecycle()
     let owner = IOSPhoneCoreDevice(native: native.client, pairing: pairing,
-      cache: IOSPhoneDDICache(root: directory), port: port, stopNow: stopNow,
+      cache: IOSPhoneDDICache(root: directory), port: port, now: now, stopNow: stopNow,
       foreground: { lifecycle.active }, notifications: lifecycle.notifications)
     addTeardownBlock {
       await MainActor.run {
@@ -419,6 +420,23 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
     XCTAssertEqual(value.native.requests.count, 1)
     XCTAssertEqual(value.native.launches.count, 1, "uncertain input was replayed on a new owner")
     XCTAssertFalse(value.owner.maySwitchBackend)
+  }
+
+  func testRevocationCancelsTheExactRequestEvenWithoutANativeCallback() async throws {
+    let value = try await readyFixture()
+    var current = true
+    let pending = Task { await value.owner.request(["op": "tap"], ownerID: "owner-a", current: { current }) }
+    defer { pending.cancel() }
+    try await wait { value.native.requests.count == 1 }
+    let call = value.native.requests[0]
+    current = false
+    let result = await bounded(pending)
+    assertFailure(result, code: "ERR_PHONE_ACTION_UNCONFIRMED", acted: true)
+    XCTAssertEqual(value.native.cancellations.map(\.0), [call.handle])
+    XCTAssertEqual(value.native.cancellations.map(\.1), [call.id])
+    XCTAssertEqual(value.native.stops, [call.handle])
+    call.dispatched()
+    XCTAssertFalse(value.owner.isReady)
   }
 
   func testTaskCancellationWinsOverResultBeforeThePollResumes() async throws {
@@ -735,6 +753,94 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
     XCTAssertEqual(value.native.stops, [101])
   }
 
+  func testAppListTimeoutAdvicePreservesTheCodeAndUncertainActionWarning() {
+    let code = "ERR_PHONE_REQUEST_TIMEOUT"
+    let message = IOSPhoneCoreActions.failureText(code, method: .apps, mayHaveActed: false)
+    XCTAssertTrue(message.hasPrefix(code))
+    XCTAssertTrue(message.contains("应用列表") && message.contains("VPN"))
+    XCTAssertTrue(message.contains("不要自动重试"))
+    let screen = IOSPhoneCoreActions.failureText(code, method: .screen, mayHaveActed: false)
+    XCTAssertTrue(screen.hasPrefix(code) && screen.contains("读屏超时"))
+    XCTAssertFalse(screen.contains("应用列表"))
+    let unknown = IOSPhoneCoreActions.failureText(code, method: .apps, mayHaveActed: true)
+    XCTAssertTrue(unknown.contains("结果不明"))
+    XCTAssertFalse(IOSPhoneCoreActions.failureText(code, method: .open, mayHaveActed: false).contains("应用列表"))
+    let other = IOSPhoneCoreActions.failureText("ERR_PHONE_TUNNEL", method: .apps, mayHaveActed: false)
+    XCTAssertFalse(other.contains("应用列表"))
+  }
+
+  func testSilentNativeDeadlineClassifiesOnlyLiveReadOnlyRequestsAsTimeouts() async throws {
+    for op in ["apps", "screenshot", "launch"] {
+      let clock = StopClock()
+      let native = Recorder()
+      native.beforeStartReturns = { $0.ready() }
+      let value = try fixture(native, now: { Date(timeIntervalSince1970: clock.value ?? 0) })
+      _ = try await value.owner.prepare(ownerID: "owner-a", current: { true }).get()
+      let request = Task { await value.owner.request(["op": op], ownerID: "owner-a", current: { true }) }
+      defer { request.cancel() }
+      try await wait { native.requests.count == 1 }
+      clock.value = 1_036
+      let result = await bounded(request)
+      let mutating = op == "launch"
+      assertFailure(result, code: mutating ? "ERR_PHONE_ACTION_UNCONFIRMED" : "ERR_PHONE_REQUEST_TIMEOUT", acted: mutating)
+      XCTAssertEqual(native.requests.count, 1)
+      XCTAssertEqual(native.cancellations.count, 1)
+      XCTAssertEqual(native.stops, [101])
+    }
+  }
+
+  func testReadTimeoutRetiresOnlyItsOwnConnectionWithoutReplayingInputs() async throws {
+    for op in ["apps", "screenshot"] {
+      let value = try await readyFixture()
+      let read = Task { await value.owner.request(["op": op], ownerID: "owner-a", current: { true }) }
+      defer { read.cancel() }
+      try await wait { value.native.requests.count == 1 }
+      let old = value.native.requests[0]
+      let timeout = "{\"outcome\":\"notSent\",\"code\":\"ERR_PHONE_REQUEST_TIMEOUT\",\"mayHaveActed\":false,\"cleanupConfirmed\":true}"
+      old.result(old.handle, old.id, 1, timeout, nil)
+      // A tap must not be dispatched between delivery and consumption of the timeout.
+      let tap = await value.owner.request(["op": "tap"], ownerID: "owner-a", current: { true })
+      assertFailure(tap, code: "ERR_PHONE_BUSY")
+      let result = await bounded(read)
+      assertFailure(result, code: "ERR_PHONE_REQUEST_TIMEOUT", acted: false)
+      XCTAssertEqual(value.native.stops, [old.handle])
+      XCTAssertFalse(value.owner.isReady)
+      XCTAssertEqual(value.native.requests.count, 1)
+      value.native.launches[0].stopped()
+
+      let prepared = await bounded(Task { await value.owner.prepare(ownerID: "owner-a", current: { true }) })
+      XCTAssertEqual(try prepared.get()["tap"], true)
+      let next = Task { await value.owner.request(["op": "tap"], ownerID: "owner-a", current: { true }) }
+      defer { next.cancel() }
+      try await wait { value.native.requests.count == 2 }
+      old.result(old.handle, old.id, 1, timeout, nil)
+      let input = value.native.requests[1]
+      XCTAssertNotEqual(input.handle, old.handle)
+      input.dispatched()
+      let dispatched = await bounded(next)
+      XCTAssertEqual(try dispatched.get().metadata.outcome, "dispatched")
+      XCTAssertTrue(value.owner.isReady)
+      XCTAssertEqual(value.native.requests.map(\.operation), [op, "tap"])
+      XCTAssertEqual(value.native.stops, [old.handle])
+      XCTAssertTrue(value.native.cancellations.isEmpty)
+    }
+  }
+
+  func testReadErrorsAndInputTimeoutAreNotReadTimeouts() async throws {
+    let value = try await readyFixture()
+    for (op, code) in [("apps", "ERR_PHONE_TUNNEL"), ("launch", "ERR_PHONE_REQUEST_TIMEOUT")] {
+      value.native.beforeRequestReturns = { call in
+        call.result(call.handle, call.id, 1,
+          "{\"outcome\":\"notSent\",\"code\":\"\(code)\",\"mayHaveActed\":false,\"cleanupConfirmed\":true}", nil)
+      }
+      let result = await value.owner.request(["op": op], ownerID: "owner-a", current: { true })
+      XCTAssertEqual(try result.get().metadata.code, code)
+      XCTAssertTrue(value.owner.isReady)
+    }
+    XCTAssertEqual(value.native.requests.map(\.operation), ["apps", "launch"])
+    XCTAssertTrue(value.native.stops.isEmpty)
+  }
+
   func testTimeoutAndLateCleanupNeverReviveAnOldRequest() async throws {
     let clock = StopClock()
     let value = try await readyFixture(stopNow: { clock.read() })
@@ -872,6 +978,27 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
     XCTAssertEqual(try result.get(), ["screenshot": true, "tap": true])
     let checks = value.owner.state["checks"] as? [String: Bool]
     XCTAssertEqual(checks?["ddiMounted"], true)
+  }
+
+  func testDDIIntegrityFailureUsesOnlyThisRunsVerificationTarget() async throws {
+    for variant in ["cryptex", "personalized", "unknown"] {
+      let native = Recorder()
+      let value = try fixture(native)
+      let pending = Task { await value.owner.prepare(ownerID: "owner-a", allowDDIMount: true, current: { true }) }
+      defer { pending.cancel() }
+      try await wait { native.launches.count == 1 }
+      let launch = native.launches[0]
+      launch.event(launch.handle, launch.runID, 5,
+        #"{"stage":"verifyingAssets","variant":"\#(variant)"}"#)
+      launch.event(launch.handle, launch.runID, 3,
+        #"{"code":"ERR_PHONE_DDI_INTEGRITY","cleanupConfirmed":true}"#)
+      switch await bounded(pending) {
+      case .success: XCTFail("expected integrity failure")
+      case .failure(let failure):
+        XCTAssertEqual(failure.code, "ERR_PHONE_DDI_INTEGRITY")
+        XCTAssertEqual(failure.variant, variant == "unknown" ? nil : variant)
+      }
+    }
   }
 
   func testReadOnlyCheckPreservesRequiredDDIVariantOnFailure() async throws {

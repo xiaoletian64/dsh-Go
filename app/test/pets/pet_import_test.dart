@@ -154,7 +154,7 @@ void main() {
     final overlay = _Overlay();
     final container = await open(tester, () => file, overlay: overlay);
     expect(find.text('导入'), findsOneWidget);
-    expect(find.textContaining('导入你自己的像素宠物'), findsOneWidget);
+    expect(find.textContaining('含 pack.json 和序列帧 PNG'), findsOneWidget);
 
     await tester.tap(find.text('导入'));
     await settle(tester, () => find.text('「小猫」来了').evaluate().isNotEmpty);

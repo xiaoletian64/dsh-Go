@@ -29,7 +29,7 @@ const sourceHashes = Object.fromEntries(await Promise.all(sourcePaths.map(async 
 const versions = Object.fromEntries(await Promise.all([
   '@deepseek-ai/dsh-llm-pi-ai', '@earendil-works/pi-ai', '@anthropic-ai/sdk',
 ].map(async name => [name, JSON.parse(await readFile(join(prefix, 'node_modules', name, 'package.json'), 'utf8')).version])));
-assert.equal(versions['@earendil-works/pi-ai'], '1.9.1');
+assert.equal(versions['@earendil-works/pi-ai'], '1.10.0');
 assert.equal(versions['@anthropic-ai/sdk'], '0.129.0');
 const dir = await mkdtemp(join(tmpdir(), 'piai-federation-probe-'));
 const identityPath = join(dir, 'synthetic-identity-token.jwt');

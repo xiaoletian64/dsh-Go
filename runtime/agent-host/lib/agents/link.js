@@ -17,6 +17,7 @@ export function watchFrames(hub, node, signals = []) {
   const link = hub.node.link(node, frame => { frames.push(frame); wake(); });
   for (const signal of signals) signal?.addEventListener('abort', end, { once: true });
   ended ||= signals.some(signal => signal?.aborted);
+  if (!ended && hub.peers) hub.rooms.look({ discover: true });
   const batches = (async function* () {
     try {
       yield { v: 1, node: hub.node.id };

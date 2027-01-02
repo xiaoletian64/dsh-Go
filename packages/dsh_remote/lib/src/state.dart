@@ -15,13 +15,16 @@ library;
 ///   `HARNESS_VERSION_INCOMPATIBLE` (Host plugin / DSH too old or too new),
 ///   `MEMBERSHIP_REQUIRED`, `DEVICE_NOT_FOUND`, `DEVICE_REVOKED`.
 class RemoteFailure {
-  const RemoteFailure(this.code, this.message, {required this.retryable});
+  const RemoteFailure(this.code, this.message, {required this.retryable, this.closeCode});
 
   final String code;
 
   /// English diagnostic; map [code] to UI text instead of showing this.
   final String message;
   final bool retryable;
+
+  /// WebSocket close status when available. Local diagnostics only.
+  final int? closeCode;
 
   @override
   String toString() => 'RemoteFailure($code${retryable ? '' : ', terminal'}): $message';

@@ -353,6 +353,22 @@ void main() {
       expect(c.read(appUpdateProvider).task, UpdateTaskPhase.idle);
     });
 
+    test('a late signer mismatch cannot replace the result of a new attempt', () async {
+      final c = container();
+      final controller = await downloaded(c);
+      final inspection = installer.pendingInspect = Completer<ApkInspection>();
+      final first = controller.install();
+      await installer.called('inspect');
+      await controller.onAppResumed(confirmGrace: Duration.zero);
+      installer.pendingInspect = null;
+      await controller.install();
+      inspection.complete(const ApkInspection(valid: true, signatureMatches: false));
+      await first;
+      expect(c.read(appUpdateProvider).task, UpdateTaskPhase.idle);
+      expect(c.read(appUpdateProvider).problem, isNull);
+      expect(installer.installed, [path('1.2.0')]);
+    });
+
     test('a late "invalid" from the abandoned attempt neither fails the state nor deletes the APK', () async {
       final c = container();
       final controller = await downloaded(c);

@@ -12,7 +12,7 @@
     <string name="phone_prompt_later">Más tarde</string>
     <string name="phone_prompt_stop">Detener tarea</string>
     <string name="phone_prompt_continue">Continuar</string>
-    <string name="phone_prompt_remaining">Quedan %1$d s · sin respuesta no se autorizará</string>
+    <string name="phone_prompt_remaining">Se cierra en %1$d s</string>
     <string name="phone_prompt_result_channel">Resultados de control del teléfono</string>
     <string name="phone_prompt_result_title">DSH Go · Tarea completada</string>
     <string name="phone_prompt_result_text">Ver resultados</string>

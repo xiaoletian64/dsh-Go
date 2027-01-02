@@ -457,6 +457,61 @@ void main() {
     expect(store.requests().map((row) => row['batch_id']).toSet(), hasLength(1));
   });
 
+  test('pausing organization cancels pending work without losing manual edits or reviving deleted cards', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = _ClosingStore();
+    final owner = _owner(store);
+    addTearDown(owner.dispose);
+    final route = _DelayedRoute();
+    final room = Object();
+    _source(store);
+    owner.enter(room, transport: () => route.transport, estimateTokens: estimateCompanionMemoryTokens);
+    final active = owner.extract(room, forceTail: true, offsetMinutes: 480);
+    await route.started.future;
+    await owner.setAutoOrganize(false);
+    await route.cancelling.future;
+
+    const retained = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const removed = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    void manual(String id, String text, {int? rev}) {
+      store.saveManual(
+        CompanionMemory(id: id, text: text),
+        expectedRowRev: rev,
+        currentValueChange: true,
+        realityKnown: true,
+      );
+      owner.changed();
+    }
+
+    manual(retained, '喜欢夏天。');
+    manual(retained, '喜欢春天。', rev: store.cards().single['row_rev']! as int);
+    manual(removed, '明天去海边。');
+    final deleted = store.cards().singleWhere((row) => row['id'] == removed);
+    store.deleteCard(id: removed, expectedRowRev: deleted['row_rev']! as int);
+    owner.changed();
+    route.release.complete();
+    expect(await active, CompanionMemoryWork.stale);
+    expect(owner.lastMaintenanceWork, isNull);
+    expect(store.cards().single['text'], '喜欢春天。');
+    expect((store.requests().single['raw_usage']! as Map)['terminal'], 'cancelled');
+
+    final next = _DelayedRoute();
+    final other = Object();
+    owner.enter(other, characterId: 'second', transport: () => next.transport, estimateTokens: estimateCompanionMemoryTokens);
+    expect(await owner.extract(other, forceTail: true), CompanionMemoryWork.idle);
+    expect(await owner.consolidate(other), CompanionMemoryWork.idle);
+    expect(next.calls, 0);
+    expect(store.cards().single['text'], '喜欢春天。');
+
+    await owner.setAutoOrganize(true);
+    final fresh = owner.extract(other, forceTail: true, offsetMinutes: 480);
+    await next.started.future;
+    expect((next.inputs.single['sources'] as List).map((row) => (row as Map)['id']), ['source']);
+    await next.finish();
+    expect(await fresh, CompanionMemoryWork.committed);
+    expect(store.cards().single['text'], '喜欢春天。');
+  });
+
   test('disposal cancels the worker but waits for its late receipt before closing SQLite', () async {
     final store = _ClosingStore();
     final owner = _owner(store);
@@ -1047,6 +1102,23 @@ void main() {
       expect(changes, 0);
     }
     expect(jsonDecode(preferences.durable['flutter.companion_memory_budget']! as String), _savedBudget.toJson());
+  });
+
+  test('automatic organization defaults on and its phone preference survives owner restarts', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = Directory.systemTemp.createTempSync('companion-organization-choice');
+    addTearDown(() => root.deleteSync(recursive: true));
+    for (final enabled in [true, false, true]) {
+      final container = ProviderContainer();
+      try {
+        final owner = await container.read(companionMemoryOwnerProvider(root.absolute.path).future);
+        expect(owner.autoOrganize, enabled);
+        await owner.setAutoOrganize(!enabled);
+      } finally {
+        container.dispose();
+      }
+      SharedPreferences.resetStatic();
+    }
   });
 
   test('saved memory allowance settings survive an owner restart', () async {

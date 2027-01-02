@@ -5,6 +5,22 @@ import { join, isAbsolute, relative, sep } from 'node:path';
 import { createBudgetLedger, BudgetError } from './budget-ledger.js';
 import { checkAbort, fail } from './errors.js';
 
+function generationDetails({ model, n = 1, seconds, resolution, aspect, size, quality }) {
+  const video = model.kind === 'video';
+  const details = [video ? `${n} 段视频` : `${n} 张图片`];
+  if (video) {
+    seconds ??= model.durations?.[0];
+    resolution ??= model.resolutions?.[0];
+    size ??= model.videoSizes?.[aspect] ?? model.defaultSize;
+  }
+  if (seconds) details.push(`${seconds} 秒`);
+  if (resolution) details.push(resolution);
+  if (size) details.push(size);
+  if (aspect) details.push(aspect);
+  if (quality) details.push(`质量 ${quality}`);
+  return `本次请求 ${details.join('，')}。`;
+}
+
 // No bundled tariff is sufficiently bounded for all prompt/input token charges.
 // Unknown prices use an explicitly approved conservative hold, never a fake estimate.
 export async function admitGeneration(request, context) {
@@ -22,6 +38,7 @@ export async function admitGeneration(request, context) {
     const reason = [
       request.model.kind === 'video' ? '生成视频会产生服务费用。' : '生成或编辑图片会产生服务费用。',
       `服务 ${request.service.id}；目标 ${request.service.baseUrl}；模型 ${request.model.label}（${request.model.id}）。`,
+      generationDetails(request),
       `尚无覆盖本次输入的可靠价格；本地预留 ¥${hold / 1_000_000}，每日预算 ¥${state.dailyLimitMicros / 1_000_000}。`,
       '预留不是报价或供应商扣费上限，实际费用以服务账单为准；提交后失败或停止等待也保留预留。',
       request.model.kind === 'video' ? '仅排队阶段可能取消；开始生成后服务端可能继续并收费。' : '',

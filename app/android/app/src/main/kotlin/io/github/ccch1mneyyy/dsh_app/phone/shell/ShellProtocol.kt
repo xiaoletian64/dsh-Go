@@ -31,6 +31,17 @@ object ShellProtocol {
         else -> false
     }
 
+    /** A helper from another release can reject the protocol before reporting its UID. */
+    internal fun probeError(backend: String, response: Map<String, Any?>): String? {
+        if (response["ok"] != true) {
+            return if (response["errorCode"] == "protocolMismatch") "protocolMismatch" else "identityChanged"
+        }
+        if (response["revision"] != REVISION) return "protocolMismatch"
+        val uid = response["uid"] as? Int ?: return "identityChanged"
+        val peer = response["instance"] as? String
+        return if (!validUid(backend, uid) || peer.isNullOrBlank()) "identityChanged" else null
+    }
+
     fun failure(code: String, started: Boolean = false): Map<String, Any?> = mapOf(
         "ok" to false, "started" to started, "errorCode" to code,
         "stdout" to "", "stderr" to "", "exitCode" to null,

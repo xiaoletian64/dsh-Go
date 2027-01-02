@@ -27,26 +27,44 @@ class RuntimeNotice {
   const RuntimeNotice(this.seq, this.text);
   final int seq;
   final String text;
+
+  // l10n:keep iOS EngineChannel.notice and HarmonyOS LIFECYCLE_NOTICE
+  static const lifecycleRetry = '前后台状态尚未同步，本机任务可能仍在暂停或运行；正在重试。';
+
+  /// iOS and HarmonyOS send the same message in both status and notice events.
+  /// Match only their known wording and keep the original for diagnostics.
+  static String? localized(String text, L10n l10n) => switch (text) {
+    lifecycleRetry => l10n.engineLifecycleRetry,
+    _ => null,
+  };
 }
 
-/// What the engine reported about moving saved paths when the app's container changed
-/// (runtime/ios/storage/preload.mjs). Only ever said on iOS, and said again at every start while
-/// it's still true.
-enum RelocationIssue {
+/// Only match the engine's warning identifiers. Paths and exception details
+/// belong in the log and must never enter a notice.
+enum RuntimeStorageIssue {
   /// Old history whose original location can't be proven: it's kept as it is, not repaired.
   originUnavailable('[IOS_RELOCATION_ORIGIN_UNAVAILABLE]'),
 
   /// Some conversations couldn't be moved and were set aside with the reason.
-  sessionIsolated('[IOS_RELOCATION_SESSION_ISOLATED]');
+  sessionIsolated('[IOS_RELOCATION_SESSION_ISOLATED]'),
 
-  const RelocationIssue(this.code);
+  /// A single unreadable file can be skipped even when listing succeeds.
+  unreadableSession('sessionPersistence: skipped unreadable session entry ');
 
-  /// How Node prints the warning's code. The rest of the line isn't for matching on.
+  const RuntimeStorageIssue(this.code);
+
   final String code;
 
+  bool matches(String line) =>
+      line.contains(code) ||
+      (this == unreadableSession &&
+          line.contains('sessionPersistence: skipped session entry ') &&
+          line.contains('no readable compatible header'));
+
   String get text => switch (this) {
-    RelocationIssue.originUnavailable => appL10n.iosRelocationOriginUnavailable,
-    RelocationIssue.sessionIsolated => appL10n.iosRelocationSessionIsolated,
+    RuntimeStorageIssue.originUnavailable => appL10n.iosRelocationOriginUnavailable,
+    RuntimeStorageIssue.sessionIsolated => appL10n.iosRelocationSessionIsolated,
+    RuntimeStorageIssue.unreadableSession => appL10n.engineSkippedSessionFiles,
   };
 }
 
@@ -57,8 +75,8 @@ class LocalRuntimeState {
     this.progress,
     this.loaded = false,
     this.notice,
-    this.available = true,
-    this.relocation = const {},
+    this._available = true,
+    this.storageIssues = const {},
   });
 
   final RuntimeStatus status;
@@ -72,10 +90,11 @@ class LocalRuntimeState {
 
   /// False when this build has no native runtime at all (no `dsh/runtime`
   /// handler, e.g. HarmonyOS before its engine host lands): only remote hosts.
-  final bool available;
+  bool get available => _available && !status.remoteOnly;
+  final bool _available;
 
   /// What this start of the engine reported; cleared when the next one begins.
-  final Set<RelocationIssue> relocation;
+  final Set<RuntimeStorageIssue> storageIssues;
 
   LocalRuntimeState copyWith({
     RuntimeStatus? status,
@@ -84,14 +103,14 @@ class LocalRuntimeState {
     bool? loaded,
     RuntimeNotice? notice,
     bool? available,
-    Set<RelocationIssue>? relocation,
+    Set<RuntimeStorageIssue>? storageIssues,
   }) => LocalRuntimeState(
     status: status ?? this.status,
     progress: clearProgress ? null : (progress ?? this.progress),
     loaded: loaded ?? this.loaded,
     notice: notice ?? this.notice,
-    available: available ?? this.available,
-    relocation: relocation ?? this.relocation,
+    available: available ?? _available,
+    storageIssues: storageIssues ?? this.storageIssues,
   );
 }
 
@@ -121,7 +140,8 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
   var _statusRevision = 0;
 
   /// Said once per launch of the app: the engine repeats these at every start.
-  final _relocationSaid = <RelocationIssue>{};
+  final _storageIssuesSaid = <RuntimeStorageIssue>{};
+  bool _lifecycleRetryShown = false;
 
   RuntimeBridge get _bridge => ref.read(runtimeBridgeProvider);
 
@@ -131,11 +151,11 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
     ref.read(localRuntimeLogsProvider);
     _sub = _bridge.events.listen(_onEvent, onError: (_) {});
     ref.onDispose(() => _sub?.cancel());
-    unawaited(_refresh());
+    unawaited(refreshStatus());
     return const LocalRuntimeState();
   }
 
-  Future<void> _refresh() async {
+  Future<void> refreshStatus() async {
     final r = ref;
     // A later query or status event retires this in-flight snapshot.
     final revision = ++_statusRevision;
@@ -144,7 +164,7 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
       if (!r.mounted || revision != _statusRevision) return;
       state = state.copyWith(status: status, loaded: true, clearProgress: status.phase != RuntimePhase.installing);
     } on MissingPluginException {
-      if (r.mounted) state = state.copyWith(loaded: true, available: false);
+      if (r.mounted && revision == _statusRevision) state = state.copyWith(loaded: true, available: false);
     } catch (_) {
       if (r.mounted && revision == _statusRevision) state = state.copyWith(loaded: true);
     }
@@ -153,8 +173,8 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
   void _onEvent(RuntimeEvent event) {
     switch (event) {
       case RuntimeStatusEvent(:final status):
-        if (status.phase == RuntimePhase.starting && state.relocation.isNotEmpty) {
-          state = state.copyWith(relocation: const {});
+        if (status.phase == RuntimePhase.starting && state.storageIssues.isNotEmpty) {
+          state = state.copyWith(storageIssues: const {});
         }
         _statusRevision++;
         state = state.copyWith(status: status, loaded: true, clearProgress: status.phase != RuntimePhase.installing);
@@ -162,15 +182,21 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
         state = state.copyWith(progress: event);
       case RuntimeLogsEvent(:final entries):
         for (final entry in entries) {
-          for (final issue in RelocationIssue.values) {
-            if (!entry.line.contains(issue.code) || state.relocation.contains(issue)) continue;
+          for (final issue in RuntimeStorageIssue.values) {
+            if (state.storageIssues.contains(issue) || !issue.matches(entry.line)) continue;
             state = state.copyWith(
-              relocation: {...state.relocation, issue},
-              notice: _relocationSaid.add(issue) ? RuntimeNotice((state.notice?.seq ?? 0) + 1, issue.text) : null,
+              storageIssues: {...state.storageIssues, issue},
+              notice: _storageIssuesSaid.add(issue) ? RuntimeNotice((state.notice?.seq ?? 0) + 1, issue.text) : null,
             );
           }
         }
       case RuntimeNoticeEvent(:final text):
+        // The same retry can recur on every foreground transition. Keep the
+        // live diagnostic on the engine page and announce it once per launch.
+        if (text == RuntimeNotice.lifecycleRetry) {
+          if (_lifecycleRetryShown) return;
+          _lifecycleRetryShown = true;
+        }
         state = state.copyWith(notice: RuntimeNotice((state.notice?.seq ?? 0) + 1, text));
     }
   }
@@ -262,34 +288,47 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
       }
       return RuntimeResetOutcome.pendingReopen;
     }
-    if (r.mounted) await _refresh();
+    if (r.mounted) await refreshStatus();
     return RuntimeResetOutcome.completed;
   }
 }
 
 final localRuntimeProvider = NotifierProvider<LocalRuntimeController, LocalRuntimeState>(LocalRuntimeController.new);
 
-/// The last 1000 engine log lines. The native snapshot and the live batches share
-/// one sequence, so batches that arrive while the snapshot is read are neither lost
-/// nor shown twice.
-class LocalRuntimeLogsController extends Notifier<List<String>> {
-  static const _maxLogs = 1000;
+/// Count UTF-16 units directly instead of encoding every line again on the UI thread.
+/// Keep a single large line intact so its error details remain readable.
+class _RuntimeLogTail {
+  static const _maxUnits = 8 * 1024 * 1024 ~/ 2;
+  final entries = ListQueue<RuntimeLogEntry>();
+  int _units = 0;
 
+  void add(RuntimeLogEntry entry) {
+    entries.addLast(entry);
+    _units += entry.line.length;
+    while (entries.length > 1000 || (_units > _maxUnits && entries.length > 1)) {
+      _units -= entries.removeFirst().line.length;
+    }
+  }
+
+  List<String> get lines => List.unmodifiable(entries.map((entry) => entry.line));
+}
+
+/// At most 1000 recent engine log lines. The snapshot and live batches share
+/// one sequence so updates arriving during the read are displayed once.
+class LocalRuntimeLogsController extends Notifier<List<String>> {
   @override
   List<String> build() {
     final r = ref;
     final bridge = r.read(runtimeBridgeProvider);
-    final lines = ListQueue<String>();
-    final pending = ListQueue<RuntimeLogEntry>();
-    var loading = true;
+    final tail = _RuntimeLogTail();
+    _RuntimeLogTail? pending = _RuntimeLogTail();
     var throughSeq = 0;
 
     bool append(Iterable<RuntimeLogEntry> entries) {
       var changed = false;
       for (final entry in entries) {
         if (entry.seq <= throughSeq) continue;
-        lines.addLast(entry.line);
-        if (lines.length > _maxLogs) lines.removeFirst();
+        tail.add(entry);
         throughSeq = entry.seq;
         changed = true;
       }
@@ -298,13 +337,12 @@ class LocalRuntimeLogsController extends Notifier<List<String>> {
 
     final sub = bridge.events.listen((event) {
       if (event is! RuntimeLogsEvent) return;
-      if (loading) {
-        pending.addAll(event.entries);
-        while (pending.length > _maxLogs) {
-          pending.removeFirst();
+      if (pending case final queue?) {
+        for (final entry in event.entries) {
+          queue.add(entry);
         }
       } else if (append(event.entries)) {
-        state = List.unmodifiable(lines);
+        state = tail.lines;
       }
     }, onError: (_) {});
     r.onDispose(sub.cancel);
@@ -319,10 +357,9 @@ class LocalRuntimeLogsController extends Notifier<List<String>> {
         // Live batches still give a useful tail.
         if (!r.mounted) return;
       }
-      append(pending);
-      pending.clear();
-      loading = false;
-      state = List.unmodifiable(lines);
+      append(pending!.entries);
+      pending = null;
+      state = tail.lines;
     }
 
     unawaited(bootstrap());

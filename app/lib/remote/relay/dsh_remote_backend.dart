@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:dsh_remote/dsh_remote.dart' as remote;
 import 'package:flutter/foundation.dart';
 
+import '../../app_platform.dart';
 import '../../l10n/l10n.dart';
 import '../../secrets/secure_storage.dart';
 import '../link_status.dart';
@@ -22,12 +22,7 @@ import 'network_route.dart';
 /// [direct] (直连优先) lets connections try LAN / P2P / TURN over
 /// [peerConnector] (flutter_webrtc) before the Server's relay.
 class DshRemoteRelayBackend
-    implements
-        RelayBackend,
-        RelayNetworkBackend,
-        RelayPairingBackend,
-        RelayMultiHostBackend,
-        RelayHostRemovalBackend {
+    implements RelayBackend, RelayNetworkBackend, RelayPairingBackend, RelayMultiHostBackend, RelayHostRemovalBackend {
   DshRemoteRelayBackend({
     required SecretStore secrets,
     Object? serverUrl,
@@ -36,13 +31,14 @@ class DshRemoteRelayBackend
     this.peerConnector,
     bool direct = true,
     Future<RemoteNetworkRoute> Function()? resolveNetworkRoute,
+    Future<RemoteTransportPolicy> Function()? loadTransportPreference,
     this._loadCompactHistory,
   }) : account =
            account ??
            remote.RemoteAccount(
              secrets: _Secrets(secrets),
              serverUrl: serverUrl,
-             deviceName: switch (Platform.operatingSystem) {
+             deviceName: switch (appOperatingSystem) {
                'ohos' => 'DSH App (HarmonyOS)',
                'ios' => 'DSH App (iOS)',
                _ => 'DSH App (Android)',
@@ -53,8 +49,15 @@ class DshRemoteRelayBackend
            ) {
     this.direct = direct;
     if (account == null) {
-      final resolveRoute = resolveNetworkRoute ?? resolveRemoteNetworkRoute;
-      this.account.preferredTransports = () async => transportsForRemoteRoute(await resolveRoute());
+      // Re-evaluate for each new tunnel, without disturbing a live turn.
+      this.account.preferredTransports = () async {
+        final policy = await loadTransportPreference?.call() ?? automaticRemoteTransport;
+        final mobileOverride = policy.cellularRelay && policy.mode != RemoteTransportPreference.relayOnly;
+        final route = mobileOverride || policy.mode == RemoteTransportPreference.automatic
+            ? await resolveRemoteNetworkRoute(probe: resolveNetworkRoute)
+            : RemoteNetworkRoute.unknown;
+        return transportsForRemoteRoute(route, policy: policy);
+      };
     }
   }
 
@@ -88,6 +91,10 @@ class DshRemoteRelayBackend
 
   /// Last listing, so [connectHost] gets the full `RemoteHost` back.
   final Map<String, remote.RemoteHost> _hosts = {};
+  int _nextListing = 0;
+  int _appliedListing = 0;
+  // Only single-Host reads and removals newer than the last full listing.
+  final _hostUpdates = <String, int>{};
 
   /// Fingerprints the person confirmed in the UI, by Host id. A first connect
   /// pins only a key whose fingerprint is exactly the one they saw.
@@ -150,15 +157,54 @@ class DshRemoteRelayBackend
   }
 
   @override
-  Future<void> logout() => _map(() => account.logout());
+  Future<void> logout() => _map(() async {
+    await account.logout();
+    _appliedListing = ++_nextListing;
+    _hosts.clear();
+    _hostUpdates.clear();
+    _approved.clear();
+  });
 
   @override
   Future<List<RelayHost>> listHosts({bool refresh = false}) => _map(() async {
+    final read = ++_nextListing;
     final hosts = await account.listHosts();
-    _hosts
-      ..clear()
-      ..addEntries(hosts.map((h) => MapEntry(h.id, h)));
-    return [for (final h in hosts) _host(h)];
+    // A slow presence poll can finish after a manual refresh or a removal.
+    if (read > _appliedListing) {
+      _appliedListing = read;
+      _hostUpdates.removeWhere((_, updated) => updated < read);
+      final fresh = {for (final host in hosts) host.id: host};
+      // A target can finish while this listing still waits on a sibling.
+      // Keep the newer result, including an absent or revoked membership.
+      for (final id in _hostUpdates.keys) {
+        final host = _hosts[id];
+        if (host == null) {
+          fresh.remove(id);
+        } else {
+          fresh[id] = host;
+        }
+      }
+      _hosts
+        ..clear()
+        ..addAll(fresh);
+    }
+    return [for (final h in _hosts.values) _host(h)];
+  });
+
+  @override
+  Future<RelayHost?> resolveHost(String hostId) => _map(() async {
+    final read = ++_nextListing;
+    final target = await account.resolveHost(hostId);
+    if (read > (_hostUpdates[hostId] ?? _appliedListing)) {
+      _hostUpdates[hostId] = read;
+      if (target == null) {
+        _hosts.remove(hostId);
+      } else {
+        _hosts[hostId] = target;
+      }
+    }
+    final current = _hosts[hostId];
+    return current == null ? null : _host(current);
   });
 
   @override
@@ -177,6 +223,7 @@ class DshRemoteRelayBackend
   Future<void> removeHost(RelayHost host) async {
     try {
       await account.removeHost(host.id);
+      _hostUpdates[host.id] = ++_nextListing;
       _hosts.remove(host.id);
       _approved.remove(host.id);
     } on remote.RemoteConnectException catch (e) {
@@ -197,10 +244,19 @@ class DshRemoteRelayBackend
   bool approves(String hostId, String? fingerprint) => fingerprint != null && _approved[hostId] == fingerprint;
 
   @override
+  bool retryTransport(DshClient client, {bool duringBackoff = false}) =>
+      account.retryTransport(client, duringBackoff: duringBackoff);
+
+  @override
   bool reconnect(DshClient client) {
     final carrier = client.remoteCarrier;
     if (carrier == null || carrier.isClosed) return false;
-    carrier.reconnect();
+    // The link receives connection states asynchronously. A kick for the old
+    // backoff must not interrupt an in-flight handshake or a new ready tunnel.
+    final mux = client.mux;
+    if (mux.waitingToRetry || mux.state == DshConnectionState.unauthorized || mux.state == DshConnectionState.idle) {
+      carrier.reconnect();
+    }
     return true;
   }
 
@@ -268,6 +324,7 @@ class DshRemoteRelayBackend
     connectDuration: snapshot.connectionDuration,
     roundTripTime: snapshot.roundTripTime,
     fallbackReason: snapshot.fallbackReason?.name,
+    directTiming: snapshot.directTiming,
     observedAt: snapshot.observedAt,
     localIpVersion: switch (snapshot.peerNetwork?.localIpVersion) {
       remote.RemoteIpVersion.ipv4 => NetworkIpVersion.ipv4,
@@ -290,7 +347,7 @@ class DshRemoteRelayBackend
   Future<DshClient> connectHost(RelayHost host, {RelayStateCallback? onState}) => _map(() async {
     var target = _hosts[host.id];
     if (target == null) {
-      await listHosts();
+      await resolveHost(host.id);
       target = _hosts[host.id];
     }
     if (target == null) {
@@ -305,7 +362,7 @@ class DshRemoteRelayBackend
       confirmNewHost: (h) async => approves(h.id, h.fingerprint),
       onState: onState == null
           ? null
-          : (s) => onState(_state(s.phase), s.failure == null ? null : describe(s.failure!, host.name)),
+          : (s) => onState(_state(s), s.failure == null ? null : describe(s.failure!, host.name)),
     );
   }, hostName: host.name);
 
@@ -363,8 +420,7 @@ class DshRemoteRelayBackend
         // authorized descriptor and the pin.
         for (var attempt = 0; attempt < 4; attempt++) {
           if (attempt > 0) await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
-          final hosts = await listHosts(refresh: true).catchError((Object _) => const <RelayHost>[]);
-          final listed = hosts.where((h) => h.id == paired.host.deviceId).firstOrNull;
+          final listed = await resolveHost(paired.host.deviceId).catchError((Object _) => null);
           if (listed != null) return listed;
         }
         return RelayHost(
@@ -441,7 +497,10 @@ class DshRemoteRelayBackend
     },
   );
 
-  static RelayConnectionState _state(remote.RemoteConnectionPhase phase) => switch (phase) {
+  static RelayConnectionState _state(remote.RemoteConnectionState state) => switch (state.phase) {
+    // The mux calls every attempt before its first ready frame "connecting".
+    // Once an actual attempt failed, the UI can offer a manual retry.
+    remote.RemoteConnectionPhase.connecting when state.failure?.retryable == true => RelayConnectionState.reconnecting,
     remote.RemoteConnectionPhase.connecting => RelayConnectionState.connecting,
     remote.RemoteConnectionPhase.connected => RelayConnectionState.connected,
     remote.RemoteConnectionPhase.reconnecting => RelayConnectionState.reconnecting,
@@ -460,7 +519,7 @@ class DshRemoteRelayBackend
   }
 
   // The server supplies arbitrary text; only known protocol codes cross into diagnostics.
-  static HostLinkDiagnosticCode _diagnosticCode(String code) => switch (code) {
+  static HostLinkDiagnosticCode _diagnosticCode(remote.RemoteFailure failure) => switch (failure.code) {
     'HOST_OFFLINE' => HostLinkDiagnosticCode.remoteHostOffline,
     'ACCOUNT_AUTH_REQUIRED' => HostLinkDiagnosticCode.remoteAccountAuthRequired,
     'DEVICE_REVOKED' => HostLinkDiagnosticCode.remoteDeviceRevoked,
@@ -479,7 +538,23 @@ class DshRemoteRelayBackend
     'INVALID_MESSAGE' => HostLinkDiagnosticCode.remoteInvalidMessage,
     'SECURE_CHANNEL_FAILED' => HostLinkDiagnosticCode.remoteSecureChannelFailed,
     'RPC_TIMEOUT' => HostLinkDiagnosticCode.remoteRpcTimeout,
-    'CONNECTION_FAILED' => HostLinkDiagnosticCode.remoteConnectionFailed,
+    'HEARTBEAT_TIMEOUT' => HostLinkDiagnosticCode.remoteHeartbeatTimeout,
+    'SERVER_SHUTDOWN' => HostLinkDiagnosticCode.remoteServerShutdown,
+    // The transport intentionally shares CONNECTION_FAILED across paths.
+    // Match only the fixed labels emitted by our peer and relay adapters.
+    'CONNECTION_FAILED' => switch (failure.message) {
+      'The direct connection closed: ICE RTCIceConnectionStateFailed' => HostLinkDiagnosticCode.remoteIceFailed,
+      'The direct connection closed: ICE RTCIceConnectionStateClosed' => HostLinkDiagnosticCode.remoteIceClosed,
+      'The direct connection closed: connection RTCPeerConnectionStateFailed' => HostLinkDiagnosticCode.remotePeerFailed,
+      'The direct connection closed: connection RTCPeerConnectionStateClosed' => HostLinkDiagnosticCode.remotePeerClosed,
+      'The direct connection closed: DataChannel closed' => HostLinkDiagnosticCode.remoteDataChannelClosed,
+      'Control socket failed.' || 'Control socket write failed.' => HostLinkDiagnosticCode.remoteControlSocketFailed,
+      'Control authorization lease expired.' => HostLinkDiagnosticCode.remoteControlLeaseExpired,
+      'Relay data socket failed.' || 'Relay data socket write failed.' => HostLinkDiagnosticCode.remoteRelaySocketFailed,
+      'Relay data socket closed.' => HostLinkDiagnosticCode.remoteRelaySocketClosed,
+      'The Host detached from the Relay node.' => HostLinkDiagnosticCode.remoteRelayHostDetached,
+      _ => HostLinkDiagnosticCode.remoteConnectionFailed,
+    },
     'RATE_LIMITED' => HostLinkDiagnosticCode.remoteRateLimited,
     'HISTORY_MODE_CHANGED' => HostLinkDiagnosticCode.remoteHistoryModeChanged,
     _ => HostLinkDiagnosticCode.unknown,
@@ -487,6 +562,16 @@ class DshRemoteRelayBackend
 
   /// Chinese UI text for a `RemoteFailure.code` (see dsh_remote `state.dart`).
   static HostLinkError describe(remote.RemoteFailure failure, [String? hostName]) {
+    // Both RemoteServerApi and RelayTransport mark HandshakeException this way.
+    // A socket reset alone does not tell us whether TLS was involved.
+    if (failure.code == 'CONNECTION_FAILED' && failure.message.startsWith('TLS handshake failed: ')) {
+      return HostLinkError(
+        failure.retryable ? HostLinkErrorKind.unreachable : HostLinkErrorKind.other,
+        appL10n.remoteErrTlsHandshake,
+        retryable: failure.retryable,
+        diagnosticCode: HostLinkDiagnosticCode.remoteTlsHandshake,
+      );
+    }
     final name = hostName == null ? appL10n.remoteHostFallback : appL10n.remoteQuotedHostName(hostName);
     final detail = '${failure.code}: ${failure.message}';
     HostLinkError e(HostLinkErrorKind kind, String message, {bool? retryable}) => HostLinkError(
@@ -494,7 +579,8 @@ class DshRemoteRelayBackend
       message,
       detail: detail,
       retryable: retryable ?? failure.retryable,
-      diagnosticCode: _diagnosticCode(failure.code),
+      diagnosticCode: _diagnosticCode(failure),
+      closeCode: failure.closeCode,
     );
     return switch (failure.code) {
       'HOST_OFFLINE' => e(HostLinkErrorKind.hostOffline, appL10n.remoteErrHostOffline, retryable: true),

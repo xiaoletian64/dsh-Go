@@ -45,5 +45,7 @@
   "pluginConfigNameWorktree": "Gestor de worktree",
   "pluginConfigNameWorktreeTools": "Herramientas de worktree",
   "pluginConfigNameRalphWorkflow": "Motor de flujos de trabajo",
-  "pluginConfigNameRalphTools": "Herramientas Ralph"
+  "pluginConfigNameRalphTools": "Herramientas Ralph",
+  "pluginConfigShortcut": "Ajustes de plugins",
+  "pluginConfigRelayHint": "Elígelo en la lista de plugins de la versión web"
 }

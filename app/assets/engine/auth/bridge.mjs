@@ -4,7 +4,7 @@
 //
 // DSH 0.2.1 already ships subscription sign-in. The built-in `llm-pi-ai` adapter
 // registers one `ctx.authorization` flow per pi-ai provider that has a login
-// (`llm-pi-ai/openai-codex` for ChatGPT, `llm-pi-ai/anthropic` for Claude), and
+// (including `llm-pi-ai/xai` on hosts that offer Grok OAuth), and
 // the flow stores pi-ai's OAuth grant through `ctx.credentials` (credentials-local
 // writes it to `$DSH_HOME/.credentials.yaml` as `{kind: grant, payload}`). What
 // 0.2.1 lacks is a client-facing way to start one, so this module does what the
@@ -38,9 +38,11 @@ export const PROVIDERS = Object.freeze({
     // redirect URI names the port it got), so a callback is always possible.
     callbackPort: undefined,
   }),
+  xai: Object.freeze({ displayName: 'Grok' }),
 })
 
 const SIWC_PROVIDER = 'openai-siwc'
+const isCustomRoute = profile => Boolean(profile?.apiKeyEnv || profile?.api || profile?.baseURL)
 
 /** Owner scope of pi-ai's credential records (`credentialKey('llm-pi-ai', id)`). */
 const RECORD_SCOPE = 'llm-pi-ai'
@@ -71,10 +73,20 @@ export const ERRORS = Object.freeze({
   badPaste: '粘贴的内容不对，再试一次',
   unavailable: '引擎暂时不能登录，重启引擎后再试',
   busy: '上一次登录还没结束，稍后再试',
+  credentialConflict: '同名渠道已有自定义配置，不能用订阅覆盖',
   generic: '授权没有完成，再试一次',
   expired: '这次登录已失效，请重新开始',
   signOut: '退出登录没有完成，再试一次',
 })
+
+const SIWC_ERRORS = new Map([
+  ['siwc_access_denied', ERRORS.denied],
+  ['siwc_network', ERRORS.network],
+  ['siwc_sign_out_incomplete', ERRORS.signOut],
+  ['siwc_invalid_grant', ERRORS.expired],
+  ['siwc_challenge_expired', ERRORS.expired],
+  ['siwc_timeout', ERRORS.timeout],
+])
 
 /**
  * Fallback for the host's `RemoteError` (same constructor). The Gateway
@@ -107,14 +119,6 @@ export function portIsFree(port, host = process.env.PI_OAUTH_CALLBACK_HOST || '1
   })
 }
 
-/** Strips anything token-shaped and bounds the length, for stderr diagnostics. */
-export function redact(text) {
-  return String(text)
-    .replace(/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, '<jwt>')
-    .replace(/[A-Za-z0-9_-]{32,}/g, '<redacted>')
-    .slice(0, 600)
-}
-
 /** Host of a URL for logs; auth URLs carry PKCE state, so never the whole thing. */
 function hostOf(url) {
   try {
@@ -130,14 +134,14 @@ function causes(error) {
   return chain
 }
 
-/** One short product sentence for a failed attempt; the details go to stderr. */
+/** One short sentence for the app and stderr. Upstream errors can include device codes or tokens. */
 export function describeFailure(error) {
   const chain = causes(error)
   const codes = chain.map((e) => (typeof e?.code === 'string' ? e.code : '')).filter(Boolean)
   const text = chain.map((e) => (e instanceof Error ? `${e.name} ${e.message}` : String(e))).join(' | ')
   if (codes.some((c) => c === 'NO_FLOW' || c === 'UNKNOWN_METHOD' || c === 'NO_CREDENTIAL_STORE')) return ERRORS.unavailable
   if (codes.includes('ALREADY_IN_FLIGHT')) return ERRORS.busy
-  if (/authorization failed/i.test(text)) return ERRORS.denied
+  if (/authorization (?:failed|was denied)/i.test(text)) return ERRORS.denied
   if (/state mismatch|missing authorization code/i.test(text)) return ERRORS.badPaste
   const network = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH']
   if (codes.some((c) => network.includes(c) || c.startsWith('UND_ERR_'))) return ERRORS.network
@@ -280,8 +284,9 @@ export class AuthBridge {
    * or credential writes are performed by this query.
    */
   async usage(provider) {
-    const spec = this.#spec(provider)
-    if (spec.siwc) return { provider, status: 'unsupported', windows: [] }
+    this.#spec(provider)
+    // Only these two integrations have a matching quota service.
+    if (provider !== 'openai-codex' && provider !== 'anthropic') return { provider, status: 'unsupported', windows: [] }
     const result = (status, reason) => ({ provider, status, windows: [], ...(reason ? { reason } : {}) })
     try {
       const credentials = this.#get('credentials')
@@ -376,19 +381,35 @@ export class AuthBridge {
     }
   }
 
+  // Older engines may offer xAI API keys alone. A catalog entry does not imply OAuth.
+  #hasGrokLogin() {
+    const flow = this.#get('authorization')?.describe?.(recordKeyFor('xai'))
+    return flow?.methods?.some(method => method.id === 'oauth') === true
+  }
+
+  // A custom xai endpoint or key already owns the same model route. Signing
+  // in there would either have no effect or give the wrong route a grant.
+  #grokConflict(record) {
+    const section = this.#get('settings')?.describe().find(candidate => candidate.ns === this.#settingsNs)
+    return record?.kind === 'api-key' || isCustomRoute(section?.value?.providers?.xai)
+  }
+
   /** `appAuth/list`: available subscription channels, signed in or not. */
   async list() {
     const credentials = this.#get('credentials')
     const providers = []
     for (const id of Object.keys(PROVIDERS)) {
+      if (id === 'xai' && !this.#hasGrokLogin()) continue
       let record
       try {
         record = await credentials?.readRecord(recordKeyFor(id))
       } catch (error) {
-        this.#log(`${id}: reading the grant failed: ${redact(error?.message ?? error)}`)
+        this.#log(`${id}: reading the grant failed: ${describeFailure(error)}`)
       }
       const signedIn = record?.kind === 'grant' && record.payload !== undefined
+      if (id === 'xai' && !signedIn && this.#grokConflict(record)) continue
       const entry = { id, signedIn }
+      if (id === 'xai') entry.displayName = PROVIDERS[id].displayName
       if (signedIn) {
         const account = accountOf(id, record.payload)
         if (account !== undefined) entry.account = account
@@ -399,7 +420,7 @@ export class AuthBridge {
             if ((await credentials.readRecord(recordKeyFor(id)))?.kind === 'grant') await this.#ensureRoute(id)
           })
         } catch (error) {
-          this.#log(`${id}: declaring the route failed: ${redact(error?.message ?? error)}`)
+          this.#log(`${id}: declaring the route failed: ${describeFailure(error)}`)
         }
       }
       providers.push(entry)
@@ -428,6 +449,11 @@ export class AuthBridge {
     const spec = this.#spec(provider)
     if (newAccount === true && !spec.siwc) {
       throw new this.#RemoteError('app-auth/unknown-provider', '不支持这个登录方式', {})
+    }
+    if (provider === 'xai') {
+      if (!this.#hasGrokLogin()) throw new this.#RemoteError('app-auth/unknown-provider', ERRORS.unavailable, {})
+      const record = await this.#get('credentials').readRecord(recordKeyFor(provider))
+      if (this.#grokConflict(record)) throw new this.#RemoteError('app-auth/credential-conflict', ERRORS.credentialConflict, {})
     }
     this.#prune()
     // Tapping "sign in" again replaces the attempt in flight (DSH runs one per key).
@@ -510,17 +536,18 @@ export class AuthBridge {
       await this.#serialized(async () => {
         // Route first: a grant without a route is repaired by list(); a route
         // without a grant would offer models that cannot answer.
-        await this.#removeRoute(provider)
         const credentials = this.#get('credentials')
         if (credentials === undefined) throw new Error('credentials service is absent')
         const key = recordKeyFor(provider)
         const record = await credentials.readRecord(key)
+        if (provider === 'xai' && record?.kind !== 'grant') return
+        await this.#removeRoute(provider)
         // Only an OAuth grant is ours to remove; an api-key record is the user's.
         if (record?.kind === 'grant') await credentials.deleteRecord(key)
       })
       this.#log(`${provider}: signed out`)
     } catch (error) {
-      this.#log(`${provider}: sign-out failed: ${redact(error?.stack ?? error)}`)
+      this.#log(`${provider}: sign-out failed: ${describeFailure(error)}`)
       throw new this.#RemoteError('app-auth/sign-out-failed', ERRORS.signOut, {})
     }
     return {}
@@ -574,7 +601,7 @@ export class AuthBridge {
           await this.#serialized(() => this.#ensureRoute(provider))
         } catch (error) {
           // The grant is stored; list() declares the route on its next call.
-          this.#log(`${provider}: declaring the route failed: ${redact(error?.message ?? error)}`)
+          this.#log(`${provider}: declaring the route failed: ${describeFailure(error)}`)
         }
         this.#finish(attempt, 'done')
       } else {
@@ -584,8 +611,9 @@ export class AuthBridge {
       if (attempt.timedOut || attempt.cancelRequested) {
         this.#finishWithdrawn(attempt)
       } else {
-        this.#log(`${provider}: sign-in failed: ${redact(causes(error).map((e) => `${e?.name ?? ''}${e?.code ? `[${e.code}]` : ''}: ${e?.message ?? e}`).join(' <- '))}`)
-        this.#finish(attempt, 'failed', describeFailure(error))
+        const reason = describeFailure(error)
+        this.#log(`${provider}: sign-in failed: ${reason}`)
+        this.#finish(attempt, 'failed', reason)
       }
     }
   }
@@ -596,15 +624,14 @@ export class AuthBridge {
         newAccount,
         signal: attempt.controller.signal,
         notify: (url) => this.#onNotice(attempt, { url }),
+        onCallback: () => this.#onNotice(attempt, {}),
       })
       siwc.invalidate()
       // A returned authorization has already committed. Late cancellation did not undo it.
       this.#finish(attempt, 'done')
     } catch (error) {
-      if (attempt.controller.signal.aborted) this.#finishWithdrawn(attempt)
-      else this.#finish(attempt, 'failed', error?.code === 'siwc_access_denied' ? ERRORS.denied
-        : error?.code === 'siwc_network' ? ERRORS.network
-          : error?.code === 'siwc_sign_out_incomplete' ? ERRORS.signOut : ERRORS.generic)
+      if (attempt.controller.signal.aborted) return this.#finishWithdrawn(attempt)
+      this.#finish(attempt, 'failed', SIWC_ERRORS.get(error?.code) ?? ERRORS.generic)
     }
   }
 
@@ -741,15 +768,14 @@ export class AuthBridge {
 
   /**
    * Removes `providers.<id>` when it is the bridge's: in the user layer and
-   * without `apiKeyEnv` (a route with a key reference is the user's API-key
-   * route and keeps working without the grant).
+   * without a custom endpoint, protocol or API-key reference.
    */
   async #removeRoute(provider) {
     const { settings, section } = this.#section()
     if (!isObject(section.value?.providers?.[provider])) return 'absent'
     const own = section.user?.providers?.[provider]
     if (!isObject(own)) return 'inherited'
-    if (typeof own.apiKeyEnv === 'string' && own.apiKeyEnv.length > 0) return 'api-key'
+    if (isCustomRoute(own)) return 'custom'
     await settings.mutate(this.#settingsNs, [{ op: 'unset', path: ['providers', provider] }])
     this.#log(`${provider}: route removed`)
     return 'removed'

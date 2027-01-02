@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
+import 'support/sample_chat.dart' show assistant, user;
 import 'turn_settle_test.dart' show state;
 
 Future<Finder> _openQuestion(
@@ -89,6 +90,44 @@ void main() {
   setUpAll(loadTestFonts);
   for (final fluid in [false, true]) {
     final tier = fluid ? 'fluid' : 'standard';
+    testWidgets('$tier final-report options keep the free-text answer above the keyboard', (tester) async {
+      usePhoneView(tester);
+      mockClipboard(tester);
+      const reply = '''Here are the next steps.
+
+```dsh-ui
+{"type":"stack","title":"Choose one","children":[
+ {"type":"options","id":"plan","freetext":true,"options":[{"label":"A"},{"label":"B"},{"label":"C"}]}]}
+```''';
+      final harness = ChatHarness(
+        session: 's1',
+        states: {
+          's1': ChatState(loading: false, items: [user(1, 'Next steps\n' * 25), assistant(2, reply)]),
+        },
+      );
+      await tester.pumpWidget(
+        testApp(
+          AppMotionScope(fluid: fluid, child: const ChatScreen()),
+          overrides: harness.overrides,
+        ),
+      );
+      await pumpFrames(tester);
+      // Read slightly above the bottom so the list is not pinned when
+      // the keyboard opens.
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 70));
+      await pumpFrames(tester, 4);
+      final field = find.byKey(const ValueKey('dsh-ui-freetext'));
+      expect(field.hitTestable(), findsOneWidget);
+      await tester.tap(field);
+      await tester.enterText(field, '先运行测试');
+      await pumpFrames(tester, 2);
+      for (final height in [80.0, 160.0, 240.0, 320.0]) {
+        await _keyboard(tester, height);
+        _expectVisibleCaret(tester, field);
+      }
+      expect(harness.controllers['s1']!.sent, isEmpty);
+    });
+
     for (final multi in [false, true]) {
       for (final options in [3, 5]) {
         testWidgets('$tier $options-option question keeps custom caret visible, multi=$multi', (tester) async {

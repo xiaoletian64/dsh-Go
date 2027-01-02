@@ -10,6 +10,7 @@ import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/state/star_prompt.dart';
 import 'package:dsh_app/state/update_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/settings/about_page.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
@@ -231,6 +232,7 @@ void main() {
       await _openSheet(tester);
       expect(find.text('发现新版本'), findsOneWidget);
       expect(find.text('DSH 1.2.0'), findsOneWidget);
+      expect(find.textContaining('对话和设置都会保留'), findsOneWidget);
       expect(find.textContaining('171.8 MB'), findsOneWidget);
       expect(find.byKey(const ValueKey('update-star')), findsNothing);
       await tester.tap(find.text('立即更新'));
@@ -291,11 +293,20 @@ void main() {
         FakeUpdate(_offer(task: UpdateTaskPhase.ready, problem: UpdateProblem.installUnconfirmed)),
       );
       await _openSheet(tester);
-      expect(find.text('尚未确认安装结果'), findsOneWidget);
+      expect(find.text('还不知道装好没有'), findsOneWidget);
       expect(find.text('已取消安装'), findsNothing);
       await tester.tap(find.text('用系统安装器安装'));
       await tester.pump();
       expect(update.calls, ['check', 'installWithSystem']);
+    });
+
+    testWidgets('a downloaded APK can open the system installer before trying an in-app install', (tester) async {
+      final update = await pump(tester, FakeUpdate(_offer(task: UpdateTaskPhase.ready, apkHere: true)));
+      await _openSheet(tester);
+      await tester.tap(find.byKey(const ValueKey('update-system-installer')));
+      await tester.pump();
+      expect(update.calls, ['check', 'installWithSystem']);
+      expect(find.text('导出安装包'), findsOneWidget);
     });
 
     testWidgets('a stopped or failed install offers the system installer', (tester) async {
@@ -323,10 +334,21 @@ void main() {
       expect(find.text('用系统安装器安装'), findsNothing);
     });
 
+    testWidgets('package name mismatch directs to releases without retrying the same download', (tester) async {
+      await pump(tester, FakeUpdate(_offer(task: UpdateTaskPhase.failed, problem: UpdateProblem.notDsh)));
+      await _openSheet(tester);
+      expect(find.text('不是同一个应用'), findsOneWidget);
+      expect(find.text('打开发布页'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(find.text('导出安装包'), findsNothing);
+    });
+
     testWidgets('signature mismatch offers the release page, not a retry', (tester) async {
       await pump(tester, FakeUpdate(_offer(task: UpdateTaskPhase.failed, problem: UpdateProblem.signature)));
       await _openSheet(tester);
-      expect(find.text('签名不一致，不能直接覆盖'), findsOneWidget);
+      expect(find.text('签名不同，不能直接更新'), findsOneWidget);
+      expect(find.textContaining('卸载会清空'), findsOneWidget);
+      expect(find.textContaining('对话和设置都会保留'), findsNothing);
       expect(find.text('打开发布页'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
     });
@@ -339,8 +361,7 @@ void main() {
       await _openSheet(tester);
       await tester.tap(find.text('导出安装包'));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
-      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('导出安装包')));
+      await tester.tap(find.descendant(of: find.byType(ConfirmDialog), matching: find.text('导出安装包')));
       await tester.pumpAndSettle();
       expect(update.exports, 1);
       expect(find.text('已存到「下载/DSH-Go/dsh-go-1.2.0-arm64.apk」'), findsOneWidget);
@@ -349,7 +370,7 @@ void main() {
     testWidgets('nothing was downloaded, so nothing is offered for signing', (tester) async {
       await pump(tester, FakeUpdate(_offer(task: UpdateTaskPhase.failed, problem: UpdateProblem.signature)));
       await _openSheet(tester);
-      expect(find.text('签名不一致，不能直接覆盖'), findsOneWidget);
+      expect(find.text('签名不同，不能直接更新'), findsOneWidget);
       expect(find.text('导出安装包'), findsNothing);
     });
 

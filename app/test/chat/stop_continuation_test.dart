@@ -312,6 +312,7 @@ void main() {
     await h.ready(a, inbox: ['old-last']);
     final old = h.chat.cancel();
     a.wire.answer('session/cancel', 0);
+    a.events.add(const SessionStatusEvent('S', false));
     await until(() => a.wire.at('session/updateQueue').isNotEmpty);
     await h.use(b);
     await h.ready(b);
@@ -334,6 +335,7 @@ void main() {
     await h.ready(a, inbox: ['old-last']);
     final old = h.chat.cancel();
     a.wire.answer('session/cancel', 0);
+    a.events.add(const SessionStatusEvent('S', false));
     await until(() => a.wire.at('session/prompt').isNotEmpty);
     await h.use(b);
     await h.ready(b);
@@ -502,6 +504,7 @@ void main() {
       await h.use(a);
       await h.ready(a, inbox: ['old-last']);
       final old = h.chat.cancel();
+      a.events.add(const SessionStatusEvent('S', false));
       await until(() => peer.at('session/updateQueue').isNotEmpty);
       await a.close();
       expect(a.wire.closed, isTrue);

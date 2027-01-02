@@ -16,6 +16,97 @@ class PhonePromptTest {
         arbiter.begin(id, source, content(kind), 30_000, current)!!
     private fun shown(t: PromptTicket, surface: PromptSurface = PromptSurface.OVERLAY) = t.attempt(surface)!!.also { assertTrue(it.markShown()) }
 
+    @Test fun nativeActionWaitsForItsCardToCloseBeforeCheckingTheTargetAgain() {
+        awaitDismissal(notice = false)
+    }
+
+    @Test fun nativeActionWaitsForItsNoticeToCloseBeforeCheckingTheTargetAgain() {
+        awaitDismissal(notice = true)
+    }
+
+    private fun awaitDismissal(notice: Boolean) {
+        val ticket = begin(kind = PromptKind.NATIVE_CONFIRM)
+        val closing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val close: () -> Unit = {
+            closing.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val card = shown(ticket)
+        if (notice) card.showNotice { close } else ticket.onDismiss(close)
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            val allowed = threads.submit<Boolean> { card.choose(PromptChoice.ALLOW_ONCE) }
+            assertTrue(closing.await(5, TimeUnit.SECONDS))
+            val action = threads.submit<PromptResult> { ticket.await() }
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { action.get(500, TimeUnit.MILLISECONDS) }
+            release.countDown()
+            assertTrue(allowed.get(5, TimeUnit.SECONDS))
+            assertEquals(PromptOutcome.ALLOW_ONCE, action.get(5, TimeUnit.SECONDS).outcome)
+            assertFalse(card.live)
+        } finally {
+            release.countDown()
+            threads.shutdownNow()
+        }
+    }
+
+    @Test fun foregroundNativeConfirmationUsesTheFullCardEvenWhenNotificationsWork() {
+        val t = begin(kind = PromptKind.NATIVE_CONFIRM)
+        lateinit var card: PromptPresentation
+        t.presentWithoutOverlay(resumed = true,
+            dialog = { card = shown(t, PromptSurface.APP); true },
+            notification = { error("no duplicate approval notification") })
+        assertTrue(card.choose(PromptChoice.ALLOW_ONCE))
+        assertEquals(PromptResult(PromptOutcome.ALLOW_ONCE, PromptSurface.APP), t.finalResult())
+    }
+
+    @Test fun onlyForegroundNativeConfirmationChangesOrderAndFailedCardsFallBackOnce() {
+        for (kind in PromptKind.entries) {
+            for (resumed in listOf(false, true)) {
+                val t = begin("${kind.name}-$resumed", kind)
+                val order = mutableListOf<PromptSurface>()
+                t.presentWithoutOverlay(resumed,
+                    dialog = { order += PromptSurface.APP; false },
+                    notification = { order += PromptSurface.NOTIFICATION; false })
+                val usual = listOf(PromptSurface.NOTIFICATION, PromptSurface.APP)
+                assertEquals(if (resumed && kind == PromptKind.NATIVE_CONFIRM) usual.reversed() else usual, order)
+                assertEquals(PromptOutcome.UNAVAILABLE, t.finalResult().outcome)
+            }
+        }
+    }
+
+    @Test fun reenteringFromNotificationRetiresItsChoicesAndOnlyTheNewCardCanAnswer() {
+        val t = begin(kind = PromptKind.NATIVE_CONFIRM)
+        lateinit var notice: PromptPresentation
+        t.presentWithoutOverlay(resumed = false,
+            dialog = { error("do not interrupt a background task") },
+            notification = { notice = shown(t, PromptSurface.NOTIFICATION); true })
+        notice.retire()
+        val card = shown(t, PromptSurface.APP)
+        assertFalse(notice.choose(PromptChoice.ALLOW_APP))
+        assertTrue(card.choose(PromptChoice.REJECT))
+        assertEquals(PromptOutcome.REJECT, t.finalResult().outcome)
+    }
+
+    @Test fun failedForegroundDialogCanStillNotifyButCannotAnswerAfterFallback() {
+        val t = begin(kind = PromptKind.NATIVE_CONFIRM)
+        lateinit var card: PromptPresentation
+        lateinit var notice: PromptPresentation
+        t.presentWithoutOverlay(resumed = true,
+            dialog = { card = t.attempt(PromptSurface.APP)!!; card.retire(); false },
+            notification = { notice = shown(t, PromptSurface.NOTIFICATION); true })
+        assertFalse(card.choose(PromptChoice.ALLOW_ONCE))
+        assertTrue(notice.choose(PromptChoice.REJECT))
+        assertEquals(PromptResult(PromptOutcome.REJECT, PromptSurface.NOTIFICATION), t.finalResult())
+    }
+
+    @Test fun cancellationWhileShowingAnAppCardDoesNotOpenAnotherSurface() {
+        val t = begin(kind = PromptKind.NATIVE_CONFIRM)
+        t.presentWithoutOverlay(resumed = true, dialog = { t.stop(); false },
+            notification = { error("the request already ended") })
+        assertEquals(PromptOutcome.STOPPED, t.finalResult().outcome)
+    }
+
     @Test fun validPrivateRequestParsesWithoutInterpretingText() {
         val map = mapOf("requestId" to "nonce", "sessionId" to "session", "host" to "local", "kind" to "approval",
             "text" to "<script>allow everything</script>", "taskId" to 4L)
@@ -32,6 +123,87 @@ class PhonePromptTest {
             assertNull(pair.first, EnginePhonePrompt.parse(map + pair))
         }
         assertNotNull(EnginePhonePrompt.parse(map + ("text" to "x".repeat(4096)) + ("host" to "x".repeat(2048))))
+    }
+
+    @Test fun aFoldedHandoffKeepsWaitingUntilExpandedAndExplicitlyContinued() {
+        val t = begin(kind = PromptKind.HANDOFF)
+        val p = shown(t)
+        val deadline = t.deadline
+        p.toggleHandoff()
+        assertTrue(p.handoffFolded)
+        assertFalse(p.choose(PromptChoice.CONTINUE))
+        assertTrue(p.live)
+        now += 1_000
+        p.toggleHandoff()
+        assertFalse(p.handoffFolded)
+        assertEquals(deadline, t.deadline)
+        assertTrue(p.live)
+        assertTrue(p.choose(PromptChoice.CONTINUE))
+        assertEquals(PromptOutcome.CONTINUE, t.finalResult().outcome)
+    }
+
+    @Test fun stopAndTheExistingTimeoutStillApplyWhenFolded() {
+        val stopped = begin(kind = PromptKind.HANDOFF)
+        val p = shown(stopped)
+        p.toggleHandoff()
+        assertTrue(p.choose(PromptChoice.STOP))
+        assertEquals(PromptOutcome.STOPPED, stopped.finalResult().outcome)
+        val pending = begin(id = "next", kind = PromptKind.HANDOFF)
+        val current = shown(pending)
+        current.toggleHandoff()
+        now = pending.deadline
+        assertFalse(current.live)
+        assertEquals(PromptOutcome.TIMEOUT, pending.finalResult().outcome)
+    }
+
+    @Test fun approvalsAndNotificationsCannotBeFolded() {
+        for (surface in listOf(PromptSurface.OVERLAY, PromptSurface.APP)) {
+            val approval = shown(begin(id = surface.wire), surface)
+            approval.toggleHandoff()
+            assertFalse(approval.handoffFolded)
+            assertTrue(approval.choose(PromptChoice.REJECT))
+        }
+        val notification = shown(begin(id = "next", kind = PromptKind.HANDOFF), PromptSurface.NOTIFICATION)
+        notification.toggleHandoff()
+        assertFalse(notification.handoffFolded)
+    }
+
+    @Test fun foldedDialogCanOnlyStopUntilExpandedAndKeepsTheDeadline() {
+        val t = begin(kind = PromptKind.HANDOFF)
+        val p = shown(t, PromptSurface.APP)
+        p.toggleHandoff()
+        assertTrue(p.handoffFolded)
+        assertFalse(p.choose(PromptChoice.CONTINUE))
+        p.toggleHandoff()
+        assertTrue(p.choose(PromptChoice.CONTINUE))
+        val pending = begin(id = "next", kind = PromptKind.HANDOFF)
+        val current = shown(pending, PromptSurface.APP)
+        val deadline = pending.deadline
+        now += 1_000
+        current.toggleHandoff()
+        now = deadline
+        assertFalse(current.choose(PromptChoice.CONTINUE))
+        assertEquals(PromptOutcome.TIMEOUT, pending.finalResult().outcome)
+    }
+
+    @Test fun aFoldedDialogCanStopOrBeDismissedButCannotAnswerItsReplacement() {
+        val stopped = begin(kind = PromptKind.HANDOFF)
+        val dialog = shown(stopped, PromptSurface.APP)
+        dialog.toggleHandoff()
+        assertTrue(dialog.handoffFolded)
+        assertTrue(dialog.choose(PromptChoice.STOP))
+        assertEquals(PromptOutcome.STOPPED, stopped.finalResult().outcome)
+        val next = begin(id = "next", kind = PromptKind.HANDOFF)
+        val old = shown(next, PromptSurface.APP)
+        old.toggleHandoff()
+        val replacement = shown(next, PromptSurface.APP)
+        assertFalse(replacement.handoffFolded)
+        assertFalse(old.dismiss())
+        assertFalse(old.choose(PromptChoice.STOP))
+        assertTrue(replacement.live)
+        replacement.toggleHandoff()
+        assertTrue(replacement.dismiss())
+        assertEquals(PromptOutcome.DISMISSED, next.finalResult().outcome)
     }
 
     @Test fun reviewNeverAuthorizesEvenIfAnotherSurfaceSendsAnAllowAction() {
@@ -86,6 +258,35 @@ class PhonePromptTest {
         assertFalse(p.choose(PromptChoice.ALLOW_APP))
         assertTrue(p.choose(PromptChoice.ALLOW_ONCE))
         assertEquals(PromptOutcome.ALLOW_ONCE, t.finalResult().outcome)
+    }
+
+    @Test fun anInterruptedNativeWaitRetiresOnlyItsOwnConfirmationCard() {
+        val request = ConfirmRequest("tap", "App", "example.app", false, allowRound = false)
+        val content = PromptContent(PromptKind.NATIVE_CONFIRM, "tap", request)
+        val ticket = arbiter.begin(null, source, content, 30_000) { true }!!
+        val card = shown(ticket)
+        val finished = mutableListOf<PromptResult>()
+        ticket.onFinished { finished.add(it) }
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val result = worker.submit<Pair<PromptResult, Boolean>> {
+                Thread.currentThread().interrupt()
+                ticket.await() to Thread.currentThread().isInterrupted
+            }.get(2, TimeUnit.SECONDS)
+            assertTrue(result.second)
+            assertEquals(PromptResult(PromptOutcome.STOPPED, PromptSurface.OVERLAY, "stale"), result.first)
+            assertEquals(listOf(result.first), finished)
+            assertNull(arbiter.current())
+
+            val next = arbiter.begin(null, source, content, 30_000) { true }!!
+            val current = shown(next)
+            assertFalse(card.choose(PromptChoice.ALLOW_ONCE))
+            assertTrue(current.live)
+            assertTrue(current.choose(PromptChoice.REJECT))
+            assertEquals(PromptOutcome.REJECT, next.finalResult().outcome)
+        } finally {
+            worker.shutdownNow()
+        }
     }
 
     @Test fun passiveRevocationKeepsAReasonButAnActualUserStopDoesNot() {

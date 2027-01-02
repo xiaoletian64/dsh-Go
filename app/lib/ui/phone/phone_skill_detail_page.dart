@@ -11,6 +11,7 @@ import '../../state/composer_insert.dart';
 import '../../state/phone_skills_state.dart';
 import '../../state/sessions_state.dart';
 import '../common/brief_notice.dart';
+import '../common/discard_guard.dart';
 import '../common/list_page_row.dart';
 import '../features/feature_kit.dart';
 import '../shell/page_frame.dart';
@@ -360,7 +361,7 @@ class _PhoneSkillEditPageState extends ConsumerState<PhoneSkillEditPage> {
     final skill = widget.skill;
     final draft = widget.draft;
     final controllers = [_entry, _steps, _pitfalls, _success, _handoff];
-    return AppPage.list(
+    final page = AppPage.list(
       title: skill?.display ?? draft!.display,
       actions: [
         TextButton(
@@ -381,6 +382,11 @@ class _PhoneSkillEditPageState extends ConsumerState<PhoneSkillEditPage> {
           _Field(label: title, controller: controller, minLines: 3),
         PageFootnote(l10n.phoneSkillEditHint),
       ],
+    );
+    return DiscardGuard(
+      listenable: Listenable.merge(_all),
+      isDirty: () => !_saving && !mapEquals(_fields, _baseline),
+      child: page,
     );
   }
 

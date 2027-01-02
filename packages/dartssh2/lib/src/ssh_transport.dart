@@ -881,29 +881,44 @@ class SSHTransport {
   Future<void> _processPackets() async {
     printDebug?.call('SSHTransport._processPackets');
 
-    while (_buffer.isNotEmpty && !isClosed) {
-      final payload = _consumePacket();
-      if (payload == null) {
-        break;
+    final work = Stopwatch()..start();
+    StreamSubscription? paused;
+    try {
+      while (_buffer.isNotEmpty && !isClosed) {
+        final payload = _consumePacket();
+        if (payload == null) {
+          break;
+        }
+
+        // For uncompressed input, RFC 4253 §6.1's 32768
+        // byte figure is the payload size every implementation must *accept*,
+        // not a cap: a peer honouring our advertised 32768 byte channel packet
+        // size still sends SSH_MSG_CHANNEL_DATA payloads of 32768 + 9 bytes of
+        // message header. [SSHPacket.maxLength] (35000), enforced in
+        // [_verifyPacketLength], is the wire bound. Decompression separately
+        // enforces an accumulated output bound, including message headers.
+
+        final message = _remoteCompression?.process(payload) ?? payload;
+        await _handleMessage(message);
+
+        if (_resetRemotePacketSN) {
+          _resetRemotePacketSN = false;
+          _remotePacketSN.reset();
+        } else {
+          _remotePacketSN.increase();
+        }
+
+        // Awaiting a synchronous handler only runs microtasks. Give input and
+        // frame callbacks a turn between complete packets on a busy connection.
+        // Hold back further reads (including EOF) until the burst is drained.
+        if (_buffer.isNotEmpty && !isClosed && work.elapsedMilliseconds >= 4) {
+          paused ??= _socketSubscription?..pause();
+          await Future<void>.delayed(Duration.zero);
+          work.reset();
+        }
       }
-
-      // For uncompressed input, RFC 4253 §6.1's 32768
-      // byte figure is the payload size every implementation must *accept*,
-      // not a cap: a peer honouring our advertised 32768 byte channel packet
-      // size still sends SSH_MSG_CHANNEL_DATA payloads of 32768 + 9 bytes of
-      // message header. [SSHPacket.maxLength] (35000), enforced in
-      // [_verifyPacketLength], is the wire bound. Decompression separately
-      // enforces an accumulated output bound, including message headers.
-
-      final message = _remoteCompression?.process(payload) ?? payload;
-      await _handleMessage(message);
-
-      if (_resetRemotePacketSN) {
-        _resetRemotePacketSN = false;
-        _remotePacketSN.reset();
-      } else {
-        _remotePacketSN.increase();
-      }
+    } finally {
+      paused?.resume();
     }
   }
 

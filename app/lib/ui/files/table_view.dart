@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/sheet_files.dart';
+import '../common/edge_fade.dart';
+import '../common/smooth_size.dart';
 import '../theme/theme.dart';
 
 /// `0` → `A`, `27` → `AB`.
@@ -33,7 +35,8 @@ final _numeric = RegExp(r'^[-+]?(\d{1,3}(,\d{3})+|\d+)?(\.\d+)?%?$');
 bool isNumericCell(String text) => text.isNotEmpty && text != '.' && _numeric.hasMatch(text.trim());
 
 /// Row numbers on the left, the first row pinned as the header, scrolling both
-/// ways; a tapped cell shows its full text at the bottom.
+/// ways; a tapped cell shows its full text at the bottom. No taller than its rows
+/// where it may be shorter.
 class SheetTable extends StatefulWidget {
   const SheetTable({super.key, required this.grid, this.maxColumns = 200});
 
@@ -214,11 +217,14 @@ class _SheetTableState extends State<SheetTable> {
             children: [
               numberCell('1'),
               Expanded(
-                child: SingleChildScrollView(
-                  controller: _headerH,
-                  scrollDirection: Axis.horizontal,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: header,
+                child: HorizontalEdgeFade(
+                  child: SingleChildScrollView(
+                    controller: _headerH,
+                    scrollDirection: Axis.horizontal,
+                    // Follows the rows; with none it is all there is to drag.
+                    physics: body == 0 ? null : const NeverScrollableScrollPhysics(),
+                    child: header,
+                  ),
                 ),
               ),
             ],
@@ -240,18 +246,20 @@ class _SheetTableState extends State<SheetTable> {
                 ),
               ),
               Expanded(
-                child: SingleChildScrollView(
-                  controller: _bodyH,
-                  scrollDirection: Axis.horizontal,
-                  child: SizedBox(
-                    width: total,
-                    child: ListView.builder(
-                      controller: _bodyV,
-                      padding: EdgeInsets.zero,
-                      itemExtent: SheetTable.rowHeight,
-                      itemCount: body,
-                      itemBuilder: (context, i) =>
-                          Row(children: [for (var c = 0; c < widths.length; c++) cell(i + 1, c)]),
+                child: HorizontalEdgeFade(
+                  child: SingleChildScrollView(
+                    controller: _bodyH,
+                    scrollDirection: Axis.horizontal,
+                    child: SizedBox(
+                      width: total,
+                      child: ListView.builder(
+                        controller: _bodyV,
+                        padding: EdgeInsets.zero,
+                        itemExtent: SheetTable.rowHeight,
+                        itemCount: body,
+                        itemBuilder: (context, i) =>
+                            Row(children: [for (var c = 0; c < widths.length; c++) cell(i + 1, c)]),
+                      ),
                     ),
                   ),
                 ),
@@ -267,10 +275,23 @@ class _SheetTableState extends State<SheetTable> {
         ? null
         : (selected.$2 < rows[selected.$1].length ? rows[selected.$1][selected.$2] : '');
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: table),
-        if (selected != null) _CellBar(label: '${columnLetters(selected.$2)}${selected.$1 + 1}', text: picked ?? ''),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: SheetTable.rowHeight * rows.length),
+            child: table,
+          ),
+        ),
+        SmoothSize(
+          duration: AppMotion.of(context, AppMotion.standard),
+          curve: AppMotion.std,
+          alignment: Alignment.topCenter,
+          child: selected == null
+              ? const SizedBox(width: double.infinity)
+              : _CellBar(label: '${columnLetters(selected.$2)}${selected.$1 + 1}', text: picked ?? ''),
+        ),
       ],
     );
   }

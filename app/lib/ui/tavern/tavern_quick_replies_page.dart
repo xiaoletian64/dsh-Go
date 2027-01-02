@@ -9,12 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_quick_replies.dart';
-import '../common/app_dialog.dart';
 import '../features/feature_kit.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'tavern_text_sheet.dart';
 
 class TavernQuickRepliesPage extends ConsumerWidget {
   const TavernQuickRepliesPage({super.key});
@@ -80,54 +80,16 @@ class TavernQuickRepliesPage extends ConsumerWidget {
 }
 
 /// The line as written, or null when cancelled or left blank.
-Future<String?> _editReply(BuildContext context, String initial) async {
-  final text = await showAppDialog<String>(
-    context: context,
-    builder: (_) => _ReplyDialog(initial: initial),
+Future<String?> _editReply(BuildContext context, String initial) {
+  final l10n = context.l10n;
+  return askTavernText(
+    context,
+    title: initial.isEmpty ? l10n.tavernQuickReplyAdd : l10n.commonEdit,
+    action: l10n.commonSave,
+    hint: l10n.tavernQuickReplyHint,
+    fieldKey: const ValueKey('tavern-qr-field'),
+    actionKey: const ValueKey('tavern-qr-save'),
+    initial: initial,
+    maxLines: 4,
   );
-  return text == null || text.trim().isEmpty ? null : text;
-}
-
-/// Owns its field, so it is let go with the route.
-class _ReplyDialog extends StatefulWidget {
-  const _ReplyDialog({required this.initial});
-
-  final String initial;
-
-  @override
-  State<_ReplyDialog> createState() => _ReplyDialogState();
-}
-
-class _ReplyDialogState extends State<_ReplyDialog> {
-  late final _field = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _field.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(widget.initial.isEmpty ? l10n.tavernQuickReplyAdd : l10n.commonEdit),
-      content: TextField(
-        key: const ValueKey('tavern-qr-field'),
-        controller: _field,
-        autofocus: true,
-        minLines: 1,
-        maxLines: 4,
-        decoration: InputDecoration(hintText: l10n.tavernQuickReplyHint),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.commonCancel)),
-        TextButton(
-          key: const ValueKey('tavern-qr-save'),
-          onPressed: () => Navigator.of(context).pop(_field.text),
-          child: Text(l10n.commonSave),
-        ),
-      ],
-    );
-  }
 }

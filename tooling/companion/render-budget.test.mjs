@@ -9,43 +9,125 @@ const scene = readFileSync(new URL('../../app/assets/companion/scene.js', import
 
 async function canvasAllocation(search, pixelRatio = 3, recording) {
   const options = [];
+  const messages = [];
+  const events = {};
   const makeCanvas = () => ({
     clientWidth: 390, clientHeight: 844, width: 0, height: 0,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }),
-    addEventListener() {},
+    events: {},
+    addEventListener(type, handler) { this.events[type] = handler; },
     getContext(type, attributes) {
-      if (type === '2d') return { setTransform() {} };
+      if (type === '2d') return { setTransform() {}, clearRect() {} };
       options.push(attributes);
-      return { getContextAttributes: () => ({ alpha: true }), ...recording?.gl };
+      return { canvas: this, getContextAttributes: () => ({ alpha: true }), ...recording?.gl };
     },
   });
   const canvases = { stage: makeCanvas(), fx: makeCanvas() };
   const context = vm.createContext({
     URL, URLSearchParams, TextEncoder, AbortController, performance: recording?.clock ?? performance, Path2D: class {},
-    setInterval: () => 0, requestAnimationFrame: recording?.schedule,
+    setInterval: () => 0, clearInterval() {}, requestAnimationFrame: recording?.schedule, cancelAnimationFrame() {},
     location: { search, href: `http://127.0.0.1:1/fixture/app/index.html${search}` },
     document: {
       hidden: false, documentElement: { dataset: {} },
-      getElementById: id => canvases[id] ?? {}, querySelector: () => ({}), addEventListener() {},
+      getElementById: id => canvases[id] ?? { style: {} }, querySelector: () => ({}), addEventListener() {},
     },
     window: {
-      devicePixelRatio: pixelRatio, addEventListener() {},
+      devicePixelRatio: pixelRatio, addEventListener(type, handler) { events[type] = handler; },
+      DshCompanion: { postMessage(message) { messages.push(JSON.parse(message)); } },
       CubismFw: {
         CubismUserModel: class { constructor() { if (recording) return recording.model; } },
         CubismMatrix44: class { setMatrix(m) { this.m = Array.from(m); } },
         Option: class {}, CubismFramework: { startUp() {}, initialize() {} },
+        ...recording?.framework,
       },
     },
     // Stop at the external model boundary, after the real context and resize
     // paths run. This fixture does not claim to render Cubism or emulate a GPU.
-    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    fetch: recording?.fetch ?? (async () => ({ ok: true, json: async () => ({}) })),
   });
   vm.runInContext(float, context);
   vm.runInContext(scene, context);
+  if (recording?.scene) Object.assign(context.window.companionScene, recording.scene);
   vm.runInContext(stage, context);
   await new Promise(resolve => setImmediate(resolve));
-  return { canvases, options, stage: context.window.stage, ready: context.document.documentElement.dataset.ready };
+  return { canvases, options, messages, events, stage: context.window.stage, ready: context.document.documentElement.dataset.ready };
 }
+
+test('a dense moc3 requests enough mask textures, sharing repeated and reordered sets', async () => {
+  for (const [sets, textures, precise] of [[36, 1, false], [37, 2, false], [51, 2, false], [128, 4, false], [129, 4, true]]) {
+    const masks = Array.from({ length: sets }, (_, i) => [i, i + 1]);
+    masks.push([1, 0], [0, 1], []);
+    if (sets === 51) {
+      // #782: a large model with deep masks and many repeated drawables.
+      masks[sets - 1] = Array.from({ length: 16 }, (_, i) => i);
+      while (masks.length < 715) masks.push([...masks[masks.length % sets]].reverse());
+    }
+    const allocation = {};
+    const renderer = {
+      useHighPrecisionMask(value) { allocation.precise = value; },
+      isUsingHighPrecisionMask: () => allocation.precise === true,
+      setClippingMaskBufferSize(size) { allocation.size = size; },
+      startUp() { throw new Error('fixture stops before drawing'); },
+    };
+    const framework = {
+      CubismUserModel: class {
+        loadModel() {
+          this._model = {
+            getDrawableMaskCounts: () => masks.map(m => m.length),
+            getDrawableMasks: () => masks,
+            getDrawableCount: () => masks.length,
+            isUsingMasking: () => true,
+          };
+        }
+        loadExpression() {}
+        createRenderer(w, h, count) { allocation.textures = count; }
+        getRenderer() { return renderer; }
+      },
+      CubismModelSettingJson: class {
+        getModelFileName() { return 'fixture.moc3'; }
+        getExpressionCount() { return 0; }
+        getMotionGroupCount() { return 0; }
+        getEyeBlinkParameterCount() { return 0; }
+        getLipSyncParameterCount() { return 0; }
+        getPhysicsFileName() {}
+        getPoseFileName() {}
+      },
+    };
+    const fetch = async () => ({
+      ok: true, json: async () => ({ model: 'fixture.model3.json' }),
+      arrayBuffer: async () => new Uint8Array([77, 79, 67, 51, 5]).buffer,
+    });
+    const room = await canvasAllocation('', 2, { framework, fetch });
+    assert.equal(room.messages.at(-1).message, 'fixture stops before drawing');
+    assert.equal(allocation.textures, textures);
+    assert.equal(renderer.isUsingHighPrecisionMask(), precise);
+    assert.equal(allocation.size, precise ? undefined : 1024);
+  }
+});
+
+test('#2189 a low GPU room reports real startup progress and failures reach the app immediately', async () => {
+  let released = 0;
+  const model = { async load() { throw new Error('fixture model failed'); }, release() { released++; } };
+  const room = await canvasAllocation('?gpuBudget=low', 2, { model });
+  assert.equal(released, 1);
+  assert.deepEqual(room.messages, [{ type: 'loading' }, { type: 'error', message: 'fixture model failed' }]);
+  const scene = { resize() { throw new Error('fixture scene failed'); } };
+  const broken = await canvasAllocation('', 2, { scene });
+  assert.deepEqual(broken.messages, [{ type: 'error', message: 'fixture scene failed' }]);
+});
+
+test('#2164 a context lost during loading never reports a blank room as ready', async () => {
+  const model = {
+    async load(gl) { gl.canvas.events.webglcontextlost({ preventDefault() {} }); },
+    adapt() {}, setRenderTargetSize() {}, startExpression() {},
+    getRenderer: () => ({ setModelColor() {} }),
+    core: { getModel: () => ({ parameters: { count: 0 }, drawables: { count: 0 }, parts: { count: 0 } }) },
+    expressions: new Map(), motions: new Map(), alias: new Map(), ruleAlias: new Map(), tailIds: [], hitZones: [],
+  };
+  const room = await canvasAllocation('?hour=12&reduceMotion=1', 2, { model });
+  assert.deepEqual(room.messages.map(m => m.type), ['contextLost']);
+  assert.equal(room.ready, undefined);
+});
 
 test('iPhone budget reaches both canvases before model allocation and disables MSAA', async () => {
   const { canvases, options } = await canvasAllocation('?dpr=1.5&antialias=0&maxTexture=2048');
@@ -77,6 +159,18 @@ test('she starts at the resolution her last visit settled on, never below half',
     assert.equal(canvases.stage.width, width, `quality=${given}`);
     // Her marks keep their own density.
     assert.equal(canvases.fx.width, 780);
+  }
+});
+
+test('#2194 scene and props occupy the viewport on WebViews without CSS inset', () => {
+  const css = readFileSync(new URL('../../app/assets/companion/stage.css', import.meta.url), 'utf8');
+  const rules = [...css.replace(/\/\*[^]*?\*\//g, '').matchAll(/([^{}]+)\{([^}]+)\}/g)];
+  for (const layer of ['.scene', '.water', '.props', '.vignette', '.shafts', '#stage', '#fx']) {
+    const style = rules.filter(([, selectors]) => selectors.split(',').some(s => s.trim() === layer))
+      .map(([, , declarations]) => declarations).join('\n');
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      assert.ok(style.includes(`${side}:`), `${layer} needs a ${side} edge`);
+    }
   }
 });
 
@@ -259,4 +353,107 @@ test("her ball centres on what it shows of her, then on where the person moved h
   assert.ok(Math.abs(moved.x - (195 + 19)) < 1e-6, `moved right half the ball's radius: ${moved.x}`);
   assert.ok(Math.abs(moved.scale / own.scale - 2) < 1e-9, 'twice her own framing');
   assert.ok(moved.top < own.top, 'grown, and moved up a quarter of it');
+});
+
+// Feed the real rendering loop a controllable frame clock. Cubism and the GPU
+// are inert, so the only performance changes are those introduced here.
+async function qualityFrames(search = '', lifecycle = {}) {
+  let now = 0;
+  let next;
+  const empty = { parameters: { count: 0 }, drawables: { count: 0 }, parts: { count: 0 } };
+  const model = {
+    async load() {}, adapt() {}, setRenderTargetSize() {}, startExpression() {}, stopMotions() {},
+    getRenderer: () => ({ setModelColor() {} }), core: { getModel: () => empty, getDrawableCount: () => 0 },
+    expressions: new Map(), motions: new Map(), alias: new Map(), ruleAlias: new Map(),
+    tailIds: [], hitZones: [], set() {}, add() {}, tick() {}, draw() {}, release: lifecycle.release,
+  };
+  const gl = { viewport() {}, clearColor() {}, clear() {}, enable() {}, blendFunc() {}, isContextLost: () => false };
+  const room = await canvasAllocation('?hour=12&reduceMotion=1' + search, 2, {
+    model, gl: { ...gl, getExtension: lifecycle.getExtension }, scene: { step() {}, clear() {}, busy: () => false },
+    clock: { now: () => now }, schedule(callback) { next = callback; return 1; },
+  });
+  assert.equal(room.ready, '1');
+  return {
+    command: room.stage.command, events: room.events, messages: room.messages,
+    width: () => room.canvases.stage.width,
+    saved: () => room.messages.filter(m => m.type === 'quality').map(m => m.value),
+    advance(ms, period) {
+      const end = now + ms;
+      while (now < end) {
+        now += period;
+        next(now);
+      }
+    },
+  };
+}
+
+for (const leave of ['dispose', 'pagehide']) {
+  test('#2164 a room releases its model and GL context once on ' + leave + ', never when merely covered', async () => {
+    const releases = [];
+    const room = await qualityFrames('', {
+      release() { releases.push('model'); },
+      getExtension(name) {
+        assert.equal(name, 'WEBGL_lose_context');
+        return { loseContext() { releases.push('context'); } };
+      },
+    });
+    room.command({ type: 'pause' });
+    room.events.pagehide?.({ persisted: true });
+    room.command({ type: 'resume' });
+    assert.deepEqual(releases, []);
+    if (leave === 'dispose') room.command({ type: 'dispose' });
+    else room.events.pagehide?.({ persisted: false });
+    assert.deepEqual(releases, ['model', 'context']);
+    room.command({ type: 'dispose' });
+    room.events.pagehide?.({ persisted: false });
+    assert.deepEqual(releases, ['model', 'context']);
+    assert.deepEqual(room.messages.map(m => m.type), ['ready']);
+  });
+}
+
+test('#2164 leaving a loading room discards the pending model without a late ready or error', async () => {
+  let complete;
+  let released = 0;
+  const model = {
+    load: () => new Promise(resolve => { complete = resolve; }),
+    release() { released++; },
+  };
+  const room = await canvasAllocation('?hour=12&reduceMotion=1', 2, { model });
+  room.stage.command({ type: 'dispose' });
+  complete();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(released, 1);
+  assert.deepEqual(room.messages, []);
+});
+
+test('#1266 overlay and chat log frames do not lower or persist the room resolution', async () => {
+  const room = await qualityFrames();
+  room.advance(4000, 16);
+  room.command({ type: 'covered', on: true });
+  room.advance(9000, 180);
+  room.command({ type: 'covered', on: false });
+  room.command({ type: 'place', mode: 'top', share: 0.5 });
+  room.advance(9000, 120);
+  room.command({ type: 'place', mode: 'portrait', cx: 195, cy: 82, r: 38 });
+  room.advance(9000, 120);
+  room.command({ type: 'place', mode: 'room' });
+  room.advance(2000, 16);
+  assert.equal(room.width(), 780);
+  assert.deepEqual(room.saved(), []);
+});
+
+test('#1274 a bare stage still adapts to sustained load and recovers at full speed', async () => {
+  const room = await qualityFrames('&bare=1');
+  room.advance(4000, 16);
+  room.advance(2300, 120);
+  room.command({ type: 'pause' });
+  room.command({ type: 'resume' });
+  room.advance(1400, 120);
+  assert.deepEqual(room.saved(), [], 'slow frames on opposite sides of a pause are separate');
+  room.advance(3200, 120);
+  assert.deepEqual(room.saved(), [0.85]);
+  assert.equal(room.width(), 663);
+  room.advance(77000, 16);
+  assert.equal(room.width(), 780);
+  assert.deepEqual(room.saved(), [0.85, 1]);
 });

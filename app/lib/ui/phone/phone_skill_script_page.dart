@@ -8,6 +8,7 @@ import '../../phone/phone_channel.dart';
 import '../../state/phone_skills_state.dart';
 import '../bots/bot_sheets.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/list_page_row.dart';
 import '../features/feature_kit.dart';
 import '../shell/page_frame.dart';
@@ -152,22 +153,13 @@ class _PhoneSkillScriptPageState extends ConsumerState<PhoneSkillScriptPage> {
 
   Future<void> _remove(BuildContext context, WidgetRef ref) async {
     final l10n = context.l10n;
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.phoneSkillScriptRemoveTitle),
-        content: Text(l10n.phoneSkillScriptRemoveBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: DshColors.of(dialog).danger),
-            onPressed: () => Navigator.pop(dialog, true),
-            child: Text(l10n.phoneSkillScriptRemoveConfirm),
-          ),
-        ],
-      ),
+    final yes = await showConfirm(
+      context,
+      title: l10n.phoneSkillScriptRemoveTitle,
+      body: l10n.phoneSkillScriptRemoveBody,
+      action: l10n.phoneSkillScriptRemoveConfirm,
     );
-    if (yes != true || !context.mounted) return;
+    if (!yes || !context.mounted) return;
     final page = ModalRoute.of(context);
     try {
       await ref.read(phoneSkillsProvider.notifier).removeScript(widget.name);

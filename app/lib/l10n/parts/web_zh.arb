@@ -1,7 +1,12 @@
 {
   "webTitle": "DSH 网页版",
   "webSshAppOnly": "经 SSH 隧道的地址只能在 App 内打开",
-  "webRelayUnavailable": "经 DSH Remote 中转时打不开网页版，请在那台电脑上打开",
+  "webRelayUnavailable": "这里还不能通过 DSH Remote 打开网页版。请在电脑上打开，或改用 SSH 连接。",
+  "webLegacyEngine": "网页内核可能太旧。请更新 Android 系统 WebView，或切回原生界面。",
+  "webCompatibility": "网页兼容显示",
+  "webCompatibilityHint": "网页或伙伴小屋显示异常时开启。切换会重载网页，请先保存草稿；小屋重新进入后生效。",
+  "webMissingStructuredClone": "网页内核太旧（缺少 structuredClone），插件加载失败。请更新 Android 系统 WebView。",
+  "webWindowsUnavailable": "无法打开本机网页版，请确认已安装 Microsoft Edge WebView2 运行时",
   "webSshHost": "SSH 主机",
   "webLocalAppOnly": "本机地址带启动令牌，只能在 App 内打开",
   "webEngineStatus": "引擎状态",
@@ -47,5 +52,16 @@
       }
     }
   },
-  "webTargetTabMissing": "没找到这个标签页，可能它的插件没开"
+  "webTargetTabMissing": "没找到这个标签页，可能它的插件没开",
+  "webSshUnauthorized": "SSH 已连接，但网页版登录失败。请检查这个实例的 DSH Web 令牌，桌面端的 SSH 令牌可能不适用。",
+  "webPageBlank": "网页仍未显示内容。可以重试，或切回原生界面。",
+  "webMicrophoneUnsupported": "这个页面不能使用麦克风，请在原生聊天里语音输入。",
+  "webLocalAuthRejected": "本机引擎拒绝了网页登录。请重启引擎后重试，仍不行就检查改动登录的插件。",
+  "webPluginImportFailed": "网页插件加载失败，请重试或检查插件更新。",
+  "webReopenPage": "重新打开网页",
+  "webReopenTitle": "重新打开网页？",
+  "webReopenConfirm": "未发送的文字和附件可能会丢失。",
+  "webPluginBootSlow": "网页插件加载得有点久，可以继续等或重试。",
+  "webSidebarBrowser": "使用内置浏览器",
+  "webSidebarBrowserHint": "侧栏里的网址在应用内打开，账号授权除外"
 }

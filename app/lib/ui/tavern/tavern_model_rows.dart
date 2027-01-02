@@ -88,6 +88,14 @@ List<Widget> tavernModelRows(
         subtitle: thinkingSubtitle ? l10n.tavernThinkingSubtitle : null,
         value: settings.thinking,
         onChanged: (on) => unawaited(controller.setThinking(on)),
+      )
+    else if (channel != null)
+      tavernEffortTile(
+        context,
+        keyPrefix: keyPrefix,
+        tinted: tinted,
+        selected: channel.reasoningEffort,
+        onChanged: (effort) => unawaited(controller.setReasoningEffort(channel.id, effort)),
       ),
   ];
 }

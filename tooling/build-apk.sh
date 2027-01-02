@@ -18,6 +18,8 @@
 #   --build-name X.Y.Z               version name instead of app/pubspec.yaml's
 #   --keep-daemon                    leave the Gradle daemon running afterwards
 #   --no-companion                   release without the licensed companion pack
+#   --remote-only                    skip the phone's Linux runtime and launch helpers (DSH_REMOTE_ONLY=1)
+#   --remote-chat                    separate remote-only app without phone control, overlays or APK installation
 #   --beta                           embed the beta channel token (internal builds only)
 #   --side                           test build that installs next to the released app
 #                                    (package ...dsh_app.test, named DSH Go 测试, own data)
@@ -47,6 +49,9 @@ die() { echo "build-apk: $*" >&2; exit 1; }
 
 flavor=arm64 mode=release target='' code='' name='' dry=0 keep_daemon=0 want_beta=0 side=0 run=0 companion=1 no_companion=0 star=1
 extra=()
+remote_only=0
+remote_chat=0
+[[ ${DSH_REMOTE_ONLY:-} == 1 ]] && remote_only=1
 while (($#)); do
   case "$1" in
     -f | --flavor) flavor=${2:?--flavor needs a value}; shift 2 ;;
@@ -64,6 +69,8 @@ while (($#)); do
     --run) run=1; shift ;;
     --no-star) star=0; shift ;;
     --no-companion) companion=0 no_companion=1; shift ;;
+    --remote-only) remote_only=1; shift ;;
+    --remote-chat) remote_chat=1 remote_only=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h | --help) usage; exit 0 ;;
     --) shift; extra=("$@"); break ;;
@@ -143,6 +150,8 @@ for f in "${flavors[@]}"; do
     --build-name "$name" --build-number "$code" "--dart-define=DSH_APP_VERSION=$name+$code")
   [[ -n $target ]] && cmd+=(-t "$target")
   ((run)) && cmd+=("--dart-define=DSH_UPDATE_CHANNEL=run")
+  ((remote_only)) && cmd+=("--dart-define=DSH_REMOTE_ONLY=true")
+  ((remote_chat)) && cmd+=("--dart-define=DSH_REMOTE_CHAT=true")
   ((beta)) && cmd+=("--dart-define-from-file=$beta_json")
   ((star_on)) && cmd+=("--dart-define-from-file=../tooling/star-prompt-on.json")
   cmd+=("${extra[@]}")
@@ -171,7 +180,7 @@ fi
 
 # Check every selected flavor before starting any build or writing build config.
 # Debug/profile may intentionally exercise UI without a bundled runtime.
-if [[ $mode == release ]]; then
+if [[ $mode == release && $remote_only == 0 ]]; then
   python3 -I "$ROOT/tooling/check_runtime_bundle.py" "${flavors[@]}"
 fi
 
@@ -217,7 +226,7 @@ fi
 
 # libtawcroot.so for the tawcroot launch method (the default where available), from the pinned tawc commit.
 # Release builds must carry it; other builds go on without it (the option shows unavailable).
-if ! python3 -I "$ROOT/runtime/tawcroot/build.py"; then
+if ((!remote_only)) && ! python3 -I "$ROOT/runtime/tawcroot/build.py"; then
   [[ $mode == release ]] && die "tawcroot: libtawcroot.so did not build"
   rm -rf "$ROOT/runtime/out-tawcroot" # never package an older build's library
   echo "build-apk: building without libtawcroot.so; the tawcroot launch option will be unavailable" >&2
@@ -225,20 +234,27 @@ fi
 
 # libdsh-pty.so for interactive root PTY sessions (unlocked only by a host-root plugin).
 # Release builds must carry it; other builds go on without it (PTY reports ptyHelperNotBundled).
-if ! python3 -I "$ROOT/runtime/root-pty/build.py"; then
+if ((!remote_only)) && ! python3 -I "$ROOT/runtime/root-pty/build.py"; then
   [[ $mode == release ]] && die "root-pty: libdsh-pty.so did not build"
   rm -rf "$ROOT/runtime/out-root-pty"
   echo "build-apk: building without libdsh-pty.so; interactive root PTY will be unavailable" >&2
 fi
 
-# aapt2 to read back what was built (optional).
-aapt2=$(command -v aapt2 || true)
-if [[ -z $aapt2 ]]; then
-  sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+# Optional SDK checks on the finished APK.
+android_build_tool() {
+  local name=$1 extension=$2 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+  command -v "$name" && return
   [[ -n $sdk ]] || sdk=$(sed -n 's/^sdk\.dir=//p' "$APP/android/local.properties" 2>/dev/null || true)
-  aapt2=$(ls -1d "$sdk"/build-tools/*/aapt2{,.exe} 2>/dev/null | sort -V | tail -n 1 || true)
-fi
+  [[ -n $sdk ]] || return 0
+  ls -1d "$sdk"/build-tools/*/"$name"{,"$extension"} 2>/dev/null | sort -V | tail -n 1 || true
+}
+aapt2=$(android_build_tool aapt2 .exe)
 [[ -n $aapt2 ]] || echo "build-apk: aapt2 not found; the APKs' versionCode won't be read back" >&2
+apksigner=''
+if [[ $mode == release && -s $APP/android/key.properties ]]; then
+  apksigner=$(android_build_tool apksigner .bat)
+  [[ -n $apksigner ]] || echo "build-apk: apksigner not found; skipping release signature verification" >&2
+fi
 
 built=()
 for i in "${!flavors[@]}"; do
@@ -256,6 +272,18 @@ for i in "${!flavors[@]}"; do
     badge=$("$aapt2" dump badging "$apk" 2>/dev/null | sed -n '/^package:/p' || true)
     [[ $badge == *"versionCode='$code'"* && $badge == *"versionName='$name'"* ]] ||
       die "$f: APK says ${badge:-nothing}; expected versionName '$name' versionCode '$code'"
+    if ((remote_chat)); then
+      # Inspect the merged APK: dependencies can contribute services and permissions.
+      manifest=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk") || die "$f: cannot inspect chat manifest"
+      [[ $badge == *".chat'"* ]] || die "$f: expected a separate chat package"
+      if grep -Ei 'BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE|FOREGROUND_SERVICE_MEDIA_PROJECTION|WRITE_SECURE_SETTINGS|SYSTEM_ALERT_WINDOW|REQUEST_INSTALL_PACKAGES|MANAGE_EXTERNAL_STORAGE|PACKAGE_USAGE_STATS|shizuku' <<<"$manifest"; then
+        die "$f: unexpected device access in remote chat APK"
+      fi
+    fi
+  fi
+  if [[ -n $apksigner ]]; then
+    # At the app's minSdk 26 apksigner skips the v1 signature some OEM installers still read.
+    "$apksigner" verify --min-sdk-version 21 "$apk" || die "$f: release APK signature verification failed"
   fi
   built+=("$apk")
 done

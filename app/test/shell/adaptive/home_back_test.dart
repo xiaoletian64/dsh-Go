@@ -61,6 +61,8 @@ void main() {
 
     _container(tester).read(drawerSelectionProvider.notifier).start('s2');
     await pumpFrames(tester, 2);
+    // The hidden phone drawer must not clear the sidebar's selection.
+    expect(_container(tester).read(drawerSelectionProvider), {'s2'});
     await _back(tester);
     expect(_container(tester).read(drawerSelectionProvider), isNull);
     expect(find.byType(SessionsDrawer), findsOneWidget);

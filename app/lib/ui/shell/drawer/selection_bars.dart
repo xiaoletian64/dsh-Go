@@ -10,6 +10,7 @@ import '../../../l10n/l10n.dart';
 import '../../../state/drawer_view_state.dart';
 import '../../../state/workspaces_state.dart';
 import '../../../state/session_deletion_state.dart';
+import 'drawer_actions.dart';
 import 'session_deletion.dart';
 import '../../common/pressable.dart';
 import '../../theme/app_icons.dart';
@@ -19,7 +20,9 @@ import '../../theme/theme.dart';
 /// drawer, 完成 where 新对话 was (same 36 pill, same 10 edge: the drawer's
 /// one primary element stays in its place).
 class DrawerSelectionHeader extends ConsumerWidget {
-  const DrawerSelectionHeader({super.key, this.now});
+  const DrawerSelectionHeader({super.key, this.now, this.compact = false});
+
+  final bool compact;
 
   /// Clock override for the list's day groups (tests).
   final DateTime? now;
@@ -27,7 +30,7 @@ class DrawerSelectionHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // What 全选 picks: the conversations on screen.
-    final selectable = drawerSelectableIds(watchDrawerBlocks(ref, now: now) ?? const []);
+    final selectable = drawerSelectableIds(ref.watch(drawerBlocksProvider(now)) ?? const []);
     // Ticking a row rebuilds only the bar, not the sorted, grouped list above.
     return Consumer(builder: (context, ref, _) => _bar(context, ref, selectable));
   }
@@ -39,6 +42,29 @@ class DrawerSelectionHeader extends ConsumerWidget {
     final notifier = ref.read(drawerSelectionProvider.notifier);
     final all = selectable.isNotEmpty && selectable.every(selected.contains);
     final count = selected.length;
+    final selectAll = _TextKey(
+      label: all ? l10n.shellDeselectAll : l10n.shellSelectAll,
+      onTap: selectable.isEmpty ? null : () => notifier.setAll(all ? const [] : selectable),
+    );
+    final done = DoneButton(onTap: notifier.end);
+    if (compact) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            Flexible(
+              child: FittedBox(fit: BoxFit.scaleDown, child: selectAll),
+            ),
+            Expanded(
+              child: Center(child: Text('$count', semanticsLabel: l10n.shellSelectedCount(count))),
+            ),
+            Flexible(
+              child: FittedBox(fit: BoxFit.scaleDown, child: done),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       // Same box as the brand row: 14 above, 10 below, a 36 line.
       padding: const EdgeInsets.fromLTRB(10, 14, 10, 10),
@@ -58,16 +84,7 @@ class DrawerSelectionHeader extends ConsumerWidget {
                 ),
               ),
             ),
-            Row(
-              children: [
-                _TextKey(
-                  label: all ? l10n.shellDeselectAll : l10n.shellSelectAll,
-                  onTap: selectable.isEmpty ? null : () => notifier.setAll(all ? const [] : selectable),
-                ),
-                const Spacer(),
-                DoneButton(onTap: notifier.end),
-              ],
-            ),
+            Row(children: [selectAll, const Spacer(), done]),
           ],
         ),
       ),
@@ -164,6 +181,26 @@ class SelectionActionBar extends ConsumerWidget {
     required this.onDelete,
   });
 
+  // Keep the flows on the drawer's context: a successful operation can
+  // remove the selection bar before it has finished showing its receipt.
+  factory SelectionActionBar.forDrawer(BuildContext context, WidgetRef ref) {
+    bool writable() => ref.read(drawerScopeProvider)?.readOnly == false;
+    return SelectionActionBar(
+      onMove: () {
+        if (writable()) moveToFolderFlow(context, ref, ref.read(drawerSelectionProvider)?.toList() ?? const []);
+      },
+      onPin: () {
+        if (writable()) pinSelectionFlow(context, ref);
+      },
+      onArchive: () {
+        if (writable()) archiveSelectionFlow(context, ref);
+      },
+      onDelete: () {
+        if (writable()) deleteSelectionFlow(context, ref);
+      },
+    );
+  }
+
   final VoidCallback onMove;
   final VoidCallback onPin;
   final VoidCallback onArchive;
@@ -177,10 +214,10 @@ class SelectionActionBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final selected = ref.watch(drawerSelectionProvider) ?? const {};
-    final pinned = ref.watch(workspacesProvider.select((s) => s.pinnedSessionIds)).toSet();
+    final organization = ref.watch(drawerOrganizationProvider);
     final canPin = ref.watch(workspacesProvider.select((s) => s.ready));
     final none = selected.isEmpty;
-    final allPinned = !none && selected.every(pinned.contains);
+    final allPinned = !none && selected.every(organization.isPinned);
     final busy = ref.watch(sessionDeletionBusyProvider);
     final scope = ref.watch(drawerScopeProvider);
     final deleteReason = sessionDeletionDisabledReason(

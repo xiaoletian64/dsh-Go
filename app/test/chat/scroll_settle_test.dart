@@ -3,13 +3,16 @@
 // the reply / the sent bubble only ever move one way while a turn ends or a
 // message is echoed (no "pushed up, then falls back").
 
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/ui/chat/chat_list.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/widgets/activity_strip.dart';
 import 'package:dsh_app/ui/chat/widgets/assistant_message.dart';
 import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,6 +75,30 @@ Future<void> _settle(WidgetTester tester, Type watch, {int frames = 30}) async {
 }
 
 void main() {
+  testWidgets('Android keeps the last row above the running pill through timer and keyboard changes', (tester) async {
+    usePhoneView(tester);
+    tester.view.devicePixelRatio = 3.5;
+    tester.view.physicalSize = const Size(1216, 2449);
+    final harness = ChatHarness(session: 's1', states: {'s1': runInfoState()});
+    await tester.pumpWidget(
+      testApp(
+        const ChatScreen(),
+        overrides: [...harness.overrides, operatingSystemProvider.overrideWithValue('android')],
+      ),
+    );
+    final pill = find.byType(ActivityStrip);
+    final glass = find.descendant(of: pill, matching: find.byType(GlassSurface));
+    for (final bottom in [0.0, 880.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+      await pumpFrames(tester, 25);
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<GlassSurface>(glass.first).style?.blurSigma, 0);
+      expect(_lastRowBottom(tester), lessThanOrEqualTo(tester.getRect(pill).top - 7.5));
+      expect(_seam(tester).isFinite, isTrue);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('a turn ends: actions and cards ease in as the strip sinks', (tester) async {
     final chat = await _open(tester, const ChatState(loading: false));
     for (final seq in [6, 12, 20, 30, 38]) {

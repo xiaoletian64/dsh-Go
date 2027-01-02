@@ -42,6 +42,28 @@ class _Run {
 }
 
 void main() {
+  test('handoffs keep known model failure reasons private and cancellation wins', () async {
+    for (final (code, reason) in [
+      ('timeout', '模型请求超时'),
+      ('incomplete', '模型响应未完整返回'),
+      ('invalid_response', '模型响应格式错误'),
+      ('network_error', '模型连接失败'),
+      ('private provider text', '模型请求中断'),
+      ('cancel', '已停止'),
+    ]) {
+      final run = _Run();
+      Stream<String> failRequest(int _) async* {
+        if (code == 'cancel') run.cancellation.cancel();
+        throw PhoneOperatorModelError(code);
+      }
+
+      final result = await run.run(failRequest, (_, _) => fail('must not dispatch'));
+      expect(result.reason, contains(reason));
+      expect(result.reason, isNot(contains('private')));
+      expect(result.completed, isFalse);
+    }
+  });
+
   test('a predicted row completes in the action response after its first number changes', () async {
     final run = _Run();
     const actual = '    [2] 文本 Saved';

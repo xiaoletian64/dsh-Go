@@ -2,6 +2,7 @@
 //
 //   flutter test test/search
 
+import 'package:dsh_app/state/chat_reveal.dart';
 import 'package:dsh_app/state/session_search.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/shell/session_search_page.dart';
@@ -136,6 +137,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, 's4');
     expect(find.byType(SessionSearchPage), findsNothing);
+    final container = ProviderScope.containerOf(tester.element(find.text('open')));
+    expect(container.read(chatRevealProvider)?.sessionId, 's4');
+    expect(container.read(chatRevealProvider)?.toTurn, isTrue);
+    expect(container.read(chatRevealProvider)?.searchSnippet, loginHits.first.snippet);
   });
 
   testWidgets('the drawer bar opens search; a pick selects the session and closes the drawer', (tester) async {
@@ -237,7 +242,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.byType(SearchResultTile), findsNWidgets(4));
-    expect(find.text('内容匹配仅列出最相关的 20 个对话'), findsOneWidget);
+    expect(find.text('显示最相关的 20 个对话'), findsOneWidget);
   });
 
   testWidgets('an archived result asks before restoring', (tester) async {

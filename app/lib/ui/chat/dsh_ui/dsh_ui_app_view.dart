@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:html/parser.dart' as html;
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../l10n/l10n.dart';
@@ -30,13 +31,14 @@ import 'dsh_ui_style.dart';
 
 /// Inline, the chat keeps vertical drags (it scrolls over the card); the app
 /// gets taps and sideways drags, and vertical ones too once its page scrolls
-/// inside the card.
+/// inside the card or an interactive canvas explicitly requests them.
+/// PlatformView compares Factory.type, so keep the two concrete types distinct.
 final _inlineGestures = <Factory<OneSequenceGestureRecognizer>>{
-  Factory<OneSequenceGestureRecognizer>(HorizontalDragGestureRecognizer.new),
+  Factory<HorizontalDragGestureRecognizer>(HorizontalDragGestureRecognizer.new),
 };
 final _scrollingGestures = <Factory<OneSequenceGestureRecognizer>>{
   ..._inlineGestures,
-  Factory<OneSequenceGestureRecognizer>(VerticalDragGestureRecognizer.new),
+  Factory<VerticalDragGestureRecognizer>(VerticalDragGestureRecognizer.new),
 };
 
 class DshAppLive extends StatefulWidget {
@@ -115,7 +117,7 @@ class _DshAppLiveState extends State<DshAppLive> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _routeVisible = TickerMode.valuesOf(context).enabled;
-    _auto = DshUiScope.maybeOf(context) != null;
+    _auto = DshUiScope.forApp(context) != null;
     _look = DshAppLook.of(context, background: context.dshUiCardSurface, well: context.dshUiWell);
     // Full screen has its own look; the card's comes back with the WebView.
     if (_session case final session? when !session.fullscreen && !_opening) session.setLook(_look);
@@ -300,6 +302,14 @@ class _DshAppLiveState extends State<DshAppLive> {
   /// it may scroll.
   bool _scrolls = true;
 
+  // The card is keyed by its source. Parse marked apps once so an example in
+  // a comment or a script cannot accidentally take over scrolling the chat.
+  static const _canvasSelector = '[data-dsh-gesture-owner="math-plot"], [data-dsh-gesture-owner="canvas"]';
+  late final bool _canvasDrags =
+      !widget.html &&
+      widget.source.contains('data-dsh-gesture-owner') &&
+      html.parse(widget.source).querySelector(_canvasSelector) != null;
+
   void _onSession() {
     final session = _session;
     if (session == null || !mounted) return;
@@ -379,12 +389,12 @@ class _DshAppLiveState extends State<DshAppLive> {
 
   /// How 「让 AI 修复」 is sent: only while the reply can be answered.
   DshUiSend? _fixSend() {
-    final scope = DshUiScope.maybeOf(context);
+    final scope = DshUiScope.forApp(context);
     return scope != null && scope.state.canAnswer ? scope.onAskResend : null;
   }
 
   Widget _webView(DshAppSession session) {
-    final scrolls = _scrolls;
+    final scrolls = _scrolls || _canvasDrags;
     final key = (session.controller, scrolls);
     if (_webFor != key) {
       _webFor = key;

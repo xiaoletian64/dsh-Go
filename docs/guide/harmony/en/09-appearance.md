@@ -11,10 +11,14 @@ Adjust light and dark, colors, icons, the launch screen, wallpaper, theme packs 
 - **Colors**: Mist, Teal, Dusk, Aqua, Amber, Slate, or **Custom** to drag the hue bar or pick a suggested color.
 - **Feature icons**: tile style in All features and elsewhere: Duotone, Geometric or Glass.
 - **App icon**: Mist blue, Nightfall, Frost white or Ink. When done, you'll see **Icon selected. Return to your home screen to see the change.** The icon can't change under a custom theme or in an app twin. Below it, **Picture shortcut** adds a separate home-screen shortcut with your own photo: pick a picture, drag or pinch to fit, name it, tap **Add to home screen** and confirm.
-- **Launch screen**: **Default** or **Custom**. The default is an approximately 4-second whale animation (still icon with reduced motion). Custom supports pictures, animations (up to 8 MB) or videos (up to 30 MB); plays once on cold start and skips on tap. Set **Fit** (**Reposition** when set to **Fill**) and **Background**, and tap **Preview**.
-- **Wallpaper**: **Default** or **Custom**, shown on home, in chats and in the drawer. On HarmonyOS, custom wallpapers support pictures (PNG, JPEG or WebP, up to 15 MB; video wallpapers are not supported yet), with **Reposition**, **Blur**, and separate **Lighten** (light mode) and **Dim** (dark mode) levels; cards, inline code and table headers soften automatically to blend with custom wallpapers. Switching back to **Default** keeps your saved wallpaper.
+- **Launch screen**: **Default** or **Custom**. Turn off **Play on startup** to open the app directly next time. Your chosen media stays available for previews. The default is an approximately 4-second whale animation (still icon with reduced motion). Custom supports pictures, animations (up to 8 MB) or videos (up to 30 MB); plays once on cold start and skips on tap. Set **Fit** (**Reposition** when set to **Fill**) and **Background**, and tap **Preview**.
+- **Wallpaper**: **Default** or **Custom**, shown on home, in chats and in the drawer. On HarmonyOS, custom wallpapers support pictures (PNG, JPEG or WebP, up to 25 MB; video wallpapers are not supported yet), with **Reposition**, **Blur**, and separate **Lighten** (light mode) and **Dim** (dark mode) levels; cards, inline code and table headers soften automatically to blend with custom wallpapers. Switching back to **Default** keeps your saved wallpaper.
 
 ## Theme packs and Theme Studio
+
+For a solid look without borders, choose “Flat” in Theme Studio and set “Edge width” in materials and “Border width” in shapes to zero. Adjust “Edge highlight” separately. Save and apply the theme to update cards, bubbles and glass surfaces.
+
+After choosing a reply font in Theme Studio, tap **Also use this font for the interface and Tavern**. Code keeps its own font, and a character card’s own font still takes precedence.
 
 At the bottom of Theme settings under "Theme Packs & Workshop", switch between built-in presets, import or export `.zip` theme packs, or open Theme Studio to build your own:
 

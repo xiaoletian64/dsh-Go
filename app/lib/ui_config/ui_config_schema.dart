@@ -64,7 +64,7 @@ abstract final class UiSchema {
   /// token figures in it and in the activity strip; reasoningDetails: the
   /// thinking row (thinking_pill.dart); activityStrip, whaleTail; todoPill
   /// and goalBar: the dock bars (chat/dock/); pluginCapsule: the app-owned
-  /// Plugins entry, not the plugins' individual composer actions.
+  /// Plugins entry. companionRow only affects the shortcut in the drawer.
   static const hideItems = [
     'turnFooter',
     'tokenCount',
@@ -74,6 +74,7 @@ abstract final class UiSchema {
     'todoPill',
     'goalBar',
     'pluginCapsule',
+    'companionRow',
   ];
   static const themeModes = ['system', 'light', 'dark'];
 

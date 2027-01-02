@@ -9,9 +9,11 @@ import 'chat_state.dart' show chatProvider;
 import 'composer_quote.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
+import 'new_chat_modes.dart';
 import 'drawer_view_state.dart';
 import 'hosts_state.dart';
 import 'image_snapshots.dart';
+import 'notify_state.dart' show notifyPrefsProvider, resultMuteKey;
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
 import 'sessions_state.dart';
@@ -62,22 +64,38 @@ final sessionDeletionAvailableProvider = FutureProvider.autoDispose<SessionDelet
 /// It survives a mux reconnect: deleting is one HTTP request, not an operation
 /// on the event stream, so a network blip must not turn into "host changed".
 /// A real departure still retires it for good, so A -> B -> A cannot revive an
-/// old confirmation: a host switch or a replaced connection is remembered.
+/// old confirmation: a host switch, new account or replaced connection is remembered.
 class SessionDeletionOwner {
-  SessionDeletionOwner._(this.container, this.connection, this.host);
+  SessionDeletionOwner._(this.container, this.connection, this.drafts);
 
   static SessionDeletionOwner? capture(ProviderContainer container) {
     final connection = container.read(readListLiveConnectionProvider);
     if (connection == null) return null;
-    final owner = SessionDeletionOwner._(container, connection, container.read(activeHostProvider));
+    final owner = SessionDeletionOwner._(container, connection, container.read(chatDraftOwnerProvider));
+    // Listen directly: two selections in one frame can otherwise collapse to
+    // the same derived value before the next read.
     final host = container.listen(activeHostProvider, (_, next) {
       if (next != owner.host) owner._retired = true;
     });
+    final ssh = owner.host.kind == HostKind.ssh
+        ? container.listen(hostsProvider.select((hosts) => hosts.sshById(owner.host.id)), (_, config) {
+            if ((config == null ? null : sshDraftTarget(config)) != owner.drafts.sshTarget) owner._retired = true;
+          })
+        : null;
     final active = container.listen(activeConnectionProvider, (_, next) {
       if (next.isLoading || next.hasError || !identical(next.value, connection)) owner._retired = true;
     });
+    // The client object may survive an account switch. Missing identity
+    // during a reconnect is not evidence of a different inventory.
+    final inventory = container.listen(
+      readListIdentityProvider,
+      (_, next) => owner._observeIdentity(next),
+      fireImmediately: true,
+    );
     owner._close = () {
+      inventory.close();
       host.close();
+      ssh?.close();
       active.close();
     };
     return owner;
@@ -85,19 +103,29 @@ class SessionDeletionOwner {
 
   final ProviderContainer container;
   final HostConnection connection;
-  final HostRef host;
+  final ChatDraftOwner drafts;
+  HostRef get host => drafts.host;
   bool _retired = false;
   bool _closed = false;
   late final void Function() _close;
+
+  ReadListIdentity? _identity;
+
+  void _observeIdentity(ReadListIdentity? next) {
+    _identity ??= next;
+    if (next != null && next != _identity) _retired = true;
+  }
 
   bool get current {
     if (_retired || _closed) return false;
     try {
       final active = container.read(activeConnectionProvider);
-      return !active.isLoading &&
+      _observeIdentity(container.read(readListIdentityProvider));
+      return !_retired &&
+          !active.isLoading &&
           !active.hasError &&
           identical(active.value, connection) &&
-          container.read(activeHostProvider) == host;
+          container.read(chatDraftOwnerProvider) == drafts;
     } on StateError {
       return false;
     }
@@ -117,11 +145,17 @@ SessionDeletionOwner? captureSessionDeletionOwner(WidgetRef ref) =>
     SessionDeletionOwner.capture(ProviderScope.containerOf(ref.context, listen: false));
 
 class SessionDeletionResult {
-  const SessionDeletionResult({this.deleted = const [], this.failures = const {}, this.retired = false});
+  const SessionDeletionResult({
+    this.deleted = const [],
+    this.failures = const {},
+    this.blockers = const {},
+    this.retired = false,
+  });
   final List<String> deleted;
 
   /// Session id -> stable, localizable reason; never raw Host messages/paths.
   final Map<String, String> failures;
+  final Map<String, String> blockers;
   final bool retired;
 }
 
@@ -129,7 +163,11 @@ class SessionDeletionController extends Notifier<bool> {
   @override
   bool build() => false;
 
-  Future<SessionDeletionResult> delete(List<String> sessionIds, {required SessionDeletionOwner owner}) async {
+  Future<SessionDeletionResult> delete(
+    List<String> sessionIds, {
+    required SessionDeletionOwner owner,
+    bool archivedOnly = false,
+  }) async {
     final ids = sessionIds.toSet().toList();
     bool owned() => ref.mounted && identical(ref.container, owner.container) && owner.current;
     if (!owned()) return const SessionDeletionResult(retired: true);
@@ -137,6 +175,7 @@ class SessionDeletionController extends Notifier<bool> {
     if (ids.isEmpty) return const SessionDeletionResult();
     final deleted = <String>[];
     final failures = <String, String>{};
+    final blockers = <String, String>{};
     final backend = ref.read(sessionDeletionBackendProvider);
     final client = owner.connection.client;
     final identity = ref.read(readListIdentityProvider);
@@ -151,7 +190,7 @@ class SessionDeletionController extends Notifier<bool> {
       for (final id in ids) {
         if (!owned()) break;
         final sessions = ref.read(sessionsProvider.notifier);
-        final rejection = sessions.beginDeletion(id);
+        final rejection = sessions.beginDeletion(id, archivedOnly: archivedOnly);
         if (rejection != null) {
           failures[id] = rejection;
           continue;
@@ -169,10 +208,16 @@ class SessionDeletionController extends Notifier<bool> {
           // A late response belongs to its old Host, never to a new screen.
           if (!owned()) break;
           deleted.add(id);
+          // api-session/removed can also mean a live session went cold. Only
+          // a confirmed permanent deletion should forget its notification mute.
+          final muteKey = resultMuteKey(owner.host, id, sshTarget: owner.drafts.sshTarget);
+          unawaited(ref.read(notifyPrefsProvider.notifier).setResultMuted(muteKey, false));
           ref.read(readListCacheProvider).invalidateKind(ReadListKind.sessions, identity);
-          ref.read(draftStoreProvider.notifier).forget(id);
+          final draftKey = owner.drafts.keyFor(id);
+          ref.read(owedSetupsProvider.notifier).put(owner.drafts, id, const OwedSetup());
+          ref.read(draftStoreProvider.notifier).forget(draftKey);
           if (!owned()) break;
-          ref.read(composerQuoteProvider.notifier).clear(id);
+          ref.read(composerQuoteProvider.notifier).clear(draftKey);
           if (!owned()) break;
           sessions.confirmDeleted(id);
           // "本对话都允许" keeps its controller (and the whole transcript)
@@ -189,6 +234,9 @@ class SessionDeletionController extends Notifier<bool> {
           if (!deleted.contains(id)) {
             final code = _failureCode(error);
             failures[id] = code;
+            if (error case DshRemoteException(details: {'blocker': final String blocker})) {
+              blockers[id] = blocker;
+            }
             if (code == 'connection-lost' || code == 'protocol-error') {
               // The server may have committed before its reply was lost. Stop
               // the batch; further deletes require another explicit intent.
@@ -199,12 +247,15 @@ class SessionDeletionController extends Notifier<bool> {
             }
           }
         } finally {
-          if (owned()) sessions.endDeletion(id);
+          // This releases only this controller's local reservation. A lost
+          // connection must not leave the row busy after a reconnect.
+          sessions.endDeletion(id);
         }
       }
       return SessionDeletionResult(
         deleted: List.unmodifiable(deleted),
         failures: Map.unmodifiable(failures),
+        blockers: Map.unmodifiable(blockers),
         retired: !owned(),
       );
     } finally {
@@ -215,7 +266,16 @@ class SessionDeletionController extends Notifier<bool> {
 
 String _failureCode(Object error) => switch (error) {
   DshRemoteException(:final code) =>
-    const {'session-active', 'session-related', 'writer-held', 'not-found', 'unavailable', 'busy'}.contains(code)
+    const {
+          'session-active',
+          'session-related',
+          'writer-held',
+          'not-found',
+          'storage-full',
+          'storage-denied',
+          'unavailable',
+          'busy',
+        }.contains(code)
         ? code
         : 'failed',
   DshProtocolException() => 'protocol-error',

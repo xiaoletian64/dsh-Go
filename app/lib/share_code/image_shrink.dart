@@ -23,8 +23,9 @@ typedef ShrunkImage = ({Uint8List bytes, String mediaType, int width, int height
 
 /// [bytes] fitted to [sharedImageMaxSide]: kept when it already fits and is
 /// small, else scaled and re-encoded. Null when it can't be decoded.
-Future<ShrunkImage?> shrinkImage(Uint8List bytes, {int maxSide = sharedImageMaxSide}) async {
-  final type = inlineImageType(bytes);
+/// Set [keepOriginal] to false to send only re-encoded pixels (no source metadata).
+Future<ShrunkImage?> shrinkImage(Uint8List bytes, {int maxSide = sharedImageMaxSide, bool keepOriginal = true}) async {
+  final type = keepOriginal ? inlineImageType(bytes) : null;
   ui.ImmutableBuffer? buffer;
   ui.ImageDescriptor? descriptor;
   ui.Codec? codec;

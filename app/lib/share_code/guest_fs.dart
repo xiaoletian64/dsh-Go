@@ -152,6 +152,13 @@ class GuestFs {
     return files;
   }
 
+  /// Single-file imports use the same metadata as exports and the same
+  /// name and content validation as a skill received in a profile.
+  static SharedSkill skillFromMarkdown(String text) => SharedSkill.fromJson({
+    'name': _frontMatter(text)['name'],
+    'files': {'SKILL.md': text},
+  });
+
   /// `name` / `description` of a YAML front matter (single-line values).
   static Map<String, String> _frontMatter(String text) {
     final match = RegExp(r'^---\r?\n([\s\S]*?)\r?\n---').firstMatch(text);

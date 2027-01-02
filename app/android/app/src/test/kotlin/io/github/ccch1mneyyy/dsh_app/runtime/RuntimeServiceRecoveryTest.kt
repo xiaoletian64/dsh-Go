@@ -19,6 +19,42 @@ class RuntimeServiceRecoveryTest {
         }
     }
 
+    @Test fun backoffFollowsServiceLifetimeAndDoesNotUndoStopOrReplaceNewLaunch() {
+        for (temporary in listOf(false, true)) {
+            val recovery = Store().controller()
+            val options = RuntimeServiceRecovery.Snapshot(true, false)
+            recovery.request(options, temporary)
+            recovery.beginRun()
+            assertEquals(RuntimeServiceRecovery.Retry.PROCESS, recovery.retryTarget(serviceRunning = true))
+            assertEquals(RuntimeServiceRecovery.Retry.SERVICE, recovery.retryTarget(serviceRunning = false))
+            recovery.clear()
+            assertEquals(RuntimeServiceRecovery.Retry.NONE, recovery.retryTarget(serviceRunning = true))
+            recovery.request(options, temporary)
+            assertEquals(RuntimeServiceRecovery.Retry.NONE, recovery.retryTarget(serviceRunning = false))
+        }
+    }
+
+    @Test fun removingTaskKeepsByDefaultAndExplicitStopCancelsRecoveryBeforeTheServiceCallback() {
+        val store = Store()
+        val recovery = store.controller()
+        val options = RuntimeServiceRecovery.Snapshot(true, false)
+        recovery.request(options, hasTemporaryEnvironment = false)
+        recovery.beginRun()
+        assertNull(recovery.stopOnRemoval(false))
+        assertEquals(options, recovery.optionsForStart(recreated = true))
+        assertEquals(RuntimeServiceRecovery.Retry.PROCESS, recovery.retryTarget(serviceRunning = true))
+        val owner = recovery.stopOnRemoval(true)
+        assertEquals(recovery.runStopOwner, owner)
+        assertEquals(RuntimeServiceRecovery.Retry.NONE, recovery.retryTarget(serviceRunning = true))
+        assertFalse(recovery.canRecreate)
+        store.flushToDisk()
+        assertNull(store.controller().optionsForStart(recreated = true))
+        recovery.request(options, hasTemporaryEnvironment = false)
+        assertFalse(RuntimeServiceRecovery.acceptsStop(4, 4, owner, recovery.stopOwner))
+        assertNull(recovery.stopOnRemoval(true))
+        assertEquals(options, recovery.optionsForStart(recreated = false))
+    }
+
     @Test fun systemRecreationRestoresBothNonDefaultOptions() {
         val store = Store()
         val original = store.controller()

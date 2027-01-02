@@ -13,8 +13,8 @@ if (round === 1) {
   const retained = [];
   // Real main-isolate JS heap allocation, not external Buffer storage.
   // Fractional values force double elements (8 bytes each), independent of pointer compression.
-  // The current 256/4 runner must stop before this bounded 384 MiB request completes.
-  for (let i = 0; i < 384; i++) retained.push(new Array(131072).fill(i + 0.5));
+  // Even with full iOS headroom the main isolate must stop at 2048 MiB.
+  for (let i = 0; i < 2176; i++) retained.push(new Array(131072).fill(i + 0.5));
   globalThis.retained = retained;
   note('pressure-completed-unexpectedly');
 } else {

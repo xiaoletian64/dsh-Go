@@ -173,10 +173,10 @@ void main() {
     await open(_LongChat(150, model: 'deepseek-flash'));
     final cost = tester.widget<Text>(find.byKey(const ValueKey('tavern-session-cost'))).data!;
     expect(cost, startsWith('约 US'));
-    expect(find.textContaining('不在价目表里'), findsNothing);
+    expect(find.textContaining('没有价格'), findsNothing);
 
     await open(_LongChat(150));
     expect(find.byKey(const ValueKey('tavern-session-cost')), findsNothing);
-    expect(find.textContaining('135 条回复用的模型不在价目表里'), findsOneWidget);
+    expect(find.textContaining('135 条回复没有价格'), findsOneWidget);
   });
 }

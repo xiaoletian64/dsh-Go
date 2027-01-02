@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../companion/companion_pack.dart' show CompanionPackStore;
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../speech/read_aloud.dart';
@@ -58,6 +59,7 @@ import '../bots/bot_chat_kit.dart';
 import '../chat/composer.dart';
 import '../chat/render/markdown_body.dart';
 import '../chat/voice/voice_controller.dart';
+import '../chat/widgets/message_menu.dart' show showSelectTextSheet;
 import '../chat/widgets/notice_row.dart';
 import '../chat/widgets/stream_row.dart';
 import '../chat/widgets/thinking_pill.dart';
@@ -150,7 +152,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// The character's Live2D model in the visual novel, when she has one; set
   /// once it can't be shown, and the card's picture stands in.
   final _stage = CompanionStageController();
-  bool _stageFailed = false;
+  CompanionPackStore? _failedStage;
 
   /// The page the stage last played, played again when it (re)loads.
   TavernPage? _staged;
@@ -194,7 +196,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// listens to the text: a piece arriving rebuilds it, not the page and every
   /// message on it.
   String? _streamNode;
-  final _stream = ValueNotifier<_Streamed>(_nothing);
+  late final _stream = TavernStreamBuffer(_live);
 
   /// Whole seconds the model has thought this turn, counting until its reply
   /// starts; null before any thinking. A tick, not a clock, so it can be read
@@ -763,15 +765,17 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// The state the card pins, for the header's line; none when it pins nothing
   /// or the state cannot be read.
   String? _pinned;
+  int _pinRead = 0;
 
   Future<void> _readPinned() async {
+    final read = ++_pinRead;
     String? line;
     try {
       line = tavernPinnedLine(await _tavern.readState(widget.chatId));
     } on Object {
       line = null;
     }
-    if (mounted && line != _pinned) setState(() => _pinned = line);
+    if (mounted && read == _pinRead && line != _pinned) setState(() => _pinned = line);
   }
 
   /// The transcript's scroll (newest at 0: it runs reversed).
@@ -799,9 +803,15 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       if (_jumpKey.currentContext case final row? when row.mounted) {
-        await Scrollable.ensureVisible(row, alignment: 0.5, duration: const Duration(milliseconds: 280));
+        await Scrollable.ensureVisible(
+          row,
+          alignment: 0.5,
+          duration: AppMotion.of(context, AppMotion.collapse),
+          curve: AppMotion.std,
+        );
         break;
       }
+      if (_calls?.deliver != null) break; // The canvas positions its own row after drawing.
       if (!_transcript.hasClients) continue;
       final position = _transcript.position;
       if (position.pixels >= position.maxScrollExtent) {
@@ -867,8 +877,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         _streamNode = null;
       });
     }
-    _stream.value = _nothing;
-    _live.reset();
+    _stream.reset();
     _stopThinking();
     _thinking.value = null;
     _turn = start().listen(
@@ -890,8 +899,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               _streamNode = message?.nodeId;
             });
             if (message != null) {
-              _stream.value = (text: message.text, reasoning: message.reasoning ?? '');
-              _live.text = message.text;
+              _stream.reset(message);
               // Still thinking: the count goes on from when the turn began.
               if (message.text.isEmpty && (message.reasoning ?? '').isNotEmpty) {
                 _thinking.value = DateTime.now().difference(startedAt).inSeconds;
@@ -909,18 +917,16 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
             _streamed = message.nodeId;
             setState(() => _streamNode = message.nodeId);
             // Continuing a reply: it starts from what the reply already says.
-            _stream.value = (text: message.text, reasoning: message.reasoning ?? '');
-            _live.text = message.text;
+            _stream.reset(message);
             unawaited(_reload());
           case TavernTextDelta(:final nodeId, :final text):
             _adopt(nodeId);
-            _stream.value = (text: _stream.value.text + text, reasoning: _stream.value.reasoning);
-            _live.text = _stream.value.text;
+            _stream.append(text: text);
             // The reply has begun: the thinking took what the count says.
             _stopThinking();
           case TavernReasoningDelta(:final nodeId, :final text):
             _adopt(nodeId);
-            _stream.value = (text: _stream.value.text, reasoning: _stream.value.reasoning + text);
+            _stream.append(reasoning: text);
             if (_thinking.value == null && _stream.value.text.isEmpty) {
               _thinking.value = 0;
               _thinkingTick = Timer.periodic(const Duration(seconds: 1), (_) => _thinking.value = _thinking.value! + 1);
@@ -1031,8 +1037,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         _groupProgress = null;
       });
     }
-    _stream.value = _nothing;
-    _live.reset();
+    _stream.reset();
     _stopThinking();
     _thinking.value = null;
     // The round's costliest reply: what 单回合费用提醒 speaks of once it ends.
@@ -1041,20 +1046,18 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     void member(TavernEvent event) {
       switch (event) {
         case TavernTurnStarted(:final message):
-          _stream.value = _nothing;
-          _live.reset();
+          _stream.reset();
           _stopThinking();
           _thinking.value = null;
           setState(() => _streamNode = message.nodeId);
           unawaited(_reload());
         case TavernTextDelta(:final nodeId, :final text):
           _adopt(nodeId);
-          _stream.value = (text: _stream.value.text + text, reasoning: _stream.value.reasoning);
-          _live.text = _stream.value.text;
+          _stream.append(text: text);
           _stopThinking();
         case TavernReasoningDelta(:final nodeId, :final text):
           _adopt(nodeId);
-          _stream.value = (text: _stream.value.text, reasoning: _stream.value.reasoning + text);
+          _stream.append(reasoning: text);
           if (_thinking.value == null && _stream.value.text.isEmpty) {
             _thinking.value = 0;
             _thinkingTick = Timer.periodic(const Duration(seconds: 1), (_) => _thinking.value = _thinking.value! + 1);
@@ -1067,8 +1070,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
             most = cost;
           }
           // This one has said it; the next follows.
-          _stream.value = _nothing;
-          _live.reset();
+          _stream.reset();
           _stopThinking();
           setState(() => _streamNode = null);
           unawaited(_reload());
@@ -1097,8 +1099,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               _streamNode = message?.nodeId;
             });
             if (message != null) {
-              _stream.value = (text: message.text, reasoning: message.reasoning ?? '');
-              _live.text = message.text;
+              _stream.reset(message);
             }
           case TavernGroupMemberEvent(:final progress, :final event):
             _groupProgress = progress;
@@ -1165,7 +1166,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
     Feel.tick();
     final text = _input.text;
-    _input.clear();
+    _takeDraft();
     _countMessage(said: text.trim().isNotEmpty);
     _runGroup(() => _tavern.sendGroup(widget.chatId, text, speakerCharacterId: characterId), draft: text);
   }
@@ -1303,8 +1304,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       _calm = calm;
       _action = action;
     });
-    _stream.value = _nothing;
-    _live.reset();
+    _stream.reset();
     _stopThinking();
     unawaited(_reload());
   }
@@ -1354,8 +1354,19 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       return;
     }
     final text = _input.text;
-    _input.clear();
+    _takeDraft();
     _sendDraft(text);
+  }
+
+  void _takeDraft() {
+    _input.clear();
+    _focus.unfocus();
+    _showLatest();
+  }
+
+  /// Follow a turn sent from here, even while reading older messages.
+  void _showLatest() {
+    if (_transcript.hasClients && _transcript.offset != 0) _transcript.jumpTo(0);
   }
 
   void _sendDraft(String text) {
@@ -1380,7 +1391,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       ScaffoldMessenger.maybeOf(context)?.showBriefNotice(context.l10n.tavernSlashNoReply);
       return;
     }
-    _input.clear();
+    _takeDraft();
     switch (command) {
       case TavernSlash.continueReply:
         _runReply(last.nodeId, continuing: true);
@@ -1471,7 +1482,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     // Yours with no reply still counts in 过去一年的对话, even if the page has
     // gone by the time it is kept; narration isn't a turn.
     final talk = narrate || _tavern is TavernPreview ? null : ref.read(talkDaysProvider.notifier);
-    _input.clear();
+    _takeDraft();
     try {
       if (narrate) {
         await _tavern.narrate(widget.chatId, text);
@@ -1508,6 +1519,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   void _sendQuick(String text) {
     if (_running) return;
     Feel.tick();
+    _showLatest();
     _sendDraft(text);
   }
 
@@ -1706,13 +1718,21 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     );
   }
 
+  /// The words as displayed after the card's regexes, without stage controls.
+  Future<String> _shownWords(TavernMessage message) async {
+    final shown = await _tavern.displayText(widget.chatId, nodeId: message.nodeId, text: message.text);
+    return tavernComponentTagsOut(tavernStripMarkers(shown.superseded ? message.text : shown.text));
+  }
+
   Future<void> _menu(TavernMessage message, {required bool last}) async {
     Feel.press();
     final l10n = context.l10n;
     final character = message.role == TavernRole.character;
     final marked = ref.read(tavernBookmarksProvider(widget.chatId).notifier).has(message.nodeId);
     final readId = 'tavern:${message.nodeId}';
-    final reading = ref.read(readAloudProvider).id == readId;
+    final playback = ref.read(readAloudProvider);
+    final reading = playback.id == readId;
+    final paused = playback.phase == ReadAloudPhase.paused;
     final action = await showAppSheet<_MessageAction>(
       context,
       // As tall as its rows: eight of them pass the default cap on a phone.
@@ -1727,7 +1747,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           title: title,
           onTap: () => Navigator.of(sheet).pop(action),
         );
-        // Up to seven rows: scrolls on a short screen instead of overflowing.
+        // Scroll on a short screen instead of overflowing.
         return SafeArea(
           top: false,
           child: SingleChildScrollView(
@@ -1735,6 +1755,13 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               margin: _sheetMargin,
               children: [
                 row(_MessageAction.copy, AppIcons.copy, l10n.commonCopy),
+                row(_MessageAction.selectText, AppIcons.selectText, l10n.chatSelectText),
+                if (character && reading && playback.canPause)
+                  row(
+                    _MessageAction.pauseReading,
+                    paused ? AppIcons.play : AppIcons.pause,
+                    paused ? l10n.speechReadAloudResume : l10n.speechReadAloudPause,
+                  ),
                 if (character)
                   row(
                     _MessageAction.readAloud,
@@ -1742,6 +1769,8 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                     reading ? l10n.speechReadAloudStop : l10n.speechReadAloud,
                   ),
                 row(_MessageAction.edit, AppIcons.edit, l10n.commonEdit),
+                if (character && (message.reasoning?.isNotEmpty ?? false))
+                  row(_MessageAction.editReasoning, AppIcons.tip, l10n.tavernEditReasoning),
                 if (marked)
                   row(_MessageAction.bookmark, AppIcons.bookmarkActive, l10n.tavernBookmarkRemove)
                 else
@@ -1769,6 +1798,12 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     switch (action) {
       case _MessageAction.copy:
         await Clipboard.setData(ClipboardData(text: message.text));
+      case _MessageAction.selectText:
+        final text = await _shownWords(message);
+        if (mounted) await showSelectTextSheet(context, text.isEmpty ? message.text : text);
+      case _MessageAction.pauseReading:
+        // A menu opened for a previous play must not toggle a restarted line.
+        if (identical(ref.read(readAloudProvider), playback)) _readAloud.togglePause(readId);
       case _MessageAction.readAloud:
         if (reading) {
           // Honor the stop action that was shown, even if playback has moved.
@@ -1780,14 +1815,16 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         final ask = (id: readId, token: Object());
         _readAsk = ask;
         try {
-          final shown = await _tavern.displayText(widget.chatId, nodeId: message.nodeId, text: message.text);
+          final text = await _shownWords(message);
           if (!mounted || ask != _readAsk) return;
-          readAloudReply(context, readId, tavernStripMarkers(shown.superseded ? message.text : shown.text));
+          readAloudReply(context, readId, text, pausable: true);
         } finally {
           if (_readAsk == ask) _readAsk = null;
         }
       case _MessageAction.edit:
         await _edit(message);
+      case _MessageAction.editReasoning:
+        await _edit(message, reasoning: true);
       case _MessageAction.bookmark:
         final messenger = ScaffoldMessenger.maybeOf(context);
         final now = await ref.read(tavernBookmarksProvider(widget.chatId).notifier).toggle(message);
@@ -1881,13 +1918,28 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
   }
 
-  late final _stageEvents = CompanionStageEvents(
+  CompanionStageEvents _stageEvents(CompanionPackStore store) => CompanionStageEvents(
     onReady: () {
       if (_staged case final page?) _cue(page);
     },
     onFailed: (why) {
-      debugPrint('tavern: Live2D stage failed: $why');
-      if (mounted) setState(() => _stageFailed = true);
+      if (!mounted || _failedStage == store) return;
+      // Replacing the pack retires this reader before installing into the same path.
+      setState(() => _failedStage = store);
+      if (why == companionStagePackChanged || ModalRoute.of(context)?.isCurrent == false) return;
+      final l10n = context.l10n;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(l10n.tavernLive2dLoadFailed),
+          persist: false,
+          action: SnackBarAction(
+            label: l10n.commonRetry,
+            onPressed: () {
+              if (mounted && _failedStage == store) setState(() => _failedStage = null);
+            },
+          ),
+        ),
+      );
     },
     onTouch: (_, _) {},
     onWake: () {},
@@ -1897,11 +1949,22 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   );
 
   /// A whole page for the message (long replies need room); saves only a change.
-  Future<void> _edit(TavernMessage message) async {
+  Future<void> _edit(TavernMessage message, {bool reasoning = false}) async {
     final speaker = message.role == TavernRole.user ? context.l10n.tavernYou : message.speaker;
-    final text = await Navigator.of(context).push(TavernMessageEditPage.route(speaker: speaker, text: message.text));
-    if (text == null || text == message.text || !mounted) return;
-    await _tavern.edit(widget.chatId, message.nodeId, text);
+    final previous = reasoning ? message.reasoning! : message.text;
+    final text = await Navigator.of(context).push(
+      TavernMessageEditPage.route(
+        speaker: speaker,
+        text: previous,
+        title: reasoning ? context.l10n.tavernEditReasoning : null,
+      ),
+    );
+    if (text == null || !mounted) return;
+    if (reasoning) {
+      await _tavern.editReasoning(widget.chatId, message.nodeId, text);
+    } else {
+      await _tavern.edit(widget.chatId, message.nodeId, text);
+    }
     // While a reply is written the newest page alone is read back; this one may be older.
     if (mounted && _running) await _reload(whole: true);
   }
@@ -2067,10 +2130,12 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     // piece of the reply.
     // A group's stage shows whoever speaks, in their own picture: no one
     // member's Live2D model stands for all of them.
-    final live2d = layout != TavernLayout.visualNovel || characterId == null || _stageFailed || group != null
+    final live2d = layout != TavernLayout.visualNovel || characterId == null || group != null
         ? null
         : ref.watch(tavernLive2dProvider(characterId)).value;
+    if (live2d != _failedStage) _failedStage = null;
     final revealRate = ref.watch(tavernSettingsProvider.select((s) => s.textSpeed.charactersPerSecond));
+    final holdPage = layout == TavernLayout.visualNovel && ref.watch(tavernSettingsProvider.select((s) => s.vnHoldPage));
     final islands = render == null
         ? ref.watch(tavernSettingsProvider.select((s) => s.islands))
         : render != TavernRender.text;
@@ -2241,18 +2306,19 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                               null => null,
                             },
                       stage: switch (live2d) {
-                        final store? => CompanionStage(
-                          key: ValueKey(store.root.path),
+                        final store? when store != _failedStage => CompanionStage(
+                          key: ObjectKey(store),
                           store: store,
                           controller: _stage,
-                          events: _stageEvents,
+                          events: _stageEvents(store),
                           bare: true,
                         ),
-                        null => null,
+                        _ => null,
                       },
                       onPage: _cue,
                       onReadingBack: _vnReadingBack,
                       followRequest: _vnFollowRequest,
+                      holdPageOnSend: holdPage,
                       revealRate: revealRate,
                       topInset: topInset,
                       onMenu: (m) => unawaited(_menu(m, last: m.nodeId == lastCharacter)),
@@ -2273,6 +2339,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                 ? ref.watch(tavernCanvasBuilderProvider)(
                     topInset: topInset,
                     entries: canvasEntries,
+                    jumpTarget: _jumpTarget,
                     streaming: _canvasStream,
                     onOlder: _hasOlder ? _loadOlder : null,
                     onMenu: (node) {
@@ -2315,7 +2382,10 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                     child: GestureDetector(
                       // A tap on the story brings the header and the box back.
                       behavior: HitTestBehavior.translucent,
-                      onTap: () => _immersive.value = false,
+                      onTap: () {
+                        _focus.unfocus();
+                        _immersive.value = false;
+                      },
                       child: TavernIslandViewport(
                         child: TavernTranscript(
                           key: const ValueKey('tavern-transcript'),
@@ -2323,7 +2393,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                           tail: rows.lastOrNull is _StreamingReply
                               ? (id: _streamNode, live: !_drafting)
                               : (id: shown.lastOrNull?.nodeId, live: false),
-                          padding: EdgeInsets.fromLTRB(16, 12, 16, topInset + 8),
+                          padding: EdgeInsets.fromLTRB(16, topInset + 8, 16, 12),
                           children: [
                             // Keyed by message: a new one below keeps each row's
                             // state with its message, not with its place.
@@ -2428,6 +2498,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                 ListenableBuilder(
                   listenable: Listenable.merge([_readingBack, _focus, _input]),
                   builder: (context, _) => Composer(
+                    holdEmptyFieldToTalk: ref.watch(settingsProvider.select((s) => s.holdEmptyFieldToTalk)),
                     hardwareEnterSends: ref.watch(settingsProvider.select((s) => s.hardwareEnterSends)),
                     // Nothing written: the character speaks next (engine send with no line).
                     sendWhenEmpty: messages != null && messages.isNotEmpty,
@@ -2440,7 +2511,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                     // Long-pressing send, as the key beside it: the line another way.
                     onSendOptions: _input.text.isEmpty ? null : () => unawaited(_sendOptions()),
                     onStop: _stop,
-                    voice: _voice,
+                    voice: ref.watch(voiceEntriesProvider).input ? _voice : null,
                     placeholder: !preview && ref.watch(tavernNeedsKeyProvider)
                         ? l10n.tavernComposerNoKey
                         : l10n.tavernComposerHint(name),
@@ -2579,8 +2650,11 @@ class _ComposerKey extends StatelessWidget {
 
 enum _MessageAction {
   copy,
+  selectText,
+  pauseReading,
   readAloud,
   edit,
+  editReasoning,
   bookmark,
   regenerate,
   continueReply,
@@ -3447,12 +3521,7 @@ const tavernDeleteAskFrom = 10;
 /// How long a deletion's 撤销 stays up.
 const tavernUndoWindow = Duration(seconds: 6);
 
-/// What has arrived of the reply being written.
-typedef _Streamed = ({String text, String reasoning});
-
-const _Streamed _nothing = (text: '', reasoning: '');
-
-/// The reply being written, rebuilt alone as each piece arrives: its text
+/// The reply being written, rebuilt alone on each update: its text
 /// as [live] shows it, through the display regex.
 class _StreamingReply extends StatefulWidget {
   const _StreamingReply({
@@ -3472,7 +3541,7 @@ class _StreamingReply extends StatefulWidget {
   /// 小说's paragraph indent, as the reply will have once written.
   final bool indent;
 
-  final ValueListenable<_Streamed> stream;
+  final ValueListenable<TavernStreamText> stream;
   final TavernLiveDisplay live;
 
   /// How long the model has thought, beside the pill.

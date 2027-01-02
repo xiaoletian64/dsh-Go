@@ -15,16 +15,15 @@ import '../../companion/companion_memory.dart';
 import '../../companion/companion_public_lookup.dart';
 import '../../companion/companion_reminder.dart';
 import '../../companion/companion_state.dart';
-import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../notify/chat_alerts.dart' show companionHostKey;
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/sheet_files.dart';
-import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../common/empty_view.dart';
 import '../common/fade_in.dart';
 import '../settings/settings_widgets.dart';
@@ -37,16 +36,11 @@ import 'companion_under_bar.dart';
 import 'companion_water.dart' show CompanionSceneKind;
 import 'companion_ask.dart';
 import 'companion_draft_inputs.dart';
+import 'companion_form_sheet.dart';
 import 'companion_receipt_inputs.dart';
+import 'companion_task_detail.dart';
+import 'companion_task_sheets.dart';
 import '../../companion/companion_memory_id.dart';
-
-/// 「11月21日 08:00」 in this phone's local time; the year only when it is not this one.
-String _moment(L10n l10n, int epochMs) {
-  final at = DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
-  String two(int value) => value.toString().padLeft(2, '0');
-  final day = at.year == DateTime.now().year ? l10n.monthDay(at) : '${at.year}-${two(at.month)}-${two(at.day)}';
-  return '$day ${two(at.hour)}:${two(at.minute)}';
-}
 
 Future<CompanionMapSpec?> chooseCompanionMapTarget(
   BuildContext context,
@@ -69,24 +63,15 @@ Future<CompanionMapSpec?> chooseCompanionMapTarget(
   if (target == null && targets.isNotEmpty) {
     choosing(true);
     try {
-      target = await showAppDialog<Map<String, Object?>>(
-        context: context,
+      target = await showCompanionPick<Map<String, Object?>>(
+        context,
         onRouteChanged: onRouteChanged,
-        builder: (dialog) => SimpleDialog(
-          title: Text(dialog.l10n.companionMapChoose),
-          children: [
-            for (final value in targets)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, Map<String, Object?>.from(value)),
-                child: Text((value as Map<Object?, Object?>)['label']! as String),
-              ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog, <String, Object?>{'systemChoice': true}),
-              child: Text(dialog.l10n.companionMapSystemChoice),
-            ),
-            SimpleDialogOption(onPressed: () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-          ],
-        ),
+        title: context.l10n.companionMapChoose,
+        options: [
+          for (final value in targets.cast<Map<Object?, Object?>>())
+            CompanionPick(Map<String, Object?>.from(value), value['label']! as String),
+          CompanionPick(const {'systemChoice': true}, context.l10n.companionMapSystemChoice),
+        ],
       );
     } finally {
       choosing(false);
@@ -619,6 +604,34 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     );
   }
 
+  Future<void> _deleteFinished(MemoryRow task) async {
+    final l10n = context.l10n;
+    final confirmed = await showConfirm(
+      context,
+      title: l10n.companionTaskDeleteTitle,
+      body: l10n.companionTaskDeleteConfirm,
+      action: l10n.commonDelete,
+      danger: true,
+    );
+    if (!mounted || !confirmed) return;
+    final memory = _memory!;
+    try {
+      memory.store.deleteFinishedTask(task['task_id']! as String, expectedTaskRev: task['task_rev']! as int);
+    } on DshRemoteException {
+      showBriefNotice(context, l10n.companionTaskChanged);
+      return;
+    } on Object {
+      showBriefNotice(context, l10n.companionMemorySaveFailed);
+      return;
+    }
+    memory.changed();
+    Navigator.of(context).maybePop();
+  }
+
+  /// In the sheet that asked ([failed]), or on the page.
+  void _tell(String problem, ValueChanged<String>? failed) =>
+      failed == null ? showBriefNotice(context, problem) : failed(problem);
+
   Future<void> _cancelLookup(MemoryRow task) async {
     if (_busy || !_owns(task)) {
       return;
@@ -670,6 +683,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     String raw, {
     int? selectedOffsetSeconds,
     void Function()? askForDate,
+    ValueChanged<String>? failed,
   }) async {
     if (_busy || !_owns(task)) {
       return false;
@@ -715,7 +729,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       return true;
     } on Object catch (error) {
       if (mounted) {
-        showBriefNotice(context, companionReminderFailure(context.l10n, error));
+        _tell(companionReminderFailure(context.l10n, error), failed);
       }
       return false;
     } finally {
@@ -725,87 +739,28 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     }
   }
 
-  Future<void> _edit(MemoryRow task) async {
-    var text = task['reminder_text'] as String? ?? '';
-    var when = '${task['local_date'] ?? ''} ${task['local_time'] ?? ''}'.trim();
-    var zone = task['zone_id'] as String? ?? '';
-    String? problem;
-    var saving = false;
-    await showAppDialog<void>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, update) => AlertDialog(
-          title: Text(dialog.l10n.companionReminderEdit),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  initialValue: text,
-                  onChanged: (value) => text = value,
-                  decoration: InputDecoration(labelText: dialog.l10n.companionReminderText),
-                ),
-                TextFormField(
-                  initialValue: when,
-                  onChanged: (value) => when = value,
-                  decoration: InputDecoration(
-                    labelText: dialog.l10n.companionReminderWhen,
-                    hintText: dialog.l10n.companionReminderWhenHint,
-                    errorText: problem,
-                  ),
-                ),
-                TextFormField(
-                  initialValue: zone,
-                  onChanged: (value) => zone = value,
-                  decoration: InputDecoration(
-                    labelText: dialog.l10n.companionReminderZone,
-                    hintText: dialog.l10n.companionReminderZoneHint,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: saving ? null : () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final expression = '$when ${zone.trim()}'.trim();
-                      final raw = '$expression提醒我$text';
-                      final parts = parseCompanionReminders(raw);
-                      final parsed = parts.length == 1 ? parts.single.command : null;
-                      if (parsed == null || parsed.operation != 'create') {
-                        update(() => problem = dialog.l10n.companionReminderSyntax);
-                        return;
-                      }
-                      update(() => saving = true);
-                      final ok = await _apply(
-                        task,
-                        (operation: 'amend', text: text, when: parsed.when, target: null),
-                        raw,
-                        askForDate: () {
-                          if (dialog.mounted) {
-                            update(() => problem = dialog.l10n.companionReminderDateMissing);
-                          }
-                        },
-                      );
-                      if (!dialog.mounted) {
-                        return;
-                      }
-                      if (ok) {
-                        Navigator.pop(dialog);
-                      } else {
-                        update(() => saving = false);
-                      }
-                    },
-              child: Text(dialog.l10n.commonSave),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Future<void> _edit(MemoryRow task) => showCompanionReminderEdit(
+    context,
+    text: task['reminder_text'] as String? ?? '',
+    when: '${task['local_date'] ?? ''} ${task['local_time'] ?? ''}'.trim(),
+    zone: task['zone_id'] as String? ?? '',
+    save: (text, when, zone) async {
+      final l10n = context.l10n;
+      final raw = '${'$when ${zone.trim()}'.trim()}提醒我$text';
+      final parts = parseCompanionReminders(raw);
+      final parsed = parts.length == 1 ? parts.single.command : null;
+      if (parsed == null || parsed.operation != 'create') return l10n.companionReminderSyntax;
+      String? problem;
+      final saved = await _apply(
+        task,
+        (operation: 'amend', text: text, when: parsed.when, target: null),
+        raw,
+        askForDate: () => problem = l10n.companionReminderDateMissing,
+        failed: (said) => problem = said,
+      );
+      return saved ? null : problem ?? l10n.companionReminderSaveFailed;
+    },
+  );
 
   Future<void> _chooseOccurrence(MemoryRow task) async {
     final reminders = ref.read(companionRemindersProvider);
@@ -823,18 +778,16 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
         showBriefNotice(context, context.l10n.companionReminderInvalidTime);
         return;
       }
-      final selected = await showAppDialog<int>(
-        context: context,
-        builder: (dialog) => SimpleDialog(
-          title: Text(dialog.l10n.companionReminderOverlap),
-          children: [
-            for (var index = 0; index < moments.length; index++)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, (moments[index] as Map)['offsetSeconds']! as int),
-                child: Text(index == 0 ? dialog.l10n.companionReminderFirst : dialog.l10n.companionReminderSecond),
-              ),
-          ],
-        ),
+      final selected = await showCompanionPick<int>(
+        context,
+        title: context.l10n.companionReminderOverlap,
+        options: [
+          for (final (index, moment) in moments.cast<Map>().indexed)
+            CompanionPick(
+              moment['offsetSeconds']! as int,
+              index == 0 ? context.l10n.companionReminderFirst : context.l10n.companionReminderSecond,
+            ),
+        ],
       );
       if (!mounted || selected == null) {
         return;
@@ -896,57 +849,46 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       'notifications_disabled' || 'notification_channel_disabled' || 'notification_group_disabled' => 'notifications',
       _ => null,
     };
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            task['reminder_text'] as String? ?? l10n.companionReminderTextMissing,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 12),
-          if (task['local_date'] != null || task['local_time'] != null)
-            Text('${task['local_date'] ?? ''} ${task['local_time'] ?? ''} ${task['zone_id'] ?? ''}'.trim()),
-          const SizedBox(height: 8),
-          Text(companionReminderLine(l10n, task, executorId: _executorId)),
-          if (!_owns(task) && task['state'] == 'done') Text(l10n.companionReminderPastRegistration),
-          if (widget.openedRevision != null && widget.openedRevision != task['task_rev'])
-            Text(l10n.companionTaskChanged),
-          if (unknown) Text(l10n.companionReminderUnknownNotification),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (_owns(task) && task['cancel_requested'] == 0) ...[
-                OutlinedButton(onPressed: _busy ? null : () => _edit(task), child: Text(l10n.companionReminderEdit)),
-                OutlinedButton(
-                  onPressed: _busy
-                      ? null
-                      : () => _apply(task, (
-                          operation: 'cancel',
-                          text: null,
-                          when: null,
-                          target: null,
-                        ), l10n.companionReminderCancelSource(task['reminder_text'] as String? ?? '')),
-                  child: Text(l10n.companionReminderCancel),
-                ),
-              ],
-              if (_owns(task) && task['cancel_requested'] == 0 && reason == 'time_overlap')
-                FilledButton(
-                  onPressed: _busy ? null : () => _chooseOccurrence(task),
-                  child: Text(l10n.companionReminderOverlap),
-                ),
-              if (_owns(task) && settings != null)
-                FilledButton(
-                  onPressed: _busy ? null : () => ref.read(companionRemindersProvider).openSettings(settings),
-                  child: Text(l10n.companionReminderSettings),
-                ),
-            ],
+    final mine = _owns(task), open = mine && task['cancel_requested'] == 0;
+    return CompanionTaskBody(
+      title: task['reminder_text'] as String? ?? l10n.companionReminderTextMissing,
+      status: companionReminderLine(l10n, task, executorId: _executorId),
+      notes: [
+        if (!mine && task['state'] == 'done') l10n.companionReminderPastRegistration,
+        if (widget.openedRevision != null && widget.openedRevision != task['task_rev']) l10n.companionTaskChanged,
+        if (unknown) l10n.companionReminderUnknownNotification,
+      ],
+      facts: [
+        if (task['local_date'] != null || task['local_time'] != null)
+          (AppIcons.time, '${task['local_date'] ?? ''} ${task['local_time'] ?? ''} ${task['zone_id'] ?? ''}'.trim()),
+      ],
+      primary: open && reason == 'time_overlap'
+          ? (l10n.companionReminderOverlapChoose, _busy ? null : () => unawaited(_chooseOccurrence(task)))
+          : mine && settings != null
+          ? (
+              l10n.companionReminderSettings,
+              _busy ? null : () => unawaited(ref.read(companionRemindersProvider).openSettings(settings)),
+            )
+          : null,
+      actions: [
+        if (open) ...[
+          (icon: AppIcons.edit, label: l10n.companionReminderEdit, onTap: _busy ? null : () => unawaited(_edit(task))),
+          (
+            icon: AppIcons.close,
+            label: l10n.companionReminderCancel,
+            onTap: _busy
+                ? null
+                : () => unawaited(
+                    _apply(task, (
+                      operation: 'cancel',
+                      text: null,
+                      when: null,
+                      target: null,
+                    ), l10n.companionReminderCancelSource(task['reminder_text'] as String? ?? '')),
+                  ),
           ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1050,35 +992,34 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
 
   Widget _mapDetail(MemoryRow task) {
     final l10n = context.l10n;
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(task['address']! as String, style: Theme.of(context).textTheme.titleLarge),
-          if (task['target_label'] case final String label) Text(l10n.companionMapTarget(label)),
-          const SizedBox(height: 12),
-          Text(companionMapLine(l10n, task, executorId: _executorId)),
-          if (_executorId != null && task['executor_id'] != _executorId) Text(l10n.companionMapNotHere),
-          OutlinedButton.icon(
-            icon: const Icon(AppIcons.copy),
-            label: Text(l10n.companionMapCopy),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: task['address']! as String));
-            },
+    final line = companionMapLine(l10n, task, executorId: _executorId);
+    return CompanionTaskBody(
+      title: task['address']! as String,
+      status: line,
+      notes: [
+        if (_executorId != null && task['executor_id'] != _executorId && line != l10n.companionMapNotHere)
+          l10n.companionMapNotHere,
+      ],
+      facts: [if (task['target_label'] case final String label) (AppIcons.plan, l10n.companionMapTarget(label))],
+      primary: _executorId == null
+          ? null
+          : (l10n.companionMapReopen, _busy ? null : () => _memory!.retainReceipt(_applyMap(task))),
+      actions: [
+        (
+          icon: AppIcons.copy,
+          label: l10n.companionMapCopy,
+          onTap: () async {
+            await Clipboard.setData(ClipboardData(text: task['address']! as String));
+            if (mounted) showBriefNotice(context, l10n.commonCopied);
+          },
+        ),
+        if (task['cancel_requested'] == 0 && !const ['done', 'cancelled'].contains(task['state']))
+          (
+            icon: AppIcons.close,
+            label: l10n.companionMapCancel,
+            onTap: _busy ? null : () => _memory!.retainReceipt(_applyMap(task, cancel: true)),
           ),
-          if (_executorId != null)
-            FilledButton(
-              onPressed: _busy ? null : () => _memory!.retainReceipt(_applyMap(task)),
-              child: Text(l10n.companionMapReopen),
-            ),
-          if (task['cancel_requested'] == 0 && !const ['done', 'cancelled'].contains(task['state']))
-            OutlinedButton(
-              onPressed: _busy ? null : () => _memory!.retainReceipt(_applyMap(task, cancel: true)),
-              child: Text(l10n.companionMapCancel),
-            ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -1098,6 +1039,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     bool chooseSource = false,
     bool chooseOutput = false,
     List<String>? extensions,
+    ValueChanged<String>? failed,
   }) async {
     if (_busy) {
       return false;
@@ -1290,7 +1232,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       return true;
     } on Object {
       if (mounted) {
-        showBriefNotice(context, l10n.companionNotesSaveFailed);
+        _tell(l10n.companionNotesSaveFailed, failed);
       }
       return false;
     } finally {
@@ -1310,6 +1252,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     bool? allowQueue,
     bool chooseInputs = false,
     BuildContext? actionContext,
+    ValueChanged<String>? failed,
   }) async {
     if (_busy) {
       return false;
@@ -1466,7 +1409,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       return true;
     } on Object {
       if (mounted) {
-        showBriefNotice(context, l10n.companionCompareSaveFailed);
+        _tell(l10n.companionCompareSaveFailed, failed);
       }
       return false;
     } finally {
@@ -1487,6 +1430,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     bool chooseInputs = false,
     bool chooseOutput = false,
     BuildContext? actionContext,
+    ValueChanged<String>? failed,
   }) async {
     if (_busy) {
       return false;
@@ -1651,7 +1595,7 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       return true;
     } on Object {
       if (mounted) {
-        showBriefNotice(context, l10n.companionReceiptSaveFailed);
+        _tell(l10n.companionReceiptSaveFailed, failed);
       }
       return false;
     } finally {
@@ -1661,310 +1605,81 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     }
   }
 
-  Future<void> _editReceipts(MemoryRow task) async {
+  Future<void> _editReceipts(MemoryRow task) {
+    final l10n = context.l10n;
     final agreement = task['agreement']! as MemoryRow;
-    var name = (agreement['args']! as MemoryRow)['outputName']! as String;
-    var afterExit = agreement['afterExit']! as String;
-    var allowQueue = agreement['allowQueue']! as bool;
-    var deadline = '';
-    var clearDeadline = false;
-    var chooseInputs = false;
-    var chooseOutput = false;
-    var saving = false;
-    await showAppDialog<void>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, update) => AlertDialog(
-          title: Text(dialog.l10n.companionNotesEdit),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  initialValue: name,
-                  onChanged: (value) => name = value,
-                  decoration: InputDecoration(labelText: dialog.l10n.companionReceiptOutputName),
-                ),
-                TextFormField(
-                  onChanged: (value) => deadline = value,
-                  decoration: InputDecoration(
-                    labelText: dialog.l10n.companionNotesDeadlineField,
-                    hintText: 'YYYY-MM-DD HH:mm',
-                    helperText: dialog.l10n.companionCompareNewDeadline,
-                  ),
-                ),
-                CheckboxListTile(
-                  value: clearDeadline,
-                  onChanged: feelCheck((value) => update(() => clearDeadline = value!)),
-                  title: Text(dialog.l10n.companionNotesClearDeadline),
-                ),
-                DropdownButton<String>(
-                  value: afterExit,
-                  isExpanded: true,
-                  items: [
-                    DropdownMenuItem(value: 'continue', child: Text(dialog.l10n.companionNotesContinue)),
-                    DropdownMenuItem(value: 'pause', child: Text(dialog.l10n.companionNotesPause)),
-                  ],
-                  onChanged: (value) => update(() => afterExit = value!),
-                ),
-                CheckboxListTile(
-                  value: allowQueue,
-                  onChanged: feelCheck((value) => update(() => allowQueue = value!)),
-                  title: Text(dialog.l10n.companionNotesAllowQueue),
-                ),
-                CheckboxListTile(
-                  value: chooseInputs,
-                  onChanged: feelCheck((value) => update(() => chooseInputs = value!)),
-                  title: Text(dialog.l10n.companionReceiptChooseAgain),
-                ),
-                CheckboxListTile(
-                  value: chooseOutput,
-                  onChanged: feelCheck((value) => update(() => chooseOutput = value!)),
-                  title: Text(dialog.l10n.companionNotesChooseOutput),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: saving ? null : () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      update(() => saving = true);
-                      final ok = await _applyReceipts(
-                        task,
-                        name: name,
-                        deadlineText: deadline.trim(),
-                        clearDeadline: clearDeadline,
-                        afterExit: afterExit,
-                        allowQueue: allowQueue,
-                        chooseInputs: chooseInputs,
-                        chooseOutput: chooseOutput,
-                        actionContext: dialog,
-                      );
-                      if (!dialog.mounted) {
-                        return;
-                      }
-                      if (ok) {
-                        Navigator.pop(dialog);
-                      } else {
-                        update(() => saving = false);
-                      }
-                    },
-              child: Text(dialog.l10n.commonSave),
-            ),
-          ],
-        ),
+    return showCompanionTaskEdit(
+      context,
+      name: (l10n.companionReceiptOutputName, (agreement['args']! as MemoryRow)['outputName']! as String),
+      deadlineAtMs: agreement['deadlineAtMs'] as int?,
+      afterExit: agreement['afterExit']! as String,
+      allowQueue: agreement['allowQueue']! as bool,
+      inputs: l10n.companionReceiptChooseAgain,
+      output: l10n.companionNotesChangeOutput,
+      save: (sheet, edits, failed) => _applyReceipts(
+        task,
+        name: edits.name,
+        deadlineText: edits.deadline,
+        clearDeadline: edits.clearDeadline,
+        afterExit: edits.afterExit,
+        allowQueue: edits.allowQueue,
+        chooseInputs: edits.chooseInputs,
+        chooseOutput: edits.chooseOutput,
+        actionContext: sheet,
+        failed: failed,
       ),
     );
   }
 
-  Future<void> _editCompare(MemoryRow task) async {
+  Future<void> _editCompare(MemoryRow task) {
     final agreement = task['agreement']! as MemoryRow;
-    var afterExit = agreement['afterExit']! as String;
-    var allowQueue = agreement['allowQueue']! as bool;
-    var deadline = '';
-    var clearDeadline = false;
-    var chooseInputs = false;
-    var saving = false;
-    await showAppDialog<void>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, update) => AlertDialog(
-          title: Text(dialog.l10n.companionNotesEdit),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  onChanged: (value) => deadline = value,
-                  decoration: InputDecoration(
-                    labelText: dialog.l10n.companionNotesDeadlineField,
-                    hintText: 'YYYY-MM-DD HH:mm',
-                    helperText: dialog.l10n.companionCompareNewDeadline,
-                  ),
-                ),
-                CheckboxListTile(
-                  value: clearDeadline,
-                  onChanged: feelCheck((value) => update(() => clearDeadline = value!)),
-                  title: Text(dialog.l10n.companionNotesClearDeadline),
-                ),
-                DropdownButton<String>(
-                  value: afterExit,
-                  isExpanded: true,
-                  items: [
-                    DropdownMenuItem(value: 'continue', child: Text(dialog.l10n.companionNotesContinue)),
-                    DropdownMenuItem(value: 'pause', child: Text(dialog.l10n.companionNotesPause)),
-                  ],
-                  onChanged: (value) => update(() => afterExit = value!),
-                ),
-                CheckboxListTile(
-                  value: allowQueue,
-                  onChanged: feelCheck((value) => update(() => allowQueue = value!)),
-                  title: Text(dialog.l10n.companionNotesAllowQueue),
-                ),
-                CheckboxListTile(
-                  value: chooseInputs,
-                  onChanged: feelCheck((value) => update(() => chooseInputs = value!)),
-                  title: Text(dialog.l10n.companionCompareChooseAgain),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: saving ? null : () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      update(() => saving = true);
-                      final ok = await _applyCompare(
-                        task,
-                        deadlineText: deadline.trim(),
-                        clearDeadline: clearDeadline,
-                        afterExit: afterExit,
-                        allowQueue: allowQueue,
-                        chooseInputs: chooseInputs,
-                        actionContext: dialog,
-                      );
-                      if (!dialog.mounted) {
-                        return;
-                      }
-                      if (ok) {
-                        Navigator.pop(dialog);
-                      } else {
-                        update(() => saving = false);
-                      }
-                    },
-              child: Text(dialog.l10n.commonSave),
-            ),
-          ],
-        ),
+    return showCompanionTaskEdit(
+      context,
+      deadlineAtMs: agreement['deadlineAtMs'] as int?,
+      afterExit: agreement['afterExit']! as String,
+      allowQueue: agreement['allowQueue']! as bool,
+      inputs: context.l10n.companionCompareChooseAgain,
+      save: (sheet, edits, failed) => _applyCompare(
+        task,
+        deadlineText: edits.deadline,
+        clearDeadline: edits.clearDeadline,
+        afterExit: edits.afterExit,
+        allowQueue: edits.allowQueue,
+        chooseInputs: edits.chooseInputs,
+        actionContext: sheet,
+        failed: failed,
       ),
     );
   }
 
-  Future<void> _editNotes(MemoryRow task) async {
+  Future<void> _editNotes(MemoryRow task) {
+    final l10n = context.l10n;
     final agreement = task['agreement']! as Map;
     final args = agreement['args']! as Map;
     final find = task['kind'] == 'host.find_draft';
-    var date = args['localDate']! as String;
-    var name = args['outputName'] as String? ?? '';
-    var formats = find ? (args['extensions']! as List<Object?>).join(',') : '';
-    var afterExit = agreement['afterExit']! as String;
-    var allowQueue = agreement['allowQueue']! as bool;
-    var deadline = '';
-    var clearDeadline = false;
-    var chooseSource = false;
-    var chooseOutput = false;
-    var saving = false;
-    await showAppDialog<void>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (dialog, update) => AlertDialog(
-          title: Text(dialog.l10n.companionNotesEdit),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  initialValue: date,
-                  onChanged: (value) => date = value,
-                  decoration: InputDecoration(
-                    labelText: find ? dialog.l10n.companionFindDate : dialog.l10n.companionNotesDate,
-                    hintText: 'YYYY-MM-DD',
-                  ),
-                ),
-                if (find)
-                  DropdownButton<String>(
-                    value: formats,
-                    isExpanded: true,
-                    items: const [
-                      DropdownMenuItem(value: 'md,txt', child: Text('Markdown / .txt')),
-                      DropdownMenuItem(value: 'md', child: Text('Markdown')),
-                      DropdownMenuItem(value: 'txt', child: Text('.txt')),
-                    ],
-                    onChanged: (value) => update(() => formats = value!),
-                  )
-                else
-                  TextFormField(
-                    initialValue: name,
-                    onChanged: (value) => name = value,
-                    decoration: InputDecoration(labelText: dialog.l10n.companionNotesFilename),
-                  ),
-                TextFormField(
-                  onChanged: (value) => deadline = value,
-                  decoration: InputDecoration(
-                    labelText: dialog.l10n.companionNotesDeadlineField,
-                    hintText: 'YYYY-MM-DD HH:mm (${args['timeZone']})',
-                  ),
-                ),
-                CheckboxListTile(
-                  value: clearDeadline,
-                  onChanged: feelCheck((value) => update(() => clearDeadline = value!)),
-                  title: Text(dialog.l10n.companionNotesClearDeadline),
-                ),
-                DropdownButton<String>(
-                  value: afterExit,
-                  isExpanded: true,
-                  items: [
-                    DropdownMenuItem(value: 'continue', child: Text(dialog.l10n.companionNotesContinue)),
-                    DropdownMenuItem(value: 'pause', child: Text(dialog.l10n.companionNotesPause)),
-                  ],
-                  onChanged: (value) => update(() => afterExit = value!),
-                ),
-                CheckboxListTile(
-                  value: allowQueue,
-                  onChanged: feelCheck((value) => update(() => allowQueue = value!)),
-                  title: Text(dialog.l10n.companionNotesAllowQueue),
-                ),
-                CheckboxListTile(
-                  value: chooseSource,
-                  onChanged: feelCheck((value) => update(() => chooseSource = value!)),
-                  title: Text(find ? dialog.l10n.companionFindChooseAgain : dialog.l10n.companionNotesChooseDirectory),
-                ),
-                if (!find)
-                  CheckboxListTile(
-                    value: chooseOutput,
-                    onChanged: feelCheck((value) => update(() => chooseOutput = value!)),
-                    title: Text(dialog.l10n.companionNotesChooseOutput),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: saving ? null : () => Navigator.pop(dialog), child: Text(dialog.l10n.commonCancel)),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      update(() => saving = true);
-                      final ok = await _applyNotes(
-                        task,
-                        date: date.trim(),
-                        name: name.trim(),
-                        afterExit: afterExit,
-                        allowQueue: allowQueue,
-                        deadlineText: deadline.trim(),
-                        clearDeadline: clearDeadline,
-                        chooseSource: chooseSource,
-                        chooseOutput: chooseOutput,
-                        extensions: find ? formats.split(',') : null,
-                      );
-                      if (!dialog.mounted) {
-                        return;
-                      }
-                      if (ok) {
-                        Navigator.pop(dialog);
-                      } else {
-                        update(() => saving = false);
-                      }
-                    },
-              child: Text(dialog.l10n.commonSave),
-            ),
-          ],
-        ),
+    return showCompanionTaskEdit(
+      context,
+      date: (find ? l10n.companionFindDate : l10n.companionNotesDate, args['localDate']! as String),
+      name: find ? null : (l10n.companionNotesFilename, args['outputName'] as String? ?? ''),
+      formats: find ? (args['extensions']! as List<Object?>).join(',') : null,
+      zone: args['timeZone']! as String,
+      deadlineAtMs: agreement['deadlineAtMs'] as int?,
+      afterExit: agreement['afterExit']! as String,
+      allowQueue: agreement['allowQueue']! as bool,
+      inputs: find ? l10n.companionFindChooseAgain : l10n.companionNotesChangeDirectory,
+      output: find ? null : l10n.companionNotesChangeOutput,
+      save: (_, edits, failed) => _applyNotes(
+        task,
+        date: edits.date,
+        name: edits.name,
+        afterExit: edits.afterExit,
+        allowQueue: edits.allowQueue,
+        deadlineText: edits.deadline,
+        clearDeadline: edits.clearDeadline,
+        chooseSource: edits.chooseInputs,
+        chooseOutput: edits.chooseOutput,
+        extensions: find ? edits.formats.split(',') : null,
+        failed: failed,
       ),
     );
   }
@@ -2235,31 +1950,22 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       if (!mounted) {
         return;
       }
-      await showAppDialog<void>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(item['relativePath']! as String),
-          content: SingleChildScrollView(
-            child: SelectableText(
-              result['status'] == 'available'
-                  ? result['content']! as String
-                  : sourceRevision != null
-                  ? switch (result['status']) {
-                      'missing' => dialog.l10n.companionFindSourceMissing,
-                      'changed' => dialog.l10n.companionFindSourceChanged,
-                      'not_readable' => dialog.l10n.companionFindSourceUnreadable,
-                      _ => dialog.l10n.companionFindSourceUnknown,
-                    }
-                  : switch (result['status']) {
-                      'missing' => dialog.l10n.companionNotesFileMissing,
-                      'changed' => dialog.l10n.companionNotesFileChanged,
-                      _ => dialog.l10n.companionNotesFileUnknown,
-                    },
-            ),
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: Text(dialog.l10n.commonClose))],
-        ),
-      );
+      final l10n = context.l10n;
+      final text = result['status'] == 'available'
+          ? result['content']! as String
+          : sourceRevision != null
+          ? switch (result['status']) {
+              'missing' => l10n.companionFindSourceMissing,
+              'changed' => l10n.companionFindSourceChanged,
+              'not_readable' => l10n.companionFindSourceUnreadable,
+              _ => l10n.companionFindSourceUnknown,
+            }
+          : switch (result['status']) {
+              'missing' => l10n.companionNotesFileMissing,
+              'changed' => l10n.companionNotesFileChanged,
+              _ => l10n.companionNotesFileUnknown,
+            };
+      await showCompanionText(context, title: item['relativePath']! as String, text: text);
     } on Object {
       if (mounted) {
         showBriefNotice(
@@ -2272,6 +1978,103 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
         setState(() => _busy = false);
       }
     }
+  }
+
+  /// What was agreed about a computer task besides its files: until when, and without the person.
+  List<(IconData, String)> _terms(Map agreement) {
+    final l10n = context.l10n, pauses = agreement['afterExit'] == 'pause';
+    return [
+      if (agreement['deadlineAtMs'] case final int at)
+        (AppIcons.time, l10n.companionNotesDue(companionMoment(l10n, DateTime.fromMillisecondsSinceEpoch(at)))),
+      (pauses ? AppIcons.pause : AppIcons.play, pauses ? l10n.companionNotesPause : l10n.companionNotesContinue),
+      if (agreement['allowQueue'] == true) (AppIcons.waiting, l10n.companionNotesAllowQueue),
+    ];
+  }
+
+  /// The steps forward a computer task waits for; the first one leads.
+  List<(String, VoidCallback?)> _steps(MemoryRow task, {required bool pending, required bool held}) {
+    final l10n = context.l10n, here = _notesHostHere(task), state = task['state'];
+    final notes = task['kind'] == 'host.notes_to_todo', inFolder = notes || task['kind'] == 'host.find_draft';
+    return [
+      if (here && pending)
+        (
+          task['operation'] == 'cancel' ? l10n.companionNotesResendCancel : l10n.companionNotesResendAmend,
+          _busy ? null : () => unawaited(_retryNotes(task, pendingCommand: true)),
+        )
+      else if (here && task['snapshot'] == null && (!inFolder || task['host_store_id'] != null) && state == 'unknown')
+        (l10n.companionNotesResendOriginal, _busy ? null : () => unawaited(_retryNotes(task, missing: true))),
+      if (!pending && _canForeground(task))
+        (l10n.companionNotesForegroundStart, _busy || _foreground != null ? null : () => _startForeground(task)),
+      if (!pending &&
+          here &&
+          !held &&
+          task['cancel_requested'] == 0 &&
+          (!notes || (task['agreement']! as Map)['afterExit'] != 'pause' || state == 'queued') &&
+          task['wait_reason'] != 'foreground_control_unavailable' &&
+          const ['queued', 'waiting'].contains(state))
+        (
+          state == 'queued' ? l10n.companionNotesSubmitSaved : l10n.companionNotesRetry,
+          _busy ? null : () => unawaited(_retryNotes(task)),
+        ),
+    ];
+  }
+
+  Widget _approval(
+    MemoryRow task,
+    Map approval,
+    String key, {
+    void Function(ApprovalRequest request, ModalRoute<Object?> route)? onApprovalRiskRouteChanged,
+  }) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(context.l10n.companionNotesApproval, style: groupTitleStyle(context)),
+        ),
+        CompanionAsk(
+          key: ValueKey('$key-${task['task_id']}-${approval['eventId']}'),
+          sessionId: approval['agentId']! as String,
+          approvalTarget: (
+            eventId: approval['eventId']! as String,
+            callId: approval['callId'] as String?,
+            isCurrent: () => _notesApprovalCurrent(task, approval),
+          ),
+          onApprovalRiskRouteChanged: onApprovalRiskRouteChanged,
+        ),
+      ],
+    ),
+  );
+
+  Widget _hostTask(
+    MemoryRow task, {
+    required String title,
+    String? status,
+    List<String> notes = const [],
+    required List<(IconData, String)> facts,
+    required List<Widget> children,
+    required bool pending,
+    required bool held,
+    VoidCallback? onEdit,
+    String? cancel,
+    VoidCallback? onCancel,
+  }) {
+    final steps = _steps(task, pending: pending, held: held);
+    return CompanionTaskBody(
+      title: title,
+      status: status ?? companionNotesLine(context.l10n, task),
+      notes: notes,
+      facts: [...facts, ..._terms(task['agreement']! as Map)],
+      primary: steps.firstOrNull,
+      actions: [
+        for (final (label, onTap) in steps.skip(1)) (icon: AppIcons.retry, label: label, onTap: onTap),
+        if (onEdit != null) (icon: AppIcons.edit, label: context.l10n.companionNotesEdit, onTap: _busy ? null : onEdit),
+        if (cancel != null) (icon: AppIcons.close, label: cancel, onTap: _busy ? null : onCancel),
+      ],
+      children: children,
+    );
   }
 
   Widget _notesDetail(MemoryRow task) {
@@ -2294,113 +2097,65 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
         task['host_store_id'] != null &&
         const ['amend', 'cancel'].contains(task['operation']) &&
         (snapshot == null || (snapshot['taskRev']! as int) < (task['task_rev']! as int));
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            find ? l10n.companionFindTitle : args['outputName']! as String,
-            style: Theme.of(context).textTheme.titleLarge,
+    final ended = const ['done', 'partial'].contains(task['state']);
+    final open = task['cancel_requested'] == 0 && task['state'] != 'cancelled' && (find || !ended);
+    return _hostTask(
+      task,
+      title: find ? l10n.companionFindTitle : args['outputName']! as String,
+      status: _foregroundReadNeeded && !find
+          ? l10n.companionNotesForegroundUnknown
+          : _canForeground(task) &&
+                const ['foreground_control_unavailable', 'foreground_required'].contains(task['wait_reason'])
+          ? l10n.companionNotesForegroundReady
+          : null,
+      notes: [
+        if (find)
+          l10n.companionFindScope((args['extensions']! as List<Object?>).join('/'))
+        else
+          l10n.companionNotesModifiedDay,
+        if (!_notesHostHere(task)) l10n.companionNotesOriginalHost,
+      ],
+      facts: [
+        (AppIcons.calendar, '${args['localDate']} ${args['timeZone']}'),
+        if (labels['source'] case final String path)
+          (AppIcons.folder, find ? l10n.companionFindSourceDirectory(path) : l10n.companionNotesSourceDirectory(path)),
+        if (labels['output'] case final String path) (AppIcons.folder, l10n.companionNotesOutputDirectory(path)),
+      ],
+      pending: pendingCommand,
+      held: approval != null,
+      onEdit: open ? () => unawaited(_editNotes(task)) : null,
+      cancel: open && !ended ? (find ? l10n.companionFindCancel : l10n.companionNotesCancel) : null,
+      onCancel: () => unawaited(_applyNotes(task, cancel: true)),
+      children: [
+        if (approval is Map && _notesApprovalCurrent(task, approval))
+          _approval(
+            task,
+            approval,
+            'notes',
+            onApprovalRiskRouteChanged: !find && agreement['afterExit'] == 'pause'
+                ? (request, route) =>
+                      _observeApprovalRiskRoute(task, Map<String, Object?>.from(approval), request, route)
+                : null,
           ),
-          const SizedBox(height: 12),
-          Text('${args['localDate']} ${args['timeZone']}'),
-          Text(
-            find
-                ? l10n.companionFindScope((args['extensions']! as List<Object?>).join('/'))
-                : l10n.companionNotesModifiedDay,
+        if (find)
+          for (final value in steps.cast<Map<String, Object?>>())
+            if (value['stepKey'] == 'readInputs')
+              if ((value['result'] as MemoryRow?)?['completion'] case final MemoryRow report)
+                _findReport(task, value, report),
+        if (artifacts.isNotEmpty)
+          SheetGroup(
+            children: [
+              for (final value in artifacts)
+                SettingsTile(
+                  icon: AppIcons.document,
+                  tinted: false,
+                  title: value['relativePath']! as String,
+                  subtitle: l10n.companionNotesOpenFile,
+                  onTap: _busy || !_notesHostHere(task) ? null : () => unawaited(_openHostFile(task, value)),
+                ),
+            ],
           ),
-          if (labels['source'] case final String path)
-            Text(find ? l10n.companionFindSourceDirectory(path) : l10n.companionNotesSourceDirectory(path)),
-          if (labels['output'] case final String path) Text(l10n.companionNotesOutputDirectory(path)),
-          Text(agreement['afterExit'] == 'pause' ? l10n.companionNotesPause : l10n.companionNotesContinue),
-          if (agreement['allowQueue'] == true) Text(l10n.companionNotesAllowQueue),
-          if (agreement['deadlineAtMs'] case final int at) Text(l10n.companionNotesDue(_moment(l10n, at))),
-          const SizedBox(height: 8),
-          Text(
-            _foregroundReadNeeded && !find
-                ? l10n.companionNotesForegroundUnknown
-                : _canForeground(task) &&
-                      const ['foreground_control_unavailable', 'foreground_required'].contains(task['wait_reason'])
-                ? l10n.companionNotesForegroundReady
-                : companionNotesLine(l10n, task),
-          ),
-          if (!_notesHostHere(task)) Text(l10n.companionNotesOriginalHost),
-          if (approval is Map && _notesApprovalCurrent(task, approval)) ...[
-            Text(l10n.companionNotesApproval),
-            CompanionAsk(
-              key: ValueKey('notes-${task['task_id']}-${approval['eventId']}'),
-              sessionId: approval['agentId']! as String,
-              approvalTarget: (
-                eventId: approval['eventId']! as String,
-                callId: approval['callId'] as String?,
-                isCurrent: () => _notesApprovalCurrent(task, approval),
-              ),
-              onApprovalRiskRouteChanged: !find && agreement['afterExit'] == 'pause'
-                  ? (request, route) =>
-                        _observeApprovalRiskRoute(task, Map<String, Object?>.from(approval), request, route)
-                  : null,
-            ),
-          ],
-          if (find)
-            for (final value in steps.cast<Map<String, Object?>>())
-              if (value['stepKey'] == 'readInputs')
-                if ((value['result'] as MemoryRow?)?['completion'] case final MemoryRow report)
-                  _findReport(task, value, report),
-          for (final value in artifacts) ...[
-            const SizedBox(height: 16),
-            Text(value['relativePath']! as String),
-            OutlinedButton(
-              onPressed: _busy || !_notesHostHere(task) ? null : () => _openHostFile(task, value),
-              child: Text(l10n.companionNotesOpenFile),
-            ),
-          ],
-          if (_notesHostHere(task) && pendingCommand)
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, pendingCommand: true),
-              child: Text(
-                task['operation'] == 'cancel' ? l10n.companionNotesResendCancel : l10n.companionNotesResendAmend,
-              ),
-            )
-          else if (_notesHostHere(task) &&
-              task['snapshot'] == null &&
-              task['host_store_id'] != null &&
-              task['state'] == 'unknown')
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, missing: true),
-              child: Text(l10n.companionNotesResendOriginal),
-            ),
-          if (task['cancel_requested'] == 0 &&
-              task['state'] != 'cancelled' &&
-              (find || !const ['done', 'partial'].contains(task['state'])))
-            Wrap(
-              spacing: 8,
-              children: [
-                if (!pendingCommand && _canForeground(task))
-                  FilledButton(
-                    onPressed: _busy || _foreground != null ? null : () => _startForeground(task),
-                    child: Text(l10n.companionNotesForegroundStart),
-                  ),
-                if (!pendingCommand &&
-                    (find || agreement['afterExit'] != 'pause' || task['state'] == 'queued') &&
-                    _notesHostHere(task) &&
-                    approval == null &&
-                    task['wait_reason'] != 'foreground_control_unavailable' &&
-                    (task['state'] == 'waiting' || task['state'] == 'queued'))
-                  FilledButton(
-                    onPressed: _busy ? null : () => _retryNotes(task),
-                    child: Text(task['state'] == 'queued' ? l10n.companionNotesSubmitSaved : l10n.companionNotesRetry),
-                  ),
-                OutlinedButton(onPressed: _busy ? null : () => _editNotes(task), child: Text(l10n.companionNotesEdit)),
-                if (!find || !const ['done', 'partial'].contains(task['state']))
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _applyNotes(task, cancel: true),
-                    child: Text(find ? l10n.companionFindCancel : l10n.companionNotesCancel),
-                  ),
-              ],
-            ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -2492,89 +2247,48 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     final pendingCommand =
         const ['amend', 'cancel'].contains(task['operation']) &&
         (snapshot == null || (snapshot['taskRev']! as int) < (task['task_rev']! as int));
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(args['outputName']! as String, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 12),
-          for (final (index, input) in inputs.indexed)
-            Text('${l10n.companionReceiptInput('${index + 1}')}：${input['displayName']}'),
-          Text(l10n.companionNotesOutputDirectory((labels['outputDirectory']! as MemoryRow)['displayPath']! as String)),
-          Text(agreement['afterExit'] == 'pause' ? l10n.companionNotesPause : l10n.companionNotesContinue),
-          if (agreement['allowQueue'] == true) Text(l10n.companionNotesAllowQueue),
-          if (agreement['deadlineAtMs'] case final int at) Text(l10n.companionNotesDue(_moment(l10n, at))),
-          const SizedBox(height: 8),
-          Text(companionNotesLine(l10n, task)),
-          if (!_notesHostHere(task)) Text(l10n.companionReceiptOriginalHost),
-          if (approval is MemoryRow && _notesApprovalCurrent(task, approval)) ...[
-            Text(l10n.companionNotesApproval),
-            CompanionAsk(
-              key: ValueKey('receipt-${task['task_id']}-${approval['eventId']}'),
-              sessionId: approval['agentId']! as String,
-              approvalTarget: (
-                eventId: approval['eventId']! as String,
-                callId: approval['callId'] as String?,
-                isCurrent: () => _notesApprovalCurrent(task, approval),
-              ),
-            ),
-          ],
-          for (final entry in reports.entries) ...[
-            const SizedBox(height: 16),
-            Text(
-              entry.key == task['task_rev'] ? l10n.companionReceiptReport : l10n.companionReceiptPreviousReport,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            _receiptReport(entry.value['report']! as MemoryRow),
-          ],
-          for (final artifact in artifacts)
-            OutlinedButton(
-              onPressed: _busy || !_notesHostHere(task) ? null : () => _openReceiptWorkbook(task, artifact),
-              child: Text(l10n.companionReceiptOpenWorkbook(artifact['relativePath']! as String)),
-            ),
-          if (_notesHostHere(task) && pendingCommand)
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, pendingCommand: true),
-              child: Text(
-                task['operation'] == 'cancel' ? l10n.companionNotesResendCancel : l10n.companionNotesResendAmend,
-              ),
-            )
-          else if (_notesHostHere(task) && snapshot == null && task['state'] == 'unknown')
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, missing: true),
-              child: Text(l10n.companionNotesResendOriginal),
-            ),
-          if (task['cancel_requested'] == 0 && task['state'] != 'cancelled')
-            Wrap(
-              spacing: 8,
-              children: [
-                if (!pendingCommand &&
-                    _notesHostHere(task) &&
-                    approval == null &&
-                    task['wait_reason'] != 'foreground_control_unavailable' &&
-                    const ['queued', 'waiting'].contains(task['state']))
-                  FilledButton(
-                    onPressed: _busy ? null : () => _retryNotes(task),
-                    child: Text(task['state'] == 'queued' ? l10n.companionNotesSubmitSaved : l10n.companionNotesRetry),
-                  ),
-                if (artifacts.isEmpty)
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _editReceipts(task),
-                    child: Text(l10n.companionNotesEdit),
-                  ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _applyReceipts(task, cancel: true),
-                  child: Text(l10n.commonCancel),
+    final open = task['cancel_requested'] == 0 && task['state'] != 'cancelled';
+    return _hostTask(
+      task,
+      title: args['outputName']! as String,
+      notes: [if (!_notesHostHere(task)) l10n.companionReceiptOriginalHost],
+      facts: [
+        for (final (index, input) in inputs.indexed)
+          (AppIcons.file, '${l10n.companionReceiptInput('${index + 1}')}：${input['displayName']}'),
+        (
+          AppIcons.folder,
+          l10n.companionNotesOutputDirectory((labels['outputDirectory']! as MemoryRow)['displayPath']! as String),
+        ),
+      ],
+      pending: pendingCommand,
+      held: approval != null,
+      onEdit: open && artifacts.isEmpty ? () => unawaited(_editReceipts(task)) : null,
+      cancel: open ? l10n.companionNotesCancel : null,
+      onCancel: () => unawaited(_applyReceipts(task, cancel: true)),
+      children: [
+        if (approval is MemoryRow && _notesApprovalCurrent(task, approval)) _approval(task, approval, 'receipt'),
+        if (artifacts.isNotEmpty)
+          SheetGroup(
+            children: [
+              for (final artifact in artifacts)
+                SettingsTile(
+                  icon: AppIcons.spreadsheet,
+                  tinted: false,
+                  title: l10n.companionReceiptOpenWorkbook(artifact['relativePath']! as String),
+                  onTap: _busy || !_notesHostHere(task) ? null : () => unawaited(_openReceiptWorkbook(task, artifact)),
                 ),
-              ],
-            ),
-        ],
-      ),
+            ],
+          ),
+        for (final entry in reports.entries)
+          CompanionTaskReport(
+            title: entry.key == task['task_rev'] ? l10n.companionReceiptReport : l10n.companionReceiptPreviousReport,
+            children: _receiptReport(entry.value['report']! as MemoryRow),
+          ),
+      ],
     );
   }
 
-  Widget _receiptReport(MemoryRow report) {
+  List<Widget> _receiptReport(MemoryRow report) {
     final l10n = context.l10n;
     final sources = (report['sources']! as List<Object?>).cast<MemoryRow>();
     final rows = (report['rows']! as List<Object?>).cast<MemoryRow>();
@@ -2585,25 +2299,23 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
       'item': l10n.companionReceiptItem,
       'amount': l10n.companionReceiptAmount,
     };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(l10n.companionReceiptCoverage('${coverage['rowsWithVerifiedFields']}')),
-        for (final (index, source) in sources.indexed) ...[
-          const SizedBox(height: 12),
-          Text(source['displayName']! as String, style: Theme.of(context).textTheme.titleSmall),
-          if (source['readComplete'] != true) Text(l10n.companionReceiptUnread),
-          if (source['parseComplete'] != true) Text(l10n.companionReceiptParseFailed),
-          if (source['textLayerOnly'] == true) Text(l10n.companionReceiptImageScope),
-          if (source['reason'] == 'pdf_empty_text') Text(l10n.companionReceiptNoText),
-          if (gaps.any((gap) => gap['sourceRef'] == source['sourceRef'] && gap['field'] == 'verification'))
-            Text(l10n.companionReceiptChanged),
-          for (final key in labels.keys) ...[
+    return [
+      Text(l10n.companionReceiptCoverage('${coverage['rowsWithVerifiedFields']}')),
+      for (final (index, source) in sources.indexed) ...[
+        CompanionTaskPart(source['displayName']! as String),
+        if (source['readComplete'] != true) CompanionTaskNote(l10n.companionReceiptUnread),
+        if (source['parseComplete'] != true) CompanionTaskNote(l10n.companionReceiptParseFailed),
+        if (source['textLayerOnly'] == true) CompanionTaskNote(l10n.companionReceiptImageScope),
+        if (source['reason'] == 'pdf_empty_text') CompanionTaskNote(l10n.companionReceiptNoText),
+        if (gaps.any((gap) => gap['sourceRef'] == source['sourceRef'] && gap['field'] == 'verification'))
+          CompanionTaskNote(l10n.companionReceiptChanged),
+        for (final key in labels.keys)
+          if (rows[index][key]! as MemoryRow case final field) ...[
             SelectableText(
-              '${labels[key]}：${(rows[index][key]! as MemoryRow)['state'] == 'verified' ? (rows[index][key]! as MemoryRow)['value'] : l10n.companionReceiptUnverified(_receiptReason((rows[index][key]! as MemoryRow)['reason']! as String))}',
+              '${labels[key]}：${field['state'] == 'verified' ? field['value'] : l10n.companionReceiptUnverified(_receiptReason(field['reason']! as String))}',
             ),
-            if ((rows[index][key]! as MemoryRow)['evidence'] case final MemoryRow evidence) ...[
-              Text(
+            if (field['evidence'] case final MemoryRow evidence) ...[
+              CompanionTaskNote(
                 evidence['page'] == null
                     ? l10n.companionReceiptSourcePosition('${evidence['lineStart']}', '${evidence['lineEnd']}')
                     : l10n.companionReceiptPdfPosition(
@@ -2615,9 +2327,8 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
               SelectableText(evidence['quote']! as String),
             ],
           ],
-        ],
       ],
-    );
+    ];
   }
 
   String _receiptReason(String reason) => switch (reason) {
@@ -2645,7 +2356,6 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
 
   Widget _compareDetail(MemoryRow task) {
     final l10n = context.l10n;
-    final agreement = task['agreement']! as MemoryRow;
     final inputs = (task['directory_labels']! as MemoryRow)['inputs']! as MemoryRow;
     final snapshot = task['snapshot'] as MemoryRow?;
     final approval = snapshot?['approval'];
@@ -2668,74 +2378,27 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     final pendingCommand =
         const ['amend', 'cancel'].contains(task['operation']) &&
         (snapshot == null || (snapshot['taskRev']! as int) < (task['task_rev']! as int));
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(l10n.companionCompareTitle, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 12),
-          for (final side in ['a', 'b'])
-            Text(
-              '${side == 'a' ? l10n.companionCompareA : l10n.companionCompareB}：${(inputs[side]! as MemoryRow)['displayName']}',
-            ),
-          Text(agreement['afterExit'] == 'pause' ? l10n.companionNotesPause : l10n.companionNotesContinue),
-          if (agreement['allowQueue'] == true) Text(l10n.companionNotesAllowQueue),
-          if (agreement['deadlineAtMs'] case final int at) Text(l10n.companionNotesDue(_moment(l10n, at))),
-          const SizedBox(height: 8),
-          Text(companionNotesLine(l10n, task)),
-          if (!_notesHostHere(task)) Text(l10n.companionCompareOriginalHost),
-          if (approval is MemoryRow && _notesApprovalCurrent(task, approval)) ...[
-            Text(l10n.companionNotesApproval),
-            CompanionAsk(
-              key: ValueKey('compare-${task['task_id']}-${approval['eventId']}'),
-              sessionId: approval['agentId']! as String,
-              approvalTarget: (
-                eventId: approval['eventId']! as String,
-                callId: approval['callId'] as String?,
-                isCurrent: () => _notesApprovalCurrent(task, approval),
-              ),
-            ),
-          ],
-          for (final (step, report) in reports.values) _compareReport(task, step, report),
-          if (_notesHostHere(task) && pendingCommand)
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, pendingCommand: true),
-              child: Text(
-                task['operation'] == 'cancel' ? l10n.companionNotesResendCancel : l10n.companionNotesResendAmend,
-              ),
-            )
-          else if (_notesHostHere(task) && snapshot == null && task['state'] == 'unknown')
-            OutlinedButton(
-              onPressed: _busy ? null : () => _retryNotes(task, missing: true),
-              child: Text(l10n.companionNotesResendOriginal),
-            ),
-          if (task['cancel_requested'] == 0 && task['state'] != 'cancelled')
-            Wrap(
-              spacing: 8,
-              children: [
-                if (!pendingCommand &&
-                    _notesHostHere(task) &&
-                    approval == null &&
-                    task['wait_reason'] != 'foreground_control_unavailable' &&
-                    const ['queued', 'waiting'].contains(task['state']))
-                  FilledButton(
-                    onPressed: _busy ? null : () => _retryNotes(task),
-                    child: Text(task['state'] == 'queued' ? l10n.companionNotesSubmitSaved : l10n.companionNotesRetry),
-                  ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _editCompare(task),
-                  child: Text(l10n.companionNotesEdit),
-                ),
-                if (!const ['done', 'partial'].contains(task['state']))
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _applyCompare(task, cancel: true),
-                    child: Text(l10n.companionCompareCancel),
-                  ),
-              ],
-            ),
-        ],
-      ),
+    final open = task['cancel_requested'] == 0 && task['state'] != 'cancelled';
+    return _hostTask(
+      task,
+      title: l10n.companionCompareTitle,
+      notes: [if (!_notesHostHere(task)) l10n.companionCompareOriginalHost],
+      facts: [
+        for (final side in ['a', 'b'])
+          (
+            AppIcons.file,
+            '${side == 'a' ? l10n.companionCompareA : l10n.companionCompareB}：${(inputs[side]! as MemoryRow)['displayName']}',
+          ),
+      ],
+      pending: pendingCommand,
+      held: approval != null,
+      onEdit: open ? () => unawaited(_editCompare(task)) : null,
+      cancel: open && !const ['done', 'partial'].contains(task['state']) ? l10n.companionCompareCancel : null,
+      onCancel: () => unawaited(_applyCompare(task, cancel: true)),
+      children: [
+        if (approval is MemoryRow && _notesApprovalCurrent(task, approval)) _approval(task, approval, 'compare'),
+        for (final (step, report) in reports.values) _compareReport(task, step, report),
+      ],
     );
   }
 
@@ -2745,49 +2408,41 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     final differences = (report['differences']! as List<Object?>).cast<MemoryRow>().toList();
     final suggestions = report['suggestions']! as MemoryRow;
     final practices = (suggestions['items']! as List<Object?>).cast<MemoryRow>().toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return CompanionTaskReport(
+      title: report['published'] != true
+          ? l10n.companionCompareUnfinishedReport
+          : step['taskRev'] == task['task_rev']
+          ? l10n.companionCompareReport
+          : l10n.companionComparePreviousReport,
       children: [
-        const SizedBox(height: 16),
-        Text(
-          report['published'] != true
-              ? l10n.companionCompareUnfinishedReport
-              : step['taskRev'] == task['task_rev']
-              ? l10n.companionCompareReport
-              : l10n.companionComparePreviousReport,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
         for (final source in (report['sources']! as List<Object?>).cast<MemoryRow>()) ...[
           Text('${source['side'] == 'a' ? l10n.companionCompareA : l10n.companionCompareB}：${source['displayName']}'),
           if (source['readComplete'] != true)
-            Text(l10n.companionCompareUnread)
+            CompanionTaskNote(l10n.companionCompareUnread)
           else if (source['verifiedAtPublish'] != true)
-            Text(l10n.companionCompareChanged),
+            CompanionTaskNote(l10n.companionCompareChanged),
         ],
         if (coverage['comparisonComplete'] != true || (coverage['gaps']! as List<Object?>).isNotEmpty)
-          Text(l10n.companionCompareIncomplete),
+          CompanionTaskNote(l10n.companionCompareIncomplete),
         if (report['identical'] == true) Text(l10n.companionCompareIdentical),
         if (coverage['totalChangeGroups'] case final int total)
-          if (total > 0) Text(l10n.companionCompareCoverage('$total', '${differences.length}')),
-        if (report['selection'] == 'source_order' && differences.isNotEmpty) Text(l10n.companionCompareSourceOrder),
-        for (var index = 0; index < differences.length; index++) ...[
-          const SizedBox(height: 12),
-          Text(l10n.companionCompareDifference('${index + 1}'), style: Theme.of(context).textTheme.titleSmall),
-          for (final side in ['a', 'b']) ...[
-            Text(
-              '${side == 'a' ? l10n.companionCompareA : l10n.companionCompareB} · '
-              '${_comparePosition(differences[index][side]! as MemoryRow)}',
-            ),
-            if (((differences[index][side]! as MemoryRow)['excerpts']! as List<Object?>).isEmpty)
-              Text(l10n.companionCompareNoExcerpt),
-            for (final quote
-                in ((differences[index][side]! as MemoryRow)['excerpts']! as List<Object?>).cast<MemoryRow>())
-              SelectableText(quote['text']! as String),
-          ],
+          if (total > 0) CompanionTaskNote(l10n.companionCompareCoverage('$total', '${differences.length}')),
+        if (report['selection'] == 'source_order' && differences.isNotEmpty)
+          CompanionTaskNote(l10n.companionCompareSourceOrder),
+        for (final (index, difference) in differences.indexed) ...[
+          CompanionTaskPart(l10n.companionCompareDifference('${index + 1}')),
+          for (final side in ['a', 'b'])
+            if (difference[side]! as MemoryRow case final place) ...[
+              CompanionTaskNote(
+                '${side == 'a' ? l10n.companionCompareA : l10n.companionCompareB} · ${_comparePosition(place)}',
+              ),
+              if ((place['excerpts']! as List<Object?>).isEmpty) Text(l10n.companionCompareNoExcerpt),
+              for (final quote in (place['excerpts']! as List<Object?>).cast<MemoryRow>())
+                SelectableText(quote['text']! as String),
+            ],
         ],
         if (practices.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(l10n.companionCompareSuggestions, style: Theme.of(context).textTheme.titleMedium),
+          CompanionTaskPart(l10n.companionCompareSuggestions),
           for (final item in practices)
             Text(
               l10n.companionComparePractice(
@@ -2796,9 +2451,9 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
               ),
             ),
         ] else if (suggestions['status'] == 'unknown')
-          Text(l10n.companionCompareSuggestionsUnknown)
+          CompanionTaskNote(l10n.companionCompareSuggestionsUnknown)
         else if (suggestions['status'] == 'unavailable')
-          Text(l10n.companionCompareSuggestionsMissing),
+          CompanionTaskNote(l10n.companionCompareSuggestionsMissing),
       ],
     );
   }
@@ -2837,15 +2492,25 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     final scope = report['scope']! as MemoryRow;
     final coverage = report['coverage']! as MemoryRow;
     final matches = report['matches']! as List<Object?>;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return CompanionTaskReport(
+      title: step['taskRev'] == task['task_rev'] ? l10n.companionFindReport : l10n.companionFindPreviousReport,
+      rows: [
+        for (final match in matches.cast<Map<String, Object?>>())
+          SettingsTile(
+            icon: AppIcons.document,
+            tinted: false,
+            title: match['relativePath']! as String,
+            subtitle: [
+              l10n.companionFindModified(_findModified(match)),
+              if (match['openable'] != true) l10n.companionFindWasUnreadable,
+            ].join('\n'),
+            onTap: _busy || !_notesHostHere(task)
+                ? null
+                : () => unawaited(_openHostFile(task, match, sourceRevision: step['taskRev']! as int)),
+          ),
+      ],
       children: [
-        const SizedBox(height: 16),
-        Text(
-          step['taskRev'] == task['task_rev'] ? l10n.companionFindReport : l10n.companionFindPreviousReport,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        Text('${scope['displayPath']} · ${scope['localDate']} ${scope['timeZone']}'),
+        CompanionTaskNote('${scope['displayPath']} · ${scope['localDate']} ${scope['timeZone']}'),
         Text(
           l10n.companionFindCoverage(
             '${coverage['entriesChecked']}',
@@ -2855,48 +2520,22 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
                 : '${coverage['matchingCandidates']}',
           ),
         ),
-        Text(
-          coverage['enumerationComplete'] == true
-              ? l10n.companionFindEnumerationComplete
-              : l10n.companionFindEnumerationPartial,
-        ),
-        if (coverage['entryLimitReached'] == true) Text(l10n.companionFindEntryLimit),
-        if (coverage['candidateLimitReached'] == true) Text(l10n.companionFindCandidateLimit),
+        if (coverage['enumerationComplete'] != true) CompanionTaskNote(l10n.companionFindEnumerationPartial),
+        if (coverage['entryLimitReached'] == true) CompanionTaskNote(l10n.companionFindEntryLimit),
+        if (coverage['candidateLimitReached'] == true) CompanionTaskNote(l10n.companionFindCandidateLimit),
         if (matches.isEmpty && coverage['enumerationComplete'] == true && (coverage['gaps']! as List<Object?>).isEmpty)
           Text(l10n.companionFindEmpty),
         for (final gap in (coverage['gaps']! as List<Object?>).cast<MemoryRow>())
-          Text(
-            gap['relativePath'] == null
-                ? l10n.companionFindEnumerationPartial
-                : l10n.companionFindGap(gap['relativePath']! as String),
-          ),
-        for (final match in matches.cast<Map<String, Object?>>()) ...[
-          const SizedBox(height: 12),
-          Text(match['relativePath']! as String, style: Theme.of(context).textTheme.titleSmall),
-          Text(l10n.companionFindModified(_findModified(match, scope['timeZone']! as String))),
-          Text(match['openable'] == true ? l10n.companionFindWasOpenable : l10n.companionFindWasUnreadable),
-          OutlinedButton(
-            onPressed: _busy || !_notesHostHere(task)
-                ? null
-                : () => _openHostFile(task, match, sourceRevision: step['taskRev']! as int),
-            child: Text(l10n.companionFindOpenSource),
-          ),
-        ],
-        if (!_notesHostHere(task)) Text(l10n.companionFindSourceOffline),
+          if (gap['relativePath'] case final String path) CompanionTaskNote(l10n.companionFindGap(path)),
       ],
     );
   }
 
-  String _findModified(MemoryRow match, String zone) {
-    final offset = match['modifiedOffsetSeconds']! as int;
-    final local = DateTime.fromMillisecondsSinceEpoch((match['modifiedAtMs']! as int) + offset * 1000, isUtc: true);
-    final seconds = offset.abs();
-    String two(int value) => value.toString().padLeft(2, '0');
-    final suffix =
-        '${offset < 0 ? '-' : '+'}${two(seconds ~/ 3600)}:${two(seconds ~/ 60 % 60)}'
-        '${seconds % 60 == 0 ? '' : ':${two(seconds % 60)}'}';
-    return '${local.toIso8601String().replaceFirst('Z', '')} $zone (UTC$suffix)';
-  }
+  /// In the zone the search was asked in, as the file's own clock said.
+  String _findModified(MemoryRow match) => DateTime.fromMillisecondsSinceEpoch(
+    (match['modifiedAtMs']! as int) + (match['modifiedOffsetSeconds']! as int) * 1000,
+    isUtc: true,
+  ).toIso8601String().substring(0, 16).replaceFirst('T', ' ');
 
   Future<void> _retryNotes(MemoryRow task, {bool missing = false, bool pendingCommand = false}) async {
     if (_busy || !_notesHostHere(task)) {
@@ -2943,48 +2582,52 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     }
     final result = task['result'];
     final evidence = result is Map && result['evidence'] is List ? result['evidence'] as List : const [];
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(task['lookup_question']! as String, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 12),
-          Text('${task['local_date']} ${task['zone_id']}'),
-          const SizedBox(height: 8),
-          Text(companionLookupLine(l10n, task, executorId: _executorId)),
-          if (!_owns(task) && result is Map && result['conclusion'] is String) Text(result['conclusion']! as String),
-          if (sources.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            Text(l10n.companionLookupSources, style: Theme.of(context).textTheme.titleMedium),
-            for (final source in sources.values) ...[
-              const SizedBox(height: 12),
-              Text(source['title'] as String? ?? l10n.companionLookupNoTitle),
-              TextButton(
-                onPressed: () => unawaited(
-                  launchUrl(
-                    Uri.parse(source['url']! as String),
-                    mode: LaunchMode.externalApplication,
-                  ).catchError((_) => false),
+    return CompanionTaskBody(
+      title: task['lookup_question']! as String,
+      status: companionLookupLine(l10n, task, executorId: _executorId),
+      notes: [if (!_owns(task) && result is Map && result['conclusion'] is String) result['conclusion']! as String],
+      facts: [(AppIcons.calendar, '${task['local_date']} ${task['zone_id']}')],
+      actions: [
+        if (_owns(task) &&
+            task['cancel_requested'] == 0 &&
+            const ['queued', 'running', 'unknown'].contains(task['state']))
+          (
+            icon: AppIcons.close,
+            label: l10n.companionLookupCancel,
+            onTap: _busy ? null : () => unawaited(_cancelLookup(task)),
+          ),
+      ],
+      children: [
+        if (sources.isNotEmpty)
+          SheetGroup(
+            title: l10n.companionLookupSources,
+            children: [
+              for (final source in sources.values)
+                SettingsTile(
+                  icon: AppIcons.web,
+                  tinted: false,
+                  title: source['title'] as String? ?? l10n.companionLookupNoTitle,
+                  subtitle: [
+                    source['url']! as String,
+                    [
+                      l10n.companionLookupObservedAt(
+                        companionMoment(l10n, DateTime.fromMillisecondsSinceEpoch(source['observedAtMs']! as int)),
+                      ),
+                      if (source['kind'] == 'search') l10n.companionLookupSearchOnly,
+                    ].join(' · '),
+                    for (final proof in evidence)
+                      if ((proof as Map)['url'] == source['url']) proof['quote']! as String,
+                  ].join('\n'),
+                  onTap: () => unawaited(
+                    launchUrl(
+                      Uri.parse(source['url']! as String),
+                      mode: LaunchMode.externalApplication,
+                    ).catchError((_) => false),
+                  ),
                 ),
-                child: Text(source['url']! as String),
-              ),
-              Text(l10n.companionLookupObservedAt(_moment(l10n, source['observedAtMs']! as int))),
-              if (source['kind'] == 'search') Text(l10n.companionLookupSearchOnly),
-              for (final proof in evidence)
-                if ((proof as Map)['url'] == source['url']) Text(proof['quote']! as String),
             ],
-          ],
-          const SizedBox(height: 16),
-          if (_owns(task) &&
-              task['cancel_requested'] == 0 &&
-              const ['queued', 'running', 'unknown'].contains(task['state']))
-            OutlinedButton(
-              onPressed: _busy ? null : () => _cancelLookup(task),
-              child: Text(l10n.companionLookupCancel),
-            ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -3030,6 +2673,12 @@ class _CompanionTasksPageState extends ConsumerState<CompanionTasksPage> {
     return AppPage(
       title: l10n.companionTasksTitle,
       actions: [
+        if (task != null && memory!.store.canDeleteFinishedTask(task))
+          IconButton(
+            tooltip: l10n.commonDelete,
+            icon: const Icon(AppIcons.delete),
+            onPressed: _busy ? null : () => _deleteFinished(task),
+          ),
         IconButton(
           tooltip: l10n.companionReminderCheck,
           icon: const Icon(AppIcons.refresh),

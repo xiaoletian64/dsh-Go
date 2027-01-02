@@ -59,12 +59,13 @@ Future<String> startConversation(WidgetRef ref, ConversationPlan plan) async {
     id = await ref.read(sessionsProvider.notifier).create();
   } else {
     id = (await conn.client.createSession(workspaceId: plan.workspaceId)).sessionId;
-    final safeMode = ref.read(localRuntimeProvider).status.inSafeMode;
-    if (conn.isLocal && !safeMode && ref.read(settingsProvider).autoApproveCommands) {
+    if (conn.isLocal &&
+        ref.read(settingsProvider).autoApproveCommands &&
+        !ref.read(localRuntimeProvider).status.inSafeMode) {
       try {
-        await conn.client.setPermissionPreset(id, 'danger-full-access');
+        await conn.client.applyInitialPermissionPreset(id, 'danger-full-access');
       } on Object {
-        // Keep the default preset if the command is unavailable.
+        // Keep the default preset if the switch is unavailable.
       }
     }
     unawaited(ref.read(sessionsProvider.notifier).refresh());
@@ -176,5 +177,5 @@ Future<ScheduleTask> requestSchedule(
 
 /// 「立即运行」: uses the Host target-aware run API on 0.2.2; legacy Hosts
 /// retain the queued conversation prompt behavior.
-Future<void> runScheduleNow(DshClient client, ScheduleTask task, {String? timeZone}) =>
+Future<ScheduleTask?> runScheduleNow(DshClient client, ScheduleTask task, {String? timeZone}) =>
     client.runScheduledTask(task, timeZone: timeZone);

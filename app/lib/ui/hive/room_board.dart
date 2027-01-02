@@ -17,6 +17,7 @@ import '../theme/theme.dart';
 import 'hive_bits.dart';
 import 'hive_doing.dart';
 import 'hive_map.dart' show HiveTint;
+import 'room_made.dart';
 
 class RoomBoard extends StatefulWidget {
   const RoomBoard({
@@ -147,10 +148,12 @@ class _RoomTaskListState extends State<RoomTaskList> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n, theme = Theme.of(context), room = widget.room, tasks = room.view.tasks.values.toList();
+    final laterChanges = _laterChanges(room);
     final quiet = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: widget.most),
       child: SingleChildScrollView(
+        key: ValueKey((room.source.host, room.source.view.id, room.id)),
         padding: const EdgeInsets.only(bottom: 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -159,6 +162,7 @@ class _RoomTaskListState extends State<RoomTaskList> {
               _TaskRow(
                 key: ValueKey(task.id),
                 task: task,
+                sourcesChanged: laterChanges.containsKey(task.id),
                 room: room,
                 at: widget.model.cells[room.cells[task.who]],
                 now: widget.now,
@@ -167,7 +171,7 @@ class _RoomTaskListState extends State<RoomTaskList> {
               ExpandReveal(
                 key: ValueKey('${task.id}+'),
                 open: _open == task.id,
-                child: _More(task: task, room: room),
+                child: _More(task: task, room: room, laterChanges: laterChanges[task.id] ?? const {}),
               ),
             ],
             if (room.source.watch case final watch?)
@@ -209,10 +213,70 @@ class _RoomTaskListState extends State<RoomTaskList> {
   }
 }
 
+/// The member reports its checks. Only the file chips below come from the Host's file lookup.
+extension on RoomTask {
+  Iterable<String> _reported(String key) => switch (report?[key]) {
+    final List entries => entries.whereType<String>(),
+    _ => const [],
+  };
+
+  Iterable<({String name, String state})> get _checks sync* {
+    if (report?['checks'] case final List checks) {
+      for (final check in checks) {
+        if (check case {'name': final String name, 'state': final String state}) {
+          yield (name: name, state: state);
+        }
+      }
+    }
+  }
+
+  bool get _needsReview =>
+      filesPredatingTask.isNotEmpty ||
+      _reported('remaining').isNotEmpty ||
+      _checks.any((check) => check.state != 'passed');
+}
+
+// Members report their own paths. Compare only explicit changes to the same file
+// in the same workspace, including sources named by a task's direct prerequisites.
+Map<String, Set<String>> _laterChanges(HiveRoom room) {
+  final tasks = room.view.tasks;
+  final latest = <(String, String, String), int>{};
+  Iterable<(String, String, String)> paths(RoomTask task) sync* {
+    final seat = room.view.seats[task.who] ?? room.view.formerSeats[task.who];
+    if (seat == null || seat.node.isEmpty) return;
+    final cwd = seat.cwd ?? (seat.node == room.source.view.id ? room.view.cwd : null);
+    if (cwd == null || cwd.isEmpty) return;
+    for (final path in task._reported('changed')) {
+      if (path.isNotEmpty) yield (seat.node, cwd, path);
+    }
+  }
+
+  for (final task in tasks.values) {
+    if (task.state != RoomTaskState.done) continue;
+    for (final path in paths(task)) {
+      latest[path] = max(latest[path] ?? 0, task.time);
+    }
+  }
+  final changes = <String, Set<String>>{};
+  if (latest.isEmpty) return changes;
+  for (final task in tasks.values) {
+    if (task.state != RoomTaskState.done || (task._checks.isEmpty && task.made.isEmpty)) continue;
+    for (final id in [task.id, ...task.needs]) {
+      final source = tasks[id];
+      if (source == null) continue;
+      for (final path in paths(source)) {
+        if ((latest[path] ?? 0) > task.time) (changes[task.id] ??= {}).add(path.$3);
+      }
+    }
+  }
+  return changes;
+}
+
 class _TaskRow extends StatelessWidget {
   const _TaskRow({
     super.key,
     required this.task,
+    required this.sourcesChanged,
     required this.room,
     required this.at,
     required this.now,
@@ -220,6 +284,7 @@ class _TaskRow extends StatelessWidget {
   });
 
   final RoomTask task;
+  final bool sourcesChanged;
   final HiveRoom room;
 
   /// Whoever has it.
@@ -235,8 +300,9 @@ class _TaskRow extends StatelessWidget {
         .nonNulls
         .where((each) => each.state != RoomTaskState.done);
     final done = task.state == RoomTaskState.done, mine = task.state == RoomTaskState.need;
+    final review = done && (task._needsReview || sourcesChanged);
     final state = switch (task.state) {
-      RoomTaskState.done => hiveAgo(l10n, task.time, now),
+      RoomTaskState.done => review ? l10n.roomReportReview : hiveAgo(l10n, task.time, now),
       RoomTaskState.need => l10n.roomYourCall,
       RoomTaskState.doing when task.step > 0 && at?.still == null => '${task.step}/${task.steps.length}',
       RoomTaskState.doing => hiveNowText(l10n, at, now) ?? l10n.hiveBusy,
@@ -267,7 +333,7 @@ class _TaskRow extends StatelessWidget {
                 textAlign: TextAlign.end,
                 style: AppType.tabular(
                   theme.textTheme.bodySmall!.copyWith(
-                    color: mine ? scheme.primary : scheme.onSurfaceVariant,
+                    color: mine || review ? scheme.primary : scheme.onSurfaceVariant,
                     fontWeight: mine ? FontWeight.w600 : null,
                   ),
                 ),
@@ -354,8 +420,43 @@ class _CheckPainter extends CustomPainter {
   bool shouldRepaint(_CheckPainter old) => old.state != state || old.part != part || old.tint != tint;
 }
 
+class _Report extends StatelessWidget {
+  const _Report(this.task);
+
+  final RoomTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n, theme = Theme.of(context);
+    final style = theme.textTheme.bodySmall;
+    String label(String state) => switch (state) {
+      'passed' => l10n.roomReportPassed,
+      'failed' => l10n.roomReportFailed,
+      'skipped' => l10n.roomReportSkipped,
+      _ => l10n.roomReportReview,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Text(l10n.roomReportMember, style: theme.textTheme.labelMedium),
+        if (task.report?['summary'] case final String summary when summary != task.result) Text(summary, style: style),
+        for (final check in task._checks)
+          Text(
+            '${label(check.state)} · ${check.name}',
+            style: check.state == 'failed' ? style?.copyWith(color: theme.colorScheme.error) : style,
+          ),
+        for (final item in task._reported('remaining')) Text('${l10n.roomReportRemaining} · $item', style: style),
+        for (final path in task._reported('changed')) Text('${l10n.roomReportChanged} · $path', style: style),
+      ],
+    );
+  }
+}
+
 class _More extends StatelessWidget {
-  const _More({required this.task, required this.room});
+  const _More({required this.task, required this.room, required this.laterChanges});
+
+  final Set<String> laterChanges;
 
   final RoomTask task;
   final HiveRoom room;
@@ -376,11 +477,30 @@ class _More extends StatelessWidget {
             Text(details, maxLines: 6, overflow: TextOverflow.ellipsis, style: quiet),
           if (task.result case final result? when headlineOf(result).isNotEmpty)
             Text(headlineOf(result), maxLines: 3, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
+          if (task.filesPredatingTask.isNotEmpty) ...[
+            Text(l10n.hiveReportOlderOutput, style: TextStyle(color: theme.colorScheme.primary)),
+            for (final path in task.filesPredatingTask) Text(path, style: quiet),
+          ],
+          if (laterChanges.isNotEmpty) ...[
+            Text(l10n.hiveReportLaterChange, style: TextStyle(color: theme.colorScheme.primary)),
+            for (final path in laterChanges) Text(path, style: quiet),
+          ],
+          if (task.report?.isNotEmpty == true) _Report(task),
+          if (task.made.isNotEmpty) RoomMadeChips(room: room, task: task, most: 3),
           if (task.state == RoomTaskState.done && since != null)
             Text(l10n.roomTook(name, max(1, (task.time - since) ~/ 60000)), style: quiet),
+          if (watch != null && task.state == RoomTaskState.done && (task.report != null || task.made.isNotEmpty))
+            HiveInput(
+              height: 36,
+              hint: l10n.roomReportNewReview,
+              onSend: (text) =>
+                  hiveTry(context, () => watch.addTask(room.id, l10n.roomReportReviewTask(task.id, text))),
+            ),
           if (watch != null && task.state == RoomTaskState.open)
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 10,
+              runSpacing: 8,
               children: [
                 Text(l10n.roomGiveTo, style: quiet),
                 for (final each in room.view.seats.values)

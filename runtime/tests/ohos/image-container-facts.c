@@ -102,6 +102,21 @@ static void make_png(Buffer *b, unsigned variant) {
     if (variant == 4 || variant == 6) png_chunk(b, "sRGB", srgb, sizeof(srgb));
     if (variant == 6) { const uint8_t cicp[] = {9,16,0,1}; png_chunk(b, "cICP", cicp, sizeof(cicp)); }
     if (variant == 5) png_chunk(b, "eXIf", exif6, 5);
+    if (variant >= 7 && variant <= 10) {
+        static const char created[] = "date:create\0" "2026-10-29T06:58:19+00:00";
+        static const char modified[] = "date:modify\0" "2026-10-29T06:58:19Z";
+        static const char timestamp[] = "date:timestamp\0" "2026-10-29T06:58:19.123-01:00";
+        png_chunk(b, "tEXt", created, sizeof(created) - 1);
+        png_chunk(b, "tEXt", modified, sizeof(modified) - 1);
+        png_chunk(b, "tEXt", timestamp, sizeof(timestamp) - 1);
+    }
+    if (variant == 8) png_chunk(b, "eXIf", exif6, sizeof(exif6));
+    if (variant == 9 || variant == 10) {
+        static const char xmp[] = "XML:com.adobe.xmp\0<x:xmpmeta/>";
+        static const char disguised[] = "date:create\0<x:xmpmeta/>";
+        if (variant == 9) png_chunk(b, "tEXt", xmp, sizeof(xmp) - 1);
+        else png_chunk(b, "tEXt", disguised, sizeof(disguised) - 1);
+    }
     png_chunk(b, "IDAT", idat, sizeof(idat)); png_chunk(b, "IEND", NULL, 0);
 }
 static void make_jpeg(Buffer *b, unsigned variant) {
@@ -182,6 +197,12 @@ int main(void) {
     make_png(&b,5); good("PNG unparsed Exif is not orientation 1",&b,DSH_IMAGE_PNG,
         K_ALPHA & ~DSH_IMAGE_K_ORIENTATION,0,8,1,0,1,0,0,DSH_IMAGE_W_EXIF);
     make_png(&b,6); good("PNG cICP prevents sRGB inference",&b,DSH_IMAGE_PNG,K_ALPHA,0,8,1,1,1,0,0,0);
+    make_png(&b,7); good("PNG plain dates retain default orientation",&b,DSH_IMAGE_PNG,K_ALPHA,0,8,1,1,1,0,0,0);
+    make_png(&b,8); good("PNG plain dates preserve Exif orientation",&b,DSH_IMAGE_PNG,K_ALPHA,0,8,1,6,1,0,0,0);
+    make_png(&b,9); good("PNG dates and XMP leave orientation unknown",&b,DSH_IMAGE_PNG,
+        K_ALPHA & ~DSH_IMAGE_K_ORIENTATION,0,8,1,0,1,0,0,0);
+    make_png(&b,10); good("PNG non-date value stays unknown",&b,DSH_IMAGE_PNG,
+        K_ALPHA & ~DSH_IMAGE_K_ORIENTATION,0,8,1,0,1,0,0,0);
     make_jpeg(&b,0); good("JPEG baseline structural subset",&b,DSH_IMAGE_JPEG,K_ALPHA,0,8,0,1,1,0,1,0);
     --b.n; bad("JPEG missing final EOI byte",&b,DSH_IMAGE_SCAN_TRUNCATED);
     make_jpeg(&b,0); byte(&b,0); bad("JPEG trailing byte",&b,DSH_IMAGE_SCAN_INVALID);

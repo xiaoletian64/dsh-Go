@@ -144,11 +144,12 @@ class UpdatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandl
             var attempted = false
             val outcome = try {
                 updater.prepare(request.path, request.sha256, request.versionCode, request.backend, request.port).use { prepared ->
-                    val message = AppStrings.get(appContext, R.string.self_update_confirm,
+                    val detail = AppStrings.get(appContext, R.string.self_update_confirm_detail,
                         prepared.backend, prepared.uid, prepared.versionName,
                         prepared.versionCode, prepared.sha256)
-                    if (!confirmation.ask(R.string.self_update_confirm_title, message,
-                            R.string.self_update_allow_once) { engineEpoch == epoch }) {
+                    if (!confirmation.ask(R.string.self_update_confirm_title,
+                            AppStrings.get(appContext, R.string.self_update_confirm),
+                            R.string.self_update_allow_once, detail) { engineEpoch == epoch }) {
                         mapOf("status" to "aborted", "errorCode" to "declined",
                             "submitted" to false, "outcomeUnknown" to false)
                     } else {

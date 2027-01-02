@@ -23,6 +23,38 @@ class SkydiveProtocolTest {
         "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
     ).joinToString("\r\n", postfix = "\r\n")
 
+    @Test fun customGatewayCannotMixKeysAndOAuthOrUseNonHttps() {
+        val endpoint = "https://example.test/realtime/sd"
+        val gateway = SkydiveGateway(endpoint, "example-key")
+        val creds = SkydiveCredentials("", "", gateway)
+        assertTrue(creds.valid)
+        assertEquals(mapOf("Authorization" to "Bearer example-key"), creds.authHeaders())
+        assertFalse(creds.toString().contains("example-key"))
+        assertFalse(gateway.toString().contains("example-key"))
+        assertThrows(IllegalArgumentException::class.java) {
+            SkydiveCredentials("oauth", "account", gateway).authHeaders()
+        }
+        for (url in listOf("http://example.test", "https://a@b", "$endpoint?k=v", "$endpoint#anchor")) {
+            assertFalse(SkydiveGateway(url, "example-key").valid)
+        }
+        assertFalse(SkydiveGateway(endpoint, "header\r\nX-Other: value").valid)
+    }
+
+    @Test fun gatewayAcceptsSkydiveOnlyAndNeverEchoesRawErrors() {
+        val body = Json.write(mapOf("session" to mapOf("id" to "session1"), "transport" to mapOf("sdp" to validAnswerSdp)))
+        for (code in listOf(200, 201)) {
+            assertEquals("session1", SkydiveHandshakeClient.gatewayResponse(code, body).sessionId)
+        }
+        for (code in listOf(200, 201, 302, 401, 403, 404, 500)) {
+            val error = assertThrows(SkydiveHandshakeException::class.java) {
+                SkydiveHandshakeClient.gatewayResponse(code, "example-key")
+            }
+            assertFalse(error.message.orEmpty().contains("example-key"))
+            if (code == 200) assertEquals("gateway_incompatible", error.code)
+            if (code == 401) assertEquals("gateway_unauthorized", error.code)
+        }
+    }
+
     @Test fun credentialsToStringRedactsToken() {
         val creds = SkydiveCredentials(accessToken = "eyJhbGciOiJSUzI1NiJ9.secret.sig", accountId = "acct-12345")
         val rendered = creds.toString()

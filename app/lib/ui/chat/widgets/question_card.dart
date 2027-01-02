@@ -6,6 +6,8 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
+import '../../../l10n/question_text.dart';
+import '../../../state/chat_state.dart' show QuestionInput;
 import '../../common/expand_reveal.dart';
 import '../../common/pressable.dart';
 import '../../theme/app_icons.dart';
@@ -19,7 +21,7 @@ typedef QuestionResponder = Future<void> Function(UserQuestionRequest request, L
 /// 提问卡(`ask_user_question`):[ChatCard] 的「提问」语气,与审批卡同一套
 /// 解剖;选项是可选中的行(按下缩放),底部一个通栏的「提交」;能拒绝时
 /// 与「不回答」左右成对,同审批卡。
-class QuestionCard extends StatefulWidget {
+class QuestionCard extends StatelessWidget {
   const QuestionCard({super.key, required this.request, required this.onAnswer, this.onReject});
 
   final UserQuestionRequest request;
@@ -28,11 +30,32 @@ class QuestionCard extends StatefulWidget {
   /// Explicitly settle the Host request; never just hide an unanswered card.
   final Future<void> Function(UserQuestionRequest request)? onReject;
 
+  // A watch replays the same pending request on remount. After cancellation
+  // even an identical question can reuse the event ID. Keep only an opaque
+  // key in PageStorage so it doesn't retain the request or its connection.
+  static final _draftKeys = Expando<ObjectKey>();
+
   @override
-  State<QuestionCard> createState() => _QuestionCardState();
+  Widget build(BuildContext context) => _QuestionForm(
+    key: _draftKeys[request] ??= ObjectKey(Object()),
+    request: request,
+    onAnswer: onAnswer,
+    onReject: onReject,
+  );
 }
 
-class _QuestionCardState extends State<QuestionCard> {
+class _QuestionForm extends StatefulWidget {
+  const _QuestionForm({required super.key, required this.request, required this.onAnswer, required this.onReject});
+
+  final UserQuestionRequest request;
+  final QuestionResponder onAnswer;
+  final Future<void> Function(UserQuestionRequest request)? onReject;
+
+  @override
+  State<_QuestionForm> createState() => _QuestionCardState();
+}
+
+class _QuestionCardState extends State<_QuestionForm> {
   late final List<Set<int>> _picked = [for (final _ in widget.request.questions) <int>{}];
   late final List<TextEditingController> _custom = [for (final _ in widget.request.questions) TextEditingController()];
   late final List<bool> _customOpen = [for (final q in widget.request.questions) q.options.isEmpty];
@@ -43,16 +66,14 @@ class _QuestionCardState extends State<QuestionCard> {
 
   /// 选到一半滚出屏幕、切去别的对话再回来,选择和自填都还在:草稿记在
   /// 所在路由的 [PageStorage] 里。
-  String get _draftId => 'question-${widget.request.eventId}';
-
   @override
   void initState() {
     super.initState();
-    final draft = PageStorage.maybeOf(context)?.readState(context, identifier: _draftId);
+    final draft = PageStorage.maybeOf(context)?.readState(context, identifier: widget.key);
     if (draft case (List<Set<int>> picked, List<String> texts, List<bool> open)) {
       for (var i = 0; i < _picked.length; i++) {
         // 带补充条件的旧草稿不能去掉文字后直接当成授权/审批选择。
-        if ((_isScheduleAuthorization(i) || _isApprovalIntent(i)) && open[i] && texts[i].trim().isNotEmpty) continue;
+        if (!widget.request.acceptsCustomAnswer(i) && open[i] && texts[i].trim().isNotEmpty) continue;
         _picked[i].addAll(picked[i]);
         _custom[i].text = texts[i];
         _customOpen[i] = open[i];
@@ -67,7 +88,7 @@ class _QuestionCardState extends State<QuestionCard> {
       ],
       [for (final controller in _custom) controller.text],
       [..._customOpen],
-    ), identifier: _draftId);
+    ), identifier: widget.key);
   }
 
   @override
@@ -78,14 +99,7 @@ class _QuestionCardState extends State<QuestionCard> {
     super.dispose();
   }
 
-  bool _isScheduleAuthorization(int i) =>
-      widget.request.raw['purpose'] == 'schedule-authorization' &&
-      widget.request.questions[i].id.startsWith('dsh-go-schedule-authorization-');
-
-  bool _isApprovalIntent(int i) => widget.request.questions[i].intent?['kind'] == 'approval';
-
-  // 计划授权与显式审批（如 CUA / 媒体费用确认）只接受明确选择;即使草稿里有自填内容,也不能让它启用提交或随选择发出。
-  bool _customActive(int i) => _customOpen[i] && !_isScheduleAuthorization(i) && !_isApprovalIntent(i);
+  bool _customActive(int i) => _customOpen[i] && widget.request.acceptsCustomAnswer(i);
 
   String? _customAnswer(int i) {
     if (!_customActive(i)) return null;
@@ -104,13 +118,9 @@ class _QuestionCardState extends State<QuestionCard> {
   void _toggle(int q, int option, bool multi) {
     setState(() {
       final picked = _picked[q];
-      if (multi) {
-        picked.contains(option) ? picked.remove(option) : picked.add(option);
-      } else {
-        picked
-          ..clear()
-          ..add(option);
-      }
+      if (picked.remove(option)) return;
+      if (!multi) picked.clear();
+      picked.add(option);
     });
     _saveDraft();
   }
@@ -185,8 +195,8 @@ class _QuestionCardState extends State<QuestionCard> {
                 if (i > 0) const SizedBox(height: 24),
                 _QuestionBlock(
                   question: questions[i],
-                  scheduleAuthorization: _isScheduleAuthorization(i),
-                  allowCustom: !_isScheduleAuthorization(i) && !_isApprovalIntent(i),
+                  scheduleAuthorization: widget.request.isScheduleAuthorization(i),
+                  allowCustom: widget.request.acceptsCustomAnswer(i),
                   index: questions.length > 1 ? i + 1 : null,
                   picked: _picked[i],
                   controller: _custom[i],
@@ -271,7 +281,7 @@ class _QuestionBlock extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
-    final header = question.header?.trim();
+    final header = question.headerText(l10n)?.trim();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -291,8 +301,11 @@ class _QuestionBlock extends StatelessWidget {
         if (scheduleAuthorization)
           ScheduleQuestionBody(text: question.question)
         else
-          Text(question.question, style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurface, height: 1.5)),
-        if (question.detail case final detail? when detail.trim().isNotEmpty)
+          Text(
+            question.promptText(l10n),
+            style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurface, height: 1.5),
+          ),
+        if (question.detailText(l10n) case final detail? when detail.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: DefaultTextStyle.merge(
@@ -303,7 +316,8 @@ class _QuestionBlock extends StatelessWidget {
         const SizedBox(height: 4),
         for (var i = 0; i < question.options.length; i++)
           _OptionRow(
-            option: question.options[i],
+            label: question.choiceText(question.options[i].label, l10n),
+            description: question.choiceDescription(question.options[i], l10n),
             selected: picked.contains(i),
             multi: question.multiSelect,
             enabled: enabled,
@@ -390,14 +404,16 @@ class _QuestionBlock extends StatelessWidget {
 /// 可选中的选项行:选中 = 主色浅底 + 主色细线 + 实心勾;按下轻轻缩放。
 class _OptionRow extends StatelessWidget {
   const _OptionRow({
-    required this.option,
+    required this.label,
+    required this.description,
     required this.selected,
     required this.multi,
     required this.enabled,
     required this.onTap,
   });
 
-  final QuestionOption option;
+  final String label;
+  final String? description;
   final bool selected;
   final bool multi;
   final bool enabled;
@@ -460,14 +476,14 @@ class _OptionRow extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              option.label,
+                              label,
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: fg,
                                 height: 1.43,
                                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                               ),
                             ),
-                            if (option.description case final d? when d.trim().isNotEmpty)
+                            if (description case final d? when d.trim().isNotEmpty)
                               Text(
                                 d.trim(),
                                 style: theme.textTheme.bodySmall?.copyWith(

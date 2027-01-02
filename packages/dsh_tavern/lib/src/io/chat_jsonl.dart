@@ -300,8 +300,16 @@ final class ChatJsonlCodec {
     ChatStore store,
     String chatId, {
     String? fileName,
+    String? characterName,
     Map<String, TavernUsage?> usageOverrides = const {},
-  }) => _ExportTree(store, chatId, fileName, _createIntegrity, usageOverrides: usageOverrides).documents();
+  }) => _ExportTree(
+    store,
+    chatId,
+    fileName,
+    _createIntegrity,
+    characterName: characterName,
+    usageOverrides: usageOverrides,
+  ).documents();
 }
 
 const _namespace = 'chatJsonl';
@@ -331,6 +339,7 @@ final class _ExportTree {
     this.chatId,
     this.requestedName,
     this.createIntegrity, {
+    this.characterName,
     Map<String, TavernUsage?> usageOverrides = const {},
   }) : usageOverrides = Map.unmodifiable(usageOverrides) {
     chat = store.chat(chatId);
@@ -344,6 +353,7 @@ final class _ExportTree {
   final ChatStore store;
   final String chatId;
   final String? requestedName;
+  final String? characterName;
   final String Function() createIntegrity;
   final Map<String, TavernUsage?> usageOverrides;
   late final StoredChat chat;
@@ -526,6 +536,8 @@ final class _ExportTree {
 
   Map<String, Object?> _exportHeader(_ExportJob job, String mainName, bool isMain, Set<String> integrities) {
     final result = _sourceHeader(job.header);
+    final name = _text(result['character_name']).trim();
+    if (characterName != null && (name.isEmpty || name == 'unused')) result['character_name'] = characterName;
     var metadata = _map(result['chat_metadata']);
     if (isMain &&
         (job.path.isEmpty || _canonical(_contextMetadata(metadata)) == _canonical(_contextMetadata(chat.metadata)))) {
@@ -672,7 +684,8 @@ final class _ExportTree {
       'sourceHeader': _runtimeSourceHeader(_headerFor(node)),
     });
     if (own.containsKey('opaqueInspection') && !dshgo.containsKey('inspection')) {
-      dshgo['inspection'] = own['opaqueInspection'];
+      // Import quarantines this field again. Export only the portable copy.
+      dshgo['inspection'] = own.remove('opaqueInspection');
     }
     dshgo.addAll({_namespace: own, 'tavernState': _clone(state)});
     result['dshgo'] = dshgo;

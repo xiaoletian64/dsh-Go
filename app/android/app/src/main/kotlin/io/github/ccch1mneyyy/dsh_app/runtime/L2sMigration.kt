@@ -11,6 +11,7 @@ import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 
 /**
@@ -272,6 +273,35 @@ class L2sMigration(
         const val TEMP_PREFIX = ".dsh-go-l2s-"
         val TEMP = Regex("""\.dsh-go-l2s-[0-9a-f]{16}\.tmp""")
         private val PLAIN_BACKING = Regex("""(\.l2s\.(?!\.l2s\.).+[0-9]{4})\.[0-9]{4}""")
+
+        /** Check only a missing store, before launch selection can mistake it for an empty one. */
+        internal fun recoverStore(rootfs: File): String? {
+            val home = rootfs.canonicalFile.toPath().resolve("root")
+            val store = home.resolve(".l2s")
+            if (!Files.isDirectory(home, LinkOption.NOFOLLOW_LINKS) || Files.exists(store, LinkOption.NOFOLLOW_LINKS)) return null
+            val backups = Files.newDirectoryStream(home, ".l2s*").use { it.toList() }
+            if (backups.isEmpty()) {
+                Files.createDirectory(store, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+                return "recreated missing PRoot /root/.l2s for new links"
+            }
+            val help = "PRoot /root/.l2s is missing. Check backups in the terminal and restore only the original directory."
+            val backup = backups.singleOrNull() ?: return help
+            if (!Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) return help
+            // PRoot leaves its intermediate pointing at the original, host-absolute
+            // backing file even after a rename. The directory name alone proves nothing.
+            val matches = Files.newDirectoryStream(backup, ".l2s.*").use { entries ->
+                entries.any { file ->
+                    val name = PLAIN_BACKING.matchEntire(file.fileName.toString())?.groupValues?.get(1) ?: return@any false
+                    val link = backup.resolve(name)
+                    Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(link) &&
+                        Files.readSymbolicLink(link) == store.resolve(file.fileName)
+                }
+            }
+            if (!matches) return help
+            Files.move(backup, store)
+            return "restored renamed PRoot /root/.l2s and its backing files"
+        }
+
         /** Kept free beyond the copies, for the engine itself. */
         const val MARGIN = 128L shl 20
         private const val SLOW_NANOS = 500_000_000L

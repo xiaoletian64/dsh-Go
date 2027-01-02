@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.pet
 
 import io.github.ccch1mneyyy.dsh_app.phone.Json
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -115,6 +116,21 @@ class PetPack(
      */
     fun hitBoxFor(anim: PetAnimation): PetBox = hitBoxByAnim[anim.name] ?: defaultHitBox ?: contentBox
 
+    /** Optional edge art is local to the floating pet, independent of the app's activity. */
+    fun dockedPose(side: Side): String? {
+        val facing = if (side == Side.LEFT) "dockedLeft" else "dockedRight"
+        return when {
+            facing in states -> facing
+            "docked" in states -> "docked"
+            else -> null
+        }
+    }
+
+    fun overlayState(state: String, side: Side?): String = when (state) {
+        IDLE, "roam" -> side?.let(::dockedPose) ?: IDLE
+        else -> state
+    }
+
     /** The animation [state] plays: the first tier reached, else the state's primary. Unknown → idle's. */
     fun primary(state: String, tier: Int): PetAnimation {
         tiers[state]?.let { list ->
@@ -169,6 +185,15 @@ class PetPack(
      * showing an animation that reaches past it, that animation's cell ([PetFrames]).
      */
     fun windowBox(): PetBox = wideBox?.union(primary(IDLE, 0).box) ?: unionBox(usedAnimations(skipStates = setOf("roam")))
+
+    /** Size is chosen by body height, but wide art must still fit between the two docks. */
+    fun overlayScale(key: String, density: Float, area: SafeArea, margin: Int): Float {
+        val box = windowBox().union(unionBox(usedAnimations(skipStates = setOf("roam"))))
+        val width = maxOf(1, area.screenW - area.left - area.right - 2 * margin)
+        val height = maxOf(1, area.screenH - area.top - area.bottom - 2 * margin)
+        val k = minOf(screenScale(key, density), width / box.w, height / box.h)
+        return if (pixelArt && k >= 1f) floor(k) else k
+    }
 
     /** Pixel art kept at 1×: drawn at a whole number of physical pixels per art pixel, unfiltered. */
     val crisp: Boolean get() = pixelArt && scale == 1

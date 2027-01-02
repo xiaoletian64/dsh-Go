@@ -1,10 +1,10 @@
-// What waits for the new-chat composer from outside the chat screen — a
+// What waits for the composer from outside the chat screen — a
 // share from another app, a file opened with the app, a launcher shortcut,
 // the Quick Settings tile (routed by lib/ui/shell/system_entry_host.dart).
 //
 // The chat screen takes the head of the queue once its saved drafts are in
-// ([readyComposeProvider]), switches to 新对话 and fills the composer with
-// [mergeIntoDraft]. Nothing is sent: the person reads it and adds a question.
+// ([readyComposeProvider]). Shared items, pet screenshots and Android drops
+// can target an existing conversation. [mergeIntoDraft] fills it without sending.
 
 import 'dart:async';
 import 'dart:convert';
@@ -15,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
 import '../links/share_intake.dart';
+import 'agent_backend_state.dart' show activeAgentBackendProvider;
 import 'attachments.dart';
 import 'connection_state.dart';
 import 'draft_store.dart';
@@ -27,24 +28,34 @@ const maxComposerShareChars = 20000;
 /// Name of the attachment a long shared text becomes.
 String get sharedTextFileName => appL10n.fileSharedText;
 
-/// One fill of the new-chat composer.
+/// One fill of the composer.
 class ComposeRequest {
   const ComposeRequest({
     this.text = '',
+    this.instruction,
     this.attachments = const [],
     this.problems = const [],
     this.voice = false,
     this.note,
+    this.targetDraftKey,
   });
 
   /// 新对话 from the launcher or the tile: an empty composer, focused — or
   /// listening, with [voice].
   const ComposeRequest.newChat({this.voice = false})
     : text = '',
+      instruction = null,
       attachments = const [],
       problems = const [],
-      note = null;
+      note = null,
+      targetDraftKey = null;
 
+  /// A chosen share destination or the conversation open at screenshot/drop time.
+  /// If the destination changed during intake, use a new draft.
+  final String? targetDraftKey;
+
+  /// A chosen action stays in the composer even if the selected text becomes a file.
+  final String? instruction;
   final String text;
   final List<DraftAttachment> attachments;
 
@@ -58,6 +69,16 @@ class ComposeRequest {
   /// Start dictation instead of showing the keyboard.
   final bool voice;
 
+  ComposeRequest forDraft(String? key, {String? instruction}) => ComposeRequest(
+    text: text,
+    instruction: instruction,
+    attachments: attachments,
+    problems: problems,
+    voice: voice,
+    note: note,
+    targetDraftKey: key,
+  );
+
   /// Reads a share's files (copied into the app cache by the native side)
   /// into attachments, then deletes the copies: the bytes live in the draft.
   ///
@@ -68,6 +89,7 @@ class ComposeRequest {
   static Future<ComposeRequest> fromShare(
     IncomingShare share, {
     Future<Uint8List> Function(String path)? read,
+    String? targetDraftKey,
     int heldBytes = 0,
     int maxBytes = maxMessageBytes,
   }) async {
@@ -103,7 +125,12 @@ class ComposeRequest {
           used += attachment.size;
         }
       }
-      return ComposeRequest(text: share.composedText, attachments: attachments, problems: problems);
+      return ComposeRequest(
+        text: share.composedText,
+        attachments: attachments,
+        problems: problems,
+        targetDraftKey: targetDraftKey,
+      );
     } finally {
       final consumption = share.consumption;
       if (consumption != null) unawaited(consumption.finish());
@@ -193,6 +220,26 @@ class ComposeInbox extends Notifier<List<ComposeRequest>> {
 
 final composeInboxProvider = NotifierProvider<ComposeInbox, List<ComposeRequest>>(ComposeInbox.new);
 
+/// A share stays on the external backend and host chosen at intake, even
+/// when reading a provider-backed file outlives a switch to another chat.
+typedef AgentShareTarget = ({ChatDraftOwner owner, String backend, String draftKey});
+
+final agentShareTargetProvider = Provider<AgentShareTarget?>((ref) {
+  final backend = ref.watch(activeAgentBackendProvider);
+  if (backend == null) return null;
+  return (
+    owner: ref.watch(chatDraftOwnerProvider),
+    backend: backend,
+    draftKey: agentDraftKey(ref.watch(hostViewOwnerProvider), backend, null),
+  );
+});
+
+final agentShareInboxProvider = NotifierProvider.family<ComposeInbox, List<ComposeRequest>, AgentShareTarget>(
+  (_) => ComposeInbox(),
+);
+
+String agentDraftKey(String owner, String backend, String? session) => 'agent:$owner:$backend:${session ?? 'new'}';
+
 /// The next fill once the composer can take it: the saved drafts are in, so
 /// their arrival can't overwrite what was put there.
 final readyComposeProvider = Provider<ComposeRequest?>((ref) {
@@ -274,6 +321,9 @@ MergedDraft mergeIntoDraft({
     problems.add(appL10n.stateShareAttachmentLimit(maxAttachments));
   }
 
+  if (request.instruction case final prompt?) {
+    shared = shared.isEmpty ? prompt : '$prompt\n\n$shared';
+  }
   final kept = text.trimRight();
   final nextText = kept.isEmpty
       ? shared

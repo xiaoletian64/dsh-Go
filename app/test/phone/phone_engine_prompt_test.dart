@@ -148,6 +148,28 @@ void main() {
     expect(replies(), isEmpty);
   });
 
+  test('a local request while viewing a remote host uses the normal notification (#4593)', () async {
+    await make();
+    container.read(activeHostProvider.notifier).select(const HostRef.ssh('remote'));
+    await announce();
+    expect(native.callsOf('presentPrompt'), isEmpty);
+    expect(notifyChannel.shown.single.host, HostRef.local);
+    expect(replies(), isEmpty);
+  });
+
+  test('switching hosts dismisses the local card without answering it (#4593)', () async {
+    await make();
+    await announce();
+    final id = (native.callsOf('presentPrompt').single.arguments as Map)['requestId'];
+    container.read(activeHostProvider.notifier).select(const HostRef.ssh('remote'));
+    await notify.settle();
+    expect(native.callsOf('cancelPrompt').map((c) => (c.arguments as Map)['requestId']), contains(id));
+    expect(notifyChannel.shown.single.host, HostRef.local);
+    answer.complete({'decision': 'allowed-once', 'presented': 'overlay'});
+    await notify.settle();
+    expect(replies(), isEmpty);
+  });
+
   test('foreground approvals remain in the app without an external prompt', () async {
     await make(foreground: true);
     await announce();
@@ -276,6 +298,43 @@ void main() {
       expect(replies(), isEmpty);
     });
   }
+
+  test('opening an approval hands it back to the chat without answering it', () async {
+    await make();
+    await announce();
+    container.read(appForegroundProvider.notifier).set(true);
+    answer.complete({'decision': 'open', 'presented': 'overlay'});
+    await notify.settle();
+    expect(notifyChannel.shown, isEmpty);
+    expect(replies(), isEmpty);
+  });
+
+  test('when opening the chat is blocked, the review-only reminder follows the approval until withdrawal', () async {
+    await make();
+    final request = await announce();
+    answer.complete({'decision': 'open', 'presented': 'overlay'});
+    await notify.settle();
+    final post = notifyChannel.shown.single;
+    expect(post.host, HostRef.local);
+    expect(post.sessionId, request.sessionId);
+    expect(post.eventId, request.eventId);
+    expect(post.canApprove, isFalse);
+    source.emit(HostRequestCancelledEvent(request.eventId));
+    await notify.settle();
+    expect(notifyChannel.cancelled, contains((post.group, post.key)));
+    expect(replies(), isEmpty);
+  });
+
+  test('a late OPEN after approval withdrawal cannot post or reply', () async {
+    await make();
+    final request = await announce();
+    source.emit(HostRequestCancelledEvent(request.eventId));
+    await notify.settle();
+    answer.complete({'decision': 'open', 'presented': 'overlay'});
+    await notify.settle();
+    expect(notifyChannel.shown, isEmpty);
+    expect(replies(), isEmpty);
+  });
 
   test('an OPEN result still in the background leaves an exact review notification', () async {
     await make();

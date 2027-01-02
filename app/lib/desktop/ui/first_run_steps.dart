@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../state/agent_backend_state.dart';
-import '../../state/agent_known_state.dart' show acpDshBackendId;
+import '../../state/agent_known_state.dart' show isDshBackend;
 import '../../state/settings_state.dart';
 import '../../state/update_state.dart';
 import '../../ui/common/fluid_bits.dart' show DrawnCheck;
@@ -767,12 +767,12 @@ class DesktopSetupReadyStep extends ConsumerWidget {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final dsh = ref.watch(dshPresenceProvider).value;
-    final hideAcpDsh = dsh != null && dsh.installed;
+    final hideDshBackends = dsh != null && dsh.installed;
     final backends = ref.watch(agentBackendsProvider).value?.backends ?? const <AgentBackendInfo>[];
     final readyCount =
         (dsh != null && dsh.installed ? 1 : 0) +
         backends
-            .where((b) => (!hideAcpDsh || b.id != acpDshBackendId) && agentBackendStatus(l10n, b).$1 == StatusTone.ok)
+            .where((b) => (!hideDshBackends || !isDshBackend(b.id)) && agentBackendStatus(l10n, b).$1 == StatusTone.ok)
             .length;
     final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
     final canCheckUpdates = ref.watch(appUpdateProvider.select((u) => u.loaded && u.checkable));

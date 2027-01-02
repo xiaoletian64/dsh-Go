@@ -22,7 +22,7 @@ void main() {
   HostAlertTracker start({
     Duration announce = Duration.zero,
     Duration reconcile = const Duration(milliseconds: 30),
-    bool Function(String)? skipApproval,
+    bool Function(ApprovalRequest)? skipApproval,
   }) {
     tracker = HostAlertTracker(
       host: HostRef.local,
@@ -98,7 +98,7 @@ void main() {
     });
 
     test('auto-approved conversations: no approval alert, questions still alert', () async {
-      start(skipApproval: (s) => s == 's1');
+      start(skipApproval: (request) => request.sessionId == 's1');
       source.emit(approval('e1', 's1'));
       source.emit(question('q1', 's1', ['继续吗？']));
       await settle();
@@ -358,6 +358,14 @@ void main() {
       expect(outcome(1, 'blocked').text, '这一轮被拦截了');
       expect(outcome(1, 'completed').text, '这一轮已完成');
       expect(outcome(1, 'error').text, '这一轮出错了');
+      expect(
+        outcome(
+          1,
+          'error',
+          error: const LlmFailure(message: 'private details', code: 'INVALID_REQUEST', status: 413),
+        ).text,
+        '出错了 · 请求太大，请缩短内容或减少附件后重试',
+      );
       expect(
         outcome(
           1,

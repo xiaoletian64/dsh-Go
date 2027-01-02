@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../desktop/platform.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/adaptive_layout_state.dart';
 import '../../state/android_features.dart';
 import '../../state/app_mode_state.dart';
 import '../../state/engine_settings_state.dart';
@@ -22,12 +23,15 @@ import '../../state/table_tint_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../engine_settings/namespace_copy.dart';
 import '../modes/mode_switch.dart';
+import '../plugins/native/composer_capsules.dart' show composerCapsuleModeProvider;
+import '../plugins/native/composer_shortcut.dart';
 import '../engine_settings/schema_form.dart';
 import '../shell/page_frame.dart';
 import '../shell/quick_panel.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/dsh_web_launcher.dart';
+import '../web/web_navigation.dart';
 import 'quick_panel_items_sheet.dart';
 import 'settings_widgets.dart';
 import 'slim_mode_section.dart';
@@ -56,6 +60,17 @@ class InterfacePage extends ConsumerWidget {
     final tableTint = ref.watch(tableTintProvider);
     final engine = ref.watch(engineSettingsProvider).value;
     final quickPanel = ref.watch(quickPanelProvider);
+    final capsuleModes = ref.watch(composerCapsuleModeProvider);
+    void setCapsuleMode(String mode, bool on) {
+      final next = ref.read(composerCapsuleModeProvider).toSet();
+      if (on) {
+        next.add(mode);
+      } else {
+        next.remove(mode);
+      }
+      unawaited(ref.read(composerCapsuleModeProvider.notifier).save(next.toList()));
+    }
+
     final startup = ref.watch(appModeProvider.select((s) => s.startup));
     final modes = ref.watch(slimModeProvider.select((s) => s.modes));
     final os = ref.watch(operatingSystemProvider);
@@ -66,7 +81,7 @@ class InterfacePage extends ConsumerWidget {
       title: l10n.hubSettingsInterface,
       children: [
         const SlimModeSection(),
-        // Nothing to choose with 伙伴 and 酒馆 both put away.
+        // Nothing to choose when only 工作 remains.
         if (modes.length > 1)
           SettingsSection(
             title: l10n.modeSheetTitle,
@@ -129,22 +144,112 @@ class InterfacePage extends ConsumerWidget {
             ),
             if (!desktop)
               SettingsSwitchTile(
+                spot: Spots.mobileWebEnterSends,
+                subtitle: l10n.hubMobileWebEnterSendsHint,
+                value: settings.mobileWebEnterSends,
+                onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setMobileWebEnterSends(v)),
+              ),
+            if (!desktop)
+              SettingsSwitchTile(
                 spot: Spots.webPhoneLayout,
                 subtitle: l10n.hubSettingsWebPhoneLayoutHint,
                 value: settings.webPhoneLayout,
                 onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setWebPhoneLayout(v)),
+              ),
+            if (hasSidebarWebView(os))
+              SettingsSwitchTile(
+                spot: Spots.sidebarBrowser,
+                subtitle: l10n.webSidebarBrowserHint,
+                value: settings.sidebarBrowser,
+                onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setSidebarBrowser(v)),
+              ),
+            if (os == 'android')
+              SettingsSwitchTile(
+                spot: Spots.webCompatibility,
+                subtitle: l10n.webCompatibilityHint,
+                value: settings.webHybridComposition,
+                onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setWebHybridComposition(v)),
               ),
           ],
         ),
         SettingsSection(
           title: l10n.hubSettingsChat,
           children: [
+            const ComposerShortcutTile(),
+            SettingsSwitchTile(
+              spot: Spots.compactColumns,
+              subtitle: l10n.hubCompactColumnsHint,
+              value: ref.watch(layoutPrefsProvider.select((s) => s.compactColumns)),
+              onChanged: (v) => unawaited(ref.read(layoutPrefsProvider.notifier).setCompactColumns(v)),
+            ),
+            SettingsSegmentTile<DetailPanelStart>(
+              spot: Spots.detailPanelStart,
+              subtitle: l10n.hubDetailPanelStartHint,
+              segments: [
+                PillSegment(DetailPanelStart.remember, l10n.hubPanelRemember),
+                PillSegment(DetailPanelStart.expanded, l10n.shellExpand),
+                PillSegment(DetailPanelStart.collapsed, l10n.commonCollapse),
+              ],
+              selected: ref.watch(layoutPrefsProvider.select((s) => s.panelStart)),
+              onChanged: (v) => unawaited(ref.read(layoutPrefsProvider.notifier).setPanelStart(v)),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.startNewChat,
+              subtitle: l10n.hubStartNewChatHint,
+              value: settings.startNewChat,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setStartNewChat(v)),
+            ),
+            SettingsSegmentTile<int>(
+              spot: Spots.foldAfterLines,
+              subtitle: l10n.chatFoldLongMessagesHint,
+              segments: [
+                for (final lines in SettingsController.foldLineOptions)
+                  PillSegment(lines, lines == 0 ? l10n.pluginsOffValue : l10n.pluginsLineCount(lines)),
+              ],
+              selected: settings.foldAfterLines,
+              onChanged: (lines) => unawaited(ref.read(settingsProvider.notifier).setFoldAfterLines(lines)),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.showMessageTimes,
+              subtitle: l10n.chatShowMessageTimesHint,
+              value: settings.showMessageTimes,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setShowMessageTimes(v)),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.queueDuringTurn,
+              subtitle: l10n.hubQueueDuringTurnHint,
+              value: settings.queueDuringTurn,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setQueueDuringTurn(v)),
+            ),
+            if (!desktop)
+              SettingsSwitchTile(
+                spot: Spots.chooseShareChat,
+                subtitle: l10n.shellChooseShareChatHint,
+                value: settings.chooseShareChat,
+                onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setChooseShareChat(v)),
+              ),
+            SettingsSwitchTile(
+              spot: Spots.hideReplyFork,
+              value: settings.hideReplyFork,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setHideReplyFork(v)),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.hideReplyRegenerate,
+              value: settings.hideReplyRegenerate,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setHideReplyRegenerate(v)),
+            ),
             SettingsSwitchTile(
               spot: Spots.hardwareEnterSends,
               title: desktop ? l10n.desktopEnterSends : null,
               subtitle: desktop ? l10n.desktopEnterSendsHint : l10n.hubHardwareEnterSendsHint,
               value: settings.hardwareEnterSends,
               onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setHardwareEnterSends(v)),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.translateOnExpand,
+              subtitle: l10n.chatTranslateOnExpandHint,
+              value: settings.translateOnExpand,
+              onChanged: (v) => unawaited(ref.read(settingsProvider.notifier).setTranslateOnExpand(v)),
             ),
           ],
         ),
@@ -165,17 +270,38 @@ class InterfacePage extends ConsumerWidget {
                       if (v) Feel.haptic(Haptic.on);
                     },
                   ),
-                  // A rotor motor plays none of the faint, quick beats: say why the row is off.
+                  SettingsSegmentTile<TouchStrength>(
+                    spot: Spots.feelTouchStrength,
+                    subtitle: l10n.feelTouchStrengthHint,
+                    segments: [
+                      PillSegment(TouchStrength.light, l10n.feelTouchLight),
+                      PillSegment(TouchStrength.standard, l10n.feelTouchStandard),
+                      PillSegment(TouchStrength.strong, l10n.feelTouchStrong),
+                    ],
+                    selected: feel.touchStrength,
+                    onChanged: feel.haptics
+                        ? (value) => unawaited(Feel.set(feel.copyWith(touchStrength: value)))
+                        : null,
+                    onReselect: (_) => Feel.tap(),
+                  ),
                   ValueListenableBuilder<bool>(
                     valueListenable: Feel.fineMotor,
                     builder: (context, fine, _) => SettingsSwitchTile(
                       spot: Spots.feelStreamHaptics,
                       subtitle: fine ? l10n.feelStreamHapticsHint : l10n.feelStreamHapticsCoarse,
-                      value: feel.haptics && feel.streamHaptics && fine,
-                      onChanged: feel.haptics && fine
-                          ? (v) => unawaited(Feel.set(feel.copyWith(streamHaptics: v)))
+                      value: feel.haptics && feel.streamEnabled(fine),
+                      onChanged: feel.haptics
+                          ? (v) => unawaited(
+                              Feel.set(fine ? feel.copyWith(streamHaptics: v) : feel.copyWith(coarseStreamHaptics: v)),
+                            )
                           : null,
                     ),
+                  ),
+                  SettingsSwitchTile(
+                    spot: Spots.feelLaunchHaptics,
+                    subtitle: l10n.feelLaunchHapticsHint,
+                    value: feel.haptics && feel.launchHaptics,
+                    onChanged: feel.haptics ? (v) => unawaited(Feel.set(feel.copyWith(launchHaptics: v))) : null,
                   ),
                 ],
                 // HarmonyOS and Linux desktop have no player for them yet.
@@ -227,6 +353,42 @@ class InterfacePage extends ConsumerWidget {
               ),
             ],
           ),
+        if (!desktop)
+          SettingsSection(
+            title: l10n.shellChatList,
+            children: [
+              SettingsSwitchTile(
+                key: const ValueKey('drawer-features-button'),
+                spot: Spots.drawerFeaturesButton,
+                subtitle: l10n.hubDrawerFeaturesButtonHint,
+                value: quickPanel.showFeaturesButton,
+                onChanged: (v) => unawaited(ref.read(quickPanelProvider.notifier).setShowFeaturesButton(v)),
+              ),
+              SettingsSwitchTile(
+                spot: Spots.drawerSmallGroupIcons,
+                subtitle: l10n.hubDrawerSmallGroupIconsHint,
+                value: quickPanel.smallGroupIcons,
+                onChanged: (v) => unawaited(ref.read(quickPanelProvider.notifier).setSmallGroupIcons(v)),
+              ),
+            ],
+          ),
+        SettingsSection(
+          title: l10n.plugslotsSurfaceComposerActions,
+          children: [
+            SettingsSwitchTile(
+              spot: Spots.recentPluginCapsules,
+              subtitle: l10n.hubRecentPluginCapsulesHint,
+              value: capsuleModes.contains('recent'),
+              onChanged: (v) => setCapsuleMode('recent', v),
+            ),
+            SettingsSwitchTile(
+              spot: Spots.equalWidthCapsules,
+              subtitle: l10n.chatEqualWidthCapsulesHint,
+              value: capsuleModes.contains('equalWidth'),
+              onChanged: (v) => setCapsuleMode('equalWidth', v),
+            ),
+          ],
+        ),
         SettingsSection(
           title: l10n.hubTableTint,
           spot: Spots.tableTint,

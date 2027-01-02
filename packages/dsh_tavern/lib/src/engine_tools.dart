@@ -1143,7 +1143,7 @@ int _sealOrdinaryToolPreparation(TavernEngine engine, _Turn turn) {
             ? engine._store.groupInitialState(chat.id)
             : engine._stateFromNode(chat.id, sourceNode, chat: chat);
         final source =
-            sourceState['chatJsonlSourceFile'] ?? _map(_map(chat.metadata['dshgo'])['chatJsonl'])['rootFile'];
+            sourceState['chatJsonlSourceFile'] ?? _readMap(_readMap(chat.metadata['dshgo'])['chatJsonl'])['rootFile'];
         return _ToolPreparationSnapshot(
           metadata,
           source is String ? source : null,

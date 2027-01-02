@@ -195,6 +195,7 @@ class _Frame extends PhoneOperatorScreen {
               line.trimLeft().startsWith('…另有 ') ||
               line.startsWith('提示：部分窗口或元素读不到') ||
               line.startsWith('提示：页面元素太多') ||
+              line.startsWith('提示：读屏被截断') ||
               line.startsWith('（本次已读取的元素中另有 ') ||
               line == '（控件树扫描未完整结束；未读取的节点数量未知）',
         );

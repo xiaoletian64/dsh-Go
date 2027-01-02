@@ -52,7 +52,7 @@ abstract final class AppShape {
   /// 带细线的连续圆角。
   static SquircleBorder outlined(Color color, {double radius = md, double width = 1}) => SquircleBorder(
     borderRadius: BorderRadius.all(Radius.circular(radius)),
-    side: BorderSide(color: color, width: width),
+    side: width == 0 ? BorderSide.none : BorderSide(color: color, width: width),
   );
 }
 

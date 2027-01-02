@@ -11,6 +11,17 @@ import io.github.ccch1mneyyy.dsh_app.pet.Side
 import io.github.ccch1mneyyy.dsh_app.pet.SafeArea
 
 class OverlayModelTest {
+    @Test fun statusReturningDuringFadeCancelsThePendingReplacement() {
+        assertEquals(LineChange.ROLL, lineChange("reading", "reading", "waiting", true))
+        // Waiting is queued, but reading is still on the screen.
+        assertEquals(LineChange.SET, lineChange("waiting", "reading", "reading", true))
+        assertEquals(LineChange.SET, lineChange("waiting", "reading", "stopped", true))
+        assertEquals(LineChange.SET, lineChange("waiting", "reading", "waiting", true))
+        assertEquals(LineChange.KEEP, lineChange("waiting", "waiting", "waiting", true))
+        assertEquals(LineChange.SET, lineChange("waiting", "waiting", "waiting", false))
+        assertEquals(LineChange.SET, lineChange(null, "", "reading", true))
+    }
+
     // The core's own formats (values-zh/i18n_strings.xml, values/i18n_strings.xml).
     private val zh = StatusLines("免确认 · %1\$s", "DSH 正在操作 · %1\$s")
     private val en = StatusLines("No approval needed · %1\$s", "DSH is acting · %1\$s")
@@ -105,12 +116,36 @@ class OverlayModelTest {
 
     // ---- 后台屏小窗 ---------------------------------------------------------------------------------
 
+    @Test fun aPinchUsesTheInitialSpanAndStaysInsideThePictureRoom() {
+        val pinch = ScreenWindow.Pinch(startWidth = 116, startSpan = 80f)
+        fun at(span: Float): Int {
+            pinch.move(span)
+            return ScreenWindow.fitWidth(pinch.width, ScreenWindow.MIN_DP, 320, 560, 2f)
+        }
+        assertEquals(145, at(100f))
+        assertEquals(203, at(140f))
+        assertEquals(280, at(240f))
+        assertEquals(ScreenWindow.MIN_DP, at(20f))
+        assertEquals(pinch.startWidth, at(80f))
+        // Landscape and rotation can change which edge sets the limit.
+        assertEquals(230, ScreenWindow.fitWidth(275, 96, 230, 560, 0.75f))
+        assertEquals(96, ScreenWindow.fitWidth(275, 96, 320, 100, 2f))
+    }
+
+    @Test fun aWideLandscapeFrameUsesItsOwnAspectAfterRotation() {
+        val landscape = 1280f / 2772f
+        assertEquals(128, ScreenWindow.viewHeight(277, landscape, 700))
+        assertEquals(120, ScreenWindow.viewHeight(240, 0.5f, 700))
+        assertEquals(277, ScreenWindow.fitWidth(277, 96, 320, 180, landscape))
+        assertEquals(277, ScreenWindow.viewHeight(128, 1f / landscape, 700))
+    }
+
     @Test fun theScreenWindowFollowsTheBackgroundScreensShape() {
         assertEquals(240, ScreenWindow.viewHeight(120, 2f, 1000))
         // Unknown or nonsense shapes fall back to a 9 : 20 phone.
         assertEquals((120 * 20f / 9f).roundToInt(), ScreenWindow.viewHeight(120, Float.NaN, 1000))
         assertEquals((120 * 20f / 9f).roundToInt(), ScreenWindow.viewHeight(120, 10f, 1000))
-        // Never taller than the room, never flatter than half its width.
+        // Keep a usable viewport when the remaining room is smaller than the controls.
         assertEquals(200, ScreenWindow.viewHeight(120, 2.2f, 200))
         assertEquals(60, ScreenWindow.viewHeight(120, 2.2f, 10))
         assertTrue(ScreenWindow.LARGE_DP > ScreenWindow.SMALL_DP)

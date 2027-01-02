@@ -4,6 +4,7 @@
 // `flutter test --update-goldens test/plugins/plugins_golden_test.dart`.
 
 import 'package:dsh_app/ui/plugins/market_tab.dart';
+import 'package:dsh_app/ui/plugins/plugin_detail_sheet.dart';
 import 'package:dsh_app/ui/plugins/plugin_widgets.dart';
 import 'package:dsh_app/ui/plugins/plugins_screen.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -19,11 +20,15 @@ void main() {
 
   setUpAll(loadTestFonts);
   setUp(() {
+    pluginDetailClock = () => DateTime(2026, 12, 1);
     carrier = FakePluginCarrier();
     client = DshClient.withCarrier(carrier);
     carrier.handlers['pluginManager/listBundles'] = (_) => sampleBundles;
   });
-  tearDown(() => client.close());
+  tearDown(() {
+    pluginDetailClock = DateTime.now;
+    return client.close();
+  });
 
   Future<void> pump(WidgetTester tester, PluginsTab tab, Brightness brightness) async {
     usePhoneView(tester);

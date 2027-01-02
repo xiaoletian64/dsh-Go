@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="self_update_confirm_title">¿Instalar esta actualización de DSH Go?</string>
-    <string name="self_update_confirm">Canal: %1$s (UID %2$d)\nVersión: %3$s (%4$d)\nSHA-256: %5$s\n\nPermite solo esta actualización verificada de DSH Go. La app se cerrará y las tareas en curso pueden interrumpirse. Se conservan tus datos. Siguen aplicándose las políticas de firma y seguridad del sistema; el sistema aún puede rechazar la instalación.</string>
-    <string name="self_update_allow_once">Instalar actualización</string>
-    <string name="self_update_wait_title">¿Finalizar la espera de instalación?</string>
-    <string name="self_update_wait_confirm">La solicitud anterior podría seguir ejecutándose en el instalador del sistema. Borrar este registro local no la cancela. Verifica primero que no haya ninguna instalación en curso. Borrar este registro no instala ni reintenta nada.</string>
-    <string name="self_update_wait_end">Borrar registro de espera</string>
-    <string name="phone_shell_confirm">Ejecutar un comando del sistema Android (%1$s, UID %2$s). Puede modificar ajustes del sistema o datos de apps. No aplican las exenciones de confirmación de pantalla. Permitir solo este comando:\n\n%3$s</string>
+    <string name="self_update_confirm_title">¿Instalar esta actualización?</string>
+    <string name="self_update_confirm">DSH Go se cerrará y las tareas en curso podrían interrumpirse. Tus chats y ajustes se conservan.</string>
+    <string name="self_update_confirm_detail">%3$s (%4$d) · %1$s · UID %2$d\nSHA-256 %5$s</string>
+    <string name="self_update_allow_once">Instalar</string>
+    <string name="self_update_wait_title">¿Dejar de esperar el resultado?</string>
+    <string name="self_update_wait_confirm">Comprueba que el sistema no siga instalando. Solo se borra la espera, no se cancela la instalación.</string>
+    <string name="self_update_wait_end">Dejar de esperar</string>
+    <string name="phone_shell_confirm">¿Ejecutar este comando del sistema Android (%1$s, UID %2$s)? Puede cambiar ajustes del sistema o datos de apps.\n\n%3$s</string>
     <string name="background_shizuku_missing">No se detectó ninguna interfaz Shizuku / Sui disponible</string>
     <string name="background_sui_stopped">La interfaz Sui no está disponible en este momento</string>
     <string name="background_sui_permission">Permiso de Sui no concedido</string>
@@ -61,7 +62,7 @@
     <string name="overlay_continue">Continuar</string>
     <string name="overlay_public_approval">DSH necesita aprobación</string>
     <string name="overlay_channel">Aprobación de control del teléfono</string>
-    <string name="overlay_channel_description">Permitir una vez, este turno o cancelar las acciones de DSH en el teléfono</string>
+    <string name="overlay_channel_description">Pide permiso antes de que DSH actúe en el teléfono</string>
     <string name="overlay_stopped">Detenido</string>
     <string name="overlay_paused">En pausa · Toca Continuar para reanudar</string>
     <string name="overlay_pause">Pausar</string>
@@ -123,6 +124,7 @@
     <string name="pet_label">Mascota</string>
     <string name="pet_open_channel">Abrir desde mascota</string>
     <string name="pet_tap_open">Toca para abrir</string>
+    <string name="pet_open_blocked">Permite que DSH Go muestre ventanas en segundo plano o notificaciones.</string>
     <string name="pet_probe_title">Corregir inicio de sesión</string>
     <string name="pet_probe_done">Listo</string>
     <string name="pet_probe_public">Turno finalizado</string>
@@ -139,17 +141,21 @@
     <string name="pet_companion_answer">Respóndele</string>
     <string name="pet_companion_typing">Está escribiendo</string>
     <string name="pet_companion_room">Ir a su sala</string>
+    <string name="pet_companion_to_work">Cambiar al modo de trabajo</string>
+    <string name="pet_companion_to_room">Cambiar al modo de habitación</string>
     <string name="pet_companion_unwatch">Dejar de ver la pantalla</string>
     <string name="pet_companion_watch">Ver la pantalla conmigo</string>
     <string name="pet_companion_tuck">Apartar al borde</string>
     <string name="pet_companion_hide">Ocultar una hora</string>
     <string name="pet_wheel_talk">Hablar</string>
     <string name="pet_wheel_room">Su sala</string>
+    <string name="pet_wheel_to_work">Trabajo</string>
+    <string name="pet_wheel_to_room">Habitación</string>
     <string name="pet_wheel_unwatch">No mirar</string>
     <string name="pet_wheel_watch">Mirar</string>
     <string name="pet_wheel_tuck">Al borde</string>
     <string name="pet_wheel_hide">Ocultar 1 h</string>
-    <string name="pet_companion_unwatched">Dejó de ver la pantalla. Mantenla pulsada y elige “Ver la pantalla conmigo” para reactivarlo.</string>
+    <string name="pet_companion_unwatched">Dejó de ver la pantalla. Para reanudar, mantenla pulsada y elige “Ver la pantalla conmigo” en el modo de habitación.</string>
     <string name="pet_companion_hidden">Volverá en una hora</string>
     <string name="pet_companion_task_done">Esa tarea ya terminó. ¿Quieres echarle un vistazo?</string>
     <string name="pet_companion_task_error">Esa tarea tuvo un problema. ¿Lo revisamos juntos?</string>
@@ -165,6 +171,7 @@
     <string name="pet_ask_send">Enviar</string>
     <string name="pet_ask_hold_to_talk">Mantén para hablar</string>
     <string name="pet_ask_sending">Enviando</string>
+    <string name="pet_ask_open_draft">Envío sin confirmar. Toca para abrir el borrador en un chat nuevo.</string>
     <string name="pet_ask_failed">No enviado</string>
     <string name="pet_ask_listening">Escuchando. Suelta para terminar</string>
     <string name="pet_ask_transcribing">Transcribiendo</string>
@@ -307,7 +314,6 @@
     <string name="service_stop_phone">Detener control</string>
     <string name="service_stop">Detener motor</string>
     <string name="service_package_checksum_failed">Error al verificar el entorno (SHA-256 no coincide). Reinstala la app</string>
-    <string name="service_storage_insufficient">Almacenamiento insuficiente: se necesitan unos %1$s MB y hay %2$s MB libres</string>
     <string name="voice_call_channel">Llamada de voz</string>
     <string name="voice_call_channel_description">Notificación persistente durante una llamada de voz en segundo plano</string>
     <string name="voice_call_title">Llamada de voz</string>

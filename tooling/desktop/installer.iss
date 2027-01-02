@@ -67,21 +67,27 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 zh.TaskDesktopIcon=创建桌面快捷方式
 zh.TaskAutoStart=开机自动启动并最小化到托盘
 zh.LaunchApp=立即启动 DSH Go
+zh.UpdateWaitFailed=DSH Go 尚未完全退出，更新已暂停。请退出 DSH Go 后重新运行安装程序。
 en.TaskDesktopIcon=Create a desktop shortcut
 en.TaskAutoStart=Start automatically minimized to system tray
 en.LaunchApp=Launch DSH Go now
+en.UpdateWaitFailed=DSH Go may still be running. The update stopped before replacing any files. Quit DSH Go and run the installer again.
 ja.TaskDesktopIcon=デスクトップにショートカットを作成
 ja.TaskAutoStart=Windows 起動時にトレイへ最小化して自動起動
 ja.LaunchApp=今すぐ DSH Go を起動
+ja.UpdateWaitFailed=DSH Go がまだ実行中の可能性があるため、更新を中止しました。DSH Go を終了してから、インストーラーを再実行してください。
 ko.TaskDesktopIcon=바탕 화면에 바로 가기 만들기
 ko.TaskAutoStart=Windows 시작 시 트레이로 최소화하여 자동 실행
 ko.LaunchApp=지금 DSH Go 실행
+ko.UpdateWaitFailed=DSH Go가 아직 실행 중일 수 있어 업데이트를 중단했습니다. DSH Go를 종료한 후 설치 프로그램을 다시 실행하세요.
 ru.TaskDesktopIcon=Создать ярлык на рабочем столе
 ru.TaskAutoStart=Запускать автоматически свёрнутым в трей
 ru.LaunchApp=Запустить DSH Go сейчас
+ru.UpdateWaitFailed=Возможно, DSH Go ещё запущен. Обновление остановлено. Закройте DSH Go и снова запустите установщик.
 es.TaskDesktopIcon=Crear un acceso directo en el escritorio
 es.TaskAutoStart=Iniciar automáticamente minimizado en la bandeja
 es.LaunchApp=Iniciar DSH Go ahora
+es.UpdateWaitFailed=Es posible que DSH Go siga en ejecución. Se detuvo la actualización. Cierra DSH Go y vuelve a ejecutar el instalador.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -119,22 +125,33 @@ end;
 
 function InitializeSetup: Boolean;
 var
-  WaitPidStr: String;
-  WaitPid: Longint;
+  WaitPid, OpenError: Longint;
   ProcHandle: THandle;
+  WaitStatus: DWORD;
 begin
   Result := True;
-  WaitPidStr := ExpandConstant('{param:waitpid|0}');
-  WaitPid := StrToIntDef(WaitPidStr, 0);
-  if WaitPid > 0 then
+  WaitPid := StrToIntDef(ExpandConstant('{param:waitpid|0}'), 0);
+  if WaitPid <= 0 then Exit;
+
+  ProcHandle := OpenProcess(SYNCHRONIZE, False, WaitPid);
+  if ProcHandle = 0 then
   begin
-    ProcHandle := OpenProcess(SYNCHRONIZE, False, WaitPid);
-    if ProcHandle <> 0 then
-    begin
-      WaitForSingleObject(ProcHandle, 8000);
-      CloseHandle(ProcHandle);
-    end;
+    OpenError := DLLGetLastError;
+    if OpenError = 87 then Exit;  // ERROR_INVALID_PARAMETER for a PID that has exited
+    Log('Cannot check the previous DSH Go process: ' + IntToStr(OpenError));
+  end
+  else
+  begin
+    WaitStatus := WaitForSingleObject(ProcHandle, 30000);
+    CloseHandle(ProcHandle);
+    if WaitStatus = 0 then Exit;  // WAIT_OBJECT_0
+    Log('Previous DSH Go process did not exit, wait status: ' + IntToStr(WaitStatus));
   end;
+
+  // Stop before PrepareToInstall touches the bundled host or writes files.
+  // This failure must be visible even for the app's /SUPPRESSMSGBOXES update.
+  Result := False;
+  MsgBox(CustomMessage('UpdateWaitFailed'), mbError, MB_OK);
 end;
 
 function QuotePs(const Value: String): String;

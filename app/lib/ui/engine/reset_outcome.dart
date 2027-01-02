@@ -14,8 +14,8 @@ import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/sessions_state.dart';
-import '../common/app_dialog.dart';
 import '../common/brief_notice.dart';
+import '../common/confirm_dialog.dart';
 import '../phone/phone_widgets.dart';
 
 /// What the last process knew about the reset it asked for.
@@ -89,18 +89,14 @@ Future<void> showResetOutcome(BuildContext context, RuntimeResetFailure failure)
     RuntimeResetCommitState.notCommitted => (l10n.harmonyResetNotCommittedTitle, l10n.harmonyResetNotCommittedBody),
   };
   final container = ProviderScope.containerOf(context, listen: false);
-  final again = await showAppDialog<bool>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonLater)),
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.harmonyReopenApp)),
-      ],
-    ),
+  final again = await showConfirm(
+    context,
+    title: title,
+    body: body,
+    cancel: l10n.commonLater,
+    action: l10n.harmonyReopenApp,
   );
-  if (again == true) await _reopen(container, messenger, l10n.engineReopenFailed);
+  if (again) await _reopen(container, messenger, l10n.engineReopenFailed);
 }
 
 /// The engine page while a committed reset waits for the app to reopen.

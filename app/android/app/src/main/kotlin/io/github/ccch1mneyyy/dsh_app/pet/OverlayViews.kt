@@ -13,22 +13,24 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.TextUtils
+import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * The bubble: one line, 「标题 · 做完了」; under it 问一句's reply (its first two lines), or a request
+ * The bubble: one line, 「标题 · 做完了」; under it 问一句's scrollable preview, or a request
  * with its answers (docs/design/pets.md §2.7). Nothing else from a conversation ever shows here.
  * The resident companion's bubble is what she says, read whole: up to [COMPANION_LINES] lines,
  * the rest in her chat a tap away.
  */
 @SuppressLint("ViewConstructor")
-internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(context) {
+internal class BubbleView(context: Context, onDismiss: () -> Unit, onTap: () -> Unit) : LinearLayout(context) {
     private val palette = OverlayPalette.of(context)
     private val bg = BubbleBackground(
         palette,
@@ -50,7 +52,48 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
     private var companion = false
 
     /** The reply's first lines, or what a request asks: under the line. */
-    private val detail = TextView(context).apply {
+    private val detail = object : TextView(context) {
+        var reply = false
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var swiping = false
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (!reply) return super.onTouchEvent(event)
+            val dx = downX - event.rawX
+            val dy = kotlin.math.abs(downY - event.rawY)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    swiping = true
+                }
+                // Once scrolling, a diagonal finish must not dismiss the reply.
+                MotionEvent.ACTION_MOVE -> if (dy > slop && dy > dx) swiping = false
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> swiping = false
+            }
+            val handled = super.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP && swiping && dx > dy &&
+                dx > maxOf(slop * 2, width / 4)
+            ) onDismiss()
+            return handled
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            if (reply) {
+                info.isDismissable = true
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS)
+            }
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+            if (!reply || action != AccessibilityNodeInfo.ACTION_DISMISS) return super.performAccessibilityAction(action, arguments)
+            onDismiss()
+            return true
+        }
+    }.apply {
         textSize = 13f
         setTextColor(palette.ink)
         setLineSpacing(0f, 1.15f)
@@ -83,7 +126,11 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
     /** The room round the card for its shadow, on every side: the window is this much larger. */
     val shadePx: Int get() = bg.shade.toInt()
 
+    var bound: PetBubble? = null
+        private set
+
     fun bind(b: PetBubble) {
+        bound = b
         val hers = b.kind == "companion"
         if (hers != companion) {
             companion = hers
@@ -95,13 +142,23 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
             padV = context.dp(if (hers) 10f else 8f)
             setTail(bg.tailAt.toInt(), bg.tail ?: Tail.DOWN)
         }
-        text.text = b.line
+        val preview = b.canReply && b.detail != null
+        val heading = if (preview) "${AppStrings.get(context, R.string.pet_open_chat)} · ${b.line}" else b.line
+        text.text = heading
         val more = b.ask?.text ?: b.detail
         detail.text = more
         detail.maxLines = if (b.ask != null) ASK_LINES else DETAIL_LINES
+        detail.reply = preview
+        if (preview) {
+            // Consume taps on the text so scrolling a reply never opens the host app.
+            detail.ellipsize = null
+            detail.movementMethod = ScrollingMovementMethod.getInstance()
+            detail.isVerticalScrollBarEnabled = true
+            detail.isClickable = true
+        }
         detail.visibility = if (more == null) GONE else VISIBLE
-        wide = b.ask != null
-        contentDescription = listOfNotNull(b.line, more).joinToString("\n")
+        wide = b.ask != null || preview
+        contentDescription = listOfNotNull(heading, more).joinToString("\n")
     }
 
     /** After [measureCard]: the request's text shows whole, nothing cut off at its last line. */
@@ -126,14 +183,16 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
         val row = if (pair) LinearLayout(context).apply { orientation = HORIZONTAL }.also { actions.addView(it) } else actions
         for ((i, a) in list.withIndex()) {
             val primary = a.kind == BubbleAction.Kind.ALLOW
+            val opens = a.kind == BubbleAction.Kind.OPEN || a.kind == BubbleAction.Kind.REPLY
             val label = when (a.kind) {
                 // The notification's own words: one grant, this call only.
                 BubbleAction.Kind.ALLOW -> AppStrings.get(context, R.string.notify_allow_once)
                 BubbleAction.Kind.REJECT -> AppStrings.get(context, R.string.notify_decline)
                 BubbleAction.Kind.CHOOSE -> a.choice.orEmpty()
+                BubbleAction.Kind.REPLY -> AppStrings.get(context, R.string.pet_ask)
                 BubbleAction.Kind.OPEN -> AppStrings.get(context, if (kind == PetAsk.QUESTION) R.string.pet_go_answer else R.string.pet_go_review)
             }
-            val b = (if (a.kind == BubbleAction.Kind.OPEN) TextView(context) else GuardedButton(context, armedAt)).apply {
+            val b = (if (opens) TextView(context) else GuardedButton(context, armedAt)).apply {
                 text = label
                 textSize = 14f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -143,11 +202,11 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
                 ellipsize = if (a.kind == BubbleAction.Kind.CHOOSE) null else TextUtils.TruncateAt.END
                 minHeight = context.dp(40f)
                 setPadding(context.dp(12f), 0, context.dp(12f), 0)
-                setTextColor(if (primary) palette.onAccent else if (a.kind == BubbleAction.Kind.OPEN) palette.onTonal else palette.ink)
+                setTextColor(if (primary) palette.onAccent else if (opens) palette.onTonal else palette.ink)
                 background = GradientDrawable().apply {
                     cornerRadius = context.dp(12f).toFloat()
-                    setColor(if (primary) palette.accent else if (a.kind == BubbleAction.Kind.OPEN) palette.tonal else palette.fill)
-                    if (!primary && a.kind != BubbleAction.Kind.OPEN) setStroke(context.dp(1f).coerceAtLeast(1), palette.stroke)
+                    setColor(if (primary) palette.accent else if (opens) palette.tonal else palette.fill)
+                    if (!primary && !opens) setStroke(context.dp(1f).coerceAtLeast(1), palette.stroke)
                 }
                 isClickable = true
                 isFocusable = true
@@ -224,8 +283,8 @@ internal class BubbleView(context: Context, onTap: () -> Unit) : LinearLayout(co
         /** Her words: this many lines in the bubble, all of them in her chat. */
         const val COMPANION_LINES = 8
 
-        /** 问一句's reply: its first two lines. */
-        private const val DETAIL_LINES = 2
+        /** Keep room over the pet to scroll a longer Quick ask answer. */
+        private const val DETAIL_LINES = 6
 
         /** A request: up to four lines, and answered only when it fits them whole. */
         private const val ASK_LINES = 4

@@ -43,9 +43,10 @@ class _CompanionScreenRowState extends State<CompanionScreenRow> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return ValueListenableBuilder<Map<String, Object?>>(
-      valueListenable: widget.screen.state,
-      builder: (context, state, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.screen.state, widget.screen.captureIssue]),
+      builder: (context, _) {
+        final state = widget.screen.state.value;
         final mutedUntil = companionScreenMutedUntil(state);
         final String status;
         if (state['enabled'] != true) {
@@ -54,15 +55,47 @@ class _CompanionScreenRowState extends State<CompanionScreenRow> {
           status = l10n.companionScreenStatusAway;
         } else if (mutedUntil != null) {
           status = l10n.companionScreenMuted(companionClockText(mutedUntil));
-        } else if (state['accessibility'] != true && state['projection_active'] != true) {
+        } else if (state['accessibility'] != true &&
+            (state['projection_active'] != true || state['usage_access'] == false)) {
           status = l10n.companionScreenStatusBlind;
+        } else if (state['resident_active'] == false) {
+          status = l10n.companionScreenNotStarted;
         } else {
-          status = l10n.companionScreenStatusWatching(switch (state['frequency']) {
+          final watching = l10n.companionScreenStatusWatching(switch (state['frequency']) {
+            'silent' => l10n.companionScreenSilent,
             'quiet' => l10n.companionScreenQuiet,
             'chatty' => l10n.companionScreenChatty,
             'live' => l10n.companionScreenLive,
             _ => l10n.companionScreenNormal,
           });
+          // Android keeps the last reason until a line is shown. It does
+          // not describe the current model or permission state.
+          final last = switch (state['last_silent_reason']) {
+            'no_model' => l10n.companionScreenLastNoModel,
+            'quota' => l10n.companionScreenLastQuota,
+            'request_failed' => l10n.companionScreenLastRequestFailed,
+            'permission_required' => l10n.companionScreenLastPermission,
+            _ => null,
+          };
+          final observed = state['last_observed_at_ms'];
+          final lines = [watching];
+          if (observed is int && observed > 0) {
+            final at = DateTime.fromMillisecondsSinceEpoch(observed);
+            final date = MaterialLocalizations.of(context).formatShortDate(at);
+            lines.add(l10n.companionScreenLastRead('$date ${companionClockText(at)}'));
+          }
+          final skipped = switch (widget.screen.captureIssue.value) {
+            'protected' => l10n.companionScreenLastProtected,
+            'phone_busy' => l10n.companionScreenLastPhoneBusy,
+            'ocr_unavailable' => l10n.companionScreenLastOcr,
+            _ => null,
+          };
+          if (skipped != null) {
+            lines.add(skipped);
+          } else if (last != null && state['frequency'] != 'silent') {
+            lines.add(last);
+          }
+          status = lines.join('\n');
         }
         return SettingsTile(
           tinted: false,

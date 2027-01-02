@@ -341,6 +341,80 @@ void main() {
       }
     });
 
+    testWidgets('unchanged script catalogs do not resubmit megabytes to the same canvas', (tester) async {
+      final previousWeb = WebViewPlatform.instance;
+      final previousIslands = IslandPlatform.instance;
+      final web = FakeWebViewPlatform();
+      WebViewPlatform.instance = web;
+      IslandPlatform.instance = FakeIslandPlatform();
+      addTearDown(() {
+        WebViewPlatform.instance = previousWeb ?? _UnavailableWebViewPlatform();
+        IslandPlatform.instance = previousIslands;
+      });
+      SharedPreferences.setMockInitialValues({});
+      final tavern = PreviewTavern(tick: Duration.zero);
+      final calls = TavernCanvasCalls(tavern.scripts, chatId: 'chat-1', characterId: () => null);
+      final stream = ValueNotifier<(String, String)?>(null);
+      final catalogs = StreamController<TavernChatScripts>();
+      addTearDown(catalogs.close);
+      addTearDown(stream.dispose);
+      addTearDown(calls.close);
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: TavernCanvasView(entries: const [], streaming: stream, onMenu: (_) {}, calls: calls),
+          ),
+          overrides: [
+            tavernProvider.overrideWith((_) => tavern),
+            tavernSettingsProvider.overrideWith(() => _FixedSettings(const TavernSettings(loaded: true))),
+            tavernSPresetRuntimeProvider.overrideWith((_) async => ''),
+            tavernCanvasLibrariesProvider.overrideWith((_) async => const []),
+            tavernChatScriptsProvider(('chat-1', null)).overrideWith((_) => catalogs.stream),
+          ],
+        ),
+      );
+      final code = 'x' * (5 * 1024 * 1024);
+      Future<void> publish(String name) async {
+        catalogs.add(
+          TavernChatScripts(
+            chatId: 'chat-1',
+            characterId: null,
+            scripts: [
+              TavernRunnableScript(
+                owner: const TavernScriptOwner(kind: TavernScriptOwnerKind.global, scriptId: 'one'),
+                name: name,
+                content: code,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await publish('first');
+      final controller = web.controller;
+      controller.results = (_) => true;
+      controller.post('DshTavern', jsonEncode({'type': 'ready', 'page': 1}));
+      await tester.pumpAndSettle();
+      final pushes = controller.scripts.where((s) => s.contains('dsh.setScripts('));
+      expect(pushes.length, 1);
+      await publish('first');
+      expect(pushes.length, 1);
+      await publish('renamed');
+      expect(pushes.length, 2);
+      expect(pushes.last.contains('renamed'), isTrue);
+
+      // A real WebView reload keeps the same document number. Its fresh
+      // JavaScript context still needs the last catalog before the story.
+      controller.post('DshTavern', jsonEncode({'type': 'ready', 'page': 1}));
+      await tester.pumpAndSettle();
+      expect(pushes.length, 3);
+      expect(pushes.last.contains('renamed'), isTrue);
+      await publish('renamed');
+      expect(pushes.length, 3);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('noScripts defers pause while initial render is in flight', (tester) async {
       final previousWeb = WebViewPlatform.instance;
       final previousIslands = IslandPlatform.instance;

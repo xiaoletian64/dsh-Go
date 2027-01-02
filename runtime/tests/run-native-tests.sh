@@ -23,8 +23,6 @@ done
 NODE_VERSION="${NODE_VERSION:-$(sed -nE 's/^NODE_VERSION="\$\{NODE_VERSION:-(.+)\}"$/\1/p' "$RUNTIME/build-runtime.sh")}"
 NODE="$RUNTIME/.cache/host-node/node-v$NODE_VERSION-linux-x64/bin/node"
 [[ -x "$NODE" ]] || NODE="$(command -v node)"
-# Several CI runners can share one machine: take a free port unless one was given.
-[[ -n "$PORT" ]] || PORT="$("$NODE" -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/dsh-native-test.XXXXXX")"
 DSH_PID=""
 stop_dsh() {
@@ -59,45 +57,67 @@ cat > "$TMP/voice.patch.yml" <<YML
       name: $HERE/fixtures/native-voice/index.js
 YML
 
-boot() {  # boot <label> <patch files...>; sets TOKEN
-  local label="$1"; shift
+run_case() { # run_case <label> <port> <script> <extra_arg_or_empty> <patch files...>
+  local label="$1" port="$2" script="$3" extra="$4"; shift 4
   local -a patches=()
   for p in "$@"; do patches+=(--patch "$p"); done
-  rm -rf "$TMP/home"; mkdir -p "$TMP/home/.dsh"
-  LOG="$TMP/dsh-web-$label.log"
-  : > "$LOG"  # exists before the first poll; the background redirect may not have created it yet
-  env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" HOME="$TMP/home" DSH_HOME="$TMP/home/.dsh" LANG=C.UTF-8 \
+  local home="$TMP/home-$label" log="$TMP/dsh-web-$label.log" pid="" token="" rc=0
+  mkdir -p "$home/.dsh"
+  : > "$log"
+  stop_local() {
+    if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=""; fi
+  }
+  env -i PATH="$(dirname "$NODE"):/usr/bin:/bin" HOME="$home" DSH_HOME="$home/.dsh" LANG=C.UTF-8 \
     DEEPSEEK_API_KEY=sk-dsh-app-native-test-not-a-real-key UV_USE_IO_URING=0 \
     "$NODE" "$PREFIX/node_modules/@deepseek-ai/dsh/lib/bin.js" web "${patches[@]}" \
-    --host 127.0.0.1 --port "$PORT" --no-open > "$LOG" 2>&1 &
-  DSH_PID=$!
-  TOKEN=""
+    --host 127.0.0.1 --port "$port" --no-open > "$log" 2>&1 &
+  pid=$!
+  DSH_PID="$pid"
   for _ in $(seq 1 240); do
-    TOKEN="$(sed -n 's#^dsh web: http://127\.0\.0\.1:[0-9]*/?token=\([A-Za-z0-9_-]*\).*#\1#p' "$LOG" | head -1)"
-    [[ -n "$TOKEN" ]] && break
-    kill -0 "$DSH_PID" 2>/dev/null || break
+    token="$(sed -n 's#^dsh web: http://127\.0\.0\.1:[0-9]*/?token=\([A-Za-z0-9_-]*\).*#\1#p' "$log" | head -1)"
+    [[ -n "$token" ]] && break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.5
   done
-  if [[ -z "$TOKEN" ]]; then echo "dsh web ($label) did not start:" >&2; tail -40 "$LOG" >&2; exit 1; fi
+  if [[ -z "$token" ]]; then
+    echo "dsh web ($label) did not start:" >&2
+    tail -40 "$log" >&2
+    stop_local
+    DSH_PID=""
+    return 1
+  fi
+  # Port 0 lets dsh web pick one; probed beforehand, it could be taken before dsh web binds it.
+  port="$(sed -n 's#^dsh web: http://127\.0\.0\.1:\([0-9]*\)/.*#\1#p' "$log" | head -1)"
+  if [[ -n "$extra" ]]; then
+    "$NODE" "$script" "http://127.0.0.1:$port" "$token" "$extra" || rc=$?
+  else
+    "$NODE" "$script" "http://127.0.0.1:$port" "$token" || rc=$?
+  fi
+  if [[ "$label" != empty ]] && grep -qE 'TypeError|ReferenceError|SyntaxError|unhandled' "$log"; then
+    echo "unexpected errors in dsh web log ($label):" >&2
+    grep -nE 'TypeError|ReferenceError|SyntaxError|unhandled' "$log" | head -20 >&2
+    rc=1
+  fi
+  if [[ "$label" == fixtures && -n "${NATIVE_TEST_LOG:-}" ]]; then
+    cp "$log" "$NATIVE_TEST_LOG" 2>/dev/null || true
+  fi
+  stop_local
+  DSH_PID=""
+  return "$rc"
 }
 
 rc=0
-boot fixtures "$TMP/bridge.patch.yml" "$TMP/fixtures.patch.yml"
-"$NODE" "$HERE/native-bridge.mjs" "http://127.0.0.1:$PORT" "$TOKEN" || rc=$?
-if grep -qE 'TypeError|ReferenceError|SyntaxError|unhandled' "$LOG"; then
-  echo "unexpected errors in dsh web log:" >&2; grep -nE 'TypeError|ReferenceError|SyntaxError|unhandled' "$LOG" | head -20 >&2; rc=1
+if [[ -n "$PORT" ]]; then
+  run_case fixtures "$PORT" "$HERE/native-bridge.mjs" "" "$TMP/bridge.patch.yml" "$TMP/fixtures.patch.yml" || rc=$?
+  run_case voice "$PORT" "$HERE/native-capabilities-live.mjs" "" "$TMP/bridge.patch.yml" "$TMP/voice.patch.yml" || rc=$?
+  run_case empty "$PORT" "$HERE/native-bridge.mjs" "--empty" "$TMP/bridge.patch.yml" || rc=$?
+else
+  # Each case has its own DSH_HOME and ephemeral port, so all three boots overlap.
+  (run_case fixtures 0 "$HERE/native-bridge.mjs" "" "$TMP/bridge.patch.yml" "$TMP/fixtures.patch.yml") >"$TMP/out-fixtures.log" 2>&1 & pid1=$!
+  (run_case voice 0 "$HERE/native-capabilities-live.mjs" "" "$TMP/bridge.patch.yml" "$TMP/voice.patch.yml") >"$TMP/out-voice.log" 2>&1 & pid2=$!
+  (run_case empty 0 "$HERE/native-bridge.mjs" "--empty" "$TMP/bridge.patch.yml") >"$TMP/out-empty.log" 2>&1 & pid3=$!
+  wait "$pid1" || rc=$?; cat "$TMP/out-fixtures.log"
+  wait "$pid2" || rc=$?; cat "$TMP/out-voice.log"
+  wait "$pid3" || rc=$?; cat "$TMP/out-empty.log"
 fi
-cp "$LOG" "${NATIVE_TEST_LOG:-/dev/null}" 2>/dev/null || true
-stop_dsh
-
-boot voice "$TMP/bridge.patch.yml" "$TMP/voice.patch.yml"
-"$NODE" "$HERE/native-capabilities-live.mjs" "http://127.0.0.1:$PORT" "$TOKEN" || rc=$?
-if grep -qE 'TypeError|ReferenceError|SyntaxError|unhandled' "$LOG"; then
-  echo "unexpected errors in dsh web log (voice):" >&2; grep -nE 'TypeError|ReferenceError|SyntaxError|unhandled' "$LOG" | head -20 >&2; rc=1
-fi
-stop_dsh
-
-boot empty "$TMP/bridge.patch.yml"
-"$NODE" "$HERE/native-bridge.mjs" "http://127.0.0.1:$PORT" "$TOKEN" --empty || rc=$?
-stop_dsh
 exit $rc

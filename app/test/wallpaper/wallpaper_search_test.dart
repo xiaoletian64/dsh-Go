@@ -22,6 +22,12 @@ void main() {
     expect(ids('background').take(5), contains(Spots.wallpaper.id));
   });
 
+  test('brightness, tone and overlay controls can be found without knowing the wallpaper page name', () {
+    for (final q in ['背景亮度', '压暗', '提亮', '蒙版透明度', '遮罩透明度', 'background brightness', 'overlay opacity']) {
+      expect(ids(q), contains(Spots.wallpaper.id), reason: q);
+    }
+  });
+
   test('it lives on 主题, after the launch screen', () {
     expect(Spots.wallpaper.page, SettingsPageId.appearance);
     final all = SettingsIndex.spots.toList();

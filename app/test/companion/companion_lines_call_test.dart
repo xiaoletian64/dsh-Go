@@ -1,6 +1,7 @@
 // Her own lines (from a pack), her marks kept out of the main chat, and a
 // call in her room ending each turn once.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dsh_app/companion/companion_call.dart';
@@ -107,8 +108,14 @@ void main() {
   test('a tool-only call completes without words and follows the live room binding', () async {
     String? session;
     var waiting = false;
-    final call = CompanionCallConversation((_) async => true, () async {},
-        session: () => session, waitingForOwner: () => waiting, fullMode: () => true);
+    var stops = 0;
+    final call = CompanionCallConversation(
+      (_) async => true,
+      () async => stops++,
+      session: () => session,
+      waitingForOwner: () => waiting,
+      fullMode: () => true,
+    );
     expect(call.sessionId, isNull);
     await call.send('检查一下');
     session = 'owner-session';
@@ -119,6 +126,52 @@ void main() {
     call.reply('', running: false);
     expect((await terminal).done, isTrue);
     call.dispose();
+    session = 'next-room';
+    expect(call.sessionId, isNull);
+    expect(call.waiting, isFalse);
+    await call.interrupt();
+    expect(stops, 0);
+  });
+
+  testWidgets('a send that completes after hang-up leaves no 90 second timer', (tester) async {
+    final delayed = Completer<bool>();
+    final call = CompanionCallConversation((_) => delayed.future, () async {});
+    final first = call.send('看看今天的天气');
+    call.dispose();
+    delayed.complete(true);
+    expect(await first, isTrue);
+  });
+
+  testWidgets('a late failed send cannot silence the next reply', (tester) async {
+    final delayed = Completer<bool>();
+    final call = CompanionCallConversation((text) async => text == '第一句' ? delayed.future : true, () async {});
+    final replies = <CallReplyView>[];
+    call.replies.listen((r) => replies.add((r.text, r.done)));
+    final first = call.send('第一句');
+    expect(await call.send('第二句'), isTrue);
+    delayed.complete(false);
+    expect(await first, isFalse);
+    call.reply('收到', running: false);
+    await tester.pump();
+    call.dispose();
+    expect(replies, [('收到', false), ('收到', true)]);
+  });
+
+  testWidgets('only the current send can time out its own turn', (tester) async {
+    final delayed = Completer<bool>();
+    final call = CompanionCallConversation((text) async => text == '第二句' ? delayed.future : true, () async {});
+    final replies = <bool>[];
+    call.replies.listen((r) => replies.add(r.done));
+    expect(await call.send('第一句'), isTrue);
+    await tester.pump(const Duration(minutes: 1));
+    final second = call.send('第二句');
+    await tester.pump(const Duration(minutes: 1));
+    expect(replies, isEmpty);
+    delayed.complete(true);
+    expect(await second, isTrue);
+    await tester.pump(const Duration(seconds: 90));
+    call.dispose();
+    expect(replies, [true]);
   });
 
   test('a call hears each reply once and ends the turn when she stops', () async {

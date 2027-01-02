@@ -15,7 +15,53 @@ part of 'chat_list.dart';
 /// Pinned to the bottom ([_pinned]), new content is followed in the layout it
 /// arrives in ([_FollowPhysics]), or glided to on the fluid tier; a finger on
 /// the list, or the list moving on its own, makes following wait.
-mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider {
+mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider, WidgetsBindingObserver {
+  /// 要播收起动画的过程行;第一次建出来就拿掉(同 [_fresh])。
+  final Set<String> _settling = {};
+
+  /// 刚出现、还没画过的行 → 它在这一批里的序号(淡入上移的错开)。
+  /// 第一次建出来就从这里拿掉:滚出去再滚回来不会重播。
+  final Map<String, int> _fresh = {};
+
+  // A cached Flutter engine can outlive its Android activity. Keep the
+  // reading position, but leave its old fling and entrance animations behind.
+  bool _restoringSnapshot = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
+    if (state == AppLifecycleState.resumed) {
+      if (!_restoringSnapshot) return;
+      if (_pinned && !_held) _follow();
+      // The first visible layout may contain every arrival since hiding.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _restoringSnapshot = false;
+      });
+      return;
+    }
+    if (_restoringSnapshot) return;
+    _restoringSnapshot = true;
+    _fresh.clear();
+    _settling.clear();
+    _stopGlide();
+    _fingers = 0;
+    for (final position in _scroll.positions.cast<ScrollPositionWithSingleContext>()) {
+      if (position.isScrollingNotifier.value) position.goIdle();
+    }
+  }
+
   // The list's own.
   _TopBoundedScrollController get _scroll;
   GlobalKey get _centerKey;
@@ -82,7 +128,7 @@ mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider {
   /// Further than this is not a next line: a jump, as before.
   static const _glideReach = 240.0;
 
-  bool get _glidable => _fluid && !_snapNext;
+  bool get _glidable => _fluid && !_snapNext && !_restoringSnapshot;
 
   void _startGlide() {
     _gliding = true;
@@ -111,7 +157,7 @@ mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider {
     _scroll.addListener(stopAtTop);
     for (
       var tries = 0;
-      tries < 3 && mounted && _fingers == 0 && position.pixels > position.minScrollExtent + 1;
+      tries < 3 && mounted && !_restoringSnapshot && _fingers == 0 && position.pixels > position.minScrollExtent + 1;
       tries++
     ) {
       if (duration == Duration.zero) {
@@ -317,16 +363,18 @@ mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider {
     if (n is UserScrollNotification) _held = false;
     if (n is UserScrollNotification && n.direction == ScrollDirection.forward) {
       // 手指往下拖 = 往回看:立刻停止跟随,别和用户抢。
+      _stopGlide();
       _pinned = false;
       _goingUp = true;
     } else if (n is UserScrollNotification && n.direction == ScrollDirection.reverse) {
       _goingUp = false;
-    } else if (_gliding) {
-      // Our own motion: still following, however far behind it is for now.
+    } else if (_gliding || (_followScheduled && _followNow)) {
+      // A jump is about to cancel the old animation. Its last tick must not unpin the list.
     } else if (n is ScrollEndNotification) {
+      // Each wheel step ends its own scroll. A small step towards history
+      // is intentional even when it's within the usual bottom tolerance.
+      if (!_followWaiting || !_pinned) _pinned = _goingUp ? _atBottom(0.5) : _atBottom();
       _goingUp = false;
-      // Behind only because following waited: that isn't the user leaving.
-      if (!_followWaiting || !_pinned) _pinned = _atBottom();
       // The activity that ended is still being replaced.
       scheduleMicrotask(() {
         if (mounted) _resumeFollow();
@@ -353,7 +401,7 @@ mixin _Following<T extends StatefulWidget> on State<T>, TickerProvider {
     final focus = FocusManager.instance.primaryFocus?.context;
     if (focus == null || !focus.mounted || focus.findAncestorStateOfType<_Following>() != this) return false;
     final editor = focus.findAncestorStateOfType<EditableTextState>();
-    if (editor == null || editor.widget.readOnly) return false;
+    if (editor == null) return false;
     RenderObject? ancestor = editor.renderEditable;
     while (ancestor != null && ancestor != target) {
       ancestor = ancestor.parent;

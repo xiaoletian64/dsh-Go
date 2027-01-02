@@ -23,8 +23,8 @@ export function validatePack(bytes: Uint8Array, meta: SubmissionMeta, maxMocVers
 }
 
 const THEME_JSON_CAP = 128 * 1024;
-const THEME_FONT_CAP = 16 * 1024 * 1024;
 const THEME_ASSET_TOTAL_CAP = 32 * 1024 * 1024;
+const THEME_FONT_CAP = THEME_ASSET_TOTAL_CAP;
 const THEME_BUILT_IN_FONTS = new Set(['system', 'serif', 'mono', 'JetBrainsMono', 'monospace']);
 const THEME_TOP_KEYS = new Set(['schema', 'id', 'name', 'title', 'description', 'tags', 'author', 'license', 'source', 'palette', 'surfaces', 'typography', 'shapes', 'components', 'emptyState']);
 const THEME_COLOR_KEYS = new Set(['backdropTop', 'backdropBottom', 'glowPrimary', 'glowSecondary', 'surface', 'onSurface', 'onSurfaceVariant', 'outline', 'outlineVariant', 'primary', 'onPrimary', 'primaryContainer', 'onPrimaryContainer', 'userBubble', 'onUserBubble', 'assistantBubble', 'onAssistantBubble', 'codeWellBg', 'codeWellHeader', 'codeWellFg', 'codeWellBorder', 'link', 'heading', 'rule', 'userBubbleBorder', 'assistantBorder', 'composerFill', 'composerBorder', 'sendButton', 'onSendButton', 'inlineCodeBg', 'inlineCodeFg', 'patternInk', 'cardFill', 'chromeFill', 'sheetFill', 'hairline', 'textTertiary', 'success', 'warning', 'danger', 'info', 'syntaxKeyword', 'syntaxString', 'syntaxNumber', 'syntaxComment', 'syntaxFunction', 'syntaxType']);

@@ -117,6 +117,19 @@ class BackgroundDisplayTest {
         }
     }
 
+    @Test fun aClosingDisplayReportsCleanupRatherThanLostPermissionAndDropsOldTargets() {
+        for (code in listOf("releasePending", "releaseUnconfirmed", "releaseFailed", "releaseQueryFailed", "releaseReceiptRequired")) {
+            val display = withLastElement()
+            val failure = assertThrows(IllegalStateException::class.java) {
+                display.requireObservation(false, code, null)
+            }
+            val message = checkNotNull(failure.message)
+            assertTrue(code, message.contains("清理"))
+            assertFalse(code, message.contains("授权"))
+            assertNull(display.target("b7", 1))
+        }
+    }
+
     @Test fun aFailedObservationPreservesTheExistingExceptionTypeDetail() {
         val display = withLastElement()
 

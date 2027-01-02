@@ -20,10 +20,14 @@ import '../../tavern/tavern_usage_summary.dart';
 import '../bots/bot_format.dart' show shortTime;
 import '../common/smooth_size.dart';
 import '../features/feature_kit.dart';
+import '../files/workspace_browser.dart' show WorkspaceCardSliver;
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'tavern_preset_page.dart';
+import 'tavern_presets_page.dart';
+import 'tavern_settings_page.dart';
 import 'tavern_widgets.dart';
 
 class TavernInspectorPage extends ConsumerStatefulWidget {
@@ -96,10 +100,7 @@ class _TavernInspectorPageState extends ConsumerState<TavernInspectorPage> {
             ],
           );
         }
-        return AppPage.list(
-          title: title,
-          children: [_Body(record: record, previous: previous, summary: summary)],
-        );
+        return _Body(record: record, previous: previous, summary: summary);
       },
     );
   }
@@ -140,10 +141,12 @@ class _Body extends StatelessWidget {
     final prompt = record.prompt;
     final segments = prompt?.afterPostProcessing ?? const <PromptSegment>[];
     final before = previous?.prompt?.afterPostProcessing;
-    // The first part that differs from the turn before: it and all after it
-    // miss DeepSeek's prefix cache.
+    // Compare the recorded messages. Only reported usage can tell us
+    // how many tokens the provider actually served from its cache.
     final breakAt = before == null ? null : tavernCacheBreak(before, segments);
+    final historyLost = before != null && segments.isNotEmpty && _hasHistory(before) && !_hasHistory(segments);
     final excluded = prompt?.excluded ?? const <PromptExclusion>[];
+    final omitted = excluded.where((e) => e.reason == 'history-budget').length;
     final hits = [
       for (final hit in (record.worldInfo['activated'] as List?) ?? const [])
         if (hit is Map) hit,
@@ -152,108 +155,175 @@ class _Body extends StatelessWidget {
     final usage = record.reportedUsage;
     // What the turn cost, for a DeepSeek model, at the hour it was asked.
     final price = tavernModelPrice(usage?.model);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SettingsSection(
-          title: l10n.tavernInspectSummary,
-          children: [
-            SettingsTile(title: l10n.tavernInspectKind, value: Text(_kind(l10n, record.generationType))),
-            SettingsTile(
-              key: const ValueKey('tavern-inspect-status'),
-              title: l10n.tavernInspectStatus,
-              subtitle: record.failure == null ? null : [record.failure!.name, ?record.detail].join(' · '),
-              value: Text('${_status(l10n, record.status)} · ${shortTime(record.startedAt.toLocal())}'),
-            ),
-            if (prompt != null) ...[
+    return AppPage(
+      title: l10n.tavernInspectTitle,
+      slivers: [
+        SliverToBoxAdapter(
+          child: SettingsSection(
+            title: l10n.tavernInspectSummary,
+            children: [
+              SettingsTile(title: l10n.tavernInspectKind, value: Text(_kind(l10n, record.generationType))),
               SettingsTile(
-                key: const ValueKey('tavern-inspect-tokens'),
-                title: l10n.tavernInspectPrompt,
-                value: Text(prompt.exactTokenCounts ? l10n.tavernTokens(tokens) : l10n.tavernTokensAbout(tokens)),
+                key: const ValueKey('tavern-inspect-status'),
+                title: l10n.tavernInspectStatus,
+                subtitle: record.failure == null ? null : [record.failure!.name, ?record.detail].join(' · '),
+                value: Text('${_status(l10n, record.status)} · ${shortTime(record.startedAt.toLocal())}'),
               ),
+              if (prompt != null) ...[
+                SettingsTile(
+                  key: const ValueKey('tavern-inspect-tokens'),
+                  title: l10n.tavernInspectPrompt,
+                  value: Text(prompt.exactTokenCounts ? l10n.tavernTokens(tokens) : l10n.tavernTokensAbout(tokens)),
+                ),
+                SettingsTile(
+                  title: l10n.tavernInspectBudget,
+                  value: Text('${prompt.remainingBudget} / ${prompt.budget}'),
+                ),
+                if (omitted > 0 || historyLost)
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final selection = ref.watch(tavernPresetSelectionProvider(record.chatId)).value;
+                      return SettingsTile(
+                        key: ValueKey(historyLost ? 'tavern-inspect-history-lost' : 'tavern-inspect-trimmed'),
+                        title: omitted > 0 ? l10n.tavernExcludeHistoryBudget : l10n.tavernSourceHistory,
+                        subtitle: [
+                          if (omitted > 0) l10n.tavernInspectExcluded(omitted),
+                          if (historyLost) l10n.tavernInspectHistoryLost,
+                        ].join('\n'),
+                        value: historyLost ? null : Text(l10n.tavernMaxContext),
+                        onTap: selection == null
+                            ? null
+                            : () => Navigator.of(context).push(switch (selection.effectivePresetId) {
+                                final id? => TavernPresetPage.route(id),
+                                null => TavernSettingsPage.route(),
+                              }),
+                      );
+                    },
+                  ),
+              ] else if (record.status == TavernInspectionStatus.completed)
+                SettingsTile(title: l10n.tavernInspectPrompt, subtitle: l10n.tavernPromptMissing),
+              // The numbers under the title, not beside it: beside, a long line
+              // of them squeezed the title into a column.
               SettingsTile(
-                title: l10n.tavernInspectBudget,
-                value: Text('${prompt.remainingBudget} / ${prompt.budget}'),
+                key: const ValueKey('tavern-inspect-usage'),
+                title: l10n.tavernInspectUsage,
+                value: switch (summary) {
+                  final s? when s.requests > 1 => Text(l10n.tavernInspectRequests(s.requests)),
+                  _ => null,
+                },
+                subtitle: switch (summary) {
+                  // Short of some request: no total, only what is known.
+                  final s? when !s.complete => [
+                    _usageLine(l10n, l10n.tavernReqUsagePrompt, s, s.prompt),
+                    _usageLine(l10n, l10n.tavernReqUsageCache, s, s.cacheHit),
+                    _usageLine(l10n, l10n.tavernReqUsageCompletion, s, s.completion),
+                  ].join('\n'),
+                  final s? when usage == null => l10n.tavernInspectUsageTotals(
+                    s.prompt.known,
+                    s.cacheHit.known,
+                    s.completion.known,
+                  ),
+                  _ =>
+                    usage == null
+                        ? l10n.tavernInspectNoUsage
+                        : l10n.tavernInspectUsageValue(
+                            usage.promptTokens,
+                            usage.cacheHitTokens,
+                            usage.completionTokens,
+                          ),
+                },
               ),
+              if (usage != null && price != null)
+                SettingsTile(
+                  key: const ValueKey('tavern-inspect-cost'),
+                  title: l10n.tavernInspectCost,
+                  subtitle: tavernDeepSeekPeak(record.startedAt)
+                      ? l10n.tavernInspectCostPeak
+                      : l10n.tavernInspectCostOffPeak,
+                  value: Text(tavernCostLabel(l10n, tavernReplyCost(usage, price, record.startedAt))),
+                ),
+              if (before != null && segments.isNotEmpty)
+                SettingsTile(
+                  key: const ValueKey('tavern-inspect-cache'),
+                  title: l10n.tavernInspectCache,
+                  subtitle: switch (breakAt) {
+                    null when segments.length < before.length => l10n.tavernInspectCacheShorter,
+                    null => l10n.tavernInspectCacheKept,
+                    final first =>
+                      '${l10n.tavernInspectCacheBroken(first + 1)}\n'
+                          '${l10n.tavernInspectCacheMiss(tavernTokensFrom(segments, first))}',
+                  },
+                ),
             ],
-            // The numbers under the title, not beside it: beside, a long line
-            // of them squeezed the title into a column.
-            SettingsTile(
-              key: const ValueKey('tavern-inspect-usage'),
-              title: l10n.tavernInspectUsage,
-              value: switch (summary) {
-                final s? when s.requests > 1 => Text(l10n.tavernInspectRequests(s.requests)),
-                _ => null,
-              },
-              subtitle: switch (summary) {
-                // Short of some request: no total, only what is known.
-                final s? when !s.complete => [
-                  _usageLine(l10n, l10n.tavernReqUsagePrompt, s, s.prompt),
-                  _usageLine(l10n, l10n.tavernReqUsageCache, s, s.cacheHit),
-                  _usageLine(l10n, l10n.tavernReqUsageCompletion, s, s.completion),
-                ].join('\n'),
-                final s? when usage == null => l10n.tavernInspectUsageTotals(
-                  s.prompt.known,
-                  s.cacheHit.known,
-                  s.completion.known,
-                ),
-                _ =>
-                  usage == null
-                      ? l10n.tavernInspectNoUsage
-                      : l10n.tavernInspectUsageValue(usage.promptTokens, usage.cacheHitTokens, usage.completionTokens),
-              },
-            ),
-            if (usage != null && price != null)
-              SettingsTile(
-                key: const ValueKey('tavern-inspect-cost'),
-                title: l10n.tavernInspectCost,
-                subtitle: tavernDeepSeekPeak(record.startedAt)
-                    ? l10n.tavernInspectCostPeak
-                    : l10n.tavernInspectCostOffPeak,
-                value: Text(tavernCostLabel(l10n, tavernReplyCost(usage, price, record.startedAt))),
-              ),
-            if (before != null && segments.isNotEmpty)
-              SettingsTile(
-                key: const ValueKey('tavern-inspect-cache'),
-                title: l10n.tavernInspectCache,
-                subtitle: breakAt == null ? null : l10n.tavernInspectCacheMiss(tavernTokensFrom(segments, breakAt)),
-                value: Text(
-                  breakAt == null ? l10n.tavernInspectCacheKept : l10n.tavernInspectCacheBroken(breakAt + 1),
-                  style: breakAt == null ? null : TextStyle(color: DshColors.of(context).warning),
-                ),
-              ),
-          ],
+          ),
         ),
         if (segments.isNotEmpty)
-          SettingsSection(
+          ..._inspectionRows(
+            context,
             title: l10n.tavernInspectSegments(segments.length),
-            footer: Text(l10n.tavernInspectSegmentsNote),
-            children: [
-              for (final (i, s) in segments.indexed) TavernPromptSegmentTile(segment: s, breaksCache: i == breakAt),
-            ],
+            footer: l10n.tavernInspectSegmentsNote,
+            count: segments.length,
+            itemBuilder: (_, i) => TavernPromptSegmentTile(segment: segments[i], breaksCache: i == breakAt),
           ),
         if (hits.isNotEmpty)
-          SettingsSection(
+          ..._inspectionRows(
+            context,
             title: l10n.tavernInspectWorld(hits.length),
-            children: [for (final hit in hits) TavernWorldHitTile(hit: hit)],
+            count: hits.length,
+            itemBuilder: (_, i) => TavernWorldHitTile(hit: hits[i]),
           ),
         if (excluded.isNotEmpty)
-          SettingsSection(
+          ..._inspectionRows(
+            context,
             title: l10n.tavernInspectExcluded(excluded.length),
-            children: [
-              for (final e in excluded)
-                SettingsTile(
-                  key: ValueKey('tavern-inspect-excluded-${e.id}'),
-                  title: _sources(l10n, e.sources, fallback: e.id),
-                  value: Text(_reason(l10n, e.reason)),
-                ),
-            ],
+            count: excluded.length,
+            itemBuilder: (_, i) {
+              final e = excluded[i];
+              return SettingsTile(
+                key: ValueKey('tavern-inspect-excluded-${e.id}'),
+                title: _sources(l10n, e.sources, fallback: e.id),
+                value: Text(_reason(l10n, e.reason)),
+              );
+            },
           ),
-        const SizedBox(height: 24),
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ],
     );
   }
 }
+
+/// A single recorded prompt can have hundreds of history rows, even when
+/// all of them were excluded. Build just the rows around the viewport.
+List<Widget> _inspectionRows(
+  BuildContext context, {
+  required String title,
+  required int count,
+  required IndexedWidgetBuilder itemBuilder,
+  String? footer,
+}) => [
+  SliverToBoxAdapter(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Semantics(header: true, child: Text(title, style: SettingsSection.titleStyle(context))),
+    ),
+  ),
+  WorkspaceCardSliver(count: count, itemBuilder: itemBuilder),
+  SliverToBoxAdapter(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+      child: footer == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: SettingsSection.footerGap),
+              child: Text(
+                footer,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: DshColors.of(context).textTertiary, height: 1.55),
+              ),
+            ),
+    ),
+  ),
+];
 
 /// One part of the prompt: who says it, where it came from, its tokens; a tap
 /// shows the text (long-press copies it).
@@ -262,15 +332,17 @@ class TavernPromptSegmentTile extends StatefulWidget {
 
   final PromptSegment segment;
 
-  /// The first part that differs from the turn before: marked, since the
-  /// cache stops here.
+  /// The first part that differs from the turn before.
   final bool breaksCache;
 
   @override
   State<TavernPromptSegmentTile> createState() => _TavernPromptSegmentTileState();
 }
 
-class _TavernPromptSegmentTileState extends State<TavernPromptSegmentTile> {
+class _TavernPromptSegmentTileState extends State<TavernPromptSegmentTile> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => _open;
+
   bool _open = false;
 
   String get _text => switch (widget.segment.message['content']) {
@@ -281,6 +353,7 @@ class _TavernPromptSegmentTileState extends State<TavernPromptSegmentTile> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
@@ -288,7 +361,10 @@ class _TavernPromptSegmentTileState extends State<TavernPromptSegmentTile> {
     final role = segment.message['role'] as String? ?? '';
     final tile = InkWell(
       key: ValueKey('tavern-inspect-segment-${segment.id}'),
-      onTap: () => setState(() => _open = !_open),
+      onTap: () {
+        setState(() => _open = !_open);
+        updateKeepAlive();
+      },
       onLongPress: () {
         unawaited(Clipboard.setData(ClipboardData(text: _text)));
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.commonCopied)));
@@ -438,12 +514,18 @@ String _status(L10n l10n, TavernInspectionStatus status) => switch (status) {
   TavernInspectionStatus.failed => l10n.tavernInspectFailed,
 };
 
+// Post-processing can combine history, controls and injected text in a single message.
+bool _hasHistory(List<PromptSegment> segments) =>
+    segments.any((segment) => segment.sources.any((source) => source.kind == 'history'));
+
 String _reason(L10n l10n, String reason) => switch (reason) {
   'disabled' => l10n.tavernExcludeDisabled,
   'generation-trigger' => l10n.tavernExcludeTrigger,
   'hidden' => l10n.tavernExcludeHidden,
   'is_system' => l10n.tavernExcludeSystem,
   'history-budget' => l10n.tavernExcludeHistoryBudget,
+  'cache-friendly-window' => l10n.tavernExcludeCacheWindow,
+  'cache-friendly-trim' => l10n.tavernExcludeCacheTrim,
   'whole-example-budget' => l10n.tavernExcludeExampleBudget,
   _ => reason,
 };

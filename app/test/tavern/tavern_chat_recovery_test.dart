@@ -7,6 +7,7 @@ import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_tavern/dsh_tavern.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -83,7 +84,7 @@ void main() {
     await tester.tap(find.byIcon(AppIcons.send));
     await _settle(tester);
 
-    expect(find.text('先在酒馆设置里配好模型：填 DeepSeek API Key，或加一个渠道'), findsOneWidget);
+    expect(find.text('还没配模型，去酒馆设置里填 Key 或加渠道'), findsOneWidget);
     expect(find.widgetWithText(TextField, '外面怎么了？'), findsOneWidget);
     final banner = find.byKey(const ValueKey('tavern-error'));
     expect(find.descendant(of: banner, matching: find.text('设置')), findsOneWidget);
@@ -110,6 +111,17 @@ void main() {
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(find.text('你好'), findsOneWidget);
+  });
+
+  testWidgets('sending a line dismisses the tavern keyboard', (tester) async {
+    await _open(tester, PreviewTavern(tick: const Duration(milliseconds: 1)));
+    await tester.enterText(find.byType(TextField), '你好');
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(find.byIcon(AppIcons.send));
+    await _settle(tester);
+    expect(find.text('你好'), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isFalse);
   });
 
   testWidgets('with 思考 on, the thinking shows above the reply and stays folded after', (tester) async {
@@ -245,8 +257,43 @@ void main() {
     await tester.drag(transcript, const Offset(0, 20000));
     await tester.pumpAndSettle();
     expect(find.text('第 0 句'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('第 0 句')).dy,
+      greaterThan(tester.getBottomLeft(find.byKey(const ValueKey('bot-back'))).dy),
+    );
     expect(find.byKey(const ValueKey('tavern-older')), findsNothing);
+    await tester.drag(transcript, const Offset(0, -20000));
+    await tester.pumpAndSettle();
+    expect(find.text('第 149 句'), findsOneWidget);
     expect(tavern.reads, [(null, 61), ('n90', 61), ('n30', 61)]);
+  });
+
+  testWidgets('a tavern reply opens a selectable sheet for system text actions', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    List<Object?>? processed;
+    messenger.setMockMethodCallHandler(SystemChannels.processText, (call) async {
+      if (call.method == 'ProcessText.queryTextActions') return {'translator': '翻译'};
+      if (call.method == 'ProcessText.processTextAction') processed = call.arguments as List<Object?>;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.processText, null));
+    await _open(tester, PreviewTavern(tick: const Duration(milliseconds: 1)));
+    await tester.longPress(find.textContaining('炉子还热着'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tavern-menu-selectText')));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(SelectionArea).last;
+    final words = find.descendant(of: sheet, matching: find.textContaining('炉子还热着'));
+    expect(words, findsOneWidget);
+    await tester.longPress(words);
+    await tester.pumpAndSettle();
+    expect(find.text('复制'), findsWidgets);
+    expect(processed, isNull);
+    await tester.tap(find.text('翻译'));
+    await tester.pumpAndSettle();
+    expect(processed?.first, 'translator');
+    expect(processed?[1], isNotEmpty);
+    expect(processed?.last, isTrue);
   });
 
   testWidgets('editing a message opens a whole page and saves only a change', (tester) async {
@@ -268,6 +315,35 @@ void main() {
 
     expect((await tavern.path(chat)).last.text, '「进来吧。」');
     expect(find.text('「进来吧。」'), findsOneWidget);
+  });
+
+  testWidgets('editing reasoning preserves the reply and can clear the thinking pill', (tester) async {
+    final tavern = PreviewTavern(tick: const Duration(milliseconds: 1))
+      ..configure(TavernModelConfig(apiKey: () async => 'k', thinking: true));
+    final chat = await _open(tester, tavern);
+    await tester.enterText(find.byType(TextField), '外面怎么了？');
+    await tester.pump();
+    await tester.tap(find.byIcon(AppIcons.send));
+    await _settle(tester);
+    final before = (await tavern.path(chat)).last;
+    expect(before.reasoning, isNotEmpty);
+
+    await tester.longPress(find.textContaining('地下室'));
+    await tester.pumpAndSettle();
+    final edit = find.byKey(const ValueKey('tavern-menu-editReasoning'));
+    await tester.ensureVisible(edit);
+    await tester.pumpAndSettle();
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, before.reasoning!), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('tavern-message-field')), '');
+    await tester.tap(find.byKey(const ValueKey('tavern-message-save')));
+    await tester.pumpAndSettle();
+    final after = (await tavern.path(chat)).last;
+    expect(after.nodeId, before.nodeId);
+    expect(after.text, before.text);
+    expect(after.reasoning, isNull);
+    expect(find.byType(ThinkingPill), findsNothing);
   });
 
   testWidgets('接着写 beside the box carries the newest reply on', (tester) async {
@@ -314,7 +390,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('tavern-write-for-me')));
     await _settle(tester);
 
-    expect(find.text('先在酒馆设置里配好模型：填 DeepSeek API Key，或加一个渠道'), findsOneWidget);
+    expect(find.text('还没配模型，去酒馆设置里填 Key 或加渠道'), findsOneWidget);
     expect(find.descendant(of: find.byKey(const ValueKey('tavern-error')), matching: find.text('设置')), findsOneWidget);
   });
 }

@@ -10,6 +10,7 @@ import 'package:dsh_app/remote/secret_store.dart' as app_secrets;
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/ui/common/confirm_dialog.dart';
 import 'package:dsh_app/ui/remote/relay_login_sheet.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -303,7 +304,7 @@ Future<void> _confirmLogout(WidgetTester tester, _Fixture fixture, {required int
   await tester.runAsync(() => tester.tap(entry));
   await _frames(tester);
   final confirm = find.descendant(
-    of: find.byType(AlertDialog),
+    of: find.byType(ConfirmDialog),
     matching: find.widgetWithText(FilledButton, appL10n.remoteSignOut),
   );
   expect(confirm, findsOneWidget);
@@ -318,7 +319,7 @@ Future<void> _confirmLogout(WidgetTester tester, _Fixture fixture, {required int
     }
   });
   await _frames(tester);
-  expect(find.byType(AlertDialog), findsNothing);
+  expect(find.byType(ConfirmDialog), findsNothing);
 }
 
 Future<RelayUser> _signInAgain(WidgetTester tester, _Fixture fixture) async {

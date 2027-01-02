@@ -705,6 +705,7 @@ struct KeyboardLease { client: UniversalHidServiceClient<Box<dyn ReadWrite>>, se
 struct TouchLease { client: UniversalHidServiceClient<Box<dyn ReadWrite>>, x: u16, y: u16 }
 struct Session {
     tunnel: Tunnel,
+    springboard: Option<SpringBoardServicesClient>,
     frame: Option<Frame>,
     media: media::OwnedMedia,
     keyboard: Option<KeyboardLease>,
@@ -714,12 +715,13 @@ struct Session {
 }
 impl Session {
     fn new(tunnel: Tunnel) -> Self {
-        Self { tunnel, frame: None, media: media::OwnedMedia::new(), keyboard: None,
+        Self { tunnel, springboard: None, frame: None, media: media::OwnedMedia::new(), keyboard: None,
             keyboard_unknown: false, touch: None, home: None }
     }
     async fn orientation(&mut self) -> Result<u8, Failure> {
-        let mut client = SpringBoardServicesClient::connect_rsd(&mut self.tunnel.adapter, &mut self.tunnel.handshake).await.map_err(|_| SERVICE)?;
-        let orientation = client.get_interface_orientation().await.map_err(|_| SERVICE)? as u8;
+        let orientation = crate::read_service(&mut self.springboard,
+            SpringBoardServicesClient::connect_rsd(&mut self.tunnel.adapter, &mut self.tunnel.handshake),
+            SpringBoardServicesClient::get_interface_orientation).await.map_err(|_| SERVICE)? as u8;
         if !(1..=4).contains(&orientation) { return Err(PROTOCOL); }
         Ok(orientation)
     }
@@ -813,18 +815,13 @@ impl Session {
                 self.confirm_frame(&frame, input.frame_id().unwrap()).await?;
                 self.touch = Some(TouchLease { client,
                     x: normalized(*from_x), y: normalized(*from_y) });
-                let steps = ((*duration_ms / 16).max(2)).min(125);
-                let delay = Duration::from_millis(*duration_ms / steps);
                 let touch = self.touch.as_mut().unwrap();
                 acted.store(true, Ordering::Release);
-                touch.client.send_touchscreen(TOUCHSCREEN_STATE_CONTACT, touch.x, touch.y, None).await.map_err(|_| SERVICE)?;
-                for step in 1..=steps {
-                    tokio::time::sleep(delay).await;
-                    let t = step as f64 / steps as f64;
+                swipe(*duration_ms, async |t| {
                     touch.x = normalized(*from_x + (*to_x - *from_x) * t);
                     touch.y = normalized(*from_y + (*to_y - *from_y) * t);
-                    touch.client.send_touchscreen(TOUCHSCREEN_STATE_CONTACT, touch.x, touch.y, None).await.map_err(|_| SERVICE)?;
-                }
+                    touch.client.send_touchscreen(TOUCHSCREEN_STATE_CONTACT, touch.x, touch.y, None).await.map_err(|_| SERVICE)
+                }).await?;
                 self.release_touch().await?;
             }
             Input::Key { key: NamedKey::Home, .. } => {
@@ -954,6 +951,22 @@ impl Session {
         touch && home && keyboard && media && !self.keyboard_unknown
     }
 }
+
+async fn swipe(duration_ms: u64, mut send: impl AsyncFnMut(f64) -> Result<(), Failure>) -> Result<(), Failure> {
+    let steps = (duration_ms / 16).clamp(2, 125);
+    let mut sent_at = tokio::time::Instant::now();
+    send(0.0).await?;
+    for step in 1..=steps {
+        // Count the acknowledgement toward this interval. A slow RPC shifts
+        // the next interval instead of sending several points back-to-back.
+        let interval = duration_ms * step / steps - duration_ms * (step - 1) / steps;
+        tokio::time::sleep_until(sent_at + Duration::from_millis(interval)).await;
+        sent_at = tokio::time::Instant::now();
+        send(step as f64 / steps as f64).await?;
+    }
+    Ok(())
+}
+
 fn require_touch_orientation(input: &Input, orientation: u8) -> Result<(), Failure> {
     // The fixed source establishes the report range, not a proven PNG-to-HID
     // rotation mapping. Do not invent a transform for other orientations.
@@ -1008,6 +1021,38 @@ fn png_crc32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn swipe_preserves_order_without_adding_round_trips_to_each_interval() {
+        let start = tokio::time::Instant::now();
+        let mut reports = Vec::new();
+        swipe(64, async |progress| {
+            reports.push((progress, start.elapsed().as_millis()));
+            // One slow acknowledgement must not cause a catch-up burst.
+            let latency = if progress == 0.25 { 30 } else { 5 };
+            tokio::time::sleep(Duration::from_millis(latency)).await;
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(reports, [(0.0, 0), (0.25, 16), (0.5, 46), (0.75, 62), (1.0, 78)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swipe_ends_at_requested_time_and_stops_on_failed_contact() {
+        let start = tokio::time::Instant::now();
+        let mut seen = Vec::new();
+        swipe(101, async |progress| { seen.push(progress); Ok(()) }).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(101));
+        assert_eq!(seen.len(), 7);
+        assert_eq!(seen.last(), Some(&1.0));
+        let mut sent = 0;
+        let result = swipe(2000, async |_| {
+            sent += 1;
+            if sent == 2 { Err(SERVICE) } else { Ok(()) }
+        }).await;
+        assert!(result.is_err());
+        assert_eq!(sent, 2);
+    }
+
     #[test]
     fn app_catalog_keeps_valid_entries_when_inventory_contains_non_targets() {
         let bytes = application_catalog(vec![

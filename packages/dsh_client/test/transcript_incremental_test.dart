@@ -13,6 +13,7 @@ Object? norm(dynamic v) {
   if (v is Enum) return v.name;
   if (v is DateTime) return v.microsecondsSinceEpoch;
   if (v is Duration) return v.inMicroseconds;
+  if (v is TraceStreamTiming) return [v.chunks, norm(v.first), norm(v.last), norm(v.firstText)];
   if (v is Map) return {for (final e in v.entries) e.key.toString(): norm(e.value)};
   if (v is Iterable) return v.map(norm).toList();
   final m = reflect(v);
@@ -25,8 +26,12 @@ Object? norm(dynamic v) {
       }
     }
   }
-  // Records covered by the frozen full-build oracle predate the host phone-run field.
-  if (v is oracle.ToolChatItem) out['phoneRunId'] = null;
+  // The reference predates phone runs, PTC dispatches and external agent images.
+  if (v is oracle.ToolChatItem) {
+    out['phoneRunId'] = null;
+    out['subcalls'] = const [];
+    out['hasAgentImages'] = false;
+  }
   return out;
 }
 

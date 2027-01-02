@@ -158,6 +158,17 @@ void main() {
     await rig.cache.delete(recursive: true);
   });
 
+  test('file and image previews explain workspace refusals without exposing paths', () {
+    const outside = DshRemoteException('WORKSPACE_PATH_DENIED', 'private path', {'reason': 'outside-root'});
+    const denied = DshRemoteException('WORKSPACE_PATH_DENIED', 'private path');
+    const forbidden = DshRemoteException('workspace-file/not-allowed', 'private path');
+    for (final describe in [artifactErrorText, imageErrorText]) {
+      expect(describe(outside), '文件在对话工作区外，无法读取');
+      expect(describe(denied), '主机不允许读取这个文件');
+      expect(describe(forbidden), describe(denied));
+    }
+  });
+
   test('a warm chat image checks the remote version once and still reports the inline size limit', () async {
     final download = rig.files.materialize('s1', _artifact);
     await rig.carrier.entered[0].future;

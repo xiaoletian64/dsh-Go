@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show InternetAddress;
 import 'dart:math';
 
 import 'package:dsh_client/dsh_client.dart';
@@ -12,6 +14,7 @@ import 'read_list_identity.dart';
 import 'read_list_epoch.dart';
 import 'engine_error_text.dart';
 import 'models_state.dart';
+import 'format_units.dart' show formatTokens;
 import 'provider_backend.dart';
 import 'settings_state.dart';
 
@@ -20,6 +23,7 @@ export 'package:dsh_client/dsh_client.dart'
         CredentialStatus,
         DiscoveredModel,
         ProviderApi,
+        ProviderLimitEdit,
         ProviderModelSpec,
         ProviderProfile,
         deriveProviderKeyRef,
@@ -32,18 +36,22 @@ export 'provider_backend.dart';
 
 // ── Model ────────────────────────────────────────────────────────────────────
 
+String? _configuredKeyRef(ProviderProfile profile) =>
+    profile.apiKeyEnv?.trim().isNotEmpty == true ? profile.apiKeyEnv : null;
+
 /// A route the subscription sign-in bridge declared (`openai-codex`,
 /// `anthropic`), authenticated by the stored grant, no key reference. Shown
 /// with the subscriptions, not as a custom provider. A same-named route with
 /// a key reference is an ordinary key-based provider.
 bool isSubscriptionRoute(ProviderProfile profile) =>
-    Subscription.fromWire(profile.route) != null && (profile.apiKeyEnv == null || profile.apiKeyEnv!.isEmpty);
+    Subscription.fromWire(profile.route) != null && _configuredKeyRef(profile) == null;
 
 /// 协议在界面上的名字。
 String protocolLabel(ProviderApi api) => switch (api) {
   ProviderApi.openaiCompletions => appL10n.stateProviderOpenAi,
   ProviderApi.anthropicMessages => appL10n.stateProviderAnthropic,
   ProviderApi.openaiResponses => 'Responses',
+  ProviderApi.googleVertex => 'Vertex AI',
 };
 
 /// A custom provider (自定义渠道) as the app shows it: one `llm-pi-ai` route
@@ -58,9 +66,11 @@ class CustomProvider {
     this.models = const [],
     this.headers = const {},
     this.apiKeyEnv,
+    this.useSystemRole = false,
     this.editable = true,
     this.removable = true,
     this.defaults = const ModelDefaults(),
+    this.retryPolicy,
   });
 
   factory CustomProvider.fromProfile(ProviderProfile profile, {bool removable = true}) => CustomProvider(
@@ -70,10 +80,12 @@ class CustomProvider {
     baseUrl: profile.baseUrl ?? '',
     models: profile.models,
     headers: profile.headers,
-    apiKeyEnv: profile.apiKeyEnv,
+    apiKeyEnv: _configuredKeyRef(profile),
+    useSystemRole: profile.useSystemRole,
     editable: profile.handDeclared,
     removable: removable,
     defaults: ModelDefaults.of(profile),
+    retryPolicy: profile.retryPolicy,
   );
 
   /// Route id: `custom-<slug>` for the ones this app creates; any id for a
@@ -89,6 +101,7 @@ class CustomProvider {
 
   /// Credential reference the key lives under; null for a keyless route.
   final String? apiKeyEnv;
+  final bool useSystemRole;
 
   /// Endpoint, protocol and models are all declared in the profile, so the
   /// form can edit it. A catalog route narrowed in the web page is not.
@@ -99,6 +112,13 @@ class CustomProvider {
 
   /// What the engine assumes for a model that leaves a field empty.
   final ModelDefaults defaults;
+
+  final Map<String, Object?>? retryPolicy;
+  bool get canEditRetries => retryPolicy == null || retryPolicy?['mode'] == 'normal';
+  int? get maxRetries => switch (retryPolicy?['maxRetries']) {
+    final int count => count,
+    _ => null,
+  };
 
   /// Where a newly typed key goes.
   String get keyRef => apiKeyEnv ?? deriveProviderKeyRef(id);
@@ -207,6 +227,10 @@ class ProviderDraft {
     required this.api,
     required this.baseUrl,
     this.apiKey = '',
+    this.useSystemRole,
+    this.defaultContextWindow,
+    this.defaultMaxTokens,
+    this.maxRetries,
     this.models = const [],
     this.headers,
   });
@@ -220,6 +244,10 @@ class ProviderDraft {
 
   /// Empty when editing: keep the stored key.
   final String apiKey;
+  final bool? useSystemRole;
+  final ProviderLimitEdit? defaultContextWindow;
+  final ProviderLimitEdit? defaultMaxTokens;
+  final ProviderLimitEdit? maxRetries;
   final List<ProviderModelSpec> models;
 
   /// Null keeps the stored map; an empty map explicitly clears it.
@@ -256,6 +284,15 @@ String? providerHeadersError(Iterable<MapEntry<String, String>> rows) {
   return null;
 }
 
+/// A Vertex collection may also be a gateway or a project in a specific
+/// location. Only expand a bare project ID; preserve the user's full URL.
+String vertexBaseUrl(String raw) {
+  final value = raw.trim();
+  return RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9-]*$').hasMatch(value)
+      ? 'https://aiplatform.googleapis.com/v1beta1/projects/$value/locations/global'
+      : value;
+}
+
 /// After [baseUrlError] succeeds, trims and removes one matching protocol endpoint.
 /// Trailing slashes are dropped first.
 /// Otherwise Anthropic drops a trailing `/v1`, as its SDK appends `/v1/messages`.
@@ -267,7 +304,9 @@ String normalizeBaseUrl(String raw, ProviderApi api) {
     ProviderApi.openaiCompletions => r'/chat/completions$',
     ProviderApi.openaiResponses => r'/responses$',
     ProviderApi.anthropicMessages => r'/(?:v1/)?messages$',
+    ProviderApi.googleVertex => null,
   };
+  if (pattern == null) return vertexBaseUrl(url);
   final endpoint = RegExp(pattern, caseSensitive: false).firstMatch(uri.path)?.group(0);
   // Match the path, never the authority; retain the original escaped prefix.
   if (endpoint != null && url.toLowerCase().endsWith(endpoint.toLowerCase())) {
@@ -297,11 +336,17 @@ String? baseUrlError(String raw) {
 /// Whitespace a paste may have picked up; keys never contain any.
 String normalizeProviderKey(String raw) => raw.replaceAll(RegExp(r'\s'), '');
 
+/// A pasted service account includes a private key. After whitespace
+/// normalization it can look like a valid bearer key to a gateway.
+String? serviceAccountKeyError(String key) =>
+    key.startsWith('{') && key.contains('"type":"service_account"') ? appL10n.stateProviderKeyServiceAccount : null;
+
 /// Field error for an already normalized key, or null. Mirrors the official
 /// page's checks: printable ASCII only, not a `NAME=value` line, not quoted.
 String? providerKeyError(String key, {required bool required}) {
   if (key.isEmpty) return required ? appL10n.stateProviderKeyRequired : null;
   if (RegExp(r'^[A-Z][A-Z0-9_]*=[^=]').hasMatch(key)) return appL10n.stateProviderKeyOnly;
+  if (serviceAccountKeyError(key) case final error?) return error;
   final first = key[0];
   if ((first == '"' || first == "'" || first == '`') && key.length > 1 && key.endsWith(first)) {
     return appL10n.stateProviderKeyQuotes;
@@ -354,6 +399,24 @@ String newProviderId({required String name, required String baseUrl, required Se
   return id;
 }
 
+// An imported profile can already use the name derived from another route.
+// Only choose a fresh name when a route does not yet have an explicit reference.
+String _availableKeyRef(String id, Iterable<String?> references) {
+  final taken = references.toSet();
+  var key = deriveProviderKeyRef(id);
+  for (var n = 2; taken.contains(key); n++) {
+    key = deriveProviderKeyRef('$id-$n');
+  }
+  return key;
+}
+
+/// An editable count must round-trip. For example, the compact label for
+/// 65536 is 64K, but the token parser reads that as exactly 64000.
+String editableTokenCount(int value) {
+  final label = formatTokens(value);
+  return parseTokenCount(label) == value ? label : value.toString();
+}
+
 /// A token count as typed: `131072`, `128K`, `1.5M`, `200k` (K is 1000, M a
 /// million, as model capacities are quoted; separators and spaces ignored).
 /// Null when empty, not a count, or not a whole positive number.
@@ -382,28 +445,50 @@ String? tokenCountError(String raw) {
 
 /// A failure already worded for the user.
 class ProviderFailure implements Exception {
-  const ProviderFailure(this.message, {this.savedId});
+  const ProviderFailure(this.message, {this.savedId, this.savedKeyRef});
 
   final String message;
 
   /// The profile was written. The form can retry the unfinished credential
   /// write without creating another route.
   final String? savedId;
+  final String? savedKeyRef;
 
   @override
   String toString() => message;
 }
 
-/// One short Chinese sentence for an error from the engine or the endpoint
-/// behind it (`llm/discoverModels` names the URL and the HTTP status).
-String describeProviderError(Object error) {
+// Use the configured endpoint, never a host echoed in an engine failure. No DNS lookup.
+bool _lanEndpoint(String? url) {
+  if (url == null) return false;
+  final host = Uri.tryParse(url)?.host;
+  if (host == null || host.isEmpty) return false;
+  if (host.endsWith('.local')) return true;
+  final address = InternetAddress.tryParse(host);
+  if (address == null) return false;
+  if (address.isLinkLocal) return true;
+  final bytes = address.rawAddress;
+  if (bytes.length == 16) return bytes.first & 0xfe == 0xfc;
+  return bytes[0] == 10 ||
+      (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+      (bytes[0] == 192 && bytes[1] == 168);
+}
+
+/// A short explanation of an error from the engine or the endpoint behind it.
+String describeProviderError(Object error, {String? baseUrl}) {
   if (error is ProviderFailure) return error.message;
   if (error is DshRemoteException) {
     final message = error.message;
     final code = error.code;
     if (code == 'settings/conflict') return appL10n.stateProviderConflict;
-    if (code == 'credential/rejected') return appL10n.stateCredentialFromEnvironment;
-    if (code == 'gateway/method-not-found' || code == 'gateway/not-found') {
+    if (code == 'settings/rejected') {
+      if (RegExp(r'\b(EACCES|EROFS|EPERM)\b').hasMatch(message)) return appL10n.statePluginConfigReadOnly;
+      if (message.contains('llm-pi-ai:')) return appL10n.stateProviderConfigRejected;
+      return appL10n.stateProviderWriteRejected;
+    }
+    if (code == 'credential/rejected') return credentialRejectionReason(message);
+    if (code == 'MISSING_CREDENTIAL') return appL10n.stateMissingProviderCredential;
+    if (code == 'gateway/method-not-found' || code == 'gateway/not-found' || code == 'METHOD_NOT_FOUND') {
       return appL10n.stateProviderUnsupported;
     }
     if (error.isGatewayError) {
@@ -421,7 +506,9 @@ String describeProviderError(Object error) {
       };
     }
     if (message.contains('answered with more than')) return appL10n.stateProviderResponseTooLarge;
-    if (message.contains('could not reach')) return appL10n.stateProviderUnreachable;
+    if (message.contains('could not reach')) {
+      return _lanEndpoint(baseUrl) ? appL10n.stateProviderLanUnreachable : appL10n.stateProviderUnreachable;
+    }
     if (message.contains('did not answer with JSON') || message.contains('neither a "data" array')) {
       return appL10n.stateProviderModelsUnreadable;
     }
@@ -470,10 +557,7 @@ final customProvidersProvider = FutureProvider.autoDispose<ProvidersSnapshot?>((
   if (settings == null) {
     return finish(ProvidersSnapshot(supported: false, local: backend.isLocal, hostLabel: backend.hostLabel));
   }
-  final refs = {
-    for (final p in settings.profiles)
-      if (p.apiKeyEnv case final ref? when ref.isNotEmpty) ref,
-  }.toList();
+  final refs = {for (final p in settings.profiles) ?_configuredKeyRef(p)}.toList();
   // Best effort: the list still shows without them.
   final (credentials, registered, diagnostics) = await (
     refs.isEmpty
@@ -518,16 +602,60 @@ final providerListViewProvider = Provider.autoDispose<ReadListView<CachedProvide
       : client == null
       ? ReadListStatus.offline
       : ReadListStatus.updating;
-  // Live rows have no cache admission limits; the page uses the raw snapshot.
-  if (current) {
+  // Keep rows visible during a refresh. An unsupported response has no
+  // rows and only describes the live host that answered, not its replacement.
+  if (ready || (current && raw.supported)) {
     return ReadListView(authoritative: true, readOnly: !ready, status: ready ? ReadListStatus.current : status);
   }
+  final last = cache.get<CachedProviders>(readListKey(identity, ReadListKind.providers));
   return ReadListView(
-    value: cache.get<CachedProviders>(readListKey(identity, ReadListKind.providers)),
+    value: last?.supported == true ? last : null,
     readOnly: true,
     status: status,
   );
 });
+
+// A settings push updates the write revision while a form is open. Reapply
+// only the fields edited in that form to the models at the new revision.
+List<ProviderModelSpec> _mergeModelEdits(
+  List<ProviderModelSpec> original,
+  List<ProviderModelSpec> edited,
+  List<ProviderModelSpec> latest,
+) {
+  if (identical(original, latest)) return edited;
+  Never conflict() => throw ProviderFailure(appL10n.stateProviderConflict);
+  if (original.length != latest.length) conflict();
+  final result = [...edited];
+  for (var i = 0; i < original.length; i++) {
+    final old = original[i];
+    final current = latest[i];
+    if (old.id != current.id) conflict();
+    if (identical(old, current) || jsonEncode(old) == jsonEncode(current)) continue;
+    final index = result.indexWhere((m) => m.id == old.id);
+    if (index < 0) conflict(); // Removed here, edited elsewhere.
+    if (identical(result[index], old)) {
+      result[index] = current;
+      continue;
+    }
+    final before = old.toJson();
+    final after = result[index].toJson();
+    final merged = current.toJson();
+    for (final field in {...before.keys, ...after.keys}) {
+      final was = jsonEncode(before[field]);
+      final next = jsonEncode(after[field]);
+      if (was == next) continue;
+      final now = jsonEncode(merged[field]);
+      if (now != was && now != next) conflict();
+      if (after.containsKey(field)) {
+        merged[field] = after[field];
+      } else {
+        merged.remove(field);
+      }
+    }
+    result[index] = ProviderModelSpec.fromJson(merged)!;
+  }
+  return result;
+}
 
 /// Writes go to the active engine (wherever the chat is pointed). Keys typed
 /// while the local engine is active are also kept on the phone for
@@ -543,6 +671,18 @@ class ProviderActions {
       _ref.read(providerBackendProvider) ?? (throw ProviderFailure(appL10n.stateProviderOffline));
 
   ProvidersSnapshot? get _snapshot => _ref.read(customProvidersProvider).value;
+
+  CustomProvider _editTarget(CustomProvider original, ProvidersSnapshot? snapshot) {
+    if (snapshot == null || !snapshot.supported) return original;
+    final current = snapshot.byId(original.id);
+    if (current == null ||
+        current.apiKeyEnv != original.apiKeyEnv ||
+        current.baseUrl != original.baseUrl ||
+        current.api != original.api) {
+      throw ProviderFailure(appL10n.stateProviderConflict);
+    }
+    return current;
+  }
 
   /// Asks the endpoint for its models. An OpenAI-style Base URL without a
   /// path that answers 404 is tried once more with `/v1` appended; the URL
@@ -570,11 +710,7 @@ class ProviderActions {
       final notFound = RegExp(r'answered 404').hasMatch(error.message);
       if (api == ProviderApi.anthropicMessages || !bare || !notFound) rethrow;
       final withV1 = '$baseUrl/v1';
-      try {
-        return (models: await ask(withV1), baseUrl: withV1);
-      } catch (_) {
-        throw error;
-      }
+      return (models: await ask(withV1), baseUrl: withV1);
     }
   }
 
@@ -584,7 +720,10 @@ class ProviderActions {
   /// the new id.
   Future<String> save(ProviderDraft draft, {CustomProvider? existing}) async {
     final backend = _backend;
-    final before = _snapshot;
+    final firstKey = existing != null && existing.apiKeyEnv == null && draft.apiKey.isNotEmpty;
+    final before = _snapshot ?? (firstKey ? await _ref.read(customProvidersProvider.future) : null);
+    final target = existing == null ? null : _editTarget(existing, before);
+    final models = existing == null ? draft.models : _mergeModelEdits(existing.models, draft.models, target!.models);
     _ref.read(readListCredentialEpochProvider.notifier).advance();
     final name = draft.effectiveName;
     final String id;
@@ -592,12 +731,14 @@ class ProviderActions {
     if (existing == null) {
       // Read back first: the id must not land on a route someone just added.
       final current = await backend.read();
+      if (current == null) throw ProviderFailure(appL10n.stateProviderUnsupported);
+      if (!current.writable) throw ProviderFailure(appL10n.engineProvidersReadOnly);
       id = newProviderId(
         name: draft.name,
         baseUrl: draft.baseUrl,
-        taken: {...?current?.profiles.map((p) => p.route), ...?before?.takenIds},
+        taken: {...current.profiles.map((p) => p.route), ...?before?.takenIds},
       );
-      keyRef = deriveProviderKeyRef(id);
+      keyRef = _availableKeyRef(id, current.profiles.map(_configuredKeyRef));
       await backend.create(
         ProviderProfile(
           route: id,
@@ -605,22 +746,72 @@ class ProviderActions {
           api: draft.api.wire,
           baseUrl: draft.baseUrl,
           apiKeyEnv: draft.apiKey.isEmpty ? null : keyRef,
-          models: draft.models,
+          useSystemRole: draft.useSystemRole ?? false,
+          defaultContextWindow: draft.defaultContextWindow?.value,
+          defaultMaxTokens: draft.defaultMaxTokens?.value,
+          retryPolicy: switch (draft.maxRetries?.value) {
+            final count? => {'mode': 'normal', 'maxRetries': count},
+            null => null,
+          },
+          models: models,
           headers: draft.headers ?? const {},
         ),
+        // The profile write replaces the entire route. Use the revision that
+        // chose its name so a concurrent addition cannot be overwritten.
+        expectedRevision: current.revision,
       );
     } else {
       id = existing.id;
-      keyRef = existing.keyRef;
+      final current = target!;
+      keyRef = current.apiKeyEnv ?? _availableKeyRef(id, before?.providers.map((p) => p.apiKeyEnv) ?? const []);
+      // A push can refresh a channel while its editor stays open. Keep fields
+      // the user left alone and flag conflicting edits before writing any key.
+      T merge<T>(T was, T edited, T now) {
+        if (was == edited) return now;
+        if (was != now && edited != now) throw ProviderFailure(appL10n.stateProviderConflict);
+        return edited;
+      }
+
+      ProviderLimitEdit? limit(ProviderLimitEdit? edit, int was, int now, int fallback) {
+        if (edit == null || was == now) return edit;
+        merge(was, edit.value ?? fallback, now);
+        return null;
+      }
+
+      final retries = draft.maxRetries;
+      if (retries != null &&
+          (!current.canEditRetries ||
+              (existing.maxRetries != current.maxRetries && retries.value != current.maxRetries))) {
+        throw ProviderFailure(appL10n.stateProviderConflict);
+      }
+      if (draft.headers != null &&
+          !mapEquals(existing.headers, current.headers) &&
+          !mapEquals(draft.headers, current.headers)) {
+        throw ProviderFailure(appL10n.stateProviderConflict);
+      }
       await backend.update(
         id,
-        displayName: name,
+        displayName: merge(existing.displayName, name, current.displayName),
         api: draft.api,
         baseUrl: draft.baseUrl,
         // A keyless route gets its reference once a key is typed.
-        apiKeyEnv: existing.apiKeyEnv == null && draft.apiKey.isNotEmpty ? keyRef : null,
-        models: draft.models,
+        apiKeyEnv: current.apiKeyEnv == null && draft.apiKey.isNotEmpty ? keyRef : null,
+        useSystemRole: draft.useSystemRole,
+        defaultContextWindow: limit(
+          draft.defaultContextWindow,
+          existing.defaults.contextWindow,
+          current.defaults.contextWindow,
+          piAiDefaultContextWindow,
+        ),
+        defaultMaxTokens: limit(
+          draft.defaultMaxTokens,
+          existing.defaults.maxTokens,
+          current.defaults.maxTokens,
+          piAiDefaultMaxTokens,
+        ),
+        models: models,
         headers: draft.headers,
+        maxRetries: retries?.value == current.maxRetries ? null : retries,
         expectedRevision: before?.revision,
       );
       if (backend.isLocal) {
@@ -634,7 +825,11 @@ class ProviderActions {
         try {
           await backend.storeKey(keyRef, draft.apiKey);
         } catch (error) {
-          throw ProviderFailure(appL10n.stateProviderKeySaveFailed(describeProviderError(error)), savedId: id);
+          throw ProviderFailure(
+            appL10n.stateProviderKeySaveFailed(describeProviderError(error)),
+            savedId: id,
+            savedKeyRef: keyRef,
+          );
         }
         if (backend.isLocal) {
           final bindsOperator = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -652,7 +847,11 @@ class ProviderActions {
             }
           } catch (_) {
             if (bindsOperator) {
-              throw ProviderFailure('${appL10n.commonThisPhone} · ${appL10n.shellSaveTryAgain}', savedId: id);
+              throw ProviderFailure(
+                '${appL10n.commonThisPhone} · ${appL10n.shellSaveTryAgain}',
+                savedId: id,
+                savedKeyRef: keyRef,
+              );
             }
             // On other platforms this local copy is only a best-effort self-heal.
           }
@@ -672,13 +871,15 @@ class ProviderActions {
   /// `models` list is written, so nothing else of the profile changes.
   Future<void> saveModel(CustomProvider provider, ProviderModelSpec model) async {
     final backend = _backend;
-    final current = _snapshot?.byId(provider.id) ?? provider;
-    final revision = _snapshot?.revision;
+    final snapshot = _snapshot;
+    final current = _editTarget(provider, snapshot);
+    List<ProviderModelSpec> matching(CustomProvider p) => p.models.where((m) => m.id == model.id).toList();
+    final updated = _mergeModelEdits(matching(provider), [model], matching(current)).single;
     _ref.read(readListCredentialEpochProvider.notifier).advance();
     await backend.update(
       provider.id,
-      models: [for (final m in current.models) m.id == model.id ? model : m],
-      expectedRevision: revision,
+      models: [for (final m in current.models) m.id == model.id ? updated : m],
+      expectedRevision: snapshot?.revision,
     );
     _ref
       ..invalidate(customProvidersProvider)
@@ -690,9 +891,10 @@ class ProviderActions {
   Future<void> delete(CustomProvider provider) async {
     final backend = _backend;
     final snapshot = _snapshot;
+    final current = _editTarget(provider, snapshot);
     _ref.read(readListCredentialEpochProvider.notifier).advance();
     await backend.remove(provider.id, expectedRevision: snapshot?.revision);
-    final ref = provider.apiKeyEnv;
+    final ref = current.apiKeyEnv;
     final shared = snapshot?.providers.any((p) => p.id != provider.id && p.apiKeyEnv == ref) ?? false;
     if (ref != null && !shared && snapshot?.credentials[ref]?.writable != false) {
       try {

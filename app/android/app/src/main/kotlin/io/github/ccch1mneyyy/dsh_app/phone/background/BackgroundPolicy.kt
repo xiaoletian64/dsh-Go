@@ -1,15 +1,44 @@
 package io.github.ccch1mneyyy.dsh_app.phone.background
 
+import kotlin.math.roundToInt
+
 // Pure decision logic for 不打扰模式: display sizing, the hard-gate on which
 // screens/windows must be handed back, and the sensitive-action test. No Android types,
 // so it is unit-tested on the JVM and shared by the engine and the driver.
 
 object BackgroundPolicy {
     /** User-selected viewport, fixed for one BackgroundDisplay instance, not a logical task. */
-    enum class Viewport(val preset: String, val width: Int, val height: Int) {
-        PORTRAIT("portrait", 720, 1600), LANDSCAPE("landscape", 1600, 720);
+    enum class Viewport(val preset: String) {
+        PORTRAIT("portrait"), LANDSCAPE("landscape"), DEVICE("device"), DEVICE_LANDSCAPE("deviceLandscape");
+
+        fun supported(version: Any?, deviceVersion: Any?, deviceLandscapeVersion: Any? = null): Boolean = when (this) {
+            PORTRAIT -> true // Legacy peers create a portrait display.
+            LANDSCAPE -> version == 1
+            DEVICE -> version == 1 && deviceVersion == 1
+            DEVICE_LANDSCAPE -> version == 1 && deviceVersion == 1 && deviceLandscapeVersion == 1
+        }
+
+        fun metrics(mainDisplay: () -> ViewportMetrics?): ViewportMetrics? = when (this) {
+            PORTRAIT -> ViewportMetrics(720, 1600, 320)
+            LANDSCAPE -> ViewportMetrics(1600, 720, 320)
+            DEVICE, DEVICE_LANDSCAPE -> mainDisplay()?.fit(forceLandscape = this == DEVICE_LANDSCAPE)
+        }
+
         companion object {
             fun parse(value: Any?): Viewport? = entries.firstOrNull { it.preset == value }
+        }
+    }
+
+    data class ViewportMetrics(val width: Int, val height: Int, val densityDpi: Int) {
+        /** Preserve the main screen's layout in dp within the existing display and OCR budgets. */
+        fun fit(forceLandscape: Boolean = false): ViewportMetrics? {
+            val shortSide = minOf(width, height)
+            if (shortSide <= 0 || densityDpi <= 0) return null
+            val short = minOf(shortSide, 1080)
+            val scale = short.toDouble() / shortSide
+            val long = (maxOf(width, height) * scale).roundToInt().coerceAtMost(short * 3)
+            val dpi = (densityDpi * scale).roundToInt().coerceAtLeast(1)
+            return if (forceLandscape || width > height) ViewportMetrics(long, short, dpi) else ViewportMetrics(short, long, dpi)
         }
     }
 

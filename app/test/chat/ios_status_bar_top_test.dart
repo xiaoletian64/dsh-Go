@@ -46,6 +46,41 @@ void main() {
     expect(after.pixels, closeTo(after.minScrollExtent, 1));
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  Future<void> resume(WidgetTester tester) async {
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.paused);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+    await pumpFrames(tester, 12);
+  }
+
+  testWidgets('hiding during a status bar scroll cancels its remaining retries', (tester) async {
+    await open(tester);
+    tester.simulateStatusBarTap();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    final position = list(tester);
+    final before = position.pixels;
+    expect(before, greaterThan(position.minScrollExtent + 1));
+    expect(before, lessThan(position.maxScrollExtent - 1));
+    await resume(tester);
+    expect(position.pixels, closeTo(before, 1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('hiding during overscroll leaves the first message within reach', (tester) async {
+    await open(tester);
+    tester.simulateStatusBarTap();
+    await pumpFrames(tester, 12);
+    final position = list(tester);
+    position.jumpTo(position.minScrollExtent - 75);
+    expect(position.outOfRange, isTrue);
+    await resume(tester);
+    expect(position.pixels, closeTo(position.minScrollExtent, 1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Android keeps its own controller', (tester) async {
     await open(tester);
     final scaffold = find.byType(Scaffold).evaluate().first;

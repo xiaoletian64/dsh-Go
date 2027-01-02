@@ -102,9 +102,16 @@ class PetFrames(
      * successor's sheet may lag), a grown one while its animation shows, else rest. During a
      * crossfade the outgoing cell stays inside the window too, until [fadingFrom] is cleared.
      */
-    fun frameFor(shown: PetAnimation?, holding: Boolean, fadingFrom: PetAnimation? = null): FramePx {
+    fun frameFor(
+        shown: PetAnimation?, holding: Boolean, fadingFrom: PetAnimation? = null, tucked: Boolean = false,
+    ): FramePx {
         val next = when {
             holding || (heldAnim != null && shown?.name == heldAnim.name) -> held
+            // A transparent window still catches taps. While tucked, leave the
+            // horizontal space reserved for other poses to the app underneath.
+            tucked && shown != null -> art(shown).let {
+                FramePx(it.left, minOf(rest.top, it.top), it.right, maxOf(rest.bottom, it.bottom))
+            }
             shown != null -> grown[shown.name] ?: rest
             else -> rest
         }

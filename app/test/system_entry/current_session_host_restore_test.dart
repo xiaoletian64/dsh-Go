@@ -1,6 +1,7 @@
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/notify_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -44,6 +45,40 @@ Future<void> _rememberRemoteSelection() async {
 }
 
 void main() {
+  test('new chat on launch keeps the host and saved selection, and explicit navigation wins', () async {
+    final prefs = await _seed(host: _remote);
+    final initial = _open();
+    await _settle(initial);
+    initial.read(currentSessionProvider.notifier).select('previous');
+    await _settle(initial);
+    final saved = prefs.getString(CurrentSessionController.selectionKey);
+    await prefs.setBool(SettingsController.startNewChatKey, true);
+    final next = _open();
+    await _settle(next);
+    expect(next.read(activeHostProvider), _remote);
+    expect(next.read(currentSessionProvider), isNull);
+    expect(prefs.getString(CurrentSessionController.selectionKey), saved);
+
+    await prefs.setBool(SettingsController.startNewChatKey, false);
+    final restored = _open();
+    await _settle(restored);
+    expect(restored.read(currentSessionProvider), 'previous');
+
+    await prefs.setBool(SettingsController.startNewChatKey, true);
+    final shortcut = _open();
+    shortcut.read(currentSessionProvider.notifier).select('from-notification');
+    await _settle(shortcut);
+    expect(shortcut.read(currentSessionProvider), 'from-notification');
+  });
+
+  test('new chat on launch also skips legacy IDs', () async {
+    final prefs = await _seed(legacyId: 'legacy');
+    await prefs.setBool(SettingsController.startNewChatKey, true);
+    final c = _open();
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
   test('a saved remote selection never becomes a local viewed conversation when startup connect is off', () async {
     await _seed();
     await _rememberRemoteSelection();

@@ -2,7 +2,8 @@
 """Installed-path contracts; fixtures are not an ohpm install or compilation."""
 import hashlib
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest.mock import patch
 import tempfile
 import unittest
 
@@ -35,6 +36,16 @@ class InstalledPaths(unittest.TestCase):
 
     def verify(self):
         return FORKS.verify_installed(self.project, ENTRIES)
+
+    def test_digest_order_is_independent_of_the_build_host(self):
+        for name in ['a.txt', 'B.txt', 'dir.ext', 'dir/z']:
+            path = self.project / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(PAYLOAD)
+        with patch.object(FORKS, 'Path', PureWindowsPath):
+            rows, digest = FORKS.tree(self.project)
+        self.assertEqual([row['path'] for row in rows], ['B.txt', 'a.txt', 'dir/z', 'dir.ext'])
+        self.assertEqual(digest, FORKS.tree(self.project)[1])
 
     def test_project_level_install_is_selected(self):
         native = self.package(self.project / 'oh_modules' / PACKAGE)

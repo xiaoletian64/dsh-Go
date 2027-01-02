@@ -1,3 +1,4 @@
+# Stop waiting on cancelled inventory reads: 0.3 hangs PTC drain on a stalled list; plugin-manager-tool-abort.test.mjs checks both reads and write settlement.
 # Scope display metadata caching to one inventory: 0.3 retains disk edits and undefined reads across requests; plugin-manager-metadata-inventory.test.mjs covers refresh, retries and resolution bases.
 # Index live plugins after inventory awaits: 0.3 rescans the Loader and profile per row; plugin-manager-list-index.test.mjs covers count, edits, duplicates and late removal.
 # Index bundle membership: 0.3 scans dependency and selection arrays for every candidate; plugin-bundle-membership.test.mjs covers ordering, JSON shapes and comparison counts.
@@ -908,3 +909,38 @@
                          options.onOutput?.(diagnostic, 'stderr');
                          append(Buffer.from(diagnostic));
                      }
+--- a/node_modules/@deepseek-ai/dsh-plugin-manager/lib/types/tools.js
++++ b/node_modules/@deepseek-ai/dsh-plugin-manager/lib/types/tools.js
+@@ -67,6 +67,23 @@
+         default: return assertNever(result.application);
+     }
+ }
++/** A stalled read must not hold PTC's dispatch queue open after run_code aborts.
++ * Only inventory reads can be abandoned. Mutations still wait for the manager.
++ */
++async function readInventory(rows, signal) {
++    let cancel;
++    const aborted = new Promise((_, reject) => {
++        cancel = () => reject(signal.reason);
++        signal.addEventListener('abort', cancel, { once: true });
++        if (signal.aborted) cancel();
++    });
++    try {
++        return await Promise.race([aborted, rows]);
++    }
++    finally {
++        signal.removeEventListener('abort', cancel);
++    }
++}
+ /** Required services for the management tool. */
+ export const inject = ['tools', 'pluginManager', 'sandboxPolicy'];
+ /** Register one management tool for discovery and the four persistent actions.
+@@ -115,7 +132,7 @@
+                     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+                         throw new ToolArgsError(['offset must be a non-negative integer and limit must be an integer from 1 to 100']);
+                     }
+-                    const rows = args.action === 'list_plugins' ? await manager.listPlugins() : await manager.listBundles();
++                    const rows = await readInventory(args.action === 'list_plugins' ? manager.listPlugins() : manager.listBundles(), exec.signal);
+                     const entries = rows.slice(offset, offset + limit).map(({ meta: _meta, ...row }) => 'rows' in row
+                         // GUI listing and update eligibility do not change the tool's management operations.
+                         ? (({ update: _update, listedByDefault: _listedByDefault, ...bundle }) => ({

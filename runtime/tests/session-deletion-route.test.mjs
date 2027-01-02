@@ -13,13 +13,17 @@ const { createSessionDeletion } = await import(
 const CAP = '/dsh-go/v1/sessions/deletion';
 const DEL = '/dsh-go/v1/sessions/delete';
 
-function harness({ active = [], maintenance = [], tasks = [], fail, scheduleOk = true, tree = false, seamVersion = 2, deletionSupported = true, onSessionDeleted } = {}) {
+function harness({ active = [], live = [], maintenance = [], tasks = [], fail, scheduleOk = true, tree = false, seamVersion = 2, deletionSupported = true, onSessionDeleted, onRemoved } = {}) {
   const calls = [];
+  const removed = [];
+  const sessions = new Map(live.map(id => [id, { id }]));
+  const deleted = new Set();
   const lifecycleChecks = [];
   const logs = [];
   const warnings = [];
   const related = () => Object.assign(new Error('tasks'), { code: 'session-related' });
   const services = {
+    sessions,
     sessionPersistence: {
       dshGoDeletion: {
         version: seamVersion, supported: deletionSupported,
@@ -29,10 +33,11 @@ function harness({ active = [], maintenance = [], tasks = [], fail, scheduleOk =
           // Mirror the seam: target first plus its subagent descendants, then validate
           // the whole tree, dispose leaves first, and delete leaves first.
           const nodes = Array.isArray(tree) ? [id, ...tree] : tree ? [id, 'child-1'] : [id];
-          for (const node of nodes) if (await hooks.inspectTasks(node)) throw related();
-          for (const node of nodes) await hooks.validate(node, { cascade: node !== id });
-          for (const node of nodes.slice(1).reverse()) await hooks.dispose(node, { cascade: true });
-          await hooks.dispose(id, { cascade: false });
+          const surviving = nodes.filter(node => !deleted.has(node));
+          for (const node of surviving) if (await hooks.inspectTasks(node)) throw related();
+          for (const node of surviving) await hooks.validate(node, { cascade: node !== id });
+          for (const node of surviving.reverse()) await hooks.dispose(node, { cascade: node !== id });
+          for (const node of surviving) deleted.add(node);
           for (const node of nodes.slice(1).reverse()) {
             if (await hooks.inspectTasks(node)) throw related();
             await hooks.cleanup(node);
@@ -51,6 +56,8 @@ function harness({ active = [], maintenance = [], tasks = [], fail, scheduleOk =
       async dshGoDisposeForDeletion(id, options) {
         if (maintenance.includes(id)) throw Object.assign(new Error('maintenance'), { code: 'session-active' });
         calls.push(['dispose', id, options?.cascade === true]);
+        // The pinned controller only forwards session/disposed for live instances.
+        if (sessions.delete(id)) ctx.emit('api-session/removed', id);
       },
     },
     sessionProjectionCache: { dshGoDeletionVersion: 1, async dshGoForget(id) { calls.push(['cache', id]); } },
@@ -64,6 +71,11 @@ function harness({ active = [], maintenance = [], tasks = [], fail, scheduleOk =
   };
   const ctx = {
     get: (name) => services[name],
+    emit: (name, id) => {
+      assert.equal(name, 'api-session/removed');
+      removed.push(id);
+      onRemoved?.(id);
+    },
     waterfall: async (name, args, initial) => {
       calls.push(['activity', args.sessionId]);
       return active.includes(args.sessionId) ? ['turn'] : await initial();
@@ -91,7 +103,7 @@ function harness({ active = [], maintenance = [], tasks = [], fail, scheduleOk =
     };
     return routes.handle(req, {}, path).then((handled) => ({ handled, last: logs.at(-1) }));
   };
-  return { request, calls, logs, services, lifecycleChecks, warnings };
+  return { request, calls, logs, services, lifecycleChecks, warnings, removed };
 }
 
 test('unknown paths are not handled', async () => {
@@ -178,6 +190,40 @@ test('a confirmed deletion validates, disposes, cleans up, and reports the exact
   ]);
 });
 
+test('cold removals reach observers once, without repeating live session/disposed', async () => {
+  for (const live of [[], ['s1'], ['child-1'], ['s1', 'child-1']]) {
+    const h = harness({ live, tree: true });
+    const remove = () => h.request('POST', DEL, { body: '{"sessionId":"s1"}' });
+    assert.equal((await remove()).last[0], 200);
+    assert.deepEqual([...h.removed].sort(), ['child-1', 's1']);
+    assert.equal((await remove()).last[0], 200);
+    assert.deepEqual([...h.removed].sort(), ['child-1', 's1']);
+  }
+});
+
+test('a cold tree stays unpublished until an explicit cleanup retry succeeds', async () => {
+  const h = harness({ tree: true });
+  const remove = () => h.request('POST', DEL, { body: '{"sessionId":"s1"}' });
+  const query = h.services.sessionQuery;
+  const forget = query.dshGoForget;
+  query.dshGoForget = async () => { throw new Error('cleanup blocked'); };
+  assert.equal((await remove()).last[0], 500);
+  assert.deepEqual(h.removed, []);
+  query.dshGoForget = forget;
+  assert.equal((await remove()).last[0], 200);
+  assert.deepEqual(h.removed, ['child-1', 's1']);
+});
+
+test('a failing listener cannot roll back deletion or block the next removal', async () => {
+  const h = harness({ tree: true, onRemoved(id) {
+    if (id === 'child-1') throw new Error('subscriber unavailable');
+  } });
+  const { last } = await h.request('POST', DEL, { body: '{"sessionId":"s1"}' });
+  assert.equal(last[0], 200);
+  assert.deepEqual(h.removed, ['child-1', 's1']);
+  assert.match(h.warnings[0], /removal listener failed/);
+});
+
 test('a cascading deletion forwards per-session hooks with the cascade flag', async () => {
   const h = harness({ tree: true });
   const { last } = await h.request('POST', DEL, { body: JSON.stringify({ sessionId: 's1' }) });
@@ -228,6 +274,16 @@ test('a reminder on any member refuses the tree without disposal or cleanup', as
   assert.deepEqual(h.calls.filter(([kind]) => kind === 'dispose' || kind === 'cache'), []);
 });
 
+test('a filesystem failure identifies the syscall and errno only in the host log', async () => {
+  const fail = Object.assign(new Error('link /private/path'), { code: 'EACCES', syscall: 'link' });
+  const h = harness({ fail });
+  const { last } = await h.request('POST', DEL, { body: '{"sessionId":"s1"}' });
+  assert.equal(last[0], 500);
+  assert.equal(last[1].error.code, 'storage-denied');
+  assert.doesNotMatch(JSON.stringify(last), /EACCES|link|private/);
+  assert.deepEqual(h.warnings, ['session deletion: storage-denied (link EACCES)']);
+});
+
 test('engine refusals map to stable codes without leaking host details', async () => {
   for (const [error, status, code] of [
     [Object.assign(new Error('busy'), { code: 'session-active' }), 409, 'session-active'],
@@ -236,6 +292,10 @@ test('engine refusals map to stable codes without leaking host details', async (
     [Object.assign(new Error('x'), { code: 'not-found' }), 404, 'not-found'],
     [Object.assign(new Error('/private/path leaked'), { code: 'unavailable' }), 503, 'unavailable'],
     [Object.assign(new Error('/private/path leaked'), { name: 'SessionAlreadyOwnedError' }), 409, 'writer-held'],
+    [Object.assign(new Error('/private/path'), {code: 'ENOSPC', syscall: 'write'}), 500, 'storage-full'],
+    [Object.assign(new Error('/private/path'), {code: 'EDQUOT', syscall: 'mkdir'}), 500, 'storage-full'],
+    [Object.assign(new Error('/private/path'), {code: 'EROFS', syscall: 'rename'}), 500, 'storage-denied'],
+    [Object.assign(new Error('/private/path'), {code: 'EPERM', syscall: 'open'}), 500, 'storage-denied'],
     [new Error('/private/path leaked'), 500, 'failed'],
   ]) {
     const h = harness({ fail: error });
@@ -244,6 +304,20 @@ test('engine refusals map to stable codes without leaking host details', async (
     assert.equal(last[1].error.code, code);
     assert.equal(JSON.stringify(last[1]).includes('/private/path'), false);
     assert.equal(JSON.stringify(last[1]).includes('stack'), false);
+  }
+});
+
+test('deletion reports known blockers without exposing host details', async () => {
+  for (const [code, blocker, accepted] of [
+    ['session-related', 'subagent', true], ['session-related', 'schedule', true],
+    ['session-active', 'goal', true], ['session-active', '/private/path', false],
+    ['failed', 'schedule', false], ['session-related', 'goal', false],
+  ]) {
+    const fail = Object.assign(new Error('secret'), { code, blocker });
+    const { last } = await harness({ fail }).request('POST', DEL, { body: '{"sessionId":"s1"}' });
+    assert.equal(last[1].error.code, code);
+    assert.deepEqual(last[1].error.details, accepted ? { blocker } : undefined);
+    assert.doesNotMatch(JSON.stringify(last), /secret|private/);
   }
 });
 

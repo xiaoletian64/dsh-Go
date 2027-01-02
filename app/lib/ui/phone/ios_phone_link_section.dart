@@ -6,6 +6,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
@@ -13,14 +14,30 @@ import '../../l10n/l10n.dart';
 import '../../phone/ios_phone_link.dart';
 import '../../state/ios_phone_link_state.dart';
 import '../bots/bot_sheets.dart' show confirmDelete;
+import '../common/brief_notice.dart';
 import '../common/list_page_row.dart';
 import '../session/workspace_files.dart' show formatBytes;
 import '../theme/app_icons.dart';
 import 'phone_widgets.dart';
 
-/// What a failed step's code means for the user. Null for codes that need no words.
+// Only these stable image errors can be copied. Platform exception text may contain device details.
+String? _imageFailure(L10n l10n, String? code) => switch (code) {
+  'ERR_PHONE_DDI_ALREADY_PRESENT' => l10n.iosPhoneLinkErrorDdiPresent,
+  'ERR_PHONE_DDI_REQUIRED' || 'ERR_PHONE_DDI_CACHE_REQUIRED' => l10n.iosPhoneLinkErrorDdiNeeded,
+  'ERR_PHONE_DDI_DOWNLOAD' || 'ERR_PHONE_DDI_CACHE' => l10n.iosPhoneLinkErrorDdiDownload,
+  'ERR_PHONE_DDI_INTEGRITY' => l10n.iosPhoneLinkErrorDdiIntegrity,
+  'ERR_PHONE_DDI_UNSUPPORTED_DEVICE' => l10n.iosPhoneLinkErrorDdiUnsupported,
+  'ERR_PHONE_DDI_MOUNT' => l10n.iosPhoneLinkErrorDdiMount,
+  'ERR_PHONE_DDI_PERSONALIZATION' => l10n.iosPhoneLinkErrorDdiPersonalization,
+  'ERR_PHONE_FOREIGN_MEDIA_SESSION' => l10n.iosPhoneLinkErrorMediaBusy,
+  _ => null,
+};
+
+/// What a failed step's code means for the user.
 String phoneLinkFailureText(L10n l10n, String code) => switch (code) {
   'ERR_PHONE_BUSY' => l10n.iosPhoneLinkErrorBusy,
+  'ERR_PHONE_PROMPT_UNAVAILABLE' => l10n.iosPhoneLinkPromptUnavailable,
+  'ERR_PHONE_PREPARATION_INTERRUPTED' => l10n.iosPhoneLinkPreparationInterrupted,
   'ERR_PHONE_FOREGROUND_REQUIRED' || 'ERR_PHONE_CLIPBOARD_FOREGROUND_REQUIRED' => l10n.iosPhoneLinkErrorForeground,
   'ERR_PHONE_PAIRING_INVALID' || 'ERR_PHONE_PAIRING_TOO_LARGE' => l10n.iosPhoneLinkErrorPairingInvalid,
   'ERR_PHONE_PAIRING_STORAGE' => l10n.iosPhoneLinkErrorStorage,
@@ -28,17 +45,10 @@ String phoneLinkFailureText(L10n l10n, String code) => switch (code) {
   'ERR_PHONE_PAIRING_REQUIRED' || 'ERR_PHONE_LINK_DISABLED' => l10n.iosPhoneLinkErrorPairingRequired,
   'ERR_PHONE_PAIRING_REVOKED' || 'ERR_PHONE_PAIRING_CHANGED' => l10n.iosPhoneLinkErrorPairingRejected,
   'ERR_PHONE_TUNNEL' || 'ERR_PHONE_CORE_NOT_READY' || 'ERR_PHONE_PREPARATION_TIMEOUT' => l10n.iosPhoneLinkErrorTunnel,
-  'ERR_PHONE_CORE_SERVICE_UNAVAILABLE' || 'ERR_PHONE_DDI_ALREADY_PRESENT' => l10n.iosPhoneLinkErrorServices,
-  'ERR_PHONE_DDI_REQUIRED' || 'ERR_PHONE_DDI_CACHE_REQUIRED' => l10n.iosPhoneLinkErrorDdiNeeded,
-  'ERR_PHONE_DDI_DOWNLOAD' || 'ERR_PHONE_DDI_CACHE' => l10n.iosPhoneLinkErrorDdiDownload,
-  'ERR_PHONE_DDI_INTEGRITY' => l10n.iosPhoneLinkErrorDdiIntegrity,
-  'ERR_PHONE_DDI_UNSUPPORTED_DEVICE' => l10n.iosPhoneLinkErrorDdiUnsupported,
-  'ERR_PHONE_DDI_MOUNT' ||
-  'ERR_PHONE_DDI_PERSONALIZATION' ||
-  'ERR_PHONE_FOREIGN_MEDIA_SESSION' => l10n.iosPhoneLinkErrorDdiMount,
+  'ERR_PHONE_CORE_SERVICE_UNAVAILABLE' => l10n.iosPhoneLinkErrorServices,
   'ERR_PHONE_CLIPBOARD_CHANGED' => l10n.iosPhoneLinkErrorClipboardChanged,
   'ERR_PHONE_STOP_UNCONFIRMED' => l10n.iosPhoneLinkFaultedHint,
-  _ => l10n.iosPhoneLinkErrorOther(code.replaceFirst('ERR_PHONE_', '')),
+  _ => _imageFailure(l10n, code) ?? l10n.iosPhoneLinkErrorOther(code.replaceFirst('ERR_PHONE_', '')),
 };
 
 /// The borrowed clipboard, shown above everything else while it waits to be put back.
@@ -110,9 +120,28 @@ class PhoneLinkSection extends ConsumerWidget {
     final paired = status.pairingPresent;
     // The last connection never confirmed it closed: nothing connects again until the app restarts.
     final faulted = status.phase == PhoneLinkPhase.faulted;
-    final checked = !faulted && (view.checked || (status.lastCheck != null && status.lastCheckCode == 'OK'));
-    String failureFor(Set<PhoneLinkStep> steps) =>
-        view.failure != null && steps.contains(view.failedStep) ? phoneLinkFailureText(l10n, view.failure!) : '';
+    final checked =
+        paired &&
+        status.enabled &&
+        !faulted &&
+        status.phase != PhoneLinkPhase.failed &&
+        view.failedStep != PhoneLinkStep.check &&
+        view.failedStep != PhoneLinkStep.mount &&
+        (status.lastCheckPassed ?? view.checked);
+    String failureFor(Set<PhoneLinkStep> steps) {
+      final code = view.failure;
+      if (code == null || !steps.contains(view.failedStep)) return '';
+      if (code == 'ERR_PHONE_TUNNEL' &&
+          (view.failedStep == PhoneLinkStep.check || view.failedStep == PhoneLinkStep.mount) &&
+          view.failedCheck != null &&
+          view.failedCheck == status.lastCheck &&
+          status.lastCheckCode == code) {
+        if (status.lastCheckChecks['pairingVerified'] == true) return l10n.iosPhoneLinkPairingReached;
+        if (status.lastCheckChecks['vpnReachable'] == true) return l10n.iosPhoneLinkPeerReached;
+      }
+      return phoneLinkFailureText(l10n, code);
+    }
+
     String pick(String failure, String fallback) => failure.isNotEmpty ? failure : fallback;
 
     final pairingLine = pick(
@@ -135,6 +164,8 @@ class PhoneLinkSection extends ConsumerWidget {
       failureFor({PhoneLinkStep.check}),
       checked
           ? (status.lastCheckCapabilities['touch'] == false ? l10n.iosPhoneLinkReadOnly : l10n.iosPhoneLinkChecked)
+          : paired && status.enabled
+          ? l10n.iosPhoneLinkVpnSetup
           : l10n.iosPhoneLinkCheckHint,
     );
     final canCheck = status.enabled && paired && !busy && !faulted;
@@ -164,6 +195,27 @@ class PhoneLinkSection extends ConsumerWidget {
             onPressed: busy ? null : () => run(PhoneLinkStep.importPairing),
           ),
         ),
+        if (!status.legacyPairing)
+          PhoneOptionsFold(
+            card: false,
+            title: l10n.iosPhoneLinkPickerHelp,
+            children: [
+              PhoneNote(text: l10n.iosPhoneLinkPickerHelpBody),
+              TextButton.icon(
+                icon: const Icon(AppIcons.refresh),
+                label: Text(l10n.iosPhoneLinkCheckCopy),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        // A copy made in split view need not trigger app resume.
+                        final latest = await link.refresh();
+                        if (!context.mounted || latest == null || latest.legacyPairing) return;
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(SnackBar(content: Text(l10n.iosPhoneLinkCopyNotFound)));
+                      },
+              ),
+            ],
+          ),
         if (status.legacyPairing)
           ListPageRow(
             icon: AppIcons.apiKey,
@@ -195,6 +247,7 @@ class PhoneLinkSection extends ConsumerWidget {
           done: checked,
           title: l10n.iosPhoneLinkStepCheck,
           subtitle: checkLine,
+          subtitleMaxLines: 6,
           trailing: FixButton(
             label: l10n.iosPhoneLinkCheck,
             onPressed: canCheck ? () => run(PhoneLinkStep.check) : null,
@@ -205,7 +258,7 @@ class PhoneLinkSection extends ConsumerWidget {
             icon: AppIcons.download,
             title: l10n.iosPhoneLinkDdi,
             subtitle: ddiLine,
-            subtitleMaxLines: 4,
+            subtitleMaxLines: 6,
             trailing: mounted
                 ? DoneMark(label: l10n.iosPhoneLinkDdiMounted)
                 : FixButton(
@@ -222,6 +275,21 @@ class PhoneLinkSection extends ConsumerWidget {
               trailing: FixButton(
                 label: l10n.iosPhoneLinkDdiDownload,
                 onPressed: canCheck ? () => run(PhoneLinkStep.downloadDdi) : null,
+              ),
+            ),
+          if (view.failure case final code? when _imageFailure(l10n, code) != null)
+            ListPageRow(
+              icon: AppIcons.warning,
+              title: code,
+              titleMaxLines: 3,
+              trailing: FixButton(
+                label: l10n.commonCopy,
+                onPressed: status.clipboardPending
+                    ? null
+                    : () async {
+                        await Clipboard.setData(ClipboardData(text: code));
+                        if (context.mounted) showBriefNotice(context, l10n.commonCopied);
+                      },
               ),
             ),
         ],

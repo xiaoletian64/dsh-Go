@@ -123,7 +123,7 @@
 -				reason: mapStopReason(event.message, contextWindow),
 +				reason,
  				replayState: toPiReplayState(event.message, requestedModel, prefixDigest)
-@@ -2235,3 +2336,137 @@
+@@ -2235,3 +2336,138 @@
  */
 +// Keep SDK credential-client caching stable while each asynchronous call owns its evidence.
 +const companionAnthropicRequest = new CompanionAsyncLocalStorage();
@@ -199,7 +199,7 @@
 +	if (image === null || typeof image !== "object" || Array.isArray(image) ||
 +		Object.keys(image).some((key) => !["mediaType", "width", "height", "data"].includes(key)) ||
 +		image.mediaType !== "image/jpeg" || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) ||
-+		image.width < 1 || image.width > 512 || image.height < 1 || image.height > 512 ||
++		image.width < 1 || image.width > 1024 || image.height < 1 || image.height > 1024 ||
 +		typeof image.data !== "string" || image.data.length > 1398104 ||
 +		!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) invalid();
 +	const data = Buffer.from(image.data, "base64");
@@ -260,8 +260,9 @@
 +}
  var PiAiAdapter = class extends LlmAdapter {
 +	dshGoCompanionScreenImage = true;
++	dshGoCompanionScreenMaxSide = 1024;
  	config;
-@@ -2356,7 +2591,26 @@
+@@ -2356,7 +2592,26 @@
  	}
 -	prepareCall(provider, model, _signal) {
 +	prepareCall(provider, model, signal) {
@@ -290,29 +291,29 @@
 +			stream: (options) => this.streamWithSnapshot(options, snapshot),
 +			...companionScreen === void 0 ? {} : { companionScreen }
  		});
-@@ -2366,3 +2620,3 @@
+@@ -2366,3 +2621,3 @@
  	}
 -	async *streamWithSnapshot(options, snapshot) {
 +	async *streamWithSnapshot(options, snapshot, auxiliary) {
  		const env_1 = {
-@@ -2373,2 +2627,3 @@
+@@ -2373,2 +2628,3 @@
  		try {
 +			auxiliary?.guard();
  			if (options.stop !== void 0) throw new LlmError("llm-pi-ai does not support GenerateOptions.stop", "UNSUPPORTED_OPTION");
-@@ -2383,2 +2638,3 @@
+@@ -2383,2 +2639,3 @@
  			const reasoning = resolveReasoningLevel(model, options.reasoningEffort ?? profile.reasoning);
 +			const screenContext = auxiliary === void 0 ? void 0 : companionScreenContext(options, profile, model, auxiliary.image);
  			const apiKey = await this.config.resolveApiKey(options.provider, profile);
-@@ -2401,3 +2657,3 @@
+@@ -2401,3 +2658,3 @@
  				const prefixDigests = /* @__PURE__ */ new Map();
 -				const converted = attachments === void 0 ? toPiContext(request, void 0, onReplayDegrade, updates.systemPromptUpdate === "in-history", prefixDigests) : await toPiContext({
 +				const converted = screenContext ?? (attachments === void 0 ? toPiContext(request, void 0, onReplayDegrade, updates.systemPromptUpdate === "in-history", prefixDigests) : await toPiContext({
  					...request,
-@@ -2411,2 +2667,2 @@
+@@ -2411,2 +2668,2 @@
  					requestImagePolicy: resolveImageRequestBudget(model, profile)
 -				}, onReplayDegrade, updates.systemPromptUpdate === "in-history", prefixDigests);
 +				}, onReplayDegrade, updates.systemPromptUpdate === "in-history", prefixDigests));
-@@ -2426,6 +2682,13 @@
+@@ -2426,6 +2683,13 @@
  				const usageEvidence = {};
 +				const empty = { clean: model.api === "openai-completions" || model.api === "openai-responses" || model.api === "anthropic-messages" || model.api === "google-generative-ai", stop: null };
 +				const observe = event => {
@@ -328,14 +329,14 @@
 +					...model.api === "anthropic-messages" ? { fetch: companionAnthropicFetch }
 +						: auxiliary === void 0 ? {} : { fetch: (input, init) => companionScreenFetch(auxiliary, input, init) },
  					onResponse: (response) => {
-@@ -2438,3 +2701,5 @@
+@@ -2438,3 +2702,5 @@
  					headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders)
 -				}), model.contextWindow, options.signal, model.id, digest, () => lastResponse, usageEvidence)[Symbol.asyncIterator]();
 +				});
 +				const events = model.api === "anthropic-messages" ? companionAnthropicRequest.run({ empty, auxiliary }, begin) : begin();
 +				const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse, usageEvidence, empty)[Symbol.asyncIterator]();
  				let exhausted = false;
-@@ -2444,2 +2709,4 @@
+@@ -2444,2 +2710,4 @@
  						if (result.done) {
 +							// Preserve usage chunks, then recheck acceptance of this prepared screen request.
 +							auxiliary?.guard();

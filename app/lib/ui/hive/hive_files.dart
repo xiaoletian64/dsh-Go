@@ -11,9 +11,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/attachments.dart';
+import '../chat/widgets/attachments.dart' show openDraftFile, openImageViewer;
+import '../chat/widgets/open_file.dart' show openHeldFile;
+import '../chat/widgets/plus_panel.dart' show AttachSource, pickChatAttachments;
 import '../common/app_sheet.dart';
 import '../common/expand_reveal.dart';
 import '../common/pressable.dart';
+import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 
@@ -74,34 +78,47 @@ class HiveAttachKey extends ConsumerWidget {
       builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          ListTile(
-            leading: const Icon(AppIcons.image),
-            title: Text(l10n.hiveFilesPictures),
-            onTap: () => Navigator.of(context).pop(true),
+          SheetHeader(l10n.hiveFilesAdd),
+          SheetGroup(
+            children: [
+              SettingsTile(
+                icon: AppIcons.image,
+                tinted: false,
+                title: l10n.hiveFilesPictures,
+                chevron: false,
+                onTap: () => Navigator.of(context).pop(true),
+              ),
+              SettingsTile(
+                icon: AppIcons.file,
+                tinted: false,
+                title: l10n.hiveFilesFiles,
+                chevron: false,
+                onTap: () => Navigator.of(context).pop(false),
+              ),
+            ],
           ),
-          ListTile(
-            leading: const Icon(AppIcons.file),
-            title: Text(l10n.hiveFilesFiles),
-            onTap: () => Navigator.of(context).pop(false),
-          ),
-          const SizedBox(height: 8),
+          SizedBox(height: 10 + MediaQuery.viewPaddingOf(context).bottom),
         ],
       ),
     );
     if (!context.mounted || images == null) return;
-    final picker = ref.read(attachmentPickerProvider);
-    final List<DraftAttachment> picked;
+    final PickedAttachments picked;
     try {
-      picked = images
-          ? await picker.pickImages(limit: room)
-          : (await picker.pickFiles(limit: room, heldBytes: totalAttachmentBytes(held))).attachments;
+      picked = await pickChatAttachments(
+        context,
+        ref.read(attachmentPickerProvider),
+        images ? AttachSource.gallery : AttachSource.files,
+        limit: room,
+        heldBytes: totalAttachmentBytes(held),
+        current: () => context.mounted,
+      );
     } catch (_) {
       if (!context.mounted) return;
       messenger?.showSnackBar(SnackBar(content: Text(l10n.hiveFilesFailed)));
       return;
     }
     if (!context.mounted) return;
-    final (:ok, :problem) = admitHiveDrafts(limits, held, picked);
+    final (:ok, :problem) = admitHiveDrafts(limits, held, picked.attachments, problem: picked.problem);
     if (problem != null) {
       messenger?.showSnackBar(SnackBar(content: Text(problem)));
     }
@@ -151,7 +168,15 @@ class HiveFileTray extends StatelessWidget {
             key: ValueKey(file.id),
             clipBehavior: Clip.none,
             children: [
-              _Tile(name: file.name, size: file.size, image: file.isImage ? file.bytes : null),
+              Pressable(
+                onTap: () => unawaited(
+                  file.isImage
+                      ? openImageViewer(context, MemoryImage(file.bytes), heroTag: 'draft-${file.id}', name: file.name)
+                      : openDraftFile(context, file),
+                ),
+                semanticLabel: file.name,
+                child: _Tile(name: file.name, size: file.size, image: file.isImage ? file.bytes : null),
+              ),
               Positioned(
                 top: -6,
                 right: -6,
@@ -273,15 +298,8 @@ class HiveSaidFiles extends ConsumerWidget {
           else if (file.mediaType.startsWith('image/'))
             switch (ref.watch(_roomFileProvider((watch!, room, file.id)))) {
               AsyncData(:final value) => Pressable(
-                onTap: () => unawaited(
-                  showDialog<void>(
-                    context: context,
-                    builder: (context) => GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: InteractiveViewer(child: Center(child: Image.memory(value))),
-                    ),
-                  ),
-                ),
+                onTap: () =>
+                    unawaited(openImageViewer(context, MemoryImage(value), heroTag: (room, file.id), name: file.name)),
                 semanticLabel: file.name,
                 child: ClipRSuperellipse(
                   borderRadius: AppShape.radiusSm,
@@ -307,7 +325,19 @@ class HiveSaidFiles extends ConsumerWidget {
               ),
             }
           else
-            _Tile(name: file.name, size: file.size, height: 46),
+            Pressable(
+              onTap: () => unawaited(
+                openHeldFile(
+                  context,
+                  id: '$room-${file.id}',
+                  name: file.name,
+                  bytes: file.size,
+                  load: () => watch!.roomFile(room, file.id),
+                ),
+              ),
+              semanticLabel: file.name,
+              child: _Tile(name: file.name, size: file.size, height: 46),
+            ),
       ],
     );
   }

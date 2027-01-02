@@ -4,6 +4,13 @@ import 'package:dsh_client/dsh_client.dart';
 
 import '../l10n/l10n.dart';
 
+/// Older Hosts specifically rejected environment-backed keys. New Hosts use
+/// the same code for a failed store write, including invalid credentials files.
+String credentialRejectionReason(String message) =>
+    message.contains('shadowed') || message.contains('launch environment') || message.contains('launching environment')
+    ? appL10n.stateCredentialFromEnvironment
+    : appL10n.stateCredentialWriteRejected;
+
 /// The link to the engine broke, or never came up.
 bool engineUnreachable(Object error) =>
     error is DshTransportException ||
@@ -18,6 +25,7 @@ String? engineErrorReason(Object error) => switch (error) {
   _ when engineUnreachable(error) => appL10n.commonEngineUnreachable,
   DshCarrierRefusedException() || DshHttpException(statusCode: 401 || 403) => appL10n.stateEngineAuthFailed,
   DshRemoteException(code: 'session/not-found') => appL10n.stateChatMissing,
+  DshRemoteException(code: 'session/corrupt') => appL10n.stateChatCorrupt,
   DshRemoteException(code: 'session/format-unsupported') => appL10n.stateChatFormatUnsupported,
   DshRemoteException(
     code: 'gateway/service-unavailable' || 'gateway/context-unavailable' || 'gateway/lookup-unavailable',

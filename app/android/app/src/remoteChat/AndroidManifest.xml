@@ -1,0 +1,45 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Optional DSH Go Chat package. The default and remote-only packages retain their full manifests. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:node="remove" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" tools:node="remove" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application tools:remove="android:requestLegacyExternalStorage">
+        <activity android:name=".companion.CompanionAssistantUnlockActivity" tools:node="remove" />
+        <service android:name=".companion.CompanionAssistantService" tools:node="remove" />
+        <service android:name=".companion.CompanionAssistantSessionService" tools:node="remove" />
+        <service android:name=".companion.CompanionAssistantRecognitionService" tools:node="remove" />
+        <service android:name=".companion.NoticeListener" tools:node="remove" />
+        <service android:name=".companion.CompanionAlwaysOnService" tools:node="remove" />
+        <receiver android:name=".phone.CompanionScreenPauseReceiver" tools:node="remove" />
+        <activity android:name=".phone.CompanionScreenProjectionActivity" tools:node="remove" />
+        <service android:name=".phone.CompanionScreenProjectionService" tools:node="remove" />
+        <activity android:name=".phone.skydive.SkydiveProjectionActivity" tools:node="remove" />
+        <service android:name=".phone.skydive.SkydiveProjectionService" tools:node="remove" />
+        <service android:name=".pet.PetOverlayService" tools:node="remove" />
+        <service android:name=".phone.a11y.PhoneA11yService" tools:node="remove" />
+        <receiver android:name=".phone.a11y.A11yKeeper$Receiver" tools:node="remove" />
+        <provider android:name="rikka.shizuku.ShizukuProvider" tools:node="remove" />
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" tools:node="remove" />
+        <activity android:name=".phone.background.BackgroundProbeActivity" tools:node="remove" />
+        <activity android:name=".phone.selfcheck.PhoneSelfCheckTargetActivity" tools:node="remove" />
+        <receiver android:name=".phone.background.AdbPairingNotification$Receiver" tools:node="remove" />
+        <receiver android:name=".phone.background.PrivilegedKeepJob$Receiver" tools:node="remove" />
+        <service android:name=".phone.background.PrivilegedKeepJob" tools:node="remove" />
+        <service android:name=".runtime.DshService" tools:node="remove" />
+        <service android:name=".remote.RemoteBackgroundService"
+            android:foregroundServiceType="specialUse" tools:replace="android:foregroundServiceType" />
+    </application>
+</manifest>

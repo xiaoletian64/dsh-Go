@@ -94,6 +94,37 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
   });
 
+  testWidgets('a covered chat never claims the four-second sweep from the visible chat', (tester) async {
+    Widget chats(String? visible) => _labels([
+      for (final label in ['甲', '乙'])
+        TickerMode(enabled: visible == label, child: ThinkingLabel(label, active: true)),
+    ]);
+
+    await tester.pumpWidget(chats('甲'));
+    await _advance(tester, const Duration(milliseconds: 601));
+    expect(_maskOver('甲'), findsOneWidget);
+    expect(_maskOver('乙'), findsNothing);
+
+    // Changing routes while sweeping releases the old owner immediately.
+    for (final next in ['乙', '甲']) {
+      await tester.pumpWidget(chats(next));
+      expect(find.byType(ShaderMask), findsNothing);
+      expect(tester.binding.transientCallbackCount, 0);
+      await _advance(tester, const Duration(milliseconds: 601));
+      expect(_maskOver(next), findsOneWidget);
+      await _advance(tester, const Duration(milliseconds: 1100));
+      expect(find.byType(ShaderMask), findsNothing);
+      await _advance(tester, const Duration(milliseconds: 2900));
+      expect(_maskOver(next), findsOneWidget);
+      expect(find.byType(ShaderMask), findsOneWidget);
+    }
+    await tester.pumpWidget(chats(null));
+    await _advance(tester, const Duration(seconds: 12));
+    expect(find.byType(RepaintBoundary), findsNothing);
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
   testWidgets('a finished row stops at once and carries nothing', (tester) async {
     await tester.pumpWidget(_labels([const ThinkingLabel('思考中', active: true)]));
     await _advance(tester, const Duration(milliseconds: 601));

@@ -142,8 +142,8 @@ void main() {
       final h = await pumpPhone(tester, const PhoneAlwaysAllowPage());
       await tester.tap(find.byKey(const ValueKey('always-allow-switch')));
       await tester.pumpAndSettle();
-      expect(find.text('开启后，DSH 会跳过确认直接向这些应用发送内容，且发出无法撤回。'), findsOneWidget);
-      await tester.tap(find.text('取消'));
+      expect(find.text('DSH 会直接向你选的应用发送内容，发出后无法撤回。'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(h.native!.callsOf('setPolicies'), isEmpty);
 

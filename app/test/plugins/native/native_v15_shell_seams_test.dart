@@ -676,20 +676,21 @@ void main() {
       expect(bridge.invocations.single.scope.cwd, '/workspace/demo');
       expect(find.text(appL10n.plugslotsTerminalRunConfirmTitle), findsOneWidget);
       expect(
-        find.text(appL10n.plugslotsTerminalRunConfirmBody('终端助手', '/workspace/demo', 'git status')),
+        find.text(appL10n.plugslotsTerminalRunConfirmBody('终端助手', '/workspace/demo', '').trim()),
         findsOneWidget,
       );
+      expect(find.text('git status'), findsOneWidget);
 
       // Cancel writes 0 bytes to the PTY.
       final attach = backend.attaches.single;
-      await tester.tap(find.byKey(const ValueKey('terminal-run-confirm-cancel')));
+      await tester.tap(find.text(appL10n.commonCancel));
       await tester.pumpAndSettle();
       expect(attach.written, isEmpty);
 
       // Tap again and confirm -> writes `git status\n` to the PTY.
       await tester.tap(find.byKey(const ValueKey('terminal-toolbar-action|term-plug|git-st')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('terminal-run-confirm-run')));
+      await tester.tap(find.text(appL10n.plugslotsTerminalRunAction));
       await tester.pumpAndSettle();
       expect(attach.written, 'git status\n');
 

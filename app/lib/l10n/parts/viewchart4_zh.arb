@@ -123,21 +123,9 @@
       }
     }
   },
-  "viewChartMin": "最小",
-  "viewChartQ1": "下四分位",
   "viewChartMedian": "中位数",
-  "viewChartQ3": "上四分位",
-  "viewChartMax": "最大",
   "viewChartOutliers": "{count} 个异常值",
   "@viewChartOutliers": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "viewChartSampleCount": "共 {count} 个数",
-  "@viewChartSampleCount": {
     "placeholders": {
       "count": {
         "type": "int"

@@ -3,13 +3,32 @@
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../desktop/platform.dart';
 import '../launch/custom_launch.dart';
 import '../launch/launch_import.dart';
+import '../plugins/native/native_file_platform.dart';
 
-final launchImportProvider = Provider<LaunchImport>((ref) => LaunchImport());
+final launchImportProvider = Provider<LaunchImport>(
+  (ref) => LaunchImport(
+    platform: ref.watch(nativeFilePlatformProvider),
+    videos: !isDesktop,
+    maxBytes: isDesktop ? CustomLaunch.maxImageBytes : CustomLaunch.maxVideoBytes,
+  ),
+);
 
 /// The stored custom launch screen (null: none chosen yet).
 final customLaunchProvider = AsyncNotifierProvider<CustomLaunchController, CustomLaunch?>(CustomLaunchController.new);
+
+final launchPlaybackProvider = AsyncNotifierProvider<LaunchPlaybackController, bool>(LaunchPlaybackController.new);
+
+class LaunchPlaybackController extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() => CustomLaunch.playOnStartup();
+
+  Future<void> setEnabled(bool enabled) async {
+    if (await CustomLaunch.setPlayOnStartup(enabled) && ref.mounted) state = AsyncData(enabled);
+  }
+}
 
 typedef _Choice<T> = ({int revision, T value});
 

@@ -5,7 +5,7 @@
 ## 1. 通道与方法（`dsh/phone_link`）
 
 - 设置页调用 `MethodChannel('dsh/phone_link')` 并监听 `EventChannel('dsh/phone_link/events')`（前台设置入口，禁注册为模型工具）。首屏调 `status`（直接返回 map），其余返回 `{ok, code, status}`。
-- 一次仅允许一个设置操作（`operationPending` 期间禁用重复提交，保留取消）；切离 App 取消未回答的选择框。
+- 一次仅允许一个设置操作（`operationPending` 期间禁用重复提交，保留取消）；切离 App 取消未回答的选择框。主动取消保持静默；前台无法展示确认框或系统文件选择器时返回 `ERR_PHONE_PROMPT_UNAVAILABLE`，已确认且仍在等待的检查或挂载被系统中断时返回 `ERR_PHONE_PREPARATION_INTERRUPTED`。
 
 | 方法 | 参数 | 行为与约束 |
 |---|---|---|
@@ -29,6 +29,7 @@
 
 ## 3. 配对存储与 DDI
 
+- 文件选择器无法使用时，可在帮助中手动检查文稿目录的 `pairingFile.plist` 副本。只读取 `status`，迁移仍须单独确认。
 - 仅接收 Remote Pairing（`RpPairingFile`，非 Lockdown `UDID.plist`），在单后台 reader 校验 Ed25519 公私钥对应关系后规范化（取消后物理读取未返回前新导入报 `ERR_PHONE_BUSY`）。
 - 「记住」存 Keychain（`kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`，禁同步）；「只用一次」先清旧 Keychain 项，仅留本进程 RAM。
 - DDI catalog 来自第三方镜像仓库固定提交（UI 须如实标注非 Apple 站点），Swift 落盘与 native 读取各自核对字节长度与 SHA-256；iOS 27+ 且有 `CryptexInstall` 选 Cryptex，否则需 Personalized manifest 匹配设备。

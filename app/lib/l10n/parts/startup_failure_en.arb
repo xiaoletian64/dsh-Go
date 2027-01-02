@@ -8,6 +8,11 @@
       }
     }
   },
-  "phoneStartupTokenTimeout": "Startup timed out (no startup token after 180 seconds). Check the logs.",
-  "phoneStartupPortNotReady": "Startup token received, but the local service port isn't ready. Check the logs."
+  "phoneStartupTokenTimeout": "The engine didn't start within {seconds} s. Check the log",
+  "@phoneStartupTokenTimeout": {
+    "placeholders": {
+      "seconds": {"type": "String"}
+    }
+  },
+  "phoneStartupPortNotReady": "The engine started but can't be reached. Check the log"
 }

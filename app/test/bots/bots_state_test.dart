@@ -5,6 +5,7 @@
 import 'dart:convert';
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/state/app_info.dart';
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -163,6 +164,30 @@ void main() {
       expect(notify.cancelledGroups, contains(dsBotNotifyGroup(HostRef.local, 'r1')));
     });
 
+    test('hidden details keep bot and room content inside the app and preserve tap targets', () async {
+      final transport = FakeDsBotTransport();
+      final notify = RecordingNotifyChannel();
+      final container = await start(transport, notify: notify);
+      container.read(appForegroundProvider.notifier).set(false);
+      await container.read(notifyPrefsProvider.notifier).setHideDetails(true);
+      transport.emit('notice', notice(1, roomId: 'r1'));
+      transport.emit('notice', notice(2, kind: 'question', text: '要发布吗？'));
+      await settle();
+
+      expect(notify.shown.map((p) => (p.sessionId, p.kind, p.attention)), [
+        ('r1', dsBotTapRoom, false),
+        ('b2', dsBotTapBot, true),
+      ]);
+      for (final post in notify.shown) {
+        expect(post.title, AppInfo.name);
+        expect(post.text, post.publicText);
+        expect(post.fullText, post.publicText);
+      }
+      final latest = container.read(dsBotInboxProvider).latest;
+      expect(latest['r1']!.title, '发布会');
+      expect(latest['b2']!.text, '要发布吗？');
+    });
+
     test('the notification switches decide, by kind', () async {
       final transport = FakeDsBotTransport();
       final notify = RecordingNotifyChannel();
@@ -264,6 +289,34 @@ void main() {
   });
 
   group('chats', () {
+    test('a page reload cannot use an older identical message as the new echo', () async {
+      final transport = FakeDsBotTransport()
+        ..chatItems = [
+          {'id': 'old', 'kind': 'user', 'text': 'again', 'time': 1},
+        ];
+      final container = await start(transport);
+      final sub = container.listen(botChatProvider('b2'), (_, _) {});
+      addTearDown(sub.close);
+      await settle();
+      final chat = container.read(botChatProvider('b2').notifier);
+      expect(await chat.send('again'), isTrue);
+      await chat.reload();
+      expect(container.read(botChatProvider('b2')).pending, hasLength(1));
+      transport.emit('message', {
+        'botId': 'b2',
+        'sessionId': 'b2-c',
+        'item': {'id': 'new', 'kind': 'user', 'text': 'again', 'time': 2},
+      });
+      await settle();
+      expect(container.read(botChatProvider('b2')).pending, isEmpty);
+    });
+
+    test('equal text and time do not coalesce two user requests with distinct IDs', () {
+      DsBotItem message(String id) => DsBotItem.fromJson({'kind': 'user', 'requestId': id, 'time': 1, 'text': 'again'});
+      expect(message('one').sameAs(message('two')), isFalse);
+      expect(message('one').sameAs(message('one')), isTrue);
+    });
+
     test('a Bot chat shows its page, a sent message until it comes back, and the reply as it is written', () async {
       final transport = FakeDsBotTransport()..chatItems = [];
       final container = await start(transport);
@@ -275,7 +328,9 @@ void main() {
 
       expect(await chat.send('  写个开场白 '), isTrue);
       expect(transport.calls.last.$1, 'send');
-      expect(transport.calls.last.$2, {'sessionId': 'b2', 'text': '写个开场白'});
+      final sentId = container.read(botChatProvider('b2')).pending.single.requestId;
+      expect(sentId, isNotEmpty);
+      expect(transport.calls.last.$2, {'sessionId': 'b2', 'text': '写个开场白', 'requestId': sentId});
       expect(container.read(botChatProvider('b2')).pending.single.text, '写个开场白');
 
       final time = DateTime.now().millisecondsSinceEpoch;
@@ -369,6 +424,14 @@ void main() {
       expect(merged.joined, isTrue);
       expect(merged.items.map((i) => '${i.id}${i.text}'), ['a', 'b', 'cfinal', 'd']);
       expect(mergeNewestPage(shown, [item('x')]).items.map((i) => i.id), ['x']);
+    });
+
+    test('an out-of-order echo only settles its own request, including normalized attachments', () {
+      final first = DsBotPending('again', DateTime.now(), requestId: 'one');
+      final second = DsBotPending('again', DateTime.now(), requestId: 'two', fileNames: ['file.txt']);
+      const other = DsBotItem(kind: DsBotItemKind.user, text: 'again', requestId: 'other');
+      const echo = DsBotItem(kind: DsBotItemKind.user, text: 'again', requestId: 'two');
+      expect(settlePending([first, second], [other, echo]), [first]);
     });
 
     test('settlePending drops each echoed message once', () {

@@ -18,9 +18,11 @@ parser.add_argument('--source', type=Path, default=here.parents[2])
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--kotlinc', default=os.environ.get('KOTLINC', 'kotlinc'))
 parser.add_argument('--stdlib', type=Path, help='kotlin-stdlib.jar, if not beside the compiler distribution')
-parser.add_argument('--case', action='append', choices=[
+cases = [
     'pending-stop', 'stop-before-activity', 'rejected-stop', 'completed-decision',
-])
+    'controller-failure', 'phase-changed',
+]
+parser.add_argument('--case', action='append', choices=cases)
 args = parser.parse_args()
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
@@ -57,7 +59,7 @@ for marker, source in bindings.items():
 generated = out / 'RuntimeController.kt'
 generated.write_text(template)
 (out / 'method-source.json').write_text(json.dumps(sections, indent=2) + '\n')
-sources = [runtime / 'LaunchStart.kt', runtime / 'RuntimeServiceRecovery.kt', generated]
+sources = [runtime / 'LaunchStart.kt', runtime / 'RuntimeServiceRecovery.kt', runtime / 'EngineUpgrade.kt', generated]
 sources += sorted(fixture.glob('*.kt'))
 inputs = [runtime / 'RuntimeController.kt', fixture / 'RuntimeController.kt.in', Path(__file__).resolve(), *sources]
 (out / 'inputs.json').write_text(json.dumps([
@@ -81,7 +83,7 @@ if compiled.returncode != 0:
     print(compiled.stderr)
     raise SystemExit(2)
 records = []
-for case in args.case or ['pending-stop', 'stop-before-activity', 'rejected-stop', 'completed-decision']:
+for case in args.case or cases:
     command = ['java', '-cp', str(jar) + os.pathsep + str(stdlib),
                'io.github.ccch1mneyyy.dsh_app.runtime.LaunchStopProbeKt', case]
     result = subprocess.run(command, text=True, capture_output=True, timeout=10)

@@ -38,7 +38,7 @@ export const LIMITS = Object.freeze({
     composerAction: 10,
     messageAction: 12,
     panelTitle: 16,
-    stripText: 24,
+    stripText: 60,
     toast: 40,
     settingsLabel: 16,
     settingsSubtitle: 40,

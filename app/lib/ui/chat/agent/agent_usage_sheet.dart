@@ -28,8 +28,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/agent_backend_state.dart';
-import '../../common/app_dialog.dart';
 import '../../common/app_sheet.dart';
+import '../../common/confirm_dialog.dart';
 import '../../common/expand_reveal.dart';
 import '../../common/sheet_title_bar.dart';
 import '../../common/smooth_size.dart';
@@ -41,13 +41,17 @@ import '../../theme/theme.dart';
 import '../usage_sheet.dart' show UsageBar, UsageFigure, contextTone, formatPercent, formatTokens;
 
 /// A rate-limit window's name: 「5 小时」「7 天 · Opus」; unknown ones as sent.
-String agentRateWindowLabel(L10n l10n, String name) => switch (name) {
-  'five_hour' => l10n.agentControlWindowFiveHour,
-  'seven_day' => l10n.agentControlWindowWeekly,
-  'seven_day_opus' => l10n.agentControlWindowWeeklyOpus,
-  'seven_day_sonnet' => l10n.agentControlWindowWeeklySonnet,
-  _ => name,
-};
+String agentRateWindowLabel(L10n l10n, String name) {
+  final parts = name.split(' · ');
+  parts.last = switch (parts.last) {
+    'five_hour' || '5h' => l10n.agentControlWindowFiveHour,
+    'seven_day' || 'weekly' => l10n.agentControlWindowWeekly,
+    'seven_day_opus' => l10n.agentControlWindowWeeklyOpus,
+    'seven_day_sonnet' => l10n.agentControlWindowWeeklySonnet,
+    final value => value,
+  };
+  return parts.join(' · ');
+}
 
 /// `$0.42`; under a cent `<$0.01`.
 String agentMoney(({double amount, String currency}) cost) {
@@ -138,18 +142,13 @@ class _AgentUsageBodyState extends ConsumerState<AgentUsageBody> {
 
   Future<void> _compact() async {
     final l10n = context.l10n;
-    final ok = await showAppDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l10n.agentControlCompactTitle),
-        content: Text(l10n.agentControlCompactBody),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.agentControlCompactConfirm)),
-        ],
-      ),
+    final ok = await showConfirm(
+      context,
+      title: l10n.agentControlCompactTitle,
+      body: l10n.agentControlCompactBody,
+      action: l10n.agentControlCompactConfirm,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     Feel.tick();
     widget.onCompacting?.call();
     unawaited(_controller.compact());

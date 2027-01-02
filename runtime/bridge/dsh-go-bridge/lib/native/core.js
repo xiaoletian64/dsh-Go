@@ -9,12 +9,12 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES } from "./capabilities.js";
 import { HooksRuntime } from "./hooks-runtime.js";
-import { ICON, ID, LIFECYCLE_EVENTS, LIMITS, PKG, PROTOCOL, TONES } from "./limits.js";
+import { ID, LIFECYCLE_EVENTS, LIMITS, PKG, PROTOCOL } from "./limits.js";
 import { insidePackage, parseManifest, renderPlugin } from "./manifest.js";
 import { PluginStorage } from "./storage.js";
 import {
-  call, chars, cleanLine, compareSemver, deepEqual, errorText, isPlainObject, mergeApply, mergeDiff,
-  normalizeScope, sanitizeNotes, sanitizeSessionBadges, sanitizeSettingsState, scopeMatches, shortHash, toJson, truncateChars, withoutNulls,
+  call, compareSemver, deepEqual, errorText, isPlainObject, mergeApply, mergeDiff,
+  normalizeScope, sanitizeNotes, sanitizeSessionBadges, sanitizeSettingsState, sanitizeStrip, scopeMatches, shortHash, toJson, withoutNulls,
 } from "./util.js";
 
 const TRACKER = Symbol.for("cordis.tracker");
@@ -737,19 +737,6 @@ export class NativeCore {
     for (const feed of [...this.feeds.values()]) feed.stop();
     this.changedListeners.clear();
   }
-}
-
-/** Strip data -> {text, icon?, tone?} | null, or undefined when malformed. */
-function sanitizeStrip(d) {
-  if (d === null || d === undefined) return null;
-  if (!isPlainObject(d)) return undefined;
-  if (d.text !== undefined && d.text !== null && typeof d.text !== "string") return undefined;
-  const out = {};
-  const text = typeof d.text === "string" ? cleanLine(d.text) : "";
-  out.text = text === "" ? null : chars(text) > LIMITS.textChars.stripText ? truncateChars(text, LIMITS.textChars.stripText) : text;
-  if (typeof d.icon === "string" && ICON.test(d.icon)) out.icon = d.icon;
-  if (TONES.includes(d.tone)) out.tone = d.tone;
-  return out;
 }
 
 /** One `{pkg, id, scope}` data source: plugin data function, rev sequence, subscribers. */

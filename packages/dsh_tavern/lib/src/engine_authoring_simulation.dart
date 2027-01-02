@@ -118,6 +118,7 @@ final class _AuthoringSimulationTask implements TavernAuthoringSimulationTask {
         model: source.model,
         deepseek: source.deepseek,
         thinking: source.thinking,
+        reasoningEffort: source.reasoningEffort,
         headers: Map.unmodifiable(source.headers),
         auxiliary: auxiliary,
       );

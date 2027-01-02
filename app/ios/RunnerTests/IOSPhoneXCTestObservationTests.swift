@@ -356,6 +356,34 @@ final class IOSPhoneXCTestObservationTests: XCTestCase {
     expect(.output) { try PhoneRunnerOutputBudget.validate(["text": multibyte + "中"]) }
   }
 
+  func testGestureBoundsUseTheObservedScreenInPoints() throws {
+    for size in [(138, 264), (264, 138)] {
+      let original = try image(width: size.0, height: size.1, scale: 3)
+      let observed = try PhoneRunnerObservation.Frame(appBundleID: target, orientation: 0, image: original)
+      XCTAssertEqual(observed.bounds, CGRect(x: 0, y: 0, width: CGFloat(size.0) / 3, height: CGFloat(size.1) / 3))
+    }
+  }
+
+  func testPreviewUsesEncodedPixelBoundsAndMapsBackToOriginalPoints() throws {
+    for original in [
+      try image(width: 1290, height: 2796, scale: 3),
+      try image(width: 1792, height: 827, scale: 2),
+      try image(width: 16, height: 12, scale: 2),
+    ] {
+      let preview = try PhoneRunnerPreview.encode(original)
+      let encoded = try XCTUnwrap(UIImage(data: preview.data)?.cgImage)
+      let width = Double(encoded.width), height = Double(encoded.height)
+      XCTAssertEqual(max(width, height), min(1280, Double(max(original.size.width, original.size.height) * original.scale)))
+      let point = try XCTUnwrap(preview.metrics.point(x: width / 2, y: height / 2))
+      XCTAssertEqual(point.x, original.size.width / 2, accuracy: 0.001)
+      XCTAssertEqual(point.y, original.size.height / 2, accuracy: 0.001)
+      XCTAssertNil(preview.metrics.point(x: width, y: 0))
+      XCTAssertNil(preview.metrics.point(x: 0, y: height))
+      XCTAssertNil(preview.metrics.point(x: -1, y: 0))
+      XCTAssertNil(preview.metrics.point(x: .nan, y: 0))
+    }
+  }
+
   func testResultBudgetCountsJSONEscapingAndRawImageBytesWithoutTruncation() throws {
     let escaping = String(repeating: "\0", count: PhoneRunnerOutputBudget.textBytes)
     XCTAssertEqual(escaping.utf8.count, PhoneRunnerOutputBudget.textBytes)

@@ -34,6 +34,12 @@ class _HiveInFrontState extends ConsumerState<HiveInFront> {
   });
 
   @override
+  void didUpdateWidget(HiveInFront oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_front && widget.room != oldWidget.room) _tell(true);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // A part of the desktop window behind another keeps its pages but stops ticking.
@@ -49,4 +55,47 @@ class _HiveInFrontState extends ConsumerState<HiveInFront> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// Timers, unlike Flutter tickers, keep firing behind opaque routes and
+/// while the app is hidden. Inactive split windows and sheets stay visible.
+mixin HiveVisibility<T extends StatefulWidget> on State<T> {
+  late final AppLifecycleListener _lifecycle;
+  bool _shown = false;
+  bool _visible = false;
+
+  bool get hiveVisible => _visible;
+  void onHiveVisibilityChanged();
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (_syncVisibility(state) && hiveVisible) setState(() {});
+      },
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = TickerMode.valuesOf(context).enabled;
+    _syncVisibility(WidgetsBinding.instance.lifecycleState);
+  }
+
+  bool _syncVisibility(AppLifecycleState? state) {
+    final visible =
+        _shown && (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive);
+    if (_visible == visible) return false;
+    _visible = visible;
+    onHiveVisibilityChanged();
+    return true;
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 }
